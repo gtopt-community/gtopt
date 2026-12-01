@@ -187,6 +187,12 @@ runs clang-format on staged C/C++ files and re-stages them automatically.
 
 ## Testing Guidelines
 
+**Test policy:** every new feature and every bug fix must come with
+automated tests that fail without the change: a doctest case under
+`test/source/` for C++, or a pytest test for the Python tools and
+services.  Pull requests without tests are not merged unless the change
+cannot be tested (documentation, CI configuration).
+
 - **Framework**: [doctest](https://github.com/doctest/doctest) 2.4.12 for C++
   tests
 - Place test files in `test/source/` (or `test/source/json/` for JSON tests);
