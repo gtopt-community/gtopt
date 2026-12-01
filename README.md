@@ -9,6 +9,7 @@
 [![Style](https://github.com/gtopt-community/gtopt/actions/workflows/style.yml/badge.svg)](https://github.com/gtopt-community/gtopt/actions/workflows/style.yml)
 [![Docs](https://github.com/gtopt-community/gtopt/actions/workflows/docs.yml/badge.svg)](https://github.com/gtopt-community/gtopt/actions/workflows/docs.yml)
 [![License: AGPL-3.0 / commercial](https://img.shields.io/badge/license-AGPL--3.0%20%7C%20commercial-blue)](LICENSING.md)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17368/badge)](https://www.bestpractices.dev/projects/17368)
 
 **[Documentation](docs/) · [Publications](PUBLICATIONS.md) ·
 [Who uses GTOpt](USERS.md) · [Contributing](CONTRIBUTING.md) ·
