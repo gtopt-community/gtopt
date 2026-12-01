@@ -97,6 +97,15 @@ class TestHelpers:
         assert security.without_token_query("/", [("token", "x")]) == "/"
         assert security.without_token_query("/p", [("token", "x"), ("a", "1")]) == "/p?a=1"
 
+    def test_without_token_query_stays_same_origin(self):
+        for path in ("//evil.example/", "///evil.example", "/\\evil.example", "\\\\evil.example"):
+            out = security.without_token_query(path, [("token", "x")])
+            assert out.startswith("/") and not out.startswith(("//", "/\\"))
+        assert (
+            security.without_token_query("//evil.example/x", [("a", "1")]) == "/evil.example/x?a=1"
+        )
+        assert security.without_token_query("", []) == "/"
+
     def test_cookie_secure_and_secret_key(self):
         assert security.cookie_secure({security.COOKIE_SECURE_ENV: "1"})
         assert not security.cookie_secure({})

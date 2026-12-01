@@ -167,9 +167,16 @@ def login_url(host: str, port: int, token: str) -> str:
 
 
 def without_token_query(path: str, args: Iterable[tuple[str, str]]) -> str:
-    """*path* plus every query argument except ``token``."""
+    """*path* plus every query argument except ``token``.
+
+    The result is always a same-origin, root-relative path: leading
+    slashes and backslashes collapse to one ``/``, so a request path such
+    as ``//evil.example/`` cannot turn the post-login redirect into a
+    protocol-relative URL to another host (CodeQL py/url-redirection).
+    """
+    safe_path = "/" + path.lstrip("/\\")
     kept = [(k, v) for k, v in args if k != "token"]
-    return f"{path}?{urlencode(kept)}" if kept else path
+    return f"{safe_path}?{urlencode(kept)}" if kept else safe_path
 
 
 def cookie_secure(environ: Mapping[str, str] | None = None) -> bool:
