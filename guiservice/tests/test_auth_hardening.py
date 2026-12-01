@@ -165,6 +165,20 @@ class TestAuthGuard:
         # Session now authenticated.
         assert client.get("/api/solve/config").status_code == 200
 
+    @pytest.mark.parametrize("path", ["//evil.com", "///evil.com", "/\\evil.com"])
+    def test_login_redirect_stays_local(self, client, authed, path):
+        # Code scanning py/url-redirection: "//evil.com?token=T" must not
+        # redirect to the protocol-relative URL //evil.com.
+        resp = client.get(
+            "/",
+            query_string={"token": TOKEN, "tab": "x"},
+            environ_overrides={"PATH_INFO": path},
+        )
+        assert resp.status_code == 302
+        location = resp.headers["Location"]
+        assert location == "/evil.com?tab=x"
+        assert not location.startswith(("//", "/\\"))
+
     def test_login_only_via_get(self, client, authed):
         resp = client.post(f"/api/solve/config?token={TOKEN}", json={})
         assert resp.status_code == 401

@@ -44,7 +44,9 @@ jobs:
       - name: Install lint dependencies
         run: |
           # pytest-xdist: tools/conftest.py implements one of its hooks
-          pip install markdown-it-py mdit-py-plugins pytest pytest-xdist
+          # Exact pins (code scanning); floors in scripts/pyproject.toml.
+          pip install "markdown-it-py==4.3.0" "mdit-py-plugins==0.7.0" \
+            "pytest==9.2.0" "pytest-xdist==3.8.0"
           npm ci --prefix tools/latex_lint --no-audit --no-fund
 
       - name: Test the lint
@@ -108,7 +110,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends doxygen
           # markdown-it-py + mdit-py-plugins: the *.md math filter
           # (tools/doxygen_md_math.py); MathJax runs in the browser.
-          pip3 install jinja2 Pygments markdown-it-py mdit-py-plugins
+          # Exact pins (code scanning); floors in scripts/pyproject.toml.
+          pip3 install "jinja2==3.1.6" "Pygments==2.21.0" \
+            "markdown-it-py==4.3.0" "mdit-py-plugins==0.7.0"
 
       - name: Build Doxygen documentation
         run: |

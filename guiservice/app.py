@@ -543,7 +543,10 @@ def _auth_guard():
     if request.method == "GET" and security.token_matches(request.args.get("token"), token):
         session.clear()
         session[security.SESSION_KEY] = security.token_digest(token)
-        return redirect(security.without_token_query(request.path, request.args.items(multi=True)))
+        # A "//host" (or "/\\host") path would become a protocol-relative
+        # redirect to another site: keep the target a local absolute path.
+        safe_path = "/" + request.path.lstrip("/\\")
+        return redirect(security.without_token_query(safe_path, request.args.items(multi=True)))
     if request.path.startswith("/api/"):
         return jsonify({"error": "authentication required"}), 401
     return (

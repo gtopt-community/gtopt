@@ -12,7 +12,8 @@
 # Usage:
 #   ./guiservice_plus.sh [dev|start]
 #
-# On first run, dependencies are installed with `npm install`.
+# On first run, dependencies are installed with `npm ci` (exact versions
+# from the committed package-lock.json).
 
 set -euo pipefail
 
@@ -23,7 +24,7 @@ mode="${1:-start}"
 
 if [[ ! -d node_modules ]]; then
   echo "Installing GUI Plus dependencies…"
-  npm install --no-audit --no-fund
+  npm ci --no-audit --no-fund
 fi
 
 export GTOPT_GUISERVICE_URL="${GTOPT_GUISERVICE_URL:-http://localhost:5000}"
