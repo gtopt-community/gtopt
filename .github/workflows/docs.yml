@@ -193,14 +193,17 @@ jobs:
 
       - name: Install tectonic
         if: steps.cache-tectonic.outputs.cache-hit != 'true'
+        # A pinned release checked against its SHA-256, not a piped
+        # installer script.
+        env:
+          TECTONIC_URL: https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.15.0/tectonic-0.15.0-x86_64-unknown-linux-musl.tar.gz
+          TECTONIC_SHA256: dfb82876f2986862996e564fa507a9e576e0c1e3bee63c2c1bd677c2543e6407
         run: |
+          set -euo pipefail
           mkdir -p "$HOME/.local/bin"
-          curl -fsSL https://drop-sh.fullyjustified.net \
-            | sh -s -- --prefix "$HOME/.local"
-          # Installer may drop binary in cwd on some versions
-          if [ -f tectonic ]; then
-            mv tectonic "$HOME/.local/bin/tectonic"
-          fi
+          curl -fsSL -o "$RUNNER_TEMP/tectonic.tar.gz" "$TECTONIC_URL"
+          echo "$TECTONIC_SHA256  $RUNNER_TEMP/tectonic.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/tectonic.tar.gz" -C "$HOME/.local/bin" tectonic
           chmod +x "$HOME/.local/bin/tectonic"
 
       - name: Add tectonic to PATH
