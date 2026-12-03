@@ -43,6 +43,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **plexos2gtopt: dropping the PLEXOS reserve rows keeps their real
+  part.**  `--plexos-reserve-ucs drop` (and `auto` with native reserves)
+  removed whole rows of the `reserve` family, including the line limits,
+  generation bands, state-of-charge bounds and commitment rows that only
+  carried reserve terms next to real ones, so the native-reserve case was
+  under-constrained.  New `--plexos-reserve-uc-scope {terms,row}`:
+  `terms` (default) strips only the reserve terms (provisions, reserve
+  zones, decision variables only reserve rows use) and keeps the
+  remainder; rows left with nothing real are dropped.  `row` = old
+  behaviour.
+- **plexos2gtopt `--reserves off` no longer idles batteries.**  A
+  deployment row `-discharge - charge + 0.3 * provision = 0` (kept with
+  `--plexos-aux-batteries keep`) became `discharge + charge = 0` once the
+  provision was stripped.  Rows whose remainder only pins non-negative
+  columns at 0 are now dropped with a warning
+  (`--reserves-degenerate drop`, default; `keep` = old behaviour).
+- **plexos2gtopt: `--pampl-uc-off` composes with `--plexos-reserve-ucs`.**
+  An explicit `--pampl-uc-off` list used to switch the reserve policy off
+  ("not applied"), so a list without `reserve` kept the PLEXOS reserve
+  rows next to the native reserves.  The family filters now run after the
+  policy; `--pampl-uc-only` naming `reserve` keeps the family under `auto`
+  and is an error next to an explicit `drop`.
 - **Model-correctness review fixes.**  A waterway turbine over an elided
   (zero-capacity) generator with `lp_reduction` rejects a positive
   waterway `fmin` at build time instead of silently pinning the flow to
@@ -121,7 +143,7 @@ in [docs/whats-new.md](docs/whats-new.md).
   import of their solutions for comparison, a run-to-run comparison
   tool, a daily short/medium-term case builder, a sub-hourly
   re-dispatch prototype and an MCP server for AI assistants.
-- **Checked number -> integer conversions of untrusted input (#779).**
+- **Checked number -> integer conversions of untrusted input.**
   One helper, `checked_integral<T>` (`utils.hpp`), rejects NaN, ±inf,
   fractional and out-of-range values instead of the undefined
   `static_cast`: install manifest / case credential / cut manifest JSON
@@ -131,7 +153,7 @@ in [docs/whats-new.md](docs/whats-new.md).
   columns of input schedule / aperture tables are narrowed to int32 once
   at read time, range-checked (a 4294967297 `active` cell no longer
   becomes 1).
-- **Security hardening from the C++ review (#783).**  The path sandbox is
+- **Security hardening from the C++ review.**  The path sandbox is
   shared-owned (no use-after-free on replace) and its streams open the
   checked fd; user path parts (credential `inputs[].path` / `reference`,
   `<Class>@<field>`, cascade level names) refuse absolute and `..`;
@@ -142,7 +164,7 @@ in [docs/whats-new.md](docs/whats-new.md).
   aliases on the strict deny list; the output certificate escapes
   `solver_status.json` and no longer throws while walking the output.
 
-- **spdlog 1.17.0 (#690).**  The CPM pin moves from 1.15.x to v1.17.0
+- **spdlog 1.17.0.**  The CPM pin moves from 1.15.x to v1.17.0
   (commit 79524ddd08a4), past CVE-2025-6140 (scoped_padder resource
   consumption, fixed in 1.15.2).  gtopt still builds spdlog with
   `SPDLOG_USE_STD_FORMAT`, so the bundled {fmt} 12 of 1.16/1.17 is not
@@ -433,9 +455,8 @@ in [docs/whats-new.md](docs/whats-new.md).
   `low_memory_mode: off`, SDDP / cascade release each cell's solver
   backend after its solve and rebuild it from the uncompressed snapshot
   plus the saved basis (as `compress` with `memory_codec:
-  uncompressed`). On CEN 2y with CPLEX the peak drops from 22.3 to
-  3.7 GiB; wall time is unchanged within noise (dual simplex -3.6 %,
-  barrier +4 %). The bounds match `compress` exactly and move ~0.025 %
+  uncompressed`). On a large hydrothermal SDDP case the memory peak
+  drops about sixfold; wall time is unchanged within noise. The bounds match `compress` exactly and move ~0.025 %
   against live backends (degenerate ties). `--set
   sddp_options.release_backends=false` restores the previous behaviour
   (every LP live). Monolithic runs are unaffected.
@@ -486,10 +507,9 @@ in [docs/whats-new.md](docs/whats-new.md).
   before.  To load a mismatched plugin anyway, pass
   `--plugin-check=warning` or set `GTOPT_PLUGIN_CHECK=warning`.  The CI
   artifact now ships each plugin's `.so.build-id` manifest.
-- **Lower SDDP memory.** On the CEN 2y case (CPLEX, 18 scenes x 52
-  phases, 3 iterations) peak RSS drops from 26.2 to 23.2 GiB under
-  `low_memory_mode: off` and from 4.5 to 2.5 GiB under `compress`, with
-  identical bounds. Each low-memory backend is released right after
+- **Lower SDDP memory.** On a large hydrothermal SDDP case peak RSS
+  drops by about a tenth under `low_memory_mode: off` and by almost half
+  under `compress`, with identical bounds. Each low-memory backend is released right after
   alpha registration; the copy-out scratch of the CPLEX, Gurobi and
   MindOpt plugins is freed after each forward solve; compressed buffers
   are exact-size; with LP names off no label metadata is kept at all
@@ -663,7 +683,7 @@ in [docs/whats-new.md](docs/whats-new.md).
   profiling case (~3 G instructions, ~0.7 s per run).  C++ accessor:
   `gtopt::costly_security_checks_enabled()`
   (`include/gtopt/security_checks.hpp`).
-- **Case credentials and run certificates (#707).**  Converters write
+- **Case credentials and run certificates.**  Converters write
   `gtopt_case.cred.json` next to the planning JSON: the SHA-256 of every
   input file plus tool, version, author, creation time and source
   (unsigned by default; `--case-sign-key KEY` signs it, `--author NAME`,
@@ -2802,7 +2822,7 @@ in [docs/whats-new.md](docs/whats-new.md).
 
 ### Fixed
 
-- **Remaining hand-rolled CSV moved to Arrow (#784).**  `solution.csv`,
+- **Remaining hand-rolled CSV moved to Arrow.**  `solution.csv`,
   the ReserveMarket `*_offer_audit.csv` / `*_public_summary.csv`, the
   cascade state-map CSV reader and the output certificate's
   `solution.csv` reader go through the Arrow CSV helpers, so names with
@@ -2820,7 +2840,7 @@ in [docs/whats-new.md](docs/whats-new.md).
   `expcap`·`expmod` / `capmax`), and nothing before its first expansion
   stage — the same LP as `capacity: 0`.  Elements not marked for
   expansion keep "unset = unbounded".
-- **Memory safety and lifetime fixes (#781, group C).**  SuperLU plugin:
+- **Memory safety and lifetime fixes.**  SuperLU plugin:
   L / U are destroyed only when `dgstrf` built them (no double free after
   an out-of-memory factor or refactor); start-up / shut-down trajectory
   interpolation no longer reads out of range for a tiny offset with a
@@ -2837,7 +2857,7 @@ in [docs/whats-new.md](docs/whats-new.md).
   LinDistFlow AC-check worker thread becomes an error instead of
   `std::terminate`; the strict-JSON shape roots are built by one
   thread-safe initialiser; `self_exe_sha256()` returns by value.
-- **Option and input validation (#780).**  `validate_planning` now rejects,
+- **Option and input validation.**  `validate_planning` now rejects,
   and the use site guards for library-built plannings:
   `lp_matrix_options.water_dual_clamp` / `kvl_row_clamp` not finite or < 1,
   `Stage.period_hours` <= 0, a `GasPipe` without a finite K > 0 (`weymouth_k`,
@@ -2854,7 +2874,7 @@ in [docs/whats-new.md](docs/whats-new.md).
   sizes of `lambda`, `z_l`, `z_u`.
 
 - **plexos2gtopt: reserve rows classified by structure, orphan decision
-  variables pruned, auxiliary batteries dropped** (#772).  A PLEXOS
+  variables pruned, auxiliary batteries dropped**.  A PLEXOS
   constraint whose coefficients are reserve terms plus only neutral ones
   (battery energy, decision variables, unit counts with Reserve Units,
   auxiliary-battery terms) now joins the `reserve` family, as do the
@@ -2885,7 +2905,7 @@ in [docs/whats-new.md](docs/whats-new.md).
   hourly blocks instead of the PLEXOS block layout.  The directory of
   the link is now searched first, then the target's, as before.
 - **plexos2gtopt: user constraints with no element terms are not
-  written** (#772, `--[no-]plexos-drop-empty-uc`, default on).  Constant
+  written** (`--[no-]plexos-drop-empty-uc`, default on).  Constant
   stubs such as `0 <= 0` (inactive / no-limit rows in both
   `--plexos-rhs-period-resolution` modes, a gas max-op with nothing
   linked) were rejected by gtopt's `reject_trivial_constraints`

@@ -606,19 +606,17 @@ def test_explicit_reserve_undo_is_warned(
     assert res.as_dict()["warnings"] == res.warnings
 
 
-@pytest.mark.parametrize(
-    ("off", "warned"), [("operational", True), ("reserve,security", False)]
-)
-def test_explicit_uc_off_without_reserve_is_warned(
-    tmp_path: Path, off: str, warned: bool
-) -> None:
+@pytest.mark.parametrize("off", ["operational", "reserve,security"])
+def test_explicit_uc_off_composes_with_reserve_drop(tmp_path: Path, off: str) -> None:
+    """--pampl-uc-off no longer disables --plexos-reserve-ucs drop, so a
+    list without 'reserve' is not warned about."""
     bundle = _cen_dir(tmp_path)
     argv = [str(bundle), "--pampl-uc-off", off]
     args = _args(argv)
     res = sp.resolve_source_profile(args, bundle, argv=argv)
-    assert args.pampl_uc_off == off  # explicit selection wins
-    assert bool(res.warnings) is warned
-    assert "warnings" in res.as_dict() or not warned
+    assert args.pampl_uc_off == off
+    assert args.plexos_reserve_ucs == "drop"
+    assert not res.warnings
 
 
 def test_cen_reserves_are_native_only(

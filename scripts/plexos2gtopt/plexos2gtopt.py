@@ -11,6 +11,7 @@ The functions here are the public façade used by
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
 import os
 from pathlib import Path
@@ -90,7 +91,6 @@ def _record_plexos_run(
     must never fail because of a cache hiccup.
     """
     import datetime  # noqa: PLC0415
-    import json  # noqa: PLC0415
 
     PLEXOS_RUN_REGISTRY.parent.mkdir(parents=True, exist_ok=True)
     # ISO-8601 UTC stamp for human + tool consumption.
@@ -285,6 +285,35 @@ def _resolve_output_paths(
     return output_dir, output_file, planning_name
 
 
+def _resolve_solution_accdb(input_path: Path, options: dict[str, Any]) -> Path | None:
+    """Locate the PLEXOS solution ``.accdb`` without reading its layout.
+
+    ``--plexos-solution-accdb`` wins; otherwise the CEN ``RES<DATE>.zip``
+    next to the input is auto-discovered and its ``.accdb`` extracted.
+    Used under ``--horizon-mode hourly``, where the RES feeds only the
+    fuel caps (``--plexos-fuel-caps-from-res``) and the ``= 0`` shutoff
+    check, never the block layout.
+    """
+    accdb_opt = options.get("plexos_solution_accdb")
+    if accdb_opt is not None:
+        return Path(accdb_opt) if is_solution_db(accdb_opt) else None
+    from .plexos_block_layout import (
+        auto_discover_res_zip,
+        extract_accdb_from_res_zip,
+    )
+
+    res_zip = auto_discover_res_zip(input_path)
+    if res_zip is None:
+        return None
+    logger.info(
+        "found PLEXOS solution (output) bundle '%s' next to the input: "
+        "reading its fuel caps only (horizon-mode hourly keeps the uniform "
+        "hourly blocks)",
+        res_zip.name,
+    )
+    return extract_accdb_from_res_zip(res_zip)
+
+
 def _prepare_solution_consumers(
     options: dict[str, Any],
     bundle: Any,
@@ -295,7 +324,7 @@ def _prepare_solution_consumers(
     """Horizon options, the PLEXOS solution (if any consumer needs it) and
     the ``--reserve-load-factor auto`` estimate (written back to
     ``options['reserve_load_factor']``)."""
-    from .plexos_block_layout import (  # pylint: disable=import-outside-toplevel
+    from .plexos_block_layout import (
         infer_horizon_days_from_input,
     )
 
@@ -330,7 +359,7 @@ def _densify_change_point_csvs(bundle: PlexosBundle) -> None:
     Needs the Horizon ``Date From``; without it the files are left as
     they are (and a warning says so).
     """
-    from .plexos_block_layout import (  # pylint: disable=import-outside-toplevel
+    from .plexos_block_layout import (
         infer_horizon_days_from_input,
     )
 
@@ -645,6 +674,10 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
                         "1 day (24 blocks).  Pass --horizon-days N to "
                         "convert a longer horizon."
                     )
+            # The RES is read for its fuel caps (and the ``= 0`` shutoff
+            # check) under every horizon mode; only its t_phase_3 block
+            # layout is plexos-mode specific, so it is not loaded here.
+            resolved_accdb = _resolve_solution_accdb(input_path, options)
 
         # PLEXOS solution-tables cache (mdb-export of the whole .accdb).  By
         # DESIGN the converter is INPUTS-ONLY: the *only* expected read of the
@@ -855,7 +888,10 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
         )
         # ``--reserves off``: diagnostic reserve-free case (default keep).
         reserve_drop: ReserveDropReport | None = (
-            drop_reserves(planning)
+            drop_reserves(
+                planning,
+                degenerate=str(options.get("reserves_degenerate") or "drop"),
+            )
             if str(options.get("reserves") or "keep") == "off"
             else None
         )
@@ -961,15 +997,24 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
                 case, str(options.get("plexos_reserve_classification") or "structural")
             )
             uc_before = list(uc_arr)
-            # The PLEXOS reserve rows go when native reserves replace them
-            # (--plexos-reserve-ucs; explicit --pampl-uc-only/-off win).
+            # The PLEXOS reserve rows (or only their reserve terms, scope
+            # 'terms') go when native reserves replace them
+            # (--plexos-reserve-ucs); --pampl-uc-off composes with it.
             uc_arr = apply_reserve_uc_policy(
                 uc_arr,
                 uc_fams,
                 mode=str(options.get("plexos_reserve_ucs") or "auto"),
                 reserve_model=str(options.get("reserve_model") or "native"),
                 footprint=native_fp,
-                explicit_selection=only is not None or bool(off_fams),
+                only=only,
+                scope=str(options.get("plexos_reserve_uc_scope") or "terms"),
+                other_refs=json.dumps(
+                    {
+                        k: v
+                        for k, v in sys_d.items()
+                        if k not in ("user_constraint_array", "decision_variable_array")
+                    }
+                ),
             )
             # --plexos-sd-limits replace: the endogenous N-1 replaces the
             # SD_* rows (after the reserve policy, which reads the user's
@@ -1230,8 +1275,6 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
         write_provenance(provenance, output_file.with_suffix(".provenance.json"))
         model_report = options.get("_plexos_model_report")
         if model_report:
-            import json  # pylint: disable=import-outside-toplevel
-
             model_path = output_file.with_suffix(".plexos_model.json")
             model_path.write_text(
                 json.dumps(model_report, indent=2, sort_keys=True) + "\n",

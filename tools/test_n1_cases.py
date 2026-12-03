@@ -99,6 +99,14 @@ def test_same_golden_tolerances(tmp_path: Path) -> None:
     assert {"python", "numpy", "scipy", "backend"} <= versions.keys()
 
 
+def test_solver_versions_cplex(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("N1_REFERENCE_BACKEND", "cplex")
+    monkeypatch.setenv("N1_CPLEX_THREADS", "8")
+    versions = nc.solver_versions()
+    assert versions["backend"] == "cplex"
+    assert versions["cplex_threads"] == "8" and versions["cplex_gap"] == "0"
+
+
 def test_plan_uniqueness_detects_alternative_plan() -> None:
     """Two different, equally cheap candidates: the plan is not unique."""
     net = nc.second_circuit()
@@ -394,6 +402,35 @@ def test_tep_binato_with_stub(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
     solved = nc.solve_variant(case.variants[1])
     assert solved.result.status == "optimal"
     assert solved.result.built == {"c1_2_1": 1, "c1_2_2": 0}
+    # benchmark variants: record only, never solved without --benchmark
+    assert case.variants[1].benchmark is not None
+    seen: list[str] = []
+    real = nc.solve_variant
+
+    def spy(v: nc.Variant, pandapower: bool = False) -> nc.Solved:
+        seen.append(v.key)
+        return real(v, pandapower)
+
+    monkeypatch.setattr(nc, "solve_variant", spy)
+    nc.write_case(case, tmp_path / "out")
+    assert seen == ["ieee24_base", "south46_base"]
+    spec = json.loads(
+        (tmp_path / "out" / "tep_n1_binato" / "expected.json").read_text()
+    )
+    bench = spec["ieee24_n1_corrective"]
+    assert bench["expect"] == "benchmark"
+    assert bench["published_objective"] == 441.0
+    assert bench["partial"]["status"].startswith("stopped")
+    assert not (
+        tmp_path / "out" / "tep_n1_binato" / "ieee24_n1_corrective.json"
+    ).exists()
+    seen.clear()
+    nc.write_case(case, tmp_path / "bench", benchmark=True)
+    assert len(seen) == 4
+    spec = json.loads(
+        (tmp_path / "bench" / "tep_n1_binato" / "expected.json").read_text()
+    )
+    assert spec["south46_n1_corrective"]["solved"]["expect"] == "optimal"
 
 
 def test_tep_network_conventions() -> None:
@@ -431,3 +468,20 @@ def test_variant_filter(tmp_path: Path) -> None:
     assert nc.main([*args, "--root", str(tmp_path)]) == 0
     spec = json.loads((tmp_path / "ntsycs_hard_soft" / "expected.json").read_text())
     assert list(spec) == ["hs_soft_10"]
+
+
+def test_backend_and_threads_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("N1_REFERENCE_BACKEND", raising=False)
+    monkeypatch.delenv("N1_CPLEX_THREADS", raising=False)
+    args = ["--case", "ntsycs_hard_soft", "--backend", "scipy", "--threads", "2"]
+    assert nc.main([*args, "--root", str(tmp_path)]) == 0
+    assert nc.os.environ["N1_REFERENCE_BACKEND"] == "scipy"
+    assert nc.os.environ["N1_CPLEX_THREADS"] == "2"
+    monkeypatch.delenv("N1_BIG_M", raising=False)
+    big = ["--case", "tep_n1_second_circuit", "--big-m", "shortest_path"]
+    assert nc.main([*big, "--root", str(tmp_path)]) == 0
+    assert nc.os.environ["N1_BIG_M"] == "shortest_path"
+    monkeypatch.delenv("N1_BIG_M")
+    monkeypatch.delenv("N1_REFERENCE_BACKEND")

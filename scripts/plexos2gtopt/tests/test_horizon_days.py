@@ -601,3 +601,39 @@ def test_solve_reproduces_hard_daily_cycle_infeasibility(tmp_path: Path) -> None
     # Primal infeasible (CLP), not some other failure.
     logs = "".join(p.read_text() for p in (out / "output" / "logs").glob("*.log"))
     assert "infeasible" in logs.lower()
+
+
+def test_e2e_hourly_reads_res_fuel_caps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--horizon-mode hourly still reads the RES fuel caps (default on)."""
+    import plexos2gtopt.plexos_block_layout as pbl  # pylint: disable=import-outside-toplevel
+
+    acc = tmp_path / "s.accdb"
+    acc.write_bytes(b"")
+    seen: list[Path] = []
+    monkeypatch.setattr(pbl, "auto_discover_res_zip", lambda _p: tmp_path / "R.zip")
+    monkeypatch.setattr(pbl, "extract_accdb_from_res_zip", lambda _p: acc)
+    monkeypatch.setattr(
+        pbl,
+        "read_fuel_offtake_constraints_from_accdb",
+        lambda p: seen.append(p) or None,
+    )
+    _convert(tmp_path, 7, "hres")
+    assert seen == [acc]
+    seen.clear()
+    _convert(tmp_path, 7, "hres_off", plexos_fuel_caps_from_res=False)
+    assert not seen
+
+
+def test_resolve_solution_accdb_explicit(tmp_path: Path) -> None:
+    """An explicit non-solution path is ignored; no RES gives None."""
+    import plexos2gtopt.plexos2gtopt as conv  # pylint: disable=import-outside-toplevel
+
+    assert (
+        conv._resolve_solution_accdb(  # pylint: disable=protected-access
+            tmp_path, {"plexos_solution_accdb": tmp_path / "x.txt"}
+        )
+        is None
+    )
+    assert conv._resolve_solution_accdb(tmp_path, {}) is None  # pylint: disable=protected-access

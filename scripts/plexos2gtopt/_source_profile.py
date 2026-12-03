@@ -451,16 +451,8 @@ def _apply_cen_toggles(
         if getattr(args, dest, None) == value:
             _LOG.warning("%s", warning)
             res.warnings.append(warning)
-    # An explicit --pampl-uc-off wins over --plexos-reserve-ucs.
-    off = str(getattr(args, "pampl_uc_off", None) or "")
-    if "--pampl-uc-off" in typed and "reserve" not in off.split(","):
-        warning = (
-            f"--pampl-uc-off {off} with the cen source profile: the PLEXOS "
-            "reserve user constraints are KEPT next to gtopt's native "
-            "reserves (add 'reserve' to drop them)"
-        )
-        _LOG.warning("%s", warning)
-        res.warnings.append(warning)
+    # --pampl-uc-off composes with --plexos-reserve-ucs drop: nothing
+    # to warn about.
 
 
 def _apply_line_lifts(

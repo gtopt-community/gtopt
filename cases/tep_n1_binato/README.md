@@ -9,28 +9,46 @@ of one outage per existing corridor and **rescheduling per contingency**
 The thesis data are **not redistributed**:
 
 ```bash
-python tools/n1_cases.py --case tep_n1_binato --fetch   # long MILPs
+python tools/n1_cases.py --case tep_n1_binato --fetch --backend cplex
 ```
 
 writes the JSONs here (git-ignored) and `expected.json`.  N-1 in expansion
 is roadmap **Phase 3**: CTest registers these only with
 `-DGTOPT_N1_TEP_TESTS=ON`, and only when the JSONs exist.
 
-## Published values (10^3 US\$)
+## Results (10^3 US\$)
 
-| Variant | Published | Source |
-|---------|----------:|--------|
-| `ieee24_base` (no N-1, redispatch) | 152 | Romero et al. [3] |
-| `ieee24_n1_corrective` | 441 (metaheuristic upper bound); 329 with 120 % emergency rating | [2], E. F. da Silva 2013 [4] |
-| `south46_base` (no N-1, redispatch) | 72.87 | [3] |
-| `south46_n1_corrective` | 213 (metaheuristic) | [2] |
+| Variant | Status | Computed (exact, gap 0) | Published | Source |
+|---------|--------|------------------------:|----------:|--------|
+| `ieee24_base` (no N-1, redispatch) | golden | **152.000**, unique plan: 6-10, 7-8 ×2, 10-12, 14-16 (next best 155) | 152 | Romero et al. [3] |
+| `south46_base` (no N-1, redispatch) | golden | **72.870**, unique plan: 2-5, 5-6 ×2, 13-20, 20-21 ×2, 20-23, 42-43, 46-6 (next best 74.733) | 72.87 | [3] |
+| `ieee24_n1_corrective` | **benchmark, not a test** | partial: incumbent 441, bound 394.80 (gap 10.5 %) after 28 min | 441 (genetic algorithm); 329 with a 120 % emergency rating | [2], E. F. da Silva 2013 [4] |
+| `south46_n1_corrective` | **benchmark, not a test** | partial: no N-1 feasible plan, root bound 136.99 after 22 min | 213 (genetic algorithm) | [2] |
 
-The N-1 values in [2] come from a genetic algorithm, so the exact
-reference MILP (`tools/n1_reference.py::solve_copies`, HiGHS, gap 0) may
-find a cheaper plan; any difference is recorded in `expected.json`
-(`published`) and in the report of the generating run.  These MILPs are
-heavy (one DC network copy per contingency on 24 / 46 buses with up to 3
-candidates per corridor): run them on a big host through `runq`.
+Goldens: CPLEX 22.1.1 (`--backend cplex`), gap 0, 2 threads
+(`reference/solver_versions.json`).  A no-good cut proves each base plan
+unique (`plan_unique`).  `cases/tep_binato` solved by gtopt (CPLEX)
+gives the same 72.87.  The South 46 plan leaves buses that have no load
+and no generation unconnected; the operation re-check drops those dead
+islands (`n1_reference.drop_dead_islands`).
+
+**The exact N-1 corrective MILPs are benchmarks, not tests** (owner
+decision 2026-12-03): one DC network copy per contingency on 24 / 46
+buses is too heavy.  `expected.json` keeps their published values and
+the partial CPLEX bounds above (`"expect": "benchmark"`), no planning
+JSON is written for them, CTest does not register them, and no pytest
+solves them.  To run them on purpose:
+
+```bash
+python tools/n1_cases.py --case tep_n1_binato --fetch --benchmark \
+  --backend cplex --threads 8 [--big-m shortest_path]
+```
+
+`--big-m shortest_path` bounds each unbuilt candidate's angle difference
+by the shortest path over the existing lines of each state, instead of
+one global span.  It gives the same optimum (tested on Garver) and a
+tighter relaxation.  It is off by default and was not used for the
+partial runs above.
 
 ## Running
 

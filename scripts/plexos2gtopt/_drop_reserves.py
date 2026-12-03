@@ -42,6 +42,21 @@ logger = logging.getLogger(__name__)
 #: ``--reserves`` choices: ``keep`` (default) and ``off``.
 RESERVES_CHOICES = ("keep", "off")
 
+#: ``--reserves-degenerate`` choices (first = default): what to do with a
+#: row that, once its reserve terms are gone, only pins columns at zero.
+DEGENERATE_CHOICES = ("drop", "keep")
+
+#: Element attributes whose LP column is non-negative.
+_NONNEG_ATTRS = frozenset(
+    {"charge", "discharge", "generation", "energy", "status", "startup", "shutdown"}
+)
+
+#: ``[coef *] element("name").attribute`` (one term body).
+_ELEMENT_TERM_RE = re.compile(
+    r"^(?:([-+]?[0-9.]+(?:[eE][-+]?[0-9]+)?)\s*\*\s*)?"
+    r'[a-z_]+\s*\(\s*"[^"]*"\s*\)\s*\.([a-z_]+)$'
+)
+
 #: System arrays removed by ``--reserves off``.
 RESERVE_ARRAYS = (
     "reserve_zone_array",
@@ -76,6 +91,7 @@ class ReserveDropReport:
     dropped_constraints: list[str] = field(default_factory=list)
     infeasible_dropped: list[str] = field(default_factory=list)
     zeroed_decision_variables: list[str] = field(default_factory=list)
+    degenerate_dropped: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         """JSON-ready form for the provenance sidecar."""
@@ -88,6 +104,7 @@ class ReserveDropReport:
             "dropped_constraints": list(self.dropped_constraints),
             "infeasible_dropped": list(self.infeasible_dropped),
             "zeroed_decision_variables": list(self.zeroed_decision_variables),
+            "degenerate_dropped": list(self.degenerate_dropped),
         }
 
 
@@ -208,6 +225,41 @@ def _pinned_dv(expression: str, rhs_profile: Any) -> str | None:
     return m.group(1) if m else None
 
 
+def zero_sign_kind(expression: str, rhs_profile: Any = None) -> str | None:
+    """How ``expression`` constrains its columns when it reads
+    ``sum of same-sign non-negative columns <op> 0``.
+
+    ``"pins"``: every column is forced to 0 (``= 0``, or ``<= 0`` with
+    positive coefficients, or ``>= 0`` with negative ones);
+    ``"trivial"``: the row always holds (``<= 0`` with negative
+    coefficients, ``>= 0`` with positive ones); ``None``: anything else
+    (a non-zero right-hand side, a signed or unknown column, mixed signs).
+    """
+    parts = _split_outside_quotes(expression, _CMP_RE)
+    if len(parts) != 3 or constant_value(parts[2]) != 0.0:
+        return None
+    if rhs_profile and any(
+        v is not None and float(v) != 0.0 for v in _flatten(rhs_profile)
+    ):
+        return None
+    signs: set[int] = set()
+    for sign, body in _terms(parts[0]):
+        m = _ELEMENT_TERM_RE.match(body.strip())
+        if m is None or m.group(2) not in _NONNEG_ATTRS:
+            return None
+        coef = float(m.group(1)) if m.group(1) else 1.0
+        if coef == 0.0:
+            continue
+        signs.add((1 if coef > 0 else -1) * (1 if sign == "+" else -1))
+    if len(signs) != 1:
+        return None
+    s = signs.pop()
+    op = parts[1]
+    if op in ("=", "==") or (op == "<=" and s > 0) or (op == ">=" and s < 0):
+        return "pins"
+    return "trivial"
+
+
 def _flatten(value: Any) -> list[Any]:
     if isinstance(value, list):
         return [x for v in value for x in _flatten(v)]
@@ -232,8 +284,22 @@ def _zero_decision_variables(ucs: list[dict[str, Any]]) -> frozenset[str]:
         zero = frozenset(found)
 
 
-def drop_reserves(planning: dict[str, Any]) -> ReserveDropReport:
-    """Remove every reserve element from ``planning`` in place."""
+def drop_reserves(
+    planning: dict[str, Any], degenerate: str = DEGENERATE_CHOICES[0]
+) -> ReserveDropReport:
+    """Remove every reserve element from ``planning`` in place.
+
+    ``degenerate`` (``--reserves-degenerate``): ``drop`` (default) removes,
+    with a warning, a row whose reserve-free remainder only pins
+    non-negative columns at 0 (e.g. ``-discharge - charge + 0.3 *
+    provision = 0`` becomes ``discharge + charge = 0``, which would idle
+    the battery); ``keep`` keeps it (the old behaviour).
+    """
+    if degenerate not in DEGENERATE_CHOICES:
+        raise ValueError(
+            f"invalid --reserves-degenerate {degenerate!r}; expected one of "
+            f"{', '.join(DEGENERATE_CHOICES)}"
+        )
     report = ReserveDropReport()
     sys_d = planning.get("system", {})
     for key in RESERVE_ARRAYS:
@@ -280,6 +346,17 @@ def drop_reserves(planning: dict[str, Any]) -> ReserveDropReport:
         if _pinned_dv(new_expr, uc.get("rhs")) in zero_dvs:
             report.dropped_constraints.append(name)
             continue
+        if degenerate == "drop" and zero_sign_kind(new_expr, uc.get("rhs")) == "pins":
+            report.dropped_constraints.append(name)
+            report.degenerate_dropped.append(name)
+            logger.warning(
+                "--reserves off: user constraint %s dropped; without its "
+                "reserve terms it would pin its columns at 0 (`%s`; "
+                "--reserves-degenerate keep keeps it)",
+                name,
+                new_expr,
+            )
+            continue
         report.rewritten_constraints.append(name)
         kept.append({**uc, "expression": new_expr})
     if "user_constraint_array" in sys_d:
@@ -297,7 +374,7 @@ def drop_reserves(planning: dict[str, Any]) -> ReserveDropReport:
         "reserve decision variable(s) pinned at 0; stripped %d reserve "
         "term(s) from %d user constraint(s) (provisions fixed at 0) and "
         "dropped %d reserve-only constraint(s) (%d infeasible with "
-        "reserves at 0)",
+        "reserves at 0, %d that would pin their columns at 0)",
         ", ".join(f"{n} {k}" for k, n in report.elements.items()) or "no elements",
         report.battery_fields,
         len(report.zeroed_decision_variables),
@@ -305,14 +382,29 @@ def drop_reserves(planning: dict[str, Any]) -> ReserveDropReport:
         len(report.rewritten_constraints),
         len(report.dropped_constraints),
         len(report.infeasible_dropped),
+        len(report.degenerate_dropped),
     )
     return report
 
 
+def has_reserve_ref(text: str, zero_dvs: frozenset[str] = frozenset()) -> bool:
+    """Public alias of the reserve-reference test (quotes ignored)."""
+    return _has_reserve_ref(text, zero_dvs)
+
+
+def dv_refs(text: str) -> set[str]:
+    """Names of the decision variables ``text`` references."""
+    return {m.group(1) for m in _DV_REF_RE.finditer(text)}
+
+
 __all__ = [
+    "DEGENERATE_CHOICES",
     "RESERVES_CHOICES",
     "RESERVE_ARRAYS",
     "ReserveDropReport",
     "drop_reserves",
+    "dv_refs",
+    "has_reserve_ref",
     "strip_reserve_terms",
+    "zero_sign_kind",
 ]

@@ -861,7 +861,24 @@ whole family when `--reserve-model native` built something for the case
 PLEXOS system whose reserves the native converter does not cover) the
 rows are kept and a warning gives their count, so the reserves are never
 lost.  `drop` / `keep` are explicit; `--reserve-model uc` always keeps
-them, and an explicit `--pampl-uc-only` / `--pampl-uc-off` wins.  The
+them.  `--pampl-uc-off` composes with the policy (the family filters run
+after it); `--pampl-uc-only` naming `reserve` keeps the family under
+`auto` and is an error next to an explicit `drop`.
+
+What "drop" removes is `--plexos-reserve-uc-scope {terms,row}`.  With
+`terms` (default) only the reserve terms go: the provision and reserve
+zone references and the decision variables that only reserve rows use
+(Reserve Units counters, requirement variables).  A row that still has
+non-reserve content keeps that remainder, e.g. a line limit
+`-flow + provisions <= 31.5` keeps `-flow <= 31.5`, a state-of-charge
+bound `energy + 0.986 * provision <= 800` keeps `energy <= 800`, a
+regulating band keeps its generation bound and a commitment row keeps
+its commitment terms.  The row is dropped when nothing real is left:
+inactive stubs, equalities that define a reserve-only variable, constant
+remainders, remainders that always hold, and remainders that would pin
+non-negative columns at 0 (`-discharge - charge + 0.3 * provision = 0`;
+warned).  `row` drops the whole row (the behaviour before the `terms`
+scope).  The
 native passes read the PLEXOS rows before the write stage, so nothing
 native depends on an emitted reserve row; the rows the native passes
 wrote or rewrote themselves (the `<zone>_RequirementCost` link rows,
@@ -1371,10 +1388,10 @@ applied, kept_explicit, line_lifts}`.
 Under `cen` the PLEXOS reserve rows always go and gtopt's native
 reserves always stay: the CPF regressions become `ReserveZone`
 requirement planes and the CSF / CTF rows fixed-requirement zones.  An
-explicit flag that undoes this (`--reserves off`, `--reserve-model uc`,
-`--plexos-reserve-ucs keep`, or a `--pampl-uc-off` list without
-`reserve`) is honoured with a
-warning, which the provenance also records.
+explicit flag that undoes this (`--reserves off`, `--reserve-model uc`
+or `--plexos-reserve-ucs keep`) is honoured with a warning, which the
+provenance also records.  A `--pampl-uc-off` list composes with the
+reserve drop and is not warned about.
 
 **Line-lift table.**  `scripts/plexos2gtopt/data/cen_line_lifts.json`
 lists the lines whose PLEXOS solution flow exceeds the published rating
@@ -1513,7 +1530,10 @@ warning at the end of the conversion.
 | `--plexos-reserve-classification {structural,legacy}` | `structural` | Reserve family also by PLEXOS coefficient structure (battery reserve rows, Reserve Units linking rows); `legacy` = names only (§7). |
 | `--[no-]plexos-prune-orphan-dv` | on | Remove the decision variables only the user constraints dropped by `--pampl-uc-mode/-only/-off` referenced. |
 | `--plexos-aux-batteries {drop,keep}` | `drop` | PLEXOS auxiliary batteries (category / signature, never name): `drop` removes them and the rows that only reference them; `keep` = old behaviour (§7). |
-| `--plexos-reserve-ucs {auto,drop,keep}` | `auto` | Drop the PLEXOS `reserve` user-constraint family when native reserves were built (`auto`; else kept with a warning); `--reserve-model uc` keeps them; explicit `--pampl-uc-only/-off` win (§7). |
+| `--plexos-reserve-ucs {auto,drop,keep}` | `auto` | Drop the PLEXOS `reserve` user-constraint family when native reserves were built (`auto`; else kept with a warning); `--reserve-model uc` keeps them; `--pampl-uc-off` composes; `--pampl-uc-only reserve` keeps them (error with `drop`) (§7). |
+| `--plexos-reserve-uc-scope {terms,row}` | `terms` | What the drop removes: `terms` strips only the reserve terms and keeps a row's non-reserve remainder (line limits, generation bands, state-of-charge bounds, commitment rows); `row` drops the whole row (old behaviour) (§7). |
+| `--reserves {keep,off}` | `keep` | `off` is a diagnostic: removes the reserve / inertia zones and provisions and the battery reserve fields, strips every reserve term from the user constraints and drops the rows left with no element term (listed in the provenance `reserves`). |
+| `--reserves-degenerate {drop,keep}` | `drop` | With `--reserves off`: a row whose reserve-free remainder only pins non-negative columns at 0 (`-discharge - charge + 0.3 * provision = 0` → `discharge + charge = 0`, an idle battery) is dropped with a warning; `keep` = old behaviour. |
 | `--plexos-provision-off {native,uc}` | `native` | Rows that only force reserve provisions to 0 become `urmax` / `drmax` = 0 (inactive stubs); `uc` keeps them as user constraints (§7). |
 | `--reserve-model {native,uc}` | `native` | CEN CPF requirement regressions (`CPF_*Calculation*` + `*MinProvision`) → `ReserveZone` requirement planes with inertia / contingency / load terms, dated coefficients as schedules; CSF/CTF provision-sum rows → fixed zones.  `uc`: legacy UserConstraint emulation.  See §7 "Native reserve requirements". |
 | `--reserve-load-term {exogenous,endogenous}` | `exogenous` | Load term `D` of the native planes: parameter on the RHS (no negative LMPs from reserves) or PLEXOS' endogenous `Generation_SEN` (`load_term = endogenous_generation`). |

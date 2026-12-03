@@ -1,0 +1,98 @@
+{
+ "ieee24_base": {
+  "description": "no N-1, redispatch",
+  "expect": "optimal",
+  "published_objective": 152.0,
+  "objective": 152.0,
+  "rtol": 1e-06,
+  "atol": 0.0001,
+  "plan_unique": true,
+  "built_per_corridor": {
+   "b6-b10": 1,
+   "b7-b8": 2,
+   "b10-b12": 1,
+   "b14-b16": 1
+  },
+  "checks": [],
+  "cross_checks": [
+   "operation_gap"
+  ]
+ },
+ "ieee24_n1_corrective": {
+  "description": "N-1 with rescheduling per contingency",
+  "expect": "benchmark",
+  "published_objective": 441.0,
+  "published_note": "441: Silva et al. 2005, genetic algorithm (upper bound); 329 with a 120 % emergency rating (E. F. da Silva 2013)",
+  "partial": {
+   "status": "stopped, not optimal",
+   "incumbent": 441.0,
+   "best_bound": 394.8003,
+   "gap_percent": 10.48,
+   "nodes": 1913,
+   "wall_minutes": 28,
+   "solver": "CPLEX 22.1.1, 8 threads, mipgap 0"
+  }
+ },
+ "south46_base": {
+  "description": "no N-1, redispatch",
+  "expect": "optimal",
+  "published_objective": 72.87,
+  "objective": 72.87,
+  "rtol": 1e-06,
+  "atol": 0.0001,
+  "plan_unique": true,
+  "built_per_corridor": {
+   "b2-b5": 1,
+   "b13-b20": 1,
+   "b20-b23": 1,
+   "b20-b21": 2,
+   "b42-b43": 1,
+   "b46-b6": 1,
+   "b5-b6": 2
+  },
+  "checks": [
+   {
+    "file": "Line/flow_sol",
+    "uid": 65,
+    "stage": 1,
+    "value": -255.95
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 66,
+    "stage": 1,
+    "value": -255.95
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 250,
+    "stage": 1,
+    "value": 165.8
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 256,
+    "stage": 1,
+    "value": 86.7
+   }
+  ],
+  "cross_checks": [
+   "operation_gap"
+  ]
+ },
+ "south46_n1_corrective": {
+  "description": "N-1 with rescheduling per contingency",
+  "expect": "benchmark",
+  "published_objective": 213.0,
+  "published_note": "213: Silva et al. 2005, genetic algorithm",
+  "partial": {
+   "status": "stopped at the root node, no N-1 feasible plan found",
+   "incumbent": null,
+   "best_bound": 136.9904,
+   "gap_percent": 100.0,
+   "nodes": 0,
+   "wall_minutes": 22,
+   "solver": "CPLEX 22.1.1, 4 threads, mipgap 0"
+  }
+ }
+}

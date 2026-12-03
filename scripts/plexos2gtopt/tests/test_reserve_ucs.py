@@ -46,7 +46,7 @@ def _apply(**kw: Any) -> list[dict[str, Any]]:
         "mode": "auto",
         "reserve_model": "native",
         "footprint": _BUILT,
-        "explicit_selection": False,
+        "scope": "row",  # whole-row drop: these synthetic rows have no terms
     }
     args.update(kw)
     return apply_reserve_uc_policy(list(_UCS), _FAMS, **args)
@@ -94,9 +94,30 @@ def test_uc_reserve_model_keeps(mode: str, caplog: pytest.LogCaptureFixture) -> 
     assert ("ignored" in caplog.text) == (mode == "drop")
 
 
-@pytest.mark.parametrize("mode", RESERVE_UC_MODES)
-def test_explicit_selection_wins(mode: str) -> None:
-    assert _names(_apply(mode=mode, explicit_selection=True)) == _names(_UCS)
+def test_uc_only_naming_reserve_keeps_under_auto(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.INFO):
+        out = _apply(only=frozenset({"reserve", "security"}))
+    assert _names(out) == _names(_UCS)
+    assert "--pampl-uc-only names 'reserve'" in caplog.text
+
+
+def test_uc_only_naming_reserve_conflicts_with_drop() -> None:
+    with pytest.raises(ValueError, match="--pampl-uc-only names the 'reserve'"):
+        _apply(mode="drop", only=frozenset({"reserve"}))
+
+
+def test_uc_only_without_reserve_composes() -> None:
+    out = _apply(only=frozenset({"security"}))
+    assert _names(out) == ["LINE_LIMIT_1", "CPF10s_RequirementCost"]
+
+
+def test_no_not_applied_message(caplog: pytest.LogCaptureFixture) -> None:
+    """--pampl-uc-off no longer disables the policy (it composes)."""
+    with caplog.at_level(logging.INFO):
+        _apply(mode="drop")
+    assert "not applied" not in caplog.text
 
 
 def test_no_reserve_rows_is_a_no_op() -> None:
@@ -105,7 +126,6 @@ def test_no_reserve_rows_is_a_no_op() -> None:
         reserve_model="native",
         footprint=_BUILT,
         n_reserve_ucs=0,
-        explicit_selection=False,
     )
 
 

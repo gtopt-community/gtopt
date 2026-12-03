@@ -99,6 +99,11 @@ class Variant:
     audit: tuple[Contingency, ...] = ()
     note: str = ""
     published: float | None = None
+    # Set: a benchmark, not a test.  Solved only with ``--benchmark``;
+    # otherwise expected.json carries this record (published values,
+    # partial bounds) with ``"expect": "benchmark"`` and no JSON is
+    # written, so no ctest / pytest ever solves it.
+    benchmark: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -288,10 +293,15 @@ def solve_variant(v: Variant, pandapower: bool = False) -> Solved:
         return Solved(v, ref.Result(case=v.key, status="error"), cross)
     if any(ln.candidate for ln in net.lines):
         res = ref.solve_copies(
-            net, ctgs, v.rating, redispatch=v.redispatch, plan_unique=True
+            net,
+            ctgs,
+            v.rating,
+            redispatch=v.redispatch,
+            plan_unique=True,
+            big_m=os.environ.get("N1_BIG_M", "span"),
         )
         if res.status == "optimal" and not v.redispatch:
-            built = ref.build(net, res.built)
+            built = ref.drop_dead_islands(ref.build(net, res.built))
             names = {ln.name for ln in built.lines}
             chk = ref.solve_ptdf(
                 built, [c for c in ctgs if set(c.lines) <= names], v.rating, unique=True
@@ -535,19 +545,39 @@ def _fmt(x: float) -> str:
     return f"{0.0 if v == 0 else v:.9f}".rstrip("0").rstrip(".")
 
 
-def write_case(case: Case, root: Path, pandapower: bool = False) -> list[Solved]:
-    """Write every file of a case under ``root/<directory>``."""
+def benchmark_entry(v: Variant) -> dict[str, Any]:
+    """``expected.json`` record of a benchmark variant (never a test)."""
+    entry: dict[str, Any] = {"description": v.note, "expect": "benchmark"}
+    if v.published is not None:
+        entry["published_objective"] = v.published
+    entry.update(v.benchmark or {})
+    return entry
+
+
+def write_case(
+    case: Case, root: Path, pandapower: bool = False, benchmark: bool = False
+) -> list[Solved]:
+    """Write every file of a case under ``root/<directory>``.
+
+    Benchmark variants (``Variant.benchmark``) are solved only with
+    ``benchmark=True``; otherwise only their record goes to expected.json.
+    """
     out = root / case.directory
     out.mkdir(parents=True, exist_ok=True)
     expected: dict[str, Any] = {}
     solved = []
     for v in case.variants:
+        if v.benchmark is not None and not benchmark:
+            expected[v.key] = benchmark_entry(v)
+            continue
         s = solve_variant(v, pandapower)
         solved.append(s)
         (out / f"{v.key}.json").write_text(
             json.dumps(planning_json(v), indent=1) + "\n", encoding="utf-8"
         )
         expected[v.key] = expected_entry(s)
+        if v.benchmark is not None:
+            expected[v.key] = {**benchmark_entry(v), "solved": expected[v.key]}
         write_reference_csvs(s, out / "reference")
     (out / "expected.json").write_text(
         json.dumps(expected, indent=1) + "\n", encoding="utf-8"
@@ -1216,9 +1246,44 @@ def case_tep_binato(cache: Path = CACHE / "tep_binato") -> Case:
                 redispatch=True,
                 published=pub[1],
                 note="N-1 with rescheduling per contingency",
+                benchmark=BINATO_BENCHMARKS[name],
             )
         )
     return Case("tep_n1_binato", tuple(out), fetched=True)
+
+
+# Exact N-1 corrective MILPs: too heavy for tests (owner decision,
+# 2026-12-03).  Partial runs: CPLEX 22.1.1 (interactive optimizer via
+# --backend cplex), gap 0, span big-M, stopped by hand.
+BINATO_BENCHMARKS: dict[str, dict[str, Any]] = {
+    "ieee24": {
+        "published_note": (
+            "441: Silva et al. 2005, genetic algorithm (upper bound); "
+            "329 with a 120 % emergency rating (E. F. da Silva 2013)"
+        ),
+        "partial": {
+            "status": "stopped, not optimal",
+            "incumbent": 441.0,
+            "best_bound": 394.8003,
+            "gap_percent": 10.48,
+            "nodes": 1913,
+            "wall_minutes": 28,
+            "solver": "CPLEX 22.1.1, 8 threads, mipgap 0",
+        },
+    },
+    "south46": {
+        "published_note": "213: Silva et al. 2005, genetic algorithm",
+        "partial": {
+            "status": "stopped at the root node, no N-1 feasible plan found",
+            "incumbent": None,
+            "best_bound": 136.9904,
+            "gap_percent": 100.0,
+            "nodes": 0,
+            "wall_minutes": 22,
+            "solver": "CPLEX 22.1.1, 4 threads, mipgap 0",
+        },
+    },
+}
 
 
 def second_circuit() -> Network:
@@ -1397,6 +1462,9 @@ def solver_versions() -> dict[str, str]:
     }
     if ref.highspy is not None:
         out["highs"] = str(ref.highspy.Highs().version())
+    if out["backend"] == "cplex":
+        out["cplex_threads"] = os.environ.get("N1_CPLEX_THREADS", "4")
+        out["cplex_gap"] = "0"
     return out
 
 
@@ -1422,11 +1490,34 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--root", type=Path, default=CASES)
     parser.add_argument(
+        "--backend",
+        choices=("auto", "highspy", "scipy", "cplex"),
+        default="auto",
+        help="reference solver (auto = HiGHS; cplex for large MILPs)",
+    )
+    parser.add_argument(
+        "--benchmark",
+        action="store_true",
+        help="also solve the benchmark variants (heavy MILPs, never tests)",
+    )
+    parser.add_argument(
+        "--big-m",
+        choices=ref.BIG_M_MODES,
+        help="TEP disjunctive big-M (default span; shortest_path is tighter)",
+    )
+    parser.add_argument("--threads", type=int, help="CPLEX threads (default 4)")
+    parser.add_argument(
         "--variant",
         action="append",
         help="only these variant keys (split long MILPs across jobs)",
     )
     args = parser.parse_args(argv)
+    if args.backend != "auto":
+        os.environ["N1_REFERENCE_BACKEND"] = args.backend
+    if args.threads:
+        os.environ["N1_CPLEX_THREADS"] = str(args.threads)
+    if args.big_m:
+        os.environ["N1_BIG_M"] = args.big_m
     names = args.case or [n for n in CASE_BUILDERS if args.fetch or n not in FETCHED]
     failures: list[str] = []
     for name in names:
@@ -1436,13 +1527,13 @@ def main(argv: list[str] | None = None) -> int:
             case = dataclasses.replace(case, variants=keep)
         if args.check:
             with tempfile.TemporaryDirectory() as tmp:
-                solved = write_case(case, Path(tmp), args.pandapower)
+                solved = write_case(case, Path(tmp), args.pandapower, args.benchmark)
                 diffs = _compare_trees(
                     Path(tmp) / case.directory, args.root / case.directory
                 )
                 failures += [f"{name}: {d}" for d in diffs]
         else:
-            solved = write_case(case, args.root, args.pandapower)
+            solved = write_case(case, args.root, args.pandapower, args.benchmark)
         if args.summary:
             print(f"\n### {name}\n")
             print("\n".join(summary_lines(solved)))

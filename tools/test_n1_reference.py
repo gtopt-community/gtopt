@@ -309,7 +309,7 @@ def test_backend_selection(monkeypatch: pytest.MonkeyPatch) -> None:
     x = model.var(0.0, 10.0, 1.0)
     model.row({x: 1.0}, 2.0, ref.INF)
     with pytest.raises(ValueError, match="unknown backend"):
-        ref.solve_model(model, "cplex")
+        ref.solve_model(model, "gurobi")
     monkeypatch.setattr(ref, "HAVE_HIGHSPY", False)
     with pytest.raises(RuntimeError, match="highspy"):
         ref.solve_model(model, "highspy")
@@ -346,3 +346,96 @@ def test_pandapower_post_flows_agree() -> None:
     rres = ref.solve_ptdf(rad, all_ctgs(rad))
     rflows = ref.pandapower_post_flows(rad, rres.gen, rres.shed, all_ctgs(rad))
     assert not any(c == "c_l3_4" for c, _l in rflows)
+
+
+def test_drop_dead_islands() -> None:
+    net = ref.Network(
+        "dead",
+        ("a", "b", "c", "d", "e"),
+        (
+            ref.Line("ab", "a", "b", 0.1, 100.0),
+            ref.Line("cd", "c", "d", 0.1, 100.0),
+        ),
+        (ref.Gen("g", "a", 100.0), ref.Gen("idle", "c", 50.0)),
+        (ref.Load("l", "b", 50.0),),
+    )
+    live = ref.drop_dead_islands(net)
+    assert live.buses == ("a", "b")
+    assert [ln.name for ln in live.lines] == ["ab"]
+    assert ref.drop_dead_islands(live) is live
+    assert ref.n_islands(live) == 1
+    assert [g.name for g in live.gens] == ["g"]
+    must = dataclasses.replace(
+        net, gens=(ref.Gen("g", "a", 100.0), ref.Gen("mr", "c", 50.0, pmin=10.0))
+    )
+    assert ref.drop_dead_islands(must).buses == ("a", "b", "c", "d")
+
+
+def test_cplex_backend(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """MILPs go to the CPLEX interactive optimizer via MPS; LPs stay on
+    HiGHS.  A fake ``cplex`` writes the XML solution CPLEX would."""
+    pytest.importorskip("highspy")
+    fake = tmp_path / "cplex"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'for a in "$@"; do case "$a" in "write "*) f="${a#write }";; esac; done\n'
+        "cat > \"$f\" <<'X'\n"
+        '<?xml version="1.0"?><CPLEXSolution><header objectiveValue="2"'
+        ' solutionStatusString="integer optimal solution"/><variables>'
+        '<variable name="c0" index="0" value="1"/>'
+        '<variable name="c1" index="1" value="0"/></variables></CPLEXSolution>\n'
+        "X\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("N1_CPLEX_BIN", str(fake))
+    m = ref.Model()
+    a = m.var(0.0, 1.0, 2.0, integer=True)
+    b = m.var(0.0, 1.0, 3.0, integer=True)
+    m.row({a: 1.0, b: 1.0}, 1.0, ref.INF)
+    sol = ref.solve_model(m, "cplex")
+    assert sol.status == "optimal" and sol.objective == pytest.approx(2.0)
+    assert list(sol.x) == [1.0, 0.0]
+    fake.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    assert ref.solve_model(m, "cplex").status == "infeasible"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'for a in "$@"; do case "$a" in "write "*) f="${a#write }";; esac; done\n'
+        'echo \'<CPLEXSolution><header solutionStatusString="integer infeasible"/>'
+        '</CPLEXSolution>\' > "$f"\n',
+        encoding="utf-8",
+    )
+    assert ref.solve_model(m, "cplex").status == "infeasible"
+    lp = ref.Model()
+    c = lp.var(0.0, 5.0, 1.0)
+    lp.row({c: 1.0}, 2.0, ref.INF)
+    assert ref.solve_model(lp, "cplex").objective == pytest.approx(2.0)
+    monkeypatch.setattr(ref, "HAVE_HIGHSPY", False)
+    with pytest.raises(RuntimeError, match="highspy"):
+        ref.solve_model(m, "cplex")
+
+
+def test_shortest_path_big_m_same_optimum() -> None:
+    """The per-state shortest-path big-M gives the same Garver optima."""
+    case = nc_case_garver()
+    for v in case.variants:
+        if v.mode == "off" and not v.redispatch:
+            continue
+        ctgs = v.contingencies if v.mode != "off" else ()
+        a = ref.solve_copies(v.net, ctgs, v.rating, redispatch=v.redispatch)
+        b = ref.solve_copies(
+            v.net, ctgs, v.rating, redispatch=v.redispatch, big_m="shortest_path"
+        )
+        assert b.objective == pytest.approx(a.objective), v.key
+    paths = ref.big_m_paths(case.variants[0].net, (), True, "normal")
+    assert paths and all(m > 0 for m in paths.values())
+    with pytest.raises(ValueError, match="big_m"):
+        ref.solve_copies(case.variants[0].net, big_m="huge")
+    assert not ref.big_m_paths(tri3(), (), True, "ste")
+
+
+def nc_case_garver():
+    # pylint: disable=import-outside-toplevel
+    from n1_cases import case_tep_garver
+
+    return case_tep_garver()

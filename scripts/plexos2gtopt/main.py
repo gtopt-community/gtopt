@@ -54,7 +54,8 @@ from ._contingency import CONTINGENCY_MODES, SD_LIMIT_CHOICES
 from ._horizon import BOUNDARY_CUT_MODES, END_TARGET_MODES, parse_constraint_rules
 from ._plexos_versions import SOURCE_FORMAT, versions_help
 from ._provision_off import PROVISION_OFF_MODES
-from ._reserve_ucs import RESERVE_UC_MODES
+from ._drop_reserves import DEGENERATE_CHOICES
+from ._reserve_ucs import RESERVE_UC_MODES, RESERVE_UC_SCOPES
 from ._renewable_floor import RENEWABLE_FLOOR_MODES
 from ._loss_method import effective_line_losses_pwl
 from ._source_profile import add_source_profile_arguments, resolve_source_profile
@@ -598,7 +599,23 @@ def make_parser() -> argparse.ArgumentParser:
             "rows).  'auto' (default): drop them when --reserve-model native "
             "built native reserves for the case, else keep them with a "
             "warning.  'drop' / 'keep': explicit.  --reserve-model uc always "
-            "keeps them; --pampl-uc-only / --pampl-uc-off win."
+            "keeps them.  --pampl-uc-off composes with it; --pampl-uc-only "
+            "naming 'reserve' keeps them under 'auto' and is an error with "
+            "'drop'."
+        ),
+    )
+    parser.add_argument(
+        "--plexos-reserve-uc-scope",
+        choices=RESERVE_UC_SCOPES,
+        default=RESERVE_UC_SCOPES[0],
+        help=(
+            "what --plexos-reserve-ucs drop removes.  'terms' (default): only "
+            "the reserve terms (provisions, reserve zones, decision variables "
+            "used only by reserve rows); a row with non-reserve content keeps "
+            "that remainder (a line limit, a generation band, a state-of-"
+            "charge bound, a commitment row), and rows left with nothing real "
+            "(constant, always true, or pinning columns at 0) are dropped.  "
+            "'row': drop the whole row (old behaviour)."
         ),
     )
     parser.add_argument(
@@ -881,6 +898,18 @@ def make_parser() -> argparse.ArgumentParser:
             "keeps its generation limit) and drops the rows left with no "
             "element term (the reserve requirements), listing them in the "
             "provenance sidecar ('reserves')"
+        ),
+    )
+    parser.add_argument(
+        "--reserves-degenerate",
+        choices=DEGENERATE_CHOICES,
+        default=DEGENERATE_CHOICES[0],
+        help=(
+            "with --reserves off: a row whose reserve-free remainder only "
+            "pins non-negative columns at 0 (e.g. '-discharge - charge + "
+            "0.3 * provision = 0' -> 'discharge + charge = 0', which would "
+            "idle the battery).  'drop' (default) removes it with a warning; "
+            "'keep' keeps it (old behaviour)."
         ),
     )
     parser.add_argument(
@@ -2140,6 +2169,9 @@ def main(argv: list[str] | None = None) -> None:
             args, "plexos_aux_batteries", AUX_BATTERY_MODES[0]
         ),
         "reserves": getattr(args, "reserves", "keep"),
+        "reserves_degenerate": getattr(
+            args, "reserves_degenerate", DEGENERATE_CHOICES[0]
+        ),
         "contingency_mode": getattr(args, "contingency_mode", "off"),
         "plexos_sd_limits": getattr(args, "plexos_sd_limits", None),
         "contingency_file": getattr(args, "contingency_file", None),
@@ -2149,6 +2181,9 @@ def main(argv: list[str] | None = None) -> None:
         "compare_json": args.compare_json,
         "lax_uc_refs": args.lax_uc_refs,
         "plexos_reserve_ucs": getattr(args, "plexos_reserve_ucs", RESERVE_UC_MODES[0]),
+        "plexos_reserve_uc_scope": getattr(
+            args, "plexos_reserve_uc_scope", RESERVE_UC_SCOPES[0]
+        ),
         "plexos_provision_off": getattr(
             args, "plexos_provision_off", PROVISION_OFF_MODES[0]
         ),

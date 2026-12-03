@@ -33,18 +33,23 @@ from __future__ import annotations
 # Reference solver: flat, explicit model builders read best as one function.
 # pylint: disable=too-many-instance-attributes,too-many-locals,too-many-arguments
 # pylint: disable=too-many-positional-arguments,too-many-branches
-# pylint: disable=too-many-statements
+# pylint: disable=too-many-statements,too-many-lines
 import dataclasses
 import itertools
 import math
 import os
+import shutil
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 from scipy.sparse import csc_matrix, lil_matrix
-from scipy.sparse.csgraph import connected_components
+from scipy.sparse.csgraph import connected_components, dijkstra
 
 try:  # pragma: no branch - import guard
     import highspy
@@ -175,6 +180,36 @@ def n_islands(net: Network, out: Iterable[str] = ()) -> int:
     return int(count)
 
 
+def drop_dead_islands(net: Network) -> Network:
+    """The network without the islands that have no load and no
+    must-run unit (the reference is then the first remaining bus).
+
+    A TEP plan may leave such buses unconnected (South Brazil 46 has
+    several); they carry no flow, but the PTDF needs one island.
+    """
+    idx = _bus_index(net)
+    n = len(net.buses)
+    adj = lil_matrix((n, n))
+    for ln in net.lines:
+        adj[idx[ln.a], idx[ln.b]] = 1.0
+        adj[idx[ln.b], idx[ln.a]] = 1.0
+    _count, labels = connected_components(adj.tocsr(), directed=False)
+    # an island without load can only run its units at zero: drop it
+    # unless a unit must run (pmin > 0; the LP then reports infeasible)
+    live = {labels[idx[d.bus]] for d in net.loads}
+    live |= {labels[idx[g.bus]] for g in net.gens if g.pmin > 0}
+    keep = tuple(b for b in net.buses if labels[idx[b]] in live)
+    if len(keep) == n:
+        return net
+    kept = set(keep)
+    return dataclasses.replace(
+        net,
+        buses=keep,
+        lines=tuple(ln for ln in net.lines if ln.a in kept and ln.b in kept),
+        gens=tuple(g for g in net.gens if g.bus in kept),
+    )
+
+
 def ptdf(net: Network, out: Iterable[str] = ()) -> np.ndarray:
     """PTDF matrix H [lines x buses] of the topology without ``out``.
 
@@ -287,7 +322,8 @@ class Solution:
     row_dual: np.ndarray | None = None
 
 
-def _solve_highspy(model: Model) -> Solution:
+def _highs_with(model: Model) -> Any:
+    """A ``highspy.Highs`` holding ``model`` (solver or MPS writer)."""
     amat = model.matrix()
     h = highspy.Highs()
     # N1_REFERENCE_LOG=1 shows the HiGHS log (long MILPs).
@@ -319,6 +355,12 @@ def _solve_highspy(model: Model) -> Solution:
             for i in model.integer
         ]
     h.passModel(lp)
+    return h
+
+
+def _solve_highspy(model: Model) -> Solution:
+    h = _highs_with(model)
+    is_mip = any(model.integer)
     h.run()
     status = h.getModelStatus()
     if status != highspy.HighsModelStatus.kOptimal:
@@ -387,8 +429,69 @@ def _solve_scipy(model: Model) -> Solution:
     return Solution("optimal", float(res.fun), np.asarray(res.x), duals)
 
 
+CPLEX_DEFAULT_BIN = "/opt/cplex/bin/x86-64_linux/cplex"
+
+
+def _solve_cplex(model: Model) -> Solution:
+    """MILP with the CPLEX interactive optimizer (gap 0).
+
+    The model goes to CPLEX as MPS (written by HiGHS, no hand-rolled
+    format) and the solution comes back as CPLEX XML.  LPs stay on
+    HiGHS (they are small and need duals).  ``N1_CPLEX_BIN`` (default:
+    ``cplex`` on PATH, else the /opt/cplex install) and
+    ``N1_CPLEX_THREADS`` (default 4) configure it; ``N1_REFERENCE_LOG=1``
+    streams the CPLEX log.
+    """
+    if not any(model.integer):
+        return _solve_highspy(model)
+    exe = os.environ.get("N1_CPLEX_BIN") or shutil.which("cplex") or CPLEX_DEFAULT_BIN
+    threads = int(os.environ.get("N1_CPLEX_THREADS", "4"))
+    with tempfile.TemporaryDirectory(prefix="n1_cplex_") as tmp:
+        mps = Path(tmp) / "model.mps"
+        sol_path = Path(tmp) / "model.sol"
+        _highs_with(model).writeModel(str(mps))
+        cmd = [
+            exe,
+            "-c",
+            f"read {mps}",
+            f"set threads {threads}",
+            "set mip tolerances mipgap 0",
+            "set mip tolerances absmipgap 0",
+            "set randomseed 0",
+            "optimize",
+            f"write {sol_path}",
+            "quit",
+        ]
+        log = os.environ.get("N1_REFERENCE_LOG") == "1"
+        subprocess.run(
+            cmd,
+            cwd=tmp,
+            check=True,
+            stdout=None if log else subprocess.DEVNULL,
+        )
+        if not sol_path.exists():
+            return Solution(status="infeasible")
+        return _read_cplex_sol(sol_path, len(model.cost))
+
+
+def _read_cplex_sol(path: Path, ncols: int) -> Solution:
+    """Primal values and objective of a CPLEX XML solution file."""
+    root = ET.parse(path).getroot()
+    header = root.find("header")
+    if header is None or "optimal" not in header.get("solutionStatusString", ""):
+        return Solution(status="infeasible")
+    x = np.zeros(ncols)
+    for var in root.iter("variable"):
+        x[int(var.get("index", "0"))] = float(var.get("value", "0"))
+    return Solution(
+        status="optimal", objective=float(header.get("objectiveValue", "inf")), x=x
+    )
+
+
 def solve_model(model: Model, backend: str = "auto") -> Solution:
-    """Solve with HiGHS: ``highspy``, ``scipy`` or ``auto`` (highspy first)."""
+    """Solve with HiGHS (``highspy``, ``scipy``; ``auto`` = highspy first,
+    the default) or, for large MILPs, ``cplex`` (owner policy: no HiGHS on
+    large MIPs).  ``N1_REFERENCE_BACKEND`` overrides ``auto``."""
     if backend == "auto":
         # N1_REFERENCE_BACKEND=scipy forces the fallback (reproducibility).
         backend = os.environ.get("N1_REFERENCE_BACKEND") or (
@@ -400,6 +503,10 @@ def solve_model(model: Model, backend: str = "auto") -> Solution:
         return _solve_highspy(model)
     if backend == "scipy":
         return _solve_scipy(model)
+    if backend == "cplex":
+        if not HAVE_HIGHSPY:
+            raise RuntimeError("the cplex backend writes MPS with highspy")
+        return _solve_cplex(model)
     raise ValueError(f"unknown backend {backend!r}")
 
 
@@ -665,6 +772,48 @@ def big_m_span(net: Network, rating: str) -> float:
     return float(sum(seen.values()))
 
 
+BIG_M_MODES = ("span", "shortest_path")
+
+
+def big_m_paths(
+    net: Network, out: Iterable[str], base: bool, rating: str
+) -> dict[tuple[str, str], float]:
+    """Angle bound per candidate corridor: the shortest path between its
+    ends over the existing lines of the state (weights ``x * limit``).
+
+    Every feasible state contains those lines, and along the path each
+    ``|dtheta| <= x * limit``, so it bounds ``|theta_a - theta_b|`` (the
+    disjunctive row of an unbuilt candidate).  Corridors whose ends are
+    not joined by existing lines are left out (the caller uses the span).
+    """
+    idx = _bus_index(net)
+    skip = set(out)
+    n = len(net.buses)
+    weight: dict[tuple[int, int], float] = {}
+    for ln in net.lines:
+        if ln.candidate or ln.name in skip or (not base and not ln.monitored):
+            continue
+        limit = ln.rate if base else post_rating(ln, rating)[0]
+        key = (min(idx[ln.a], idx[ln.b]), max(idx[ln.a], idx[ln.b]))
+        w = ln.x * limit
+        weight[key] = min(weight.get(key, INF), w)
+    adj = lil_matrix((n, n))
+    for (i, j), w in weight.items():
+        adj[i, j] = adj[j, i] = max(w, 1e-12)
+    ends = sorted({idx[ln.a] for ln in net.lines if ln.candidate})
+    if not ends:
+        return {}
+    dist = dijkstra(adj.tocsr(), directed=False, indices=ends)
+    row = {b: r for r, b in enumerate(ends)}
+    out_m: dict[tuple[str, str], float] = {}
+    for ln in net.lines:
+        if ln.candidate:
+            d = float(dist[row[idx[ln.a]], idx[ln.b]])
+            if math.isfinite(d):
+                out_m[(ln.a, ln.b)] = d
+    return out_m
+
+
 def solve_copies(
     net: Network,
     contingencies: Sequence[Contingency] = (),
@@ -673,6 +822,7 @@ def solve_copies(
     skip_islanding: bool | None = None,
     backend: str = "auto",
     plan_unique: bool = False,
+    big_m: str = "span",
 ) -> Result:
     """N-1 DC-OPF / N-1 TEP with one explicit angle network per state.
 
@@ -687,8 +837,12 @@ def solve_copies(
     literature).  ``plan_unique`` re-solves with a no-good cut on the
     build vector and sets ``Result.unique["plan"]``: True when no other
     plan (up to the order of parallel candidates, fixed by the symmetry
-    rows) reaches the optimal cost.
+    rows) reaches the optimal cost.  ``big_m``: ``span`` (default, one
+    global bound, :func:`big_m_span`) or ``shortest_path`` (per state and
+    corridor, :func:`big_m_paths`; same optimum, tighter relaxation).
     """
+    if big_m not in BIG_M_MODES:
+        raise ValueError(f"unknown big_m {big_m!r}")
     _check_contingencies(net, contingencies)
     has_cand = any(ln.candidate for ln in net.lines)
     if skip_islanding is None:
@@ -738,6 +892,9 @@ def solve_copies(
             for b in net.buses
         }
         out = set(state.lines) if state else set()
+        paths = (
+            big_m_paths(net, out, s == 0, rating) if big_m == "shortest_path" else {}
+        )
         fcol: dict[str, int] = {}
         for ln in net.lines:
             if ln.name in out:
@@ -750,7 +907,7 @@ def solve_copies(
             kvl = {f: ln.x, theta[ln.a]: -1.0, theta[ln.b]: 1.0}
             if ln.candidate:
                 y = ycol[ln.name]
-                big = span + ln.x * ln.rate
+                big = paths.get((ln.a, ln.b), span + ln.x * ln.rate)
                 model.row({**kvl, y: big}, -INF, big, ("kvl", s, ln.name))
                 model.row({**kvl, y: -big}, -big, INF, ("kvl", s, ln.name))
                 cap = min(limit, ln.rate * 1e6)
