@@ -504,61 +504,6 @@ std::optional<std::string> unsafe_table_ref(std::string_view cname,
 namespace
 {
 
-// Append every value of `a` (downcast to the concrete uint8 / uint16
-// ArrayT) to `builder`, widened to int32.  Wider integer columns are
-// narrowed, range-checked, when the table is read
-// (`narrow_wide_int_columns`).  The downcast is guarded by the
-// caller's type_id() switch, hence the single localized NOLINT.
-template<typename ArrayT>
-void append_uint_as_int32(arrow::Int32Builder& builder, const arrow::Array& a)
-{
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
-  const auto& typed = static_cast<const ArrayT&>(a);
-  for (int64_t i = 0; i < typed.length(); ++i) {
-    if (typed.IsNull(i)) {
-      builder.UnsafeAppendNull();
-    } else {
-      builder.UnsafeAppend(static_cast<int32_t>(typed.Value(i)));
-    }
-  }
-}
-
-// Widen an integer Arrow array to Int32: signed via `cast_to_int32_array`
-// (arrow_types.hpp; an int64 outside int32 gives nullptr), unsigned 8/16
-// bit here -- the long index/uid columns can arrive as uint16 (gtopt's
-// own long output).  INT64 / UINT32 / UINT64 file columns are narrowed,
-// range-checked, when the table is read (`narrow_wide_int_columns`).
-[[nodiscard]] auto widen_any_int_to_int32(
-    const std::shared_ptr<arrow::Array>& a)
-    -> std::shared_ptr<arrow::Int32Array>
-{
-  if (!a) {
-    return nullptr;
-  }
-  if (auto signed_cast = cast_to_int32_array(a)) {
-    return signed_cast;
-  }
-  arrow::Int32Builder builder;
-  if (!builder.Reserve(a->length()).ok()) {
-    return nullptr;
-  }
-  switch (a->type_id()) {
-    case arrow::Type::UINT8:
-      append_uint_as_int32<arrow::UInt8Array>(builder, *a);
-      break;
-    case arrow::Type::UINT16:
-      append_uint_as_int32<arrow::UInt16Array>(builder, *a);
-      break;
-    default:
-      return nullptr;
-  }
-  std::shared_ptr<arrow::Array> out;
-  if (!builder.Finish(&out).ok()) {
-    return nullptr;
-  }
-  return std::static_pointer_cast<arrow::Int32Array>(out);
-}
-
 // Assemble the wide table from pre-extracted long columns.  `CType` is the
 // value C++ type (double or int32_t).  Index columns (≤ 3: a subset of
 // scenario/stage/block) are packed into a fixed-size key so the pivot does
@@ -686,8 +631,7 @@ template<typename CType>
         : nullptr;
   };
 
-  auto uid_arr =
-      widen_any_int_to_int32(first_chunk(table->GetColumnByName("uid")));
+  auto uid_arr = as_int32_array(first_chunk(table->GetColumnByName("uid")));
   if (!uid_arr) {
     throw std::runtime_error("pivot_long_to_wide: 'uid' column is not integer");
   }
@@ -699,7 +643,7 @@ template<typename CType>
     if (name == "uid" || name == "value") {
       continue;
     }
-    auto arr = widen_any_int_to_int32(first_chunk(table->column(c)));
+    auto arr = as_int32_array(first_chunk(table->column(c)));
     if (!arr) {
       throw std::runtime_error(std::format(
           "pivot_long_to_wide: index column '{}' is not integer", name));
@@ -724,7 +668,7 @@ template<typename CType>
     return assemble_wide<double>(n_rows, idx_names, idx_arrs, uid_arr, vals);
   }
 
-  if (auto va = widen_any_int_to_int32(value_chunk)) {
+  if (auto va = as_int32_array(value_chunk)) {
     std::vector<int32_t> vals(static_cast<std::size_t>(n_rows));
     for (int64_t r = 0; r < n_rows; ++r) {
       vals[static_cast<std::size_t>(r)] = va->IsNull(r) ? 0 : va->Value(r);
@@ -793,69 +737,38 @@ template<typename CType>
                (*result)->num_rows(),
                (*result)->num_columns());
 
-  // INT64 / UINT32 / UINT64 columns (pandas and Arrow CSV default to
-  // int64) become int32 here, once, range-checked: the readers below only
-  // ever see int32.  Otherwise the table is returned unchanged:
+  // Every integer column of any width (pandas and Arrow CSV default to
+  // int64) becomes int32 here, once, range-checked: the readers below
+  // only ever see int32.  Otherwise the table is returned unchanged:
   // get_arrow_index owns the long/wide decision (long input is indexed
   // directly, and only pivoted to wide as a fallback for arities without
   // a long-direct index builder).
-  return narrow_wide_int_columns(*result, std::format("{}/{}", cname, fname));
+  return normalize_integer_columns_to_int32(*result,
+                                            std::format("{}/{}", cname, fname));
 }
 
 namespace
 {
 
-// Append every value of integer array `a` (downcast to the concrete
-// ArrayT) to `builder`, converted to double.  The downcast is guarded by
-// the caller's type_id() switch.
-template<typename ArrayT>
-void append_int_as_double(arrow::DoubleBuilder& builder, const arrow::Array& a)
-{
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
-  const auto& typed = static_cast<const ArrayT&>(a);
-  for (int64_t i = 0; i < typed.length(); ++i) {
-    if (typed.IsNull(i)) {
-      builder.UnsafeAppendNull();
-    } else {
-      builder.UnsafeAppend(static_cast<double>(typed.Value(i)));
-    }
-  }
-}
-
+// int32 value column → double (input tables are normalised to int32 at
+// read time, so no other integer width reaches this point).
 [[nodiscard]] auto int_to_double_array(const ArrowArray& a)
     -> std::shared_ptr<arrow::DoubleArray>
 {
-  arrow::DoubleBuilder builder;
-  if (!builder.Reserve(a->length()).ok()) {
+  const auto ints = as_int32_array(a);
+  if (!ints) {
     return nullptr;
   }
-  switch (a->type_id()) {
-    case arrow::Type::INT8:
-      append_int_as_double<arrow::Int8Array>(builder, *a);
-      break;
-    case arrow::Type::INT16:
-      append_int_as_double<arrow::Int16Array>(builder, *a);
-      break;
-    case arrow::Type::INT32:
-      append_int_as_double<arrow::Int32Array>(builder, *a);
-      break;
-    case arrow::Type::INT64:
-      append_int_as_double<arrow::Int64Array>(builder, *a);
-      break;
-    case arrow::Type::UINT8:
-      append_int_as_double<arrow::UInt8Array>(builder, *a);
-      break;
-    case arrow::Type::UINT16:
-      append_int_as_double<arrow::UInt16Array>(builder, *a);
-      break;
-    case arrow::Type::UINT32:
-      append_int_as_double<arrow::UInt32Array>(builder, *a);
-      break;
-    case arrow::Type::UINT64:
-      append_int_as_double<arrow::UInt64Array>(builder, *a);
-      break;
-    default:
-      return nullptr;
+  arrow::DoubleBuilder builder;
+  if (!builder.Reserve(ints->length()).ok()) {
+    return nullptr;
+  }
+  for (int64_t i = 0; i < ints->length(); ++i) {
+    if (ints->IsNull(i)) {
+      builder.UnsafeAppendNull();
+    } else {
+      builder.UnsafeAppend(static_cast<double>(ints->Value(i)));
+    }
   }
   std::shared_ptr<arrow::Array> out;
   if (!builder.Finish(&out).ok()) {
@@ -953,7 +866,7 @@ auto ArrayIndexBase::coerce_value_column(const ArrowChunkedArray& col,
           converted = real_to_int32_array(*dbl, row_base, cname, fname);
         }
       } else {
-        converted = widen_any_int_to_int32(chunk);
+        converted = as_int32_array(chunk);
       }
     } else if (tid == arrow::Type::FLOAT) {
       converted = cast_to_double_array(chunk);

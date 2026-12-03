@@ -1427,7 +1427,7 @@ auto SDDPMethod::run_forward_pass_all_scenes(
   // "no progress" check, where a negative delta should still register
   // as zero progress).
   const auto cuts_after_pass = m_cut_store_.num_stored_cuts();
-  out.n_fcuts_installed = static_cast<std::size_t>(
+  out.n_fcuts_installed = static_cast<int>(
       std::max<std::ptrdiff_t>(0, cuts_after_pass - cuts_before_pass));
 
   m_current_pass_.store(0);

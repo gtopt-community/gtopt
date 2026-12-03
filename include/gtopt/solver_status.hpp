@@ -16,7 +16,6 @@
 
 #pragma once
 
-#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -94,21 +93,21 @@ struct SolverStatusSnapshot
   // ── Backward-pass aperture totals (SDDP; all 0 without apertures) ──
 
   /// Aperture LPs solved so far in this solve.
-  std::int64_t aperture_solves {};
+  int aperture_solves {};
   /// Aperture LPs dropped as proven infeasible.
-  std::int64_t aperture_infeasible {};
+  int aperture_infeasible {};
   /// Aperture LPs dropped for another non-optimal status (time limit,
   /// numerical abort, non-optimal).
-  std::int64_t aperture_failed {};
+  int aperture_failed {};
   /// Distinct (scene, phase, aperture) triples dropped in the last
   /// recorded iteration.
   int aperture_dropped_last_iteration {};
   /// Infeasible apertures replaced by a feasibility cut.
-  std::int64_t aperture_fcuts {};
+  int aperture_fcuts {};
   /// Infeasible apertures whose feasibility cut could not be built and
   /// that fell back to drop-and-renormalise (subset of
   /// `aperture_infeasible`).
-  std::int64_t aperture_fcut_fallbacks {};
+  int aperture_fcut_fallbacks {};
   /// Distinct (scene, phase, aperture) switched from drop to feasibility
   /// cuts (`aperture_fcut_after_drops`).
   int aperture_fcut_switched {};

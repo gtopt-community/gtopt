@@ -89,9 +89,7 @@ public:
     if (const auto* a = dynamic_cast<const arrow::FloatArray*>(arr)) {
       return static_cast<double>(a->Value(i));
     }
-    if (const auto* a = dynamic_cast<const arrow::Int64Array*>(arr)) {
-      return static_cast<double>(a->Value(i));
-    }
+    // Integer columns are int32: tables are normalised when read.
     if (const auto* a = dynamic_cast<const arrow::Int32Array*>(arr)) {
       return static_cast<double>(a->Value(i));
     }
@@ -223,7 +221,7 @@ struct TableReader
                               path.filename().string(),
                               limit.value_or(std::uint64_t {1} << 34U)))
     {
-      return *sealed;
+      return normalize_integer_columns_to_int32(*sealed, path.string());
     }
     auto t =
         try_read_table(path,
@@ -232,7 +230,9 @@ struct TableReader
     if (!t) {
       throw std::runtime_error(std::format("table '{}': {}", name, t.error()));
     }
-    return *t;
+    // Every integer column of any width becomes int32 here, once
+    // (range-checked): the readers below only see int32.
+    return normalize_integer_columns_to_int32(*t, path.string());
   }
 };
 
@@ -279,6 +279,27 @@ struct TableReader
         *v));
   }
   return day;
+}
+
+/// Integer `band` of one raw offer row (1 when the column is absent / null).
+[[nodiscard]] Int band_of(const TableColumn& col,
+                          std::int64_t row,
+                          std::string_view table)
+{
+  const auto v = col.num(row);
+  if (!v) {
+    return 1;
+  }
+  const auto band = checked_integral<Int>(*v);
+  if (!band) {
+    throw std::runtime_error(std::format(
+        "table '{}': row {} has a 'band' {} that is not an integer in the "
+        "int range",
+        table,
+        row,
+        *v));
+  }
+  return *band;
 }
 
 /// arrow::Buffer owning a std::string (a plaintext raw CSV file).
@@ -371,8 +392,11 @@ void check_raw_schema(std::string_view tag,
   for (const auto* c : {"hour", "mw", "price"}) {
     conv.column_types[c] = arrow::float64();
   }
-  conv.column_types["band"] = arrow::int64();
-  conv.column_types["day"] = arrow::int64();
+  // int32 like every integer column gtopt reads and writes; a value
+  // outside int32 fails the read.  Parquet raw tables of any integer
+  // width (older files: int64) are normalised to int32 when read.
+  conv.column_types["band"] = arrow::int32();
+  conv.column_types["day"] = arrow::int32();
   auto reader = arrow::csv::TableReader::Make(
       arrow::io::default_io_context(),
       std::make_shared<arrow::io::BufferReader>(std::move(buf)),
@@ -440,7 +464,7 @@ void check_raw_schema(std::string_view tag,
                       name,
                       offer_quantity);
     reject_nan_in_float_columns(*t, sealed_csv.string());
-    return t;
+    return normalize_integer_columns_to_int32(t, sealed_csv.string());
   }
   ArrowTable t;
   if (const auto csv = with(".csv");
@@ -463,6 +487,7 @@ void check_raw_schema(std::string_view tag,
         name,
         offer_quantity);
     reject_nan_in_float_columns(*t, csv.string());
+    t = normalize_integer_columns_to_int32(t, csv.string());
   } else {
     t = reader.read(name);
     if (const auto& md = t->schema()->metadata()) {
@@ -520,11 +545,8 @@ void check_raw_schema(std::string_view tag,
         .service = req_str(svc, r, tn, "service"),
         .hour = hour.num(r),
         .block = blk.str(r),
-        .day = day.num(r).transform(
-            [](double d)
-            { return static_cast<std::int64_t>(std::llround(d)); }),
-        .band =
-            static_cast<std::int64_t>(std::llround(band.num(r).value_or(1.0))),
+        .day = day_of(day, r, tn),
+        .band = band_of(band, r, tn),
         .mw = offer_quantity ? std::optional {req_num(mw, r, tn, "mw")}
                              : std::nullopt,
         .price = req_num(price, r, tn, "price"),

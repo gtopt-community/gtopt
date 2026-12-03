@@ -23,6 +23,7 @@ from typing import Iterable
 
 import pandas as pd
 
+from gtopt_shared.dataframe import write_parquet
 from gtopt_reduce_network._busmap import (
     AggregatorRow,
     BusmapRow,
@@ -86,7 +87,7 @@ def project_results(
             df_out = _rewrite_bus_column(df, kind.lower(), component_share)
             out_path = dst / src_path.relative_to(src)
             out_path.parent.mkdir(parents=True, exist_ok=True)
-            df_out.to_parquet(out_path, compression="snappy")
+            write_parquet(df_out, out_path, index=None, compression="snappy")
             out.setdefault(kind, []).append(out_path)
 
     # Line flows — each aggregated line carries the sum of original flows;
@@ -96,7 +97,7 @@ def project_results(
         df_out = _split_line_column(df, line_members)
         out_path = dst / src_path.relative_to(src)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        df_out.to_parquet(out_path, compression="snappy")
+        write_parquet(df_out, out_path, index=None, compression="snappy")
         out.setdefault("Line", []).append(out_path)
 
     # LMPs — copy cluster's λ to every original bus.
@@ -105,7 +106,7 @@ def project_results(
         df_out = _broadcast_bus_column(df, bus_members)
         out_path = dst / src_path.relative_to(src)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        df_out.to_parquet(out_path, compression="snappy")
+        write_parquet(df_out, out_path, index=None, compression="snappy")
         out.setdefault("Bus", []).append(out_path)
 
     return out

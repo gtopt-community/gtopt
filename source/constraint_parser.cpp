@@ -2316,27 +2316,16 @@ IfCondAtom ConstraintParser::Parser::parse_if_cond_atom()
         const auto end_col = m_current_.start_pos;
         const uid_t end = parse_if_cond_integer(m_current_.value);
         advance();
-        // 64-bit count and loop variable: `0..2147483647` must neither
-        // overflow `i` (UB) nor allocate billions of entries.
-        if (end >= start) {
-          const auto count =
-              static_cast<std::size_t>(static_cast<std::int64_t>(end)
-                                       - static_cast<std::int64_t>(start) + 1);
-          if (count > m_max_expansion_
-              || atom.set_values.size() > m_max_expansion_ - count)
-          {
-            error_at(end_col,
-                     std::format("condition set too large ({}..{} expands "
-                                 "past the limit of {} values)",
-                                 start,
-                                 end,
-                                 m_max_expansion_),
-                     "use a comparison such as `stage >= N` instead");
-          }
-          atom.set_values.reserve(atom.set_values.size() + count);
-          for (std::int64_t i = start; i <= end; ++i) {
-            atom.set_values.push_back(static_cast<uid_t>(i));
-          }
+        if (!detail::expand_range(
+                atom.set_values, start, end, m_max_expansion_))
+        {
+          error_at(end_col,
+                   std::format("condition set too large ({}..{} expands "
+                               "past the limit of {} values)",
+                               start,
+                               end,
+                               m_max_expansion_),
+                   "use a comparison such as `stage >= N` instead");
         }
       } else {
         if (atom.set_values.size() >= m_max_expansion_) {
@@ -2523,15 +2512,8 @@ void ConstraintParser::Parser::append_index_range(IndexRange& range,
                                                   int end,
                                                   std::size_t column)
 {
-  if (end < start) {
-    return;  // empty range (historical behaviour)
-  }
-  // 64-bit arithmetic: `end - start + 1` cannot overflow here.
-  const auto count = static_cast<std::size_t>(
-      static_cast<std::int64_t>(end) - static_cast<std::int64_t>(start) + 1);
-  if (count > m_max_expansion_
-      || range.values.size() > m_max_expansion_ - count)
-  {
+  // An empty range (end < start) appends nothing (historical behaviour).
+  if (!detail::expand_range(range.values, start, end, m_max_expansion_)) {
     error_at(column,
              std::format("index set too large ({}..{} expands past the "
                          "limit of {} indices)",
@@ -2539,10 +2521,6 @@ void ConstraintParser::Parser::append_index_range(IndexRange& range,
                          end,
                          m_max_expansion_),
              "use a smaller range or `all`");
-  }
-  range.values.reserve(range.values.size() + count);
-  for (std::int64_t i = start; i <= end; ++i) {
-    range.values.push_back(static_cast<int>(i));
   }
 }
 

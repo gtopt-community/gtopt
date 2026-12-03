@@ -1314,7 +1314,7 @@ AcOpfStats AcOpfRunner::run()
         : 0;
     st.warm += outs[c].warm != "none" ? 1 : 0;
     st.fallbacks += r.fallback ? 1 : 0;
-    st.iterations += r.iterations;
+    st.iterations = std::add_sat(st.iterations, r.iterations);
     st.cost_dc += bc.cost_dc * dur;
     if (std::isfinite(r.cost)) {
       st.cost_ac += r.cost * dur;

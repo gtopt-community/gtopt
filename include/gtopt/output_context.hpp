@@ -38,6 +38,16 @@
 namespace gtopt
 {
 
+namespace detail
+{
+/// Element uid of a long-form output field name `uid:<digits>`, parsed
+/// straight into `Uid` (int32) with `std::from_chars`.  Returns `-1` when
+/// the prefix is missing, the suffix is not all decimal digits, or the
+/// value does not fit int32 (no int64 intermediate, no truncation); the
+/// writer logs a warning and emits such a field with `uid = -1`.
+[[nodiscard]] auto parse_uid_suffix(std::string_view fname) noexcept -> Uid;
+}  // namespace detail
+
 /// Probe the Arrow/Parquet runtime to determine the best available codec for
 /// the requested name.  Uses `arrow::util::Codec::IsAvailable()` — the
 /// correct runtime check — rather than `parquet::IsCodecSupported()`, which
@@ -1002,9 +1012,7 @@ private:
     if (!col) {
       return ConstraintScaleType::Power;
     }
-    const auto i = static_cast<size_t>(*col);
-    return i < col_cost_scale_types.size() ? col_cost_scale_types[i]
-                                           : ConstraintScaleType::Power;
+    return cost_scale_type_at(col_cost_scale_types, *col);
   }
 
   /// Representative `cost_scale_type` of the row referenced by an index
@@ -1017,9 +1025,7 @@ private:
     if (!row) {
       return ConstraintScaleType::Power;
     }
-    const auto i = static_cast<size_t>(*row);
-    return i < row_cost_scale_types.size() ? row_cost_scale_types[i]
-                                           : ConstraintScaleType::Power;
+    return cost_scale_type_at(row_cost_scale_types, *row);
   }
 
   /// Block-level inverse cost-factor matrix for a per-block (STB / GSTB)

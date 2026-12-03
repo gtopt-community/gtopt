@@ -33,6 +33,7 @@ from pathlib import Path
 import pandas as pd
 
 from gtopt_shared.gtopt_binary import find_gtopt_binary
+from gtopt_shared.dataframe import write_parquet
 from gtopt_shared.results_reader import find_stream
 
 logger = logging.getLogger(__name__)
@@ -135,7 +136,7 @@ def write_tables(tables: dict[str, pd.DataFrame], out_dir: Path) -> list[Path]:
     for cls, table in tables.items():
         path = out_dir / cls / f"{OUTPUT_FIELD}.parquet"
         path.parent.mkdir(parents=True, exist_ok=True)
-        table.to_parquet(path, index=False)
+        write_parquet(table, path)
         written.append(path)
     return written
 

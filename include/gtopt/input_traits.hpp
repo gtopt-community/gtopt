@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -110,25 +111,20 @@ struct InputTraits : UidTraits
                        chunk->type()->ToString(),
                        chunk->length());
 
-          if constexpr (std::is_integral_v<Type>
-                        && sizeof(Type) >= sizeof(int32_t))
-          {
-            if (!is_compatible_int32_type(chunk->type_id())) {
-              SPDLOG_ERROR(
-                  "access_sched: type mismatch for int32 cast: "
-                  "expected {} got {}",
-                  ArrowTraits<Type>::Type::type_name(),
-                  chunk->type()->ToString());
-              throw std::runtime_error(
-                  std::format("Type mismatch: expected {} got {}",
-                              ArrowTraits<Type>::Type::type_name(),
-                              chunk->type()->ToString()));
-            }
-
-            auto array_value = cast_to_int32_array(chunk);
+          if constexpr (std::is_integral_v<Type>) {
+            // Input tables are normalised to int32 once at read time
+            // (`normalize_integer_columns_to_int32`): every integer
+            // schedule column is an Int32Array here, and every integer
+            // schedule is int32 (Int / IntBool / Uid).
+            static_assert(std::is_same_v<Type, std::int32_t>,
+                          "integer schedules are int32");
+            auto array_value = as_int32_array(chunk);
             if (!array_value) {
-              SPDLOG_ERROR("access_sched: failed to cast column to int32");
-              throw std::runtime_error("Failed to cast column to int32");
+              SPDLOG_ERROR("access_sched: type mismatch: expected int32 got {}",
+                           chunk->type()->ToString());
+              throw std::runtime_error(
+                  std::format("Type mismatch: expected int32 got {}",
+                              chunk->type()->ToString()));
             }
 
             return RType {

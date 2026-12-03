@@ -151,16 +151,15 @@ std::expected<RawOfferExpansion, std::string> expand_raw_offers(
   // Plaintext capacity rows (enabled / limitation / available) by
   // (configuration, service, day); the unscoped row (day -1) applies to
   // every day without a row of its own.
-  using CapKey = std::tuple<std::string, std::string, std::int64_t>;
+  using CapKey = std::tuple<std::string, std::string, Int>;
   std::map<CapKey, const ReserveMarketCapacity*> plain_cap;
   for (const auto& c : market.capacity_array) {
     plain_cap.emplace(CapKey {c.configuration, c.service, c.day.value_or(-1)},
                       &c);
   }
-  const auto plain_cap_of =
-      [&](const std::string& c,
-          const std::string& s,
-          std::int64_t day) -> const ReserveMarketCapacity*
+  const auto plain_cap_of = [&](const std::string& c,
+                                const std::string& s,
+                                Int day) -> const ReserveMarketCapacity*
   {
     if (const auto it = plain_cap.find({c, s, day}); it != plain_cap.end()) {
       return it->second;
@@ -171,7 +170,7 @@ std::expected<RawOfferExpansion, std::string> expand_raw_offers(
   // A price-only offer takes its quantity from a capacity row: of its day
   // (or the unscoped one); an unscoped offer from any row (as the book).
   const auto has_capacity =
-      [&](const std::string& c, const std::string& s, std::int64_t day)
+      [&](const std::string& c, const std::string& s, Int day)
   {
     if (day >= 0) {
       return plain_cap_of(c, s, day) != nullptr;
@@ -190,15 +189,10 @@ std::expected<RawOfferExpansion, std::string> expand_raw_offers(
   };
   // (configuration, service, block, day) -> rows; day -1 = unscoped
   // (every day of the horizon).
-  std::map<std::tuple<std::string, std::string, std::string, std::int64_t>,
+  std::map<std::tuple<std::string, std::string, std::string, Int>,
            std::vector<Slot>>
       by_offer;
-  std::set<std::tuple<std::string,
-                      std::string,
-                      std::string,
-                      std::int64_t,
-                      std::int64_t>>
-      seen;
+  std::set<std::tuple<std::string, std::string, std::string, Int, Int>> seen;
   std::map<std::string, std::set<std::string>> bad_ids;  // reason -> ids
   std::map<std::string, std::size_t> bad_count;  // reason -> rows
 
@@ -228,7 +222,7 @@ std::expected<RawOfferExpansion, std::string> expand_raw_offers(
       reject(i, r, "bad_day", true);
       continue;
     }
-    const std::int64_t day = r.day.value_or(-1);
+    const Int day = r.day.value_or(-1);
     // The table schema already matched the quantity source; a row of
     // the other kind is a caller error, kept as invalid.
     if (opts.offer_quantity != r.mw.has_value()) {
@@ -317,8 +311,8 @@ std::expected<RawOfferExpansion, std::string> expand_raw_offers(
   }
 
   // ── one price (and mw) per (configuration, service, block, day) ─────
-  const auto opt_day = [](std::int64_t d) -> OptInt
-  { return d < 0 ? OptInt {} : OptInt {static_cast<Int>(d)}; };
+  const auto opt_day = [](Int d) -> OptInt
+  { return d < 0 ? OptInt {} : OptInt {d}; };
   for (const auto& [key, slots] : by_offer) {
     const auto& [c, s, b, day] = key;
     const bool one_price = std::ranges::all_of(
@@ -427,7 +421,7 @@ CsvRows raw_offer_rejects_rows(const std::vector<RawOfferReject>& rejects)
       {"reason", CsvRows::Kind::text},
   });
   for (const auto& r : rejects) {
-    rows.integer(static_cast<std::int64_t>(r.row))
+    rows.integer(r.row)
         .text(r.config_id)
         .text(r.service)
         .text(r.slot)

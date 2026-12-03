@@ -12,13 +12,16 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <concepts>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <semaphore>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -142,27 +145,6 @@ auto make_array(Values&& values, Valids&& valids = {})
   return std::round(v * scale) / scale;
 }
 
-// Parse the trailing integer in a field name like `uid:42` → 42.  Returns
-// `-1` when the prefix is missing — those fields are written as a synthetic
-// `uid=-1` row in the long output so they survive without breaking the
-// schema.
-[[nodiscard]] inline auto parse_uid_suffix(std::string_view fname) noexcept
-    -> int64_t
-{
-  constexpr std::string_view kPrefix {"uid:"};
-  if (!fname.starts_with(kPrefix) || fname.size() <= kPrefix.size()) {
-    return -1;
-  }
-  int64_t out = 0;
-  for (auto c : fname.substr(kPrefix.size())) {
-    if (c < '0' || c > '9') {
-      return -1;
-    }
-    out = (out * 10) + (c - '0');
-  }
-  return out;
-}
-
 // The (only) solution-table writer.  Produces a 5-column long table:
 //   `(scenario, stage, block, uid, value)`
 // with one row per *non-zero* holder sample across every element field
@@ -233,12 +215,21 @@ auto make_field_arrays_long(const FieldVector& field_vector,
   std::vector<Type> long_value;
   std::vector<float> long_value_f32;
 
+  // Fields whose name carries no valid int32 `uid:<n>` suffix are
+  // written with uid = -1; reported once per table (not per field).
+  int bad_uid_fields = 0;
+  std::string_view bad_uid_first;
   for (const auto& field : field_vector) {
     if (field.entries.empty() || field.prelude == nullptr) [[unlikely]] {
       continue;
     }
 
-    const int64_t uid_val = parse_uid_suffix(field.name);
+    const Uid uid_val = detail::parse_uid_suffix(field.name);
+    if (uid_val < 0) [[unlikely]] {
+      if (bad_uid_fields++ == 0) {
+        bad_uid_first = field.name;
+      }
+    }
 
     const auto& scenario_uids = field.prelude->scenario_uids;
     const auto& stage_uids = field.prelude->stage_uids;
@@ -261,15 +252,13 @@ auto make_field_arrays_long(const FieldVector& field_vector,
       if (v == Type {0} && !keep_zeros) {
         continue;
       }
-      // `Uid` is `int32_t`: the scenario / stage / block uids are stored
-      // as-is.  `uid_val` comes from `parse_uid_suffix` (int64, -1 on a
-      // malformed name); element uids are `Uid`s, so the narrowing is
-      // lossless for every well-formed field name.
+      // `Uid` is `int32_t`, the Arrow column type: every uid is stored
+      // as-is (`uid_val` is -1 on a malformed field name).
       long_scenario.push_back(scenario_uids.empty() ? Uid {0}
                                                     : scenario_uids[slot]);
       long_stage.push_back(stage_uids[slot]);
       long_block.push_back(block_uids.empty() ? Uid {0} : block_uids[slot]);
-      long_uid.push_back(static_cast<int32_t>(uid_val));
+      long_uid.push_back(uid_val);
       // Round in double-precision first, *then* narrow.  Float32 has
       // ~7 *binary*-significant digits; that is not the same as a
       // decimal-grid round.  Without the explicit round_to_digits
@@ -289,6 +278,15 @@ auto make_field_arrays_long(const FieldVector& field_vector,
         long_value.push_back(static_cast<Type>(rounded));
       }
     }
+  }
+
+  if (bad_uid_fields > 0) [[unlikely]] {
+    SPDLOG_WARN(
+        "output: {} field(s) without a valid int32 'uid:<0..{}>' name suffix "
+        "(first '{}') written with uid = -1",
+        bad_uid_fields,
+        std::numeric_limits<Uid>::max(),
+        bad_uid_first);
   }
 
   // Note for future readers: we deliberately do NOT sort the
@@ -649,6 +647,24 @@ auto create_tables(std::string_view fmt,
 
 namespace gtopt
 {
+
+auto detail::parse_uid_suffix(std::string_view fname) noexcept -> Uid
+{
+  constexpr std::string_view kPrefix {"uid:"};
+  if (!fname.starts_with(kPrefix) || fname.size() <= kPrefix.size()) {
+    return Uid {-1};
+  }
+  const auto digits = fname.substr(kPrefix.size());
+  if (!std::ranges::all_of(digits, [](char c) { return c >= '0' && c <= '9'; }))
+  {
+    return Uid {-1};
+  }
+  Uid out {};
+  const auto [ptr, ec] =
+      std::from_chars(digits.data(), digits.data() + digits.size(), out);
+  return ec == std::errc {} && ptr == digits.data() + digits.size() ? out
+                                                                    : Uid {-1};
+}
 
 arrow::Status write_output_table(std::string_view format,
                                  const std::filesystem::path& stem,

@@ -184,9 +184,12 @@ def write_long(
     if path.suffix == ".parquet":
         import pandas as pd
 
-        pd.DataFrame(
-            rows, columns=["scenario", "stage", "block", "uid", "value"]
-        ).to_parquet(path, index=False)
+        from gtopt_shared.dataframe import write_parquet
+
+        write_parquet(
+            pd.DataFrame(rows, columns=["scenario", "stage", "block", "uid", "value"]),
+            path,
+        )
         return
     with path.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)

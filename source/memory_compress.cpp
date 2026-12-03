@@ -25,6 +25,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <gtopt/low_memory_snapshot.hpp>
@@ -981,6 +982,24 @@ void decompress_flat_lp(FlatLinearProblem& flp, const CompressedBuffer& buf)
     return;
   }
 
+  // Validate the signed / size metadata before any allocation and narrow
+  // once: a negative ncols / nrows would otherwise become a ~2^64
+  // `resize`, and the non-zero / integer counts must fit the int32
+  // `index_t` of `matbeg` / `matind` / `colint`.
+  if (flp.ncols < 0 || flp.nrows < 0
+      || !std::in_range<FlatLinearProblem::index_t>(buf.flp_nnz)
+      || !std::in_range<FlatLinearProblem::index_t>(buf.flp_colint_count)
+      || std::cmp_greater(buf.flp_colint_count, flp.ncols))
+  {
+    throw std::runtime_error(
+        std::format("decompress_flat_lp: invalid flat-LP metadata (ncols {}, "
+                    "nrows {}, nnz {}, integer columns {}): counts must be "
+                    "non-negative int32 and integer columns <= ncols",
+                    flp.ncols,
+                    flp.nrows,
+                    buf.flp_nnz,
+                    buf.flp_colint_count));
+  }
   const auto ncols = static_cast<size_t>(flp.ncols);
   const auto nrows = static_cast<size_t>(flp.nrows);
   const auto nnz = buf.flp_nnz;

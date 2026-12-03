@@ -55,7 +55,7 @@ import numpy as np
 import pandas as pd
 
 from gtopt_shared.csv_io import write_csv
-from gtopt_shared.dataframe import to_long_layout
+from gtopt_shared.dataframe import to_long_layout, write_parquet
 
 logger = logging.getLogger(__name__)
 
@@ -1002,7 +1002,7 @@ def write_schedule(
     if output_format == "parquet":
         probed = _probe_parquet_codec(compression)
         comp = probed if probed else None
-        write_df.to_parquet(output_path, index=False, compression=comp)
+        write_parquet(write_df, output_path, compression=comp)
     elif output_format == "csv":
         write_csv(write_df, output_path)
     else:
@@ -1246,7 +1246,7 @@ def _write_hourly_result(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     if output_format == "parquet":
         probed = _probe_parquet_codec(compression)
-        result.to_parquet(out_path, index=False, compression=probed or None)
+        write_parquet(result, out_path, compression=probed or None)
     else:
         write_csv(result, out_path)
 

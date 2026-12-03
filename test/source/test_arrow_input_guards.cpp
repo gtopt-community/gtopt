@@ -215,7 +215,7 @@ TEST_CASE(
   CHECK_NOTHROW(reject_non_numeric_columns(*table, "ints.csv"));
 }
 
-TEST_CASE("narrow_wide_int_columns - 64-bit integer columns to int32")
+TEST_CASE("normalize_integer_columns_to_int32 - integer columns to int32")
 {
   const auto table = [](const char* name, auto builder, const auto& values)
   {
@@ -228,18 +228,18 @@ TEST_CASE("narrow_wide_int_columns - 64-bit integer columns to int32")
 
   SUBCASE("in-range int64 / uint32 / uint64 become int32")
   {
-    const auto i64 = narrow_wide_int_columns(
+    const auto i64 = normalize_integer_columns_to_int32(
         table("uid", arrow::Int64Builder {}, std::vector<int64_t> {1, -5}),
         "t.parquet");
     REQUIRE(i64->column(0)->type()->id() == arrow::Type::INT32);
     CHECK(std::static_pointer_cast<arrow::Int32Array>(i64->column(0)->chunk(0))
               ->Value(1)
           == -5);
-    const auto u32 = narrow_wide_int_columns(
+    const auto u32 = normalize_integer_columns_to_int32(
         table("stage", arrow::UInt32Builder {}, std::vector<uint32_t> {7}),
         "t.parquet");
     CHECK(u32->column(0)->type()->id() == arrow::Type::INT32);
-    const auto u64 = narrow_wide_int_columns(
+    const auto u64 = normalize_integer_columns_to_int32(
         table("block", arrow::UInt64Builder {}, std::vector<uint64_t> {9}),
         "t.parquet");
     CHECK(u64->column(0)->type()->id() == arrow::Type::INT32);
@@ -251,7 +251,7 @@ TEST_CASE("narrow_wide_int_columns - 64-bit integer columns to int32")
         "uid", arrow::Int64Builder {}, std::vector<int64_t> {1, 4294967297});
     std::string what;
     try {
-      std::ignore = narrow_wide_int_columns(t, "t.parquet");
+      std::ignore = normalize_integer_columns_to_int32(t, "t.parquet");
     } catch (const std::runtime_error& e) {
       what = e.what();
     }
@@ -264,35 +264,69 @@ TEST_CASE("narrow_wide_int_columns - 64-bit integer columns to int32")
                          std::vector<uint64_t> {
                              std::numeric_limits<uint64_t>::max(),
                          });
-    CHECK_THROWS_AS(std::ignore = narrow_wide_int_columns(u, "u.parquet"),
-                    std::runtime_error);
+    CHECK_THROWS_AS(
+        std::ignore = normalize_integer_columns_to_int32(u, "u.parquet"),
+        std::runtime_error);
   }
 
   SUBCASE("a large integral value column is read as double")
   {
-    const auto t =
-        narrow_wide_int_columns(table("value",
-                                      arrow::Int64Builder {},
-                                      std::vector<int64_t> {3000000000, 1}),
-                                "t.csv");
+    const auto t = normalize_integer_columns_to_int32(
+        table("value",
+              arrow::Int64Builder {},
+              std::vector<int64_t> {3000000000, 1}),
+        "t.csv");
     REQUIRE(t->column(0)->type()->id() == arrow::Type::DOUBLE);
     CHECK(std::static_pointer_cast<arrow::DoubleArray>(t->column(0)->chunk(0))
               ->Value(0)
           == doctest::Approx(3e9));
     // a wide-layout value column too
-    const auto w =
-        narrow_wide_int_columns(table("uid:3",
-                                      arrow::Int64Builder {},
-                                      std::vector<int64_t> {-3000000000}),
-                                "w.csv");
+    const auto w = normalize_integer_columns_to_int32(
+        table("uid:3",
+              arrow::Int64Builder {},
+              std::vector<int64_t> {-3000000000}),
+        "w.csv");
     CHECK(w->column(0)->type()->id() == arrow::Type::DOUBLE);
   }
 
-  SUBCASE("narrow and floating columns are left alone")
+  SUBCASE("narrow integer columns become int32 too")
+  {
+    const auto i16 = normalize_integer_columns_to_int32(
+        table("v", arrow::Int16Builder {}, std::vector<int16_t> {1, -2}), "t");
+    REQUIRE(i16->column(0)->type()->id() == arrow::Type::INT32);
+    CHECK(std::static_pointer_cast<arrow::Int32Array>(i16->column(0)->chunk(0))
+              ->Value(1)
+          == -2);
+    const auto u8 = normalize_integer_columns_to_int32(
+        table("stage", arrow::UInt8Builder {}, std::vector<uint8_t> {255}),
+        "t");
+    REQUIRE(u8->column(0)->type()->id() == arrow::Type::INT32);
+    CHECK(std::static_pointer_cast<arrow::Int32Array>(u8->column(0)->chunk(0))
+              ->Value(0)
+          == 255);
+  }
+
+  SUBCASE("int32 and floating columns are left alone")
   {
     const auto t =
-        table("v", arrow::Int16Builder {}, std::vector<int16_t> {1, 2});
-    CHECK(narrow_wide_int_columns(t, "t") == t);
+        table("v", arrow::Int32Builder {}, std::vector<int32_t> {1, 2});
+    CHECK(normalize_integer_columns_to_int32(t, "t") == t);
+    const auto d =
+        table("v", arrow::DoubleBuilder {}, std::vector<double> {1.5});
+    CHECK(normalize_integer_columns_to_int32(d, "t") == d);
+  }
+
+  SUBCASE("schema key-value metadata survives the cast")
+  {
+    // Cut files carry their provenance manifest in the schema metadata.
+    const auto t =
+        table("type", arrow::Int8Builder {}, std::vector<int8_t> {0, 1});
+    const auto meta = arrow::key_value_metadata({"manifest"}, {"m1"});
+    const auto with_meta = t->ReplaceSchemaMetadata(meta);
+    const auto n = normalize_integer_columns_to_int32(with_meta, "t");
+    REQUIRE(n->column(0)->type()->id() == arrow::Type::INT32);
+    REQUIRE(n->schema()->metadata() != nullptr);
+    CHECK(n->schema()->metadata()->Get("manifest").ValueOr("") == "m1");
   }
 }
 

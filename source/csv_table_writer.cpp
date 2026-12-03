@@ -7,6 +7,7 @@
  *            see LICENSING.md
  */
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstdint>
@@ -53,11 +54,15 @@ using ArrayPtr = std::shared_ptr<arrow::Array>;
   return builder.Finish();
 }
 
-/// Number column as a typed Arrow column: int64 when every non-empty cell
-/// is an integer, float64 when every one is a floating-point number (empty
-/// cells are nulls).  Not a number → nullptr (the caller keeps it text).
+/// Number column as a typed Arrow column, never int64: int32 when every
+/// non-empty cell is an integer in the int32 range (a `CsvKind::number`
+/// column); float64 when one is a floating-point number or the column is
+/// declared `CsvKind::real`, or when an integral cell is beyond int32 (a
+/// large integral value formatted "{:.10g}" is a real, not an id: every
+/// gtopt id / index is int32).  Empty cells are nulls.  Not a number →
+/// nullptr (the caller keeps it text).
 [[nodiscard]] arrow::Result<ArrayPtr> number_array(
-    const std::vector<std::string>& cells)
+    const std::vector<std::string>& cells, const CsvColumn& column)
 {
   const auto parse_int = [](const std::string& s, std::int64_t& v)
   {
@@ -72,11 +77,11 @@ using ArrayPtr = std::shared_ptr<arrow::Array>;
     return ec == std::errc {} && ptr == end;
   };
 
-  bool all_int = true;
+  bool all_int = column.kind == CsvKind::number;
   std::vector<std::int64_t> ints(cells.size());
   for (std::size_t i = 0; i < cells.size(); ++i) {
     const auto& cell = cells[i];
-    if (cell.empty() || parse_int(cell, ints[i])) {
+    if (cell.empty() || (all_int && parse_int(cell, ints[i]))) {
       continue;
     }
     all_int = false;
@@ -85,14 +90,18 @@ using ArrayPtr = std::shared_ptr<arrow::Array>;
     }
   }
 
+  all_int =
+      all_int
+      && std::ranges::all_of(
+          ints, [](std::int64_t v) { return std::in_range<std::int32_t>(v); });
   if (all_int) {
-    arrow::Int64Builder builder;
+    arrow::Int32Builder builder;
     ARROW_RETURN_NOT_OK(builder.Reserve(static_cast<int64_t>(cells.size())));
     for (std::size_t i = 0; i < cells.size(); ++i) {
       if (cells[i].empty()) {
         ARROW_RETURN_NOT_OK(builder.AppendNull());
       } else {
-        ARROW_RETURN_NOT_OK(builder.Append(ints[i]));
+        ARROW_RETURN_NOT_OK(builder.Append(static_cast<std::int32_t>(ints[i])));
       }
     }
     return builder.Finish();
@@ -111,7 +120,8 @@ using ArrayPtr = std::shared_ptr<arrow::Array>;
   return builder.Finish();
 }
 
-/// @p typed_numbers: number columns become int64 / float64 Arrow columns
+/// @p typed_numbers: number columns become int32 / float64 Arrow columns,
+/// real columns float64
 /// (else every column is a string column).
 [[nodiscard]] arrow::Result<std::shared_ptr<arrow::Table>> make_table(
     const std::vector<CsvColumn>& columns,
@@ -124,8 +134,8 @@ using ArrayPtr = std::shared_ptr<arrow::Array>;
   arrays.reserve(columns.size());
   for (std::size_t i = 0; i < columns.size(); ++i) {
     ArrayPtr array;
-    if (typed_numbers && columns[i].kind == CsvKind::number) {
-      ARROW_ASSIGN_OR_RAISE(array, number_array(cells[i]));
+    if (typed_numbers && columns[i].kind != CsvKind::text) {
+      ARROW_ASSIGN_OR_RAISE(array, number_array(cells[i], columns[i]));
     }
     if (!array) {
       ARROW_ASSIGN_OR_RAISE(array, text_array(cells[i]));
@@ -435,7 +445,7 @@ CsvRows::CsvRows(std::vector<Column> columns, bool quote_text)
         m_cells_.emplace_back(std::vector<std::optional<double>> {});
         break;
       case Kind::integer:
-        m_cells_.emplace_back(std::vector<std::int64_t> {});
+        m_cells_.emplace_back(std::vector<std::int32_t> {});
         break;
     }
   }
@@ -480,11 +490,19 @@ CsvRows& CsvRows::real(std::optional<double> v)
   return *this;
 }
 
-CsvRows& CsvRows::integer(std::int64_t v)
+CsvRows& CsvRows::append_integer(std::int32_t v)
 {
-  cell<std::int64_t>(Kind::integer).push_back(v);
+  cell<std::int32_t>(Kind::integer).push_back(v);
   advance();
   return *this;
+}
+
+void CsvRows::throw_integer_out_of_range() const
+{
+  const auto& name =
+      m_cell_ < m_columns_.size() ? m_columns_[m_cell_].first : "?";
+  throw std::out_of_range(std::format(
+      "CsvRows: integer cell of column '{}' outside the int32 range", name));
 }
 
 std::expected<std::shared_ptr<arrow::Table>, std::string> CsvRows::table() const
@@ -511,16 +529,17 @@ std::expected<std::shared_ptr<arrow::Table>, std::string> CsvRows::table() const
         }
         ARROW_ASSIGN_OR_RAISE(array, b.Finish());
       } else {
-        const auto& n = std::get<std::vector<std::int64_t>>(m_cells_[i]);
-        arrow::Int64Builder b;
+        const auto& n = std::get<std::vector<std::int32_t>>(m_cells_[i]);
+        arrow::Int32Builder b;
         ARROW_RETURN_NOT_OK(b.AppendValues(n));
         ARROW_ASSIGN_OR_RAISE(array, b.Finish());
       }
       fields.push_back(arrow::field(m_columns_[i].first, array->type()));
       arrays.push_back(std::move(array));
     }
-    return arrow::Table::Make(
-        arrow::schema(std::move(fields)), arrays, m_rows_);
+    return arrow::Table::Make(arrow::schema(std::move(fields)),
+                              arrays,
+                              static_cast<std::int64_t>(m_rows_));
   };
   auto t = build();
   if (!t.ok()) {

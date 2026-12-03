@@ -27,7 +27,6 @@
 #pragma once
 
 #include <cstddef>
-#include <cstdint>
 #include <expected>
 #include <optional>
 #include <span>
@@ -35,6 +34,7 @@
 #include <string_view>
 #include <vector>
 
+#include <gtopt/basic_types.hpp>
 #include <gtopt/csv_table_writer.hpp>
 #include <gtopt/reserve_market.hpp>
 #include <gtopt/reserve_market_options.hpp>
@@ -69,8 +69,8 @@ struct RawOfferRow
   std::optional<std::string> block {};  ///< [block] market block name
   /// [day] 0-based auction-day index (as the audit's `day`, see
   /// ReserveMarketOffer::day); unset = every day of the horizon.
-  std::optional<std::int64_t> day {};
-  std::int64_t band {1};  ///< [band] 1 = first band
+  OptInt day {};
+  Int band {1};  ///< [band] 1 = first band
   /// [mw] offered maximum [MW] (offer_quantity_source = "offer" only;
   /// the column is a schema error under the default "availability").
   std::optional<double> mw {};
@@ -85,7 +85,7 @@ struct RawOfferReject
   std::string config_id {};
   std::string service {};
   std::string slot {};  ///< hour or block as given
-  std::int64_t band {1};
+  Int band {1};
   std::string reason {};
 };
 

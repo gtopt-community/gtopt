@@ -7,102 +7,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Added
-
-- **Preventive N-1 security (MVP).**  `model_options.contingency_mode`
-  = `report` / `preventive` (default `off`: the LP is unchanged) checks
-  the post-contingency DC flows of the `contingency_array` (new system
-  element: one branch = N-1, several = N-k) and, with
-  `contingency_auto = lines`, of every AC branch, through PTDF / LODF
-  factors on the builtin sparse LU.  `preventive` adds the violated
-  rows (C81) lazily, a few per block and round, and re-solves with dual
-  simplex until no violation remains.  Post-contingency limits
-  `Line.ste_rating_*` / `lte_rating_*` with an ste → lte → normal
-  fallback (`contingency_rating`, default `ste`); hard rows, soft with
-  `contingency_penalty`; islanding outages skipped with a warning.
-  Outputs `contingency_{rounds,summary,flows}_*.csv` (post-contingency
-  flows, rating used, row duals in $/MWh).  plexos2gtopt
-  `--contingency-mode` / `--plexos-sd-limits {keep,replace}` (default
-  `replace` with N-1 on: the SD_* security rows are dropped) /
-  `--contingency-file`.  Monolithic LP only; SDDP / cascade, MIP, generator
-  contingencies and corrective mode are rejected with a clear error.
-  See formulation §5.6 quater and input data §3.37.
-
-- **Sealed offer books and confidential market mode.**  The
-  `ReserveMarket` offer book and the operator margin δ can be given as
-  sealed `*.gtseal` files (`gtopt-seal`: encrypted to the operator key,
-  optionally signed by the bidder, decrypted in memory only).  Loading
-  one switches the run into confidential market mode: offer prices,
-  non-awarded offers, the clearing price, payments and every
-  price-revealing dual go to sealed outputs only (`solution.csv`
-  `obj_value` is left empty, the full row sealed); awards,
-  requirements and the energy LMPs stay public; LP / MPS export, solver
-  logs, debug logging, SDDP / cascade, core dumps and temp files are
-  refused, and objective values in logs are redacted.  Plaintext books
-  run unchanged.  `gtopt-rm-mapping` checks the plaintext unit-to-bidder
-  mapping.  See [encrypted inputs](docs/security/encrypted-inputs.md)
-  and [reserve market](docs/reserve-market.md#7-encrypted-sealed-offer-book).
-
-- **Parallel output checks.**  `gtopt_check_output --workers N` runs the
-  independent checks on a thread pool and the (scene, phase) partitions
-  of the negative-dual attribution, loss eps exposure and battery
-  simultaneity on a process pool (threads when a decrypt key is loaded,
-  so the key never leaves the process); stdout, the
-  summary JSON and the exit code are identical to `--workers 1`, the
-  serial path.  `gtopt_check_lp` accepts several LP files and checks
-  them `--workers` at a time.  `run_gtopt --check-workers N` runs the
-  independent pre- and post-flight checks concurrently and passes N to
-  check_output.  Default `auto`: `$GTOPT_CHECK_WORKERS`, else the cores
-  given to gtopt (`--threads`, `--cpu-quota`), else every core gtopt
-  detects (physical cores in the CPU affinity mask).
-
-### Fixed
-
-- **plexos2gtopt: dropping the PLEXOS reserve rows keeps their real
-  part.**  `--plexos-reserve-ucs drop` (and `auto` with native reserves)
-  removed whole rows of the `reserve` family, including the line limits,
-  generation bands, state-of-charge bounds and commitment rows that only
-  carried reserve terms next to real ones, so the native-reserve case was
-  under-constrained.  New `--plexos-reserve-uc-scope {terms,row}`:
-  `terms` (default) strips only the reserve terms (provisions, reserve
-  zones, decision variables only reserve rows use) and keeps the
-  remainder; rows left with nothing real are dropped.  `row` = old
-  behaviour.
-- **plexos2gtopt `--reserves off` no longer idles batteries.**  A
-  deployment row `-discharge - charge + 0.3 * provision = 0` (kept with
-  `--plexos-aux-batteries keep`) became `discharge + charge = 0` once the
-  provision was stripped.  Rows whose remainder only pins non-negative
-  columns at 0 are now dropped with a warning
-  (`--reserves-degenerate drop`, default; `keep` = old behaviour).
-- **plexos2gtopt: `--pampl-uc-off` composes with `--plexos-reserve-ucs`.**
-  An explicit `--pampl-uc-off` list used to switch the reserve policy off
-  ("not applied"), so a list without `reserve` kept the PLEXOS reserve
-  rows next to the native reserves.  The family filters now run after the
-  policy; `--pampl-uc-only` naming `reserve` keeps the family under `auto`
-  and is an error next to an explicit `drop`.
-- **Model-correctness review fixes.**  A waterway turbine over an elided
-  (zero-capacity) generator with `lp_reduction` rejects a positive
-  waterway `fmin` at build time instead of silently pinning the flow to
-  0 (the un-reduced LP is infeasible there); a global DecisionVariable
-  inactive at phase 0's last stage still chains as an implicit state and
-  charges its cost; the converter `energy_power_ratio` row is emitted
-  once per stage (was once per scenario); reserve contingency / plane
-  coefficients of a repeated member are summed (were overwritten), so
-  the reported binding plane is the solved row; `ModelOptions::covers` /
-  `has_any` include `auto_scale*` (a cascade level overriding only those
-  reused the base LP) and `risk_rank_by` / `risk_tail`; validation no
-  longer skips stages with an unset `count_block`; a file-scheduled
-  `emission_captures[].rate/cost` and a malformed `cap_window` are
-  rejected (were read as 0 / as the whole horizon); certified cuts of an
-  unknown scene are skipped with a warning (were put on scene 0);
-  `battery_spill_check = error` fails after the cell output is written;
-  CarrierStorage filter metadata is registered for inactive stages; the
-  HiGHS automatic thread count follows the model at solve time; CPLEX
-  resets to defaults when the `.prm` is unreadable; the CVaR evaluation
-  rejects out-of-range indices; Gurobi SOS2 bookkeeping survives a
-  failed `GRBaddsos`; a DLR span uid that would overflow now needs an
-  explicit `uid`.
-
 ## [1.3.0] - UNRELEASED
 
 <!-- Draft: set the release date when the tag is cut. -->
@@ -332,6 +236,53 @@ in [docs/whats-new.md](docs/whats-new.md).
   explicit `--algo` overrides.
 
 ### Added
+
+- **Preventive N-1 security (MVP).**  `model_options.contingency_mode`
+  = `report` / `preventive` (default `off`: the LP is unchanged) checks
+  the post-contingency DC flows of the `contingency_array` (new system
+  element: one branch = N-1, several = N-k) and, with
+  `contingency_auto = lines`, of every AC branch, through PTDF / LODF
+  factors on the builtin sparse LU.  `preventive` adds the violated
+  rows (C81) lazily, a few per block and round, and re-solves with dual
+  simplex until no violation remains.  Post-contingency limits
+  `Line.ste_rating_*` / `lte_rating_*` with an ste → lte → normal
+  fallback (`contingency_rating`, default `ste`); hard rows, soft with
+  `contingency_penalty`; islanding outages skipped with a warning.
+  Outputs `contingency_{rounds,summary,flows}_*.csv` (post-contingency
+  flows, rating used, row duals in $/MWh).  plexos2gtopt
+  `--contingency-mode` / `--plexos-sd-limits {keep,replace}` (default
+  `replace` with N-1 on: the SD_* security rows are dropped) /
+  `--contingency-file`.  Monolithic LP only; SDDP / cascade, MIP, generator
+  contingencies and corrective mode are rejected with a clear error.
+  See formulation §5.6 quater and input data §3.37.
+
+- **Sealed offer books and confidential market mode.**  The
+  `ReserveMarket` offer book and the operator margin δ can be given as
+  sealed `*.gtseal` files (`gtopt-seal`: encrypted to the operator key,
+  optionally signed by the bidder, decrypted in memory only).  Loading
+  one switches the run into confidential market mode: offer prices,
+  non-awarded offers, the clearing price, payments and every
+  price-revealing dual go to sealed outputs only (`solution.csv`
+  `obj_value` is left empty, the full row sealed); awards,
+  requirements and the energy LMPs stay public; LP / MPS export, solver
+  logs, debug logging, SDDP / cascade, core dumps and temp files are
+  refused, and objective values in logs are redacted.  Plaintext books
+  run unchanged.  `gtopt-rm-mapping` checks the plaintext unit-to-bidder
+  mapping.  See [encrypted inputs](docs/security/encrypted-inputs.md)
+  and [reserve market](docs/reserve-market.md#7-encrypted-sealed-offer-book).
+
+- **Parallel output checks.**  `gtopt_check_output --workers N` runs the
+  independent checks on a thread pool and the (scene, phase) partitions
+  of the negative-dual attribution, loss eps exposure and battery
+  simultaneity on a process pool (threads when a decrypt key is loaded,
+  so the key never leaves the process); stdout, the
+  summary JSON and the exit code are identical to `--workers 1`, the
+  serial path.  `gtopt_check_lp` accepts several LP files and checks
+  them `--workers` at a time.  `run_gtopt --check-workers N` runs the
+  independent pre- and post-flight checks concurrently and passes N to
+  check_output.  Default `auto`: `$GTOPT_CHECK_WORKERS`, else the cores
+  given to gtopt (`--threads`, `--cpu-quota`), else every core gtopt
+  detects (physical cores in the CPU affinity mask).
 
 - **`tangent_signed_flow` PWL shapes: `line_losses_pwl` and tangent
   placement.**  `loss_segments = K` keeps its meaning (pieces over the
@@ -572,8 +523,6 @@ in [docs/whats-new.md](docs/whats-new.md).
   ordering, normal equations and factorisation) instead of the serial
   IPX. A HiGHS without HiPO still works and runs IPX. See `BUILDING.md`
   and the HiGHS section of `docs/solvers.md`.
-
-### Added
 
 - **plexos2gtopt `--source-profile {auto,cen,none}`**
   ([docs](docs/scripts/plexos2gtopt.md#source-profile---source-profile-autocennone)).
@@ -2430,6 +2379,18 @@ in [docs/whats-new.md](docs/whats-new.md).
 
 ### Changed
 
+- **Integer columns are int32 everywhere.**  Integer columns of the
+  Parquet / CSV outputs (uids, indices, counters, reserve-market bands
+  and days) are written as int32 instead of int64, and CSV number
+  columns are int32 or float64, never int64; an integral value beyond
+  the int32 range is written as float64.  On input, integer columns of
+  any width (int8 to int64, signed or unsigned) are cast to int32 once,
+  when the file is read: a uid, scenario, stage or block value outside
+  the int32 range is an error naming the file, column, row and value,
+  and a value column that does not fit is read as float64.  The Python
+  converters write int32 integer columns too.  Readers that expected
+  int64 output columns must accept int32.
+
 - **Cascade cut seal: fast `file` digest by default
   (`integrity_options.cascade_cut_seal_digest`).**  The level-to-level
   cut file is now sealed with a keyed BLAKE2b over its exact bytes,
@@ -2840,6 +2801,67 @@ in [docs/whats-new.md](docs/whats-new.md).
   the Python twin follow.
 
 ### Fixed
+
+- **A refused solver plugin no longer crashes the next plugin load.**
+  A plugin that failed the integrity check was unloaded with `dlclose`;
+  when it had pulled in a library that hooks `dlopen` / `mmap` (UCX
+  from an MPI stack), the next `dlopen` jumped into unmapped code and
+  `gtopt --solvers` died with SIGSEGV.  Refused plugins now stay loaded
+  for the life of the process, like accepted ones.
+- **LP size beyond the 32-bit solver limit is an error, not a silent
+  wrap.**  The solver APIs take 32-bit column starts; an LP or a row /
+  column batch with more than 2 147 483 647 nonzeros, rows or columns
+  now fails with a message giving the counts, instead of overflowing the
+  column-start array.
+
+- **Installed `gtopt` finds a non-system Arrow / Parquet.**  With Arrow
+  in a conda or custom prefix, `cmake --install` left its directory out
+  of the binary's RPATH and the installed `gtopt` failed with
+  `libparquet.so.<N>: cannot open shared object file`.
+- **plexos2gtopt: dropping the PLEXOS reserve rows keeps their real
+  part.**  `--plexos-reserve-ucs drop` (and `auto` with native reserves)
+  removed whole rows of the `reserve` family, including the line limits,
+  generation bands, state-of-charge bounds and commitment rows that only
+  carried reserve terms next to real ones, so the native-reserve case was
+  under-constrained.  New `--plexos-reserve-uc-scope {terms,row}`:
+  `terms` (default) strips only the reserve terms (provisions, reserve
+  zones, decision variables only reserve rows use) and keeps the
+  remainder; rows left with nothing real are dropped.  `row` = old
+  behaviour.
+- **plexos2gtopt `--reserves off` no longer idles batteries.**  A
+  deployment row `-discharge - charge + 0.3 * provision = 0` (kept with
+  `--plexos-aux-batteries keep`) became `discharge + charge = 0` once the
+  provision was stripped.  Rows whose remainder only pins non-negative
+  columns at 0 are now dropped with a warning
+  (`--reserves-degenerate drop`, default; `keep` = old behaviour).
+- **plexos2gtopt: `--pampl-uc-off` composes with `--plexos-reserve-ucs`.**
+  An explicit `--pampl-uc-off` list used to switch the reserve policy off
+  ("not applied"), so a list without `reserve` kept the PLEXOS reserve
+  rows next to the native reserves.  The family filters now run after the
+  policy; `--pampl-uc-only` naming `reserve` keeps the family under `auto`
+  and is an error next to an explicit `drop`.
+- **Model-correctness review fixes.**  A waterway turbine over an elided
+  (zero-capacity) generator with `lp_reduction` rejects a positive
+  waterway `fmin` at build time instead of silently pinning the flow to
+  0 (the un-reduced LP is infeasible there); a global DecisionVariable
+  inactive at phase 0's last stage still chains as an implicit state and
+  charges its cost; the converter `energy_power_ratio` row is emitted
+  once per stage (was once per scenario); reserve contingency / plane
+  coefficients of a repeated member are summed (were overwritten), so
+  the reported binding plane is the solved row; `ModelOptions::covers` /
+  `has_any` include `auto_scale*` (a cascade level overriding only those
+  reused the base LP) and `risk_rank_by` / `risk_tail`; validation no
+  longer skips stages with an unset `count_block`; a file-scheduled
+  `emission_captures[].rate/cost` and a malformed `cap_window` are
+  rejected (were read as 0 / as the whole horizon); certified cuts of an
+  unknown scene are skipped with a warning (were put on scene 0);
+  `battery_spill_check = error` fails after the cell output is written;
+  CarrierStorage filter metadata is registered for inactive stages; the
+  HiGHS automatic thread count follows the model at solve time; CPLEX
+  resets to defaults when the `.prm` is unreadable; the CVaR evaluation
+  rejects out-of-range indices; Gurobi SOS2 bookkeeping survives a
+  failed `GRBaddsos`; a DLR span uid that would overflow now needs an
+  explicit `uid`.
 
 - **Remaining hand-rolled CSV moved to Arrow.**  `solution.csv`,
   the ReserveMarket `*_offer_audit.csv` / `*_public_summary.csv`, the

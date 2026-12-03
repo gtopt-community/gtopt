@@ -694,7 +694,7 @@ public:
     double lower_bound {0.0};  ///< Final lower bound
     double upper_bound {0.0};  ///< Final upper bound
     double max_kappa {-1.0};  ///< Global max condition number (-1 = unknown)
-    std::ptrdiff_t iterations {0};  ///< Number of training iterations completed
+    int iterations {0};  ///< Number of training iterations completed
     bool converged {false};  ///< True if any convergence criterion was met
     bool stationary_converged {
         false,
@@ -706,14 +706,14 @@ public:
     /// dropped for another non-optimal status, and the distinct
     /// (scene, phase, aperture) triples still dropped in the last
     /// iteration (all 0 without apertures).
-    std::int64_t aperture_solves {0};
-    std::int64_t aperture_infeasible {0};
-    std::int64_t aperture_failed {0};
+    int aperture_solves {0};
+    int aperture_infeasible {0};
+    int aperture_failed {0};
     int aperture_dropped_last_iteration {0};
     /// Infeasible apertures replaced by a feasibility cut / that fell
     /// back to drop because the cut could not be built.
-    std::int64_t aperture_fcuts {0};
-    std::int64_t aperture_fcut_fallbacks {0};
+    int aperture_fcuts {0};
+    int aperture_fcut_fallbacks {0};
   };
 
   /** @brief Populate the SDDP summary (called by the SDDP solver). */

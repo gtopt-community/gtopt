@@ -1,6 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <format>
+#include <memory>
+#include <stdexcept>
+#include <string_view>
 #include <utility>
 
 #include <arrow/api.h>
@@ -61,15 +65,15 @@ struct ArrowTraits<double>
 };
 
 /**
- * @brief Check if an Arrow type is a compatible integer type that can be
- *        cast to int32
+ * @brief Check if an Arrow type is an integer type that can be cast to
+ *        int32 (value by value, range-checked)
  * @param type_id The Arrow type id to check
- * @return true if the type is int8, int16, int32, or int64
+ * @return true for every signed and unsigned integer width (int8 … int64,
+ *         uint8 … uint64)
  */
 constexpr auto is_compatible_int32_type(arrow::Type::type type_id) -> bool
 {
-  return type_id == arrow::Type::INT8 || type_id == arrow::Type::INT16
-      || type_id == arrow::Type::INT32 || type_id == arrow::Type::INT64;
+  return arrow::is_integer(type_id);
 }
 
 /**
@@ -87,11 +91,11 @@ namespace detail
 {
 
 /**
- * @brief Cast an Arrow array chunk to Int32Array, handling int8/int16/int64
- *        conversion (nullptr when an int64 value is outside int32)
- * @param chunk The Arrow array chunk to cast
- * @return A shared pointer to an Int32Array, or nullptr if the type is
- *         incompatible
+ * @brief Convert an integer Arrow array chunk of any width to Int32Array
+ * @param chunk The Arrow array chunk (its concrete type is SourceArrayType)
+ * @return The Int32Array (nullptr only when Arrow cannot allocate)
+ * @throws std::out_of_range naming the row and value when a value is
+ *         outside int32 (never truncated silently)
  */
 template<typename SourceArrayType>
 inline auto widen_to_int32_array(const arrow::Array& chunk)
@@ -110,7 +114,8 @@ inline auto widen_to_int32_array(const arrow::Array& chunk)
     } else if (std::in_range<int32_t>(src.Value(i))) {
       builder.UnsafeAppend(static_cast<int32_t>(src.Value(i)));
     } else {
-      return nullptr;  // an int64 outside int32: never truncate silently
+      throw std::out_of_range(std::format(
+          "row {}: integer {} is outside the int32 range", i, src.Value(i)));
     }
   }
   std::shared_ptr<arrow::Array> result;
@@ -149,32 +154,60 @@ inline auto widen_to_double_array(const arrow::Array& chunk)
 
 }  // namespace detail
 
+/**
+ * @brief Cast an integer Arrow array chunk of any width (int8 … int64,
+ *        uint8 … uint64) to Int32Array, range-checked
+ *
+ * Input tables are normalised once at read time
+ * (`normalize_integer_columns_to_int32`, arrow_input_guards.hpp), so the
+ * input readers only ever see int32; this is the per-chunk primitive.
+ *
+ * @param chunk The Arrow array chunk to cast
+ * @return The Int32Array, or nullptr when @p chunk is null or not an
+ *         integer array
+ * @throws std::out_of_range when a value is outside int32
+ */
 inline auto cast_to_int32_array(const std::shared_ptr<arrow::Array>& chunk)
     -> std::shared_ptr<arrow::Int32Array>
 {
   if (!chunk) {
     return nullptr;
   }
-
-  const auto tid = chunk->type_id();
-
-  if (tid == arrow::Type::INT32) {
-    return std::static_pointer_cast<arrow::Int32Array>(chunk);
+  switch (chunk->type_id()) {
+    case arrow::Type::INT32:
+      return std::static_pointer_cast<arrow::Int32Array>(chunk);
+    case arrow::Type::INT8:
+      return detail::widen_to_int32_array<arrow::Int8Array>(*chunk);
+    case arrow::Type::INT16:
+      return detail::widen_to_int32_array<arrow::Int16Array>(*chunk);
+    case arrow::Type::INT64:
+      return detail::widen_to_int32_array<arrow::Int64Array>(*chunk);
+    case arrow::Type::UINT8:
+      return detail::widen_to_int32_array<arrow::UInt8Array>(*chunk);
+    case arrow::Type::UINT16:
+      return detail::widen_to_int32_array<arrow::UInt16Array>(*chunk);
+    case arrow::Type::UINT32:
+      return detail::widen_to_int32_array<arrow::UInt32Array>(*chunk);
+    case arrow::Type::UINT64:
+      return detail::widen_to_int32_array<arrow::UInt64Array>(*chunk);
+    default:
+      return nullptr;
   }
+}
 
-  if (tid == arrow::Type::INT16) {
-    return detail::widen_to_int32_array<arrow::Int16Array>(*chunk);
-  }
-
-  if (tid == arrow::Type::INT8) {
-    return detail::widen_to_int32_array<arrow::Int8Array>(*chunk);
-  }
-
-  if (tid == arrow::Type::INT64) {
-    return detail::widen_to_int32_array<arrow::Int64Array>(*chunk);
-  }
-
-  return nullptr;
+/**
+ * @brief The chunk as Int32Array when it is int32, else nullptr
+ *
+ * For readers of input tables, which are normalised to int32 once at read
+ * time (`normalize_integer_columns_to_int32`): any other integer width
+ * reaching them is a missed normalisation, never converted here.
+ */
+inline auto as_int32_array(const std::shared_ptr<arrow::Array>& chunk)
+    -> std::shared_ptr<arrow::Int32Array>
+{
+  return chunk && chunk->type_id() == arrow::Type::INT32
+      ? std::static_pointer_cast<arrow::Int32Array>(chunk)
+      : nullptr;
 }
 
 /**

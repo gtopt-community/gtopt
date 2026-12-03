@@ -1,5 +1,11 @@
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+
 #include <arrow/api.h>
 #include <doctest/doctest.h>
+#include <gtopt/arrow_input_guards.hpp>
 #include <gtopt/block.hpp>
 #include <gtopt/scenario.hpp>
 #include <gtopt/simulation.hpp>
@@ -243,13 +249,37 @@ TEST_SUITE("cast_to_int32_array")
     CHECK(result->Value(2) == 300);
   }
 
-  TEST_CASE("cast int64 outside int32 returns nullptr, never truncates")
+  TEST_CASE("cast int64 outside int32 throws, never truncates")
   {
     arrow::Int64Builder builder;
     REQUIRE(builder.AppendValues({1, 4294967297}).ok());
     std::shared_ptr<arrow::Array> array;
     REQUIRE(builder.Finish(&array).ok());
-    CHECK(cast_to_int32_array(array) == nullptr);
+    std::string what;
+    try {
+      std::ignore = cast_to_int32_array(array);
+    } catch (const std::out_of_range& e) {
+      what = e.what();
+    }
+    CHECK(what.find("row 1") != std::string::npos);
+    CHECK(what.find("4294967297") != std::string::npos);
+  }
+
+  TEST_CASE("cast unsigned arrays to int32")
+  {
+    arrow::UInt8Builder b8;
+    REQUIRE(b8.AppendValues({uint8_t {255}}).ok());
+    std::shared_ptr<arrow::Array> a8;
+    REQUIRE(b8.Finish(&a8).ok());
+    const auto r8 = cast_to_int32_array(a8);
+    REQUIRE(r8 != nullptr);
+    CHECK(r8->Value(0) == 255);
+
+    arrow::UInt32Builder b32;
+    REQUIRE(b32.AppendValues({uint32_t {7}, uint32_t {2147483648U}}).ok());
+    std::shared_ptr<arrow::Array> a32;
+    REQUIRE(b32.Finish(&a32).ok());
+    CHECK_THROWS_AS(std::ignore = cast_to_int32_array(a32), std::out_of_range);
   }
 
   TEST_CASE("cast incompatible type returns nullptr")
@@ -278,6 +308,10 @@ TEST_SUITE("is_compatible_int32_type")
     CHECK(is_compatible_int32_type(arrow::Type::INT16));
     CHECK(is_compatible_int32_type(arrow::Type::INT32));
     CHECK(is_compatible_int32_type(arrow::Type::INT64));
+    CHECK(is_compatible_int32_type(arrow::Type::UINT8));
+    CHECK(is_compatible_int32_type(arrow::Type::UINT16));
+    CHECK(is_compatible_int32_type(arrow::Type::UINT32));
+    CHECK(is_compatible_int32_type(arrow::Type::UINT64));
   }
 
   TEST_CASE("incompatible types")
@@ -308,7 +342,7 @@ TEST_SUITE("make_uid_column with int16/int8 columns")
     CHECK((*result)->Value(2) == 3);
   }
 
-  TEST_CASE("make_uid_column reads int16 column as int32")
+  TEST_CASE("make_uid_column reads a normalised int16 column")
   {
     using TestTraits = ArrowUidTraits<StageUid>;
 
@@ -318,7 +352,9 @@ TEST_SUITE("make_uid_column with int16/int8 columns")
     REQUIRE(stage_builder.Finish(&stage_array).ok());
 
     auto schema = arrow::schema({arrow::field("stage", arrow::int16())});
-    auto table = arrow::Table::Make(schema, {stage_array});
+    // Input tables are normalised to int32 once, at read time.
+    auto table = normalize_integer_columns_to_int32(
+        arrow::Table::Make(schema, {stage_array}), "t.parquet");
 
     auto result = TestTraits::make_uid_column(table, "stage");
     REQUIRE(result.has_value());
@@ -327,7 +363,7 @@ TEST_SUITE("make_uid_column with int16/int8 columns")
     CHECK((*result)->Value(2) == 30);
   }
 
-  TEST_CASE("make_uid_column reads int8 column as int32")
+  TEST_CASE("make_uid_column reads a normalised int8 column")
   {
     using TestTraits = ArrowUidTraits<StageUid>;
 
@@ -337,7 +373,9 @@ TEST_SUITE("make_uid_column with int16/int8 columns")
     REQUIRE(stage_builder.Finish(&stage_array).ok());
 
     auto schema = arrow::schema({arrow::field("stage", arrow::int8())});
-    auto table = arrow::Table::Make(schema, {stage_array});
+    // Input tables are normalised to int32 once, at read time.
+    auto table = normalize_integer_columns_to_int32(
+        arrow::Table::Make(schema, {stage_array}), "t.parquet");
 
     auto result = TestTraits::make_uid_column(table, "stage");
     REQUIRE(result.has_value());
@@ -346,7 +384,7 @@ TEST_SUITE("make_uid_column with int16/int8 columns")
     CHECK((*result)->Value(2) == 6);
   }
 
-  TEST_CASE("make_uid_column reads int64 column as int32")
+  TEST_CASE("make_uid_column reads a normalised int64 column")
   {
     using TestTraits = ArrowUidTraits<StageUid>;
 
@@ -356,13 +394,32 @@ TEST_SUITE("make_uid_column with int16/int8 columns")
     REQUIRE(stage_builder.Finish(&stage_array).ok());
 
     auto schema = arrow::schema({arrow::field("stage", arrow::int64())});
-    auto table = arrow::Table::Make(schema, {stage_array});
+    // Input tables are normalised to int32 once, at read time.
+    auto table = normalize_integer_columns_to_int32(
+        arrow::Table::Make(schema, {stage_array}), "t.parquet");
 
     auto result = TestTraits::make_uid_column(table, "stage");
     REQUIRE(result.has_value());
     CHECK((*result)->Value(0) == 7);
     CHECK((*result)->Value(1) == 8);
     CHECK((*result)->Value(2) == 9);
+  }
+
+  TEST_CASE("make_uid_column rejects a column not normalised to int32")
+  {
+    using TestTraits = ArrowUidTraits<StageUid>;
+
+    arrow::Int64Builder stage_builder;
+    REQUIRE(stage_builder.AppendValues({7, 8}).ok());
+    std::shared_ptr<arrow::Array> stage_array;
+    REQUIRE(stage_builder.Finish(&stage_array).ok());
+
+    auto schema = arrow::schema({arrow::field("stage", arrow::int64())});
+    auto table = arrow::Table::Make(schema, {stage_array});
+
+    auto result = TestTraits::make_uid_column(table, "stage");
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().find("int64") != std::string::npos);
   }
 
   TEST_CASE("make_uid_column rejects incompatible type")
@@ -381,7 +438,7 @@ TEST_SUITE("make_uid_column with int16/int8 columns")
     CHECK_FALSE(result.has_value());
   }
 
-  TEST_CASE("UidToArrowIdx with int16 columns")
+  TEST_CASE("UidToArrowIdx with normalised int16 columns")
   {
     using TestTraits = UidToArrowIdx<StageUid>;
 
@@ -391,7 +448,9 @@ TEST_SUITE("make_uid_column with int16/int8 columns")
     REQUIRE(stage_builder.Finish(&stage_array).ok());
 
     auto schema = arrow::schema({arrow::field("stage", arrow::int16())});
-    auto table = arrow::Table::Make(schema, {stage_array});
+    // Input tables are normalised to int32 once, at read time.
+    auto table = normalize_integer_columns_to_int32(
+        arrow::Table::Make(schema, {stage_array}), "t.parquet");
 
     auto [result, mask] = TestTraits::make_arrow_uids_idx(table);
     REQUIRE(result != nullptr);
@@ -402,7 +461,7 @@ TEST_SUITE("make_uid_column with int16/int8 columns")
     CHECK(result->at({make_uid<Stage>(3)}) == 2);
   }
 
-  TEST_CASE("UidToArrowIdx with int64 columns")
+  TEST_CASE("UidToArrowIdx with normalised int64 columns")
   {
     using TestTraits = UidToArrowIdx<StageUid>;
 
@@ -412,7 +471,9 @@ TEST_SUITE("make_uid_column with int16/int8 columns")
     REQUIRE(stage_builder.Finish(&stage_array).ok());
 
     auto schema = arrow::schema({arrow::field("stage", arrow::int64())});
-    auto table = arrow::Table::Make(schema, {stage_array});
+    // Input tables are normalised to int32 once, at read time.
+    auto table = normalize_integer_columns_to_int32(
+        arrow::Table::Make(schema, {stage_array}), "t.parquet");
 
     auto [result, mask] = TestTraits::make_arrow_uids_idx(table);
     REQUIRE(result != nullptr);

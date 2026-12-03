@@ -80,6 +80,30 @@ def test_write_dataframe_propagates_compression_args_for_parquet(
     assert out_csv.exists()
 
 
+def test_write_dataframe_parquet_integer_columns_are_int32(tmp_path: Path) -> None:
+    """Every converter writing through the shared helper emits int32
+    integer columns (gtopt file policy); floats are untouched."""
+    import pyarrow as pa  # pylint: disable=import-outside-toplevel
+    import pyarrow.parquet as pq  # pylint: disable=import-outside-toplevel
+
+    df = pd.DataFrame(
+        {
+            "scenario": [1, 1],
+            "stage": [1, 2],
+            "block": [1, 2],
+            "uid": [5, 5],
+            "value": [1.0, 2.0],
+        }
+    )
+    assert df["uid"].dtype == "int64"
+    out = write_dataframe(df, tmp_path, "lmax", output_format="parquet")
+    schema = pq.read_schema(out)
+    for col in ("scenario", "stage", "block", "uid"):
+        assert schema.field(col).type == pa.int32(), col
+    assert schema.field("value").type == pa.float64()
+    pd.testing.assert_frame_equal(pd.read_parquet(out), df, check_dtype=False)
+
+
 def test_write_dataframe_unknown_format_raises(tmp_path: Path) -> None:
     df = pd.DataFrame({"scenario": [1], "uid": [1], "value": [1.0]})
     with pytest.raises(ValueError, match="unsupported output_format"):

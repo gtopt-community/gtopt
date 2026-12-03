@@ -938,8 +938,9 @@ PamplParseResult do_parse(Scanner& sc,
   std::size_t statements = 0;
   const bool validate = ctx.limits.effective_enable();
 
-  // 64-bit: the uid after the largest Uid must be detectable, not UB.
-  std::int64_t next_uid = start_uid;
+  // Next uid to assign; empty once the uid after the largest `Uid` is
+  // needed (detected before any narrowing or increment, never UB).
+  std::optional<Uid> next_uid {start_uid};
 
   while (true) {
     sc.skip_ws_comments();
@@ -1190,9 +1191,20 @@ PamplParseResult do_parse(Scanner& sc,
     expr = expr.substr(expr_start, expr_end - expr_start + 1);
     const std::size_t expr_offset = expr_pos + expr_start;
 
+    if (!next_uid) {
+      sc.set_mark(expr_offset);
+      throw std::invalid_argument(
+          "PAMPL: constraint uid overflow (start_uid plus the number of "
+          "constraints exceeds the uid range)");
+    }
+    const Uid this_uid = *next_uid;
+    next_uid = this_uid < std::numeric_limits<Uid>::max()
+        ? std::optional<Uid> {this_uid + 1}
+        : std::nullopt;
+
     // Auto-generate name if none was provided
     if (name.empty()) {
-      name = as_label("uc", static_cast<Uid>(next_uid));
+      name = as_label("uc", this_uid);
       if (!constraint_names.insert(name).second) {
         sc.set_mark(expr_offset);
         throw std::invalid_argument(std::format(
@@ -1226,15 +1238,8 @@ PamplParseResult do_parse(Scanner& sc,
       }
     }
 
-    if (next_uid > std::numeric_limits<Uid>::max()) {
-      sc.set_mark(expr_offset);
-      throw std::invalid_argument(
-          "PAMPL: constraint uid overflow (start_uid plus the number of "
-          "constraints exceeds the uid range)");
-    }
-
     UserConstraint uc;
-    uc.uid = static_cast<Uid>(next_uid++);
+    uc.uid = this_uid;
     uc.name = std::move(name);
     uc.expression = std::move(expr);
     if (!active) {

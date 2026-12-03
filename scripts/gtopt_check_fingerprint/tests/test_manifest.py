@@ -305,8 +305,12 @@ def test_gtopt_run_manifest_verifies_end_to_end(tmp_path: Path) -> None:
     assert report.ok, report.problems()
 
     lmax = case / "system_c0" / "Demand" / "lmax.parquet"
-    # Same values, other bytes (codec): still a different input file.
-    pq.write_table(pq.read_table(lmax), lmax, compression="gzip")
+    # Same values, other bytes: a codec the fixture does not use.  The
+    # fixture is gzip, and a gzip rewrite by the same pyarrow version is
+    # byte-identical (no edit at all).
+    before = hashlib.sha256(lmax.read_bytes()).hexdigest()
+    pq.write_table(pq.read_table(lmax), lmax, compression="zstd")
+    assert hashlib.sha256(lmax.read_bytes()).hexdigest() != before
     problems = verify_manifest(manifest).problems()
     assert [(f.role, f.status) for f in problems] == [("input_table", "changed")]
 

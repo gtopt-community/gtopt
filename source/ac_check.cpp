@@ -765,7 +765,7 @@ struct DerateState
 struct CheckResult
 {
   std::vector<BlockReport> reports;
-  long nr_iterations {0};  ///< Newton iterations, discarded starts too
+  int nr_iterations {0};  ///< Newton iterations, discarded starts too
   int warm_starts {0};
   int fallbacks {0};
   int dc_starts {0};
@@ -4897,7 +4897,9 @@ private:
         };
         m_vflag_.insert(bus);
       }
-      res.nr_iterations += rep.iterations + rep.wasted_iterations;
+      res.nr_iterations =
+          std::add_sat(res.nr_iterations,
+                       std::add_sat(rep.iterations, rep.wasted_iterations));
       res.warm_starts += rep.warm ? 1 : 0;
       res.fallbacks += rep.fallback ? 1 : 0;
       res.dc_starts += rep.dc_start ? 1 : 0;
@@ -5691,7 +5693,7 @@ std::expected<AcCheckStats, Error> ac_check_refine(
   AcCheckStats stats;
   const auto count = [&](const CheckResult& r)
   {
-    stats.nr_iterations += r.nr_iterations;
+    stats.nr_iterations = std::add_sat(stats.nr_iterations, r.nr_iterations);
     stats.warm_starts += r.warm_starts;
     stats.warm_fallbacks += r.fallbacks;
     stats.dc_starts += r.dc_starts;

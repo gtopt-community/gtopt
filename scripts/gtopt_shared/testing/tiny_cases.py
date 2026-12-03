@@ -379,6 +379,10 @@ def write_tiny_results(directory: Path, layout: str = "parquet") -> Path:
     """
     import pandas as pd  # pylint: disable=import-outside-toplevel
 
+    from gtopt_shared.dataframe import (  # pylint: disable=import-outside-toplevel
+        write_parquet,
+    )
+
     for (cls, fld), data in tiny_results().items():
         df = pd.DataFrame(data, columns=["scenario", "stage", "block", "uid", "value"])
         if fld.endswith("_sol"):
@@ -386,11 +390,12 @@ def write_tiny_results(directory: Path, layout: str = "parquet") -> Path:
         d = directory / cls
         d.mkdir(parents=True, exist_ok=True)
         if layout == "parquet":
-            df.to_parquet(d / f"{fld}.parquet", index=False)
+            # gtopt writes integer columns as int32.
+            write_parquet(df, d / f"{fld}.parquet")
         elif layout == "hive":
             part = d / f"{fld}.parquet" / "scene=0" / "phase=0"
             part.mkdir(parents=True, exist_ok=True)
-            df.to_parquet(part / "part.parquet", index=False)
+            write_parquet(df, part / "part.parquet")
         elif layout in ("csv", "csv.zst"):
             df.to_csv(d / f"{fld}_s0_p0.{layout}", index=False)
         elif layout == "wide":

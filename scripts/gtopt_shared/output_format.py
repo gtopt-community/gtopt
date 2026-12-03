@@ -30,6 +30,7 @@ from typing import Any, Final, Literal
 import pandas as pd
 
 from gtopt_shared.csv_io import write_csv
+from gtopt_shared.dataframe import write_parquet
 
 
 OutputFormat = Literal["parquet", "csv"]
@@ -117,9 +118,10 @@ def write_dataframe(
     if output_format == "csv":
         write_csv(df, out)
     else:
-        df.to_parquet(
+        # Integer columns land as int32 (gtopt's file integer type).
+        write_parquet(
+            df,
             out,
-            index=False,
             **_build_parquet_kwargs(
                 compression=compression, compression_level=compression_level
             ),

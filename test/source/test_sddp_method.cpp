@@ -1750,7 +1750,7 @@ TEST_CASE(  // NOLINT
       .gap_change = last.gap_change,
       .lower_bound = last.lower_bound,
       .upper_bound = last.upper_bound,
-      .iterations = std::ssize(*results),
+      .iterations = static_cast<int>(results->size()),
       .converged = last.converged,
       .stationary_converged = last.stationary_converged,
   });

@@ -408,8 +408,10 @@ jobs:
           # missing runtime libraries (skipped automatically if already present,
           # e.g. when the ubuntu.yml build job runs first on this runner).
           # Log messages go to stderr; the binary path is printed to stdout.
-          GTOPT_BIN=$(python tools/get_gtopt_binary.py 2>/tmp/gtopt_dl.log)
-          RC=$?
+          # `|| RC=$?` keeps `bash -e` from exiting on the assignment
+          # itself, which would skip printing the download log below.
+          RC=0
+          GTOPT_BIN=$(python tools/get_gtopt_binary.py 2>/tmp/gtopt_dl.log) || RC=$?
           if [ $RC -ne 0 ]; then
             echo "ERROR: failed to obtain gtopt binary – full output:" >&2
             cat /tmp/gtopt_dl.log >&2

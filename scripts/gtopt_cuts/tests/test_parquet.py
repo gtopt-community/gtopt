@@ -147,19 +147,26 @@ def test_parquet_roundtrip_layout(tmp_path: Path) -> None:
     assert not (tmp_path / "t2.parquet.tmp").exists()  # atomic: tmp renamed
 
 
-def test_int64_columns_accepted(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "int_type",
+    [pa.int8(), pa.int16(), pa.int32(), pa.int64(), pa.uint16(), pa.uint32()],
+    ids=str,
+)
+def test_any_integer_width_accepted(tmp_path: Path, int_type: pa.DataType) -> None:
+    """Index columns of any Arrow integer width read the same values."""
     tbl = pa.table(
         {
-            "phase": pa.array([1, 2], pa.int64()),
-            "scene": pa.array([1, 1], pa.int64()),
+            "phase": pa.array([1, 2], int_type),
+            "scene": pa.array([1, 1], int_type),
             "rhs": pa.array([1.0, 2.0]),
             "s": pa.array([3.0, 4.0]),
         }
     )
-    p = tmp_path / "i64.parquet"
+    p = tmp_path / "ints.parquet"
     pq.write_table(tbl, p)
     t = read_cut_file(p)
     assert [r.phase for r in t.rows] == [1, 2]
+    assert [r.scene for r in t.rows] == [1, 1]
 
 
 @pytest.mark.parametrize(
@@ -170,7 +177,7 @@ def test_int64_columns_accepted(tmp_path: Path) -> None:
         ({"rhs": pa.array([float("nan")]), "s": pa.array([1.0])}, "finite"),
         ({"rhs": pa.array([1.0]), "s": pa.array([float("inf")])}, "finite"),
         ({"rhs": pa.array([None], pa.float64()), "s": pa.array([1.0])}, "null"),
-        ({"phase": pa.array([1.5]), "rhs": pa.array([1.0])}, "int32 or int64"),
+        ({"phase": pa.array([1.5]), "rhs": pa.array([1.0])}, "must be an integer type"),
         ({"s": pa.array([1.0])}, "rhs"),
         ({"bogus": pa.array([1]), "rhs": pa.array([1.0])}, "unexpected column"),
         (

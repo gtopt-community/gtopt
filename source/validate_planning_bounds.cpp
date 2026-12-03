@@ -59,6 +59,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -68,6 +69,7 @@
 #include <vector>
 
 #include <gtopt/array_index_traits.hpp>
+#include <gtopt/arrow_input_guards.hpp>
 #include <gtopt/arrow_types.hpp>
 #include <gtopt/battery_charge_source.hpp>
 #include <gtopt/cycle_close.hpp>
@@ -121,7 +123,8 @@ struct BoundTable
 }
 
 /// Numeric values of an Arrow column as doubles (nulls → NaN).
-/// `nullopt` for a non-numeric column.
+/// `nullopt` for a non-numeric column.  Integer columns are int32 here:
+/// the table is normalised when it is loaded.
 [[nodiscard]] std::optional<std::vector<double>> column_values(
     const ArrowChunkedArray& col)
 {
@@ -137,29 +140,8 @@ struct BoundTable
   };
   for (const auto& chunk : col->chunks()) {
     switch (chunk->type_id()) {
-      case arrow::Type::INT8:
-        append.operator()<arrow::Int8Array>(*chunk);
-        break;
-      case arrow::Type::INT16:
-        append.operator()<arrow::Int16Array>(*chunk);
-        break;
       case arrow::Type::INT32:
         append.operator()<arrow::Int32Array>(*chunk);
-        break;
-      case arrow::Type::INT64:
-        append.operator()<arrow::Int64Array>(*chunk);
-        break;
-      case arrow::Type::UINT8:
-        append.operator()<arrow::UInt8Array>(*chunk);
-        break;
-      case arrow::Type::UINT16:
-        append.operator()<arrow::UInt16Array>(*chunk);
-        break;
-      case arrow::Type::UINT32:
-        append.operator()<arrow::UInt32Array>(*chunk);
-        break;
-      case arrow::Type::UINT64:
-        append.operator()<arrow::UInt64Array>(*chunk);
         break;
       case arrow::Type::FLOAT:
         append.operator()<arrow::FloatArray>(*chunk);
@@ -448,7 +430,16 @@ private:
           "Bound check: cannot read '{}': {} (skipped)", path, table.error());
       return std::nullopt;
     }
-    auto indexed = index_table(*table);
+    // Every integer column of any width becomes int32 (range-checked),
+    // as for the schedule reader; an out-of-range index skips the check.
+    ArrowTable normalized;
+    try {
+      normalized = normalize_integer_columns_to_int32(*table, path);
+    } catch (const std::runtime_error& e) {
+      spdlog::debug("Bound check: '{}': {} (skipped)", path, e.what());
+      return std::nullopt;
+    }
+    auto indexed = index_table(normalized);
     if (!indexed) {
       spdlog::debug(
           "Bound check: '{}' is not a (stage, block) long table (skipped)",

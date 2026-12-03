@@ -2261,7 +2261,7 @@ struct ForwardPassOutcome
   /// across all scenes in this pass.  When zero and
   /// has_feasibility_issue is true, retrying will produce the same
   /// result — the caller's retry loop should break.
-  std::size_t n_fcuts_installed {0};
+  int n_fcuts_installed {0};
   double elapsed_s {0.0};
 };
 

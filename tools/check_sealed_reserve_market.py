@@ -426,7 +426,7 @@ def _raw_parquet(rows: list[dict]) -> bytes:
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    types = {"day": pa.int64(), "hour": pa.int64(), "band": pa.int64()}
+    types = {"day": pa.int32(), "hour": pa.int32(), "band": pa.int32()}
     types |= {"price": pa.float64()}
     table = pa.table(
         {

@@ -119,19 +119,16 @@ struct UidColumn
         return std::unexpected(std::move(msg));
       }
 
-      if (!is_compatible_int32_type(chunk->type_id())) {
+      // Input tables are normalised to int32 once at read time
+      // (`normalize_integer_columns_to_int32`): any other type here is
+      // an error, never converted.
+      auto result = as_int32_array(chunk);
+      if (!result) {
         auto msg =
             std::format("Type mismatch in column '{}': expected {} got {}",
                         name,
                         ArrowTraits<Uid>::Type::type_name(),
                         chunk->type()->ToString());
-        SPDLOG_ERROR(msg);
-        return std::unexpected(std::move(msg));
-      }
-
-      auto result = cast_to_int32_array(chunk);
-      if (!result) {
-        auto msg = std::format("Failed to cast column '{}' to int32", name);
         SPDLOG_ERROR(msg);
         return std::unexpected(std::move(msg));
       }

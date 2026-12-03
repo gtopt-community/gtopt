@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <format>
 #include <limits>
+#include <numeric>
 #include <ranges>
 #include <string>
 #include <tuple>
@@ -24,7 +25,7 @@ namespace gtopt
 namespace
 {
 
-[[nodiscard]] auto top_by_drops(const std::map<uid_t, std::int64_t>& counts,
+[[nodiscard]] auto top_by_drops(const std::map<uid_t, int>& counts,
                                 std::size_t top_n)
     -> std::vector<ApertureDropCount>
 {
@@ -83,15 +84,16 @@ namespace
 void ApertureSummary::accumulate(const ApertureSummary& other)
 {
   const bool was_empty = solves == 0 && dropped() == 0 && fcuts == 0;
-  solves += other.solves;
-  infeasible += other.infeasible;
-  failed += other.failed;
-  fcuts += other.fcuts;
-  fcut_fallbacks += other.fcut_fallbacks;
-  switched_to_hard += other.switched_to_hard;
-  iterations += other.iterations;
-  distinct_dropped += other.distinct_dropped;
-  persistent += other.persistent;
+  // Whole-run (cascade) totals: saturate instead of overflowing `int`.
+  solves = std::add_sat(solves, other.solves);
+  infeasible = std::add_sat(infeasible, other.infeasible);
+  failed = std::add_sat(failed, other.failed);
+  fcuts = std::add_sat(fcuts, other.fcuts);
+  fcut_fallbacks = std::add_sat(fcut_fallbacks, other.fcut_fallbacks);
+  switched_to_hard = std::add_sat(switched_to_hard, other.switched_to_hard);
+  iterations = std::add_sat(iterations, other.iterations);
+  distinct_dropped = std::add_sat(distinct_dropped, other.distinct_dropped);
+  persistent = std::add_sat(persistent, other.persistent);
   dropped_in_last_iteration = other.dropped_in_last_iteration;
   if (was_empty) {
     first = other.first;
@@ -194,7 +196,7 @@ ApertureDropRecord ApertureDropTracker::record(
 
   if (counted > 0) {
     m_scene_iteration_drops_[SceneIterKey {scene, iter}] += counted;
-    m_total_drops_ += counted;
+    m_total_drops_ = std::add_sat(m_total_drops_, counted);
   }
   out.all_already_persistent = all_escalated;
   return out;
@@ -226,9 +228,7 @@ int ApertureDropTracker::drops_in_iteration(
 {
   const std::scoped_lock lock(m_mutex_);
   const auto it = m_iteration_counts_.find(static_cast<int>(iteration_index));
-  return it == m_iteration_counts_.end()
-      ? 0
-      : static_cast<int>(it->second.dropped());
+  return it == m_iteration_counts_.end() ? 0 : it->second.dropped();
 }
 
 int ApertureDropTracker::fcuts_in_iteration(
@@ -236,8 +236,7 @@ int ApertureDropTracker::fcuts_in_iteration(
 {
   const std::scoped_lock lock(m_mutex_);
   const auto it = m_iteration_counts_.find(static_cast<int>(iteration_index));
-  return it == m_iteration_counts_.end() ? 0
-                                         : static_cast<int>(it->second.fcuts);
+  return it == m_iteration_counts_.end() ? 0 : it->second.fcuts;
 }
 
 int ApertureDropTracker::scene_drops_in_iteration(
@@ -310,11 +309,12 @@ ApertureSummary ApertureDropTracker::summary(std::size_t top_n) const
   const std::scoped_lock lock(m_mutex_);
   ApertureSummary s;
   for (const auto& c : m_iteration_counts_ | std::views::values) {
-    s.solves += c.solves;
-    s.infeasible += c.infeasible;
-    s.failed += c.failed;
-    s.fcuts += c.fcuts;
-    s.fcut_fallbacks += c.fcut_fallbacks;
+    // Whole-solve totals: saturate instead of overflowing `int`.
+    s.solves = std::add_sat(s.solves, c.solves);
+    s.infeasible = std::add_sat(s.infeasible, c.infeasible);
+    s.failed = std::add_sat(s.failed, c.failed);
+    s.fcuts = std::add_sat(s.fcuts, c.fcuts);
+    s.fcut_fallbacks = std::add_sat(s.fcut_fallbacks, c.fcut_fallbacks);
   }
   s.iterations = static_cast<int>(m_iteration_counts_.size());
   if (!m_iteration_counts_.empty()) {

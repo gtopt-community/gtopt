@@ -30,11 +30,13 @@
  *     pass.  Integer columns are accepted (they implicitly convert to
  *     float downstream), as are Float32 / Float64 columns.  Any other
  *     column type triggers a hard fail with file / column context.
- *   * :func:`gtopt::narrow_wide_int_columns`  — called once where an
- *     input schedule / aperture table is loaded: INT64 / UINT32 / UINT64
- *     columns (pandas and Arrow CSV default to int64) become the
- *     canonical int32, range-checked, so the readers downstream only
- *     ever see int32 (or double for an out-of-range value column).
+ *   * :func:`gtopt::normalize_integer_columns_to_int32`  — called once
+ *     where an input table is loaded (schedules, aperture tables,
+ *     reserve-market tables, planning-bound checks): every integer column
+ *     of any width (int8 … int64, uint8 … uint64; pandas and Arrow CSV
+ *     default to int64) becomes the canonical int32, range-checked, so
+ *     the readers downstream only ever see int32 (or double for an
+ *     out-of-range value column).
  *
  * All throw ``std::runtime_error`` on the first violation so the user
  * gets a precise diagnosis instead of an opaque solver failure later.
@@ -164,14 +166,14 @@ inline void reject_non_numeric_columns(const arrow::Table& table,
 namespace detail
 {
 
-/// One INT64 / UINT32 / UINT64 column of a loaded input table, as int32
+/// One non-int32 integer column of a loaded input table, as int32
 /// (every value in range) or, for a value column (anything but the
 /// `uid` / `scenario` / `stage` / `block` index columns), as double
 /// (exact up to 2^53).  Throws naming the file, column, row and value.
 template<typename ArrayT>
-[[nodiscard]] inline auto narrow_wide_int_column(const arrow::ChunkedArray& col,
-                                                 std::string_view name,
-                                                 std::string_view path)
+[[nodiscard]] inline auto normalize_int_column(const arrow::ChunkedArray& col,
+                                               std::string_view name,
+                                               std::string_view path)
     -> std::shared_ptr<arrow::ChunkedArray>
 {
   // Downcasts are guarded by the caller's type_id() switch.
@@ -272,17 +274,18 @@ template<typename ArrayT>
 
 }  // namespace detail
 
-/// Normalise the wide integer columns of an input table once, at read
-/// time: every INT64 / UINT32 / UINT64 column becomes int32 when all its
-/// values fit, so the schedule and index readers downstream only handle
-/// int32 (a 64-bit 4294967297 can never silently truncate to 1).  A
+/// Normalise the integer columns of an input table once, at read time:
+/// every integer column that is not int32 (int8, int16, int64, uint8,
+/// uint16, uint32, uint64) becomes int32 when all its values fit, so the
+/// schedule, uid and index readers downstream only handle int32 (a 64-bit
+/// 4294967297 can never silently truncate to 1).  Nulls stay nulls.  A
 /// value outside int32 throws ``std::runtime_error`` naming @p path, the
 /// column, row and value for the `uid` / `scenario` / `stage` / `block`
 /// index columns; a value column (long `value`, wide `uid:N`) is read as
 /// double instead (a real schedule may hold 3e9; an integer schedule
-/// rejects it when the column is read as int32).  Narrower integer
-/// and floating columns are left unchanged.
-[[nodiscard]] inline auto narrow_wide_int_columns(
+/// rejects it when the column is read as int32).  int32 and floating
+/// columns are left unchanged.
+[[nodiscard]] inline auto normalize_integer_columns_to_int32(
     const std::shared_ptr<arrow::Table>& table, std::string_view path)
     -> std::shared_ptr<arrow::Table>
 {
@@ -296,27 +299,44 @@ template<typename ArrayT>
   for (int c = 0; c < table->num_columns(); ++c) {
     const auto& field = schema.field(c);
     const auto& col = *table->column(c);
-    std::shared_ptr<arrow::ChunkedArray> narrowed;
+    const auto& name = field->name();
+    std::shared_ptr<arrow::ChunkedArray> normalized;
     switch (field->type()->id()) {
+      case arrow::Type::INT8:
+        normalized =
+            detail::normalize_int_column<arrow::Int8Array>(col, name, path);
+        break;
+      case arrow::Type::INT16:
+        normalized =
+            detail::normalize_int_column<arrow::Int16Array>(col, name, path);
+        break;
       case arrow::Type::INT64:
-        narrowed = detail::narrow_wide_int_column<arrow::Int64Array>(
-            col, field->name(), path);
+        normalized =
+            detail::normalize_int_column<arrow::Int64Array>(col, name, path);
+        break;
+      case arrow::Type::UINT8:
+        normalized =
+            detail::normalize_int_column<arrow::UInt8Array>(col, name, path);
+        break;
+      case arrow::Type::UINT16:
+        normalized =
+            detail::normalize_int_column<arrow::UInt16Array>(col, name, path);
         break;
       case arrow::Type::UINT32:
-        narrowed = detail::narrow_wide_int_column<arrow::UInt32Array>(
-            col, field->name(), path);
+        normalized =
+            detail::normalize_int_column<arrow::UInt32Array>(col, name, path);
         break;
       case arrow::Type::UINT64:
-        narrowed = detail::narrow_wide_int_column<arrow::UInt64Array>(
-            col, field->name(), path);
+        normalized =
+            detail::normalize_int_column<arrow::UInt64Array>(col, name, path);
         break;
       default:
         break;
     }
-    if (narrowed) {
+    if (normalized) {
       changed = true;
-      fields.push_back(field->WithType(narrowed->type()));
-      cols.push_back(std::move(narrowed));
+      fields.push_back(field->WithType(normalized->type()));
+      cols.push_back(std::move(normalized));
     } else {
       fields.push_back(field);
       cols.push_back(table->column(c));
@@ -325,8 +345,10 @@ template<typename ArrayT>
   if (!changed) {
     return table;
   }
-  return arrow::Table::Make(
-      arrow::schema(std::move(fields)), std::move(cols), table->num_rows());
+  // Keep the schema key-value metadata (cut manifests, provenance).
+  return arrow::Table::Make(arrow::schema(std::move(fields), schema.metadata()),
+                            std::move(cols),
+                            table->num_rows());
 }
 
 }  // namespace gtopt

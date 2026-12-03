@@ -830,16 +830,16 @@ CsvRows reserve_market_public_summary_rows(
           groups += groups.empty() ? g : std::format(";{}", g);
         }
       }
-      f.integer(static_cast<std::int64_t>(day))
+      f.integer(day)
           .text(book.services[c.service].name)
           .text(book.blocks[c.block].name);
       if (with_offered_mw) {
         f.real(c.offered_mw);
       }
       f.real(c.requirement)
-          .integer(static_cast<std::int64_t>(c.kept))
-          .integer(static_cast<std::int64_t>(c.removed))
-          .integer(static_cast<std::int64_t>(c.discarded))
+          .integer(c.kept)
+          .integer(c.removed)
+          .integer(c.discarded)
           .text(groups);
     }
   }
@@ -859,7 +859,7 @@ CsvRows reserve_market_offered_mw_rows(
   });
   for (const auto& [day, clearing] : clearings) {
     for (const auto& c : clearing.caps) {
-      f.integer(static_cast<std::int64_t>(day))
+      f.integer(day)
           .text(book.services[c.service].name)
           .text(book.blocks[c.block].name)
           .real(c.offered_mw);

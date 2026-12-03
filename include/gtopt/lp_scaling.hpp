@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <utility>  // std::cmp_less
 #include <vector>
 
 #include <gtopt/basic_types.hpp>  // Index
@@ -40,6 +41,40 @@
 
 namespace gtopt
 {
+
+namespace detail
+{
+/// Entry @p i of a per-column / per-row objective time-basis table;
+/// `Power` when @p i is negative or past the end (post-flatten columns,
+/// cut rows).  The signed index is range-checked before any conversion,
+/// so a negative index never wraps to a huge offset.
+[[nodiscard]] constexpr auto cost_scale_type_at(
+    std::span<const ConstraintScaleType> types, Index i) noexcept
+    -> ConstraintScaleType
+{
+  return i >= 0 && std::cmp_less(i, types.size())
+      ? types[static_cast<std::size_t>(i)]
+      : ConstraintScaleType::Power;
+}
+}  // namespace detail
+
+/// Objective time-basis of column @p index in the per-column table
+/// @p types (see `detail::cost_scale_type_at`).
+[[nodiscard]] constexpr auto cost_scale_type_at(
+    std::span<const ConstraintScaleType> types, ColIndex index) noexcept
+    -> ConstraintScaleType
+{
+  return detail::cost_scale_type_at(types, index.value_of());
+}
+
+/// Objective time-basis of row @p index in the per-row table @p types
+/// (see `detail::cost_scale_type_at`).
+[[nodiscard]] constexpr auto cost_scale_type_at(
+    std::span<const ConstraintScaleType> types, RowIndex index) noexcept
+    -> ConstraintScaleType
+{
+  return detail::cost_scale_type_at(types, index.value_of());
+}
 
 /// Zero-copy lazy view that applies a per-element scale factor.
 ///

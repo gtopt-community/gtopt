@@ -34,9 +34,9 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <cstdint>
 #include <map>
 #include <mutex>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <span>
@@ -109,21 +109,28 @@ struct ApertureDropRecord
 };
 
 /// Aperture solve / drop counts of one iteration.
+///
+/// All aperture counters (here, in `ApertureSummary`, in
+/// `SolverStatusSnapshot` and in `PlanningLP::SddpSummary`) are plain
+/// `int`: they are bounded by scenes x phases x apertures x iterations
+/// (~1e7 on real cases, far below 2^31).  The whole-solve / cascade
+/// totals are summed with `std::add_sat`, so even an out-of-range run
+/// saturates at INT_MAX instead of overflowing.
 struct ApertureIterationCounts
 {
   IterationIndex iteration_index {};
-  std::int64_t solves {};  ///< aperture LPs solved (feasible + dropped)
-  std::int64_t infeasible {};  ///< dropped: proven infeasible
-  std::int64_t failed {};  ///< dropped: time limit / numerical / other
+  int solves {};  ///< aperture LPs solved (feasible + dropped)
+  int infeasible {};  ///< dropped: proven infeasible
+  int failed {};  ///< dropped: time limit / numerical / other
   /// Infeasible apertures replaced by a feasibility cut (not dropped).
-  std::int64_t fcuts {};
+  int fcuts {};
   /// Dropped infeasible apertures whose feasibility cut could not be
   /// built (a subset of `infeasible`).
-  std::int64_t fcut_fallbacks {};
+  int fcut_fallbacks {};
 
-  [[nodiscard]] constexpr auto dropped() const noexcept -> std::int64_t
+  [[nodiscard]] constexpr auto dropped() const noexcept -> int
   {
-    return infeasible + failed;
+    return std::add_sat(infeasible, failed);
   }
 };
 
@@ -131,20 +138,20 @@ struct ApertureIterationCounts
 struct ApertureDropCount
 {
   Uid uid {unknown_uid};
-  std::int64_t drops {};
+  int drops {};
 };
 
 /// End-of-solve aperture statistics (`ApertureDropTracker::summary()`).
 struct ApertureSummary
 {
-  std::int64_t solves {};  ///< aperture LPs solved over the whole solve
-  std::int64_t infeasible {};  ///< dropped as proven infeasible
-  std::int64_t failed {};  ///< dropped for another non-optimal status
+  int solves {};  ///< aperture LPs solved over the whole solve
+  int infeasible {};  ///< dropped as proven infeasible
+  int failed {};  ///< dropped for another non-optimal status
   /// Infeasible apertures replaced by a feasibility cut.
-  std::int64_t fcuts {};
+  int fcuts {};
   /// Dropped infeasible apertures whose feasibility cut could not be
   /// built (subset of `infeasible`).
-  std::int64_t fcut_fallbacks {};
+  int fcut_fallbacks {};
   /// Distinct (scene, phase, aperture) triples switched from
   /// drop-and-rescale to feasibility cuts (`aperture_fcut_after_drops`).
   int switched_to_hard {};
@@ -162,9 +169,9 @@ struct ApertureSummary
   std::vector<ApertureDropCount> top_phases {};
   std::vector<ApertureDropCount> top_apertures {};
 
-  [[nodiscard]] constexpr auto dropped() const noexcept -> std::int64_t
+  [[nodiscard]] constexpr auto dropped() const noexcept -> int
   {
-    return infeasible + failed;
+    return std::add_sat(infeasible, failed);
   }
 
   /// Dropped share of the aperture solves (0 when nothing was solved).
@@ -291,8 +298,8 @@ private:
   std::map<int, ApertureIterationCounts> m_iteration_counts_;
   std::map<SceneIterKey, int> m_scene_iteration_drops_;
   std::map<SceneIterKey, int> m_scene_iteration_fcuts_;
-  std::map<uid_t, std::int64_t> m_phase_drops_;
-  std::map<uid_t, std::int64_t> m_aperture_drops_;
+  std::map<uid_t, int> m_phase_drops_;
+  std::map<uid_t, int> m_aperture_drops_;
   int m_persistent_count_ {0};
   int m_total_drops_ {0};
   // Soft→hard switch.

@@ -329,7 +329,9 @@ struct AcCheckStats
   double loss_dc_mwh {0.0};
   double seconds {0.0};
   int checks {0};  ///< power-flow sweeps (1 + derate re-checks)
-  long nr_iterations {0};  ///< Newton iterations of every sweep
+  /// Newton iterations of every sweep (saturating sum of the per-block
+  /// `int` counts: blocks x sweeps x max_iterations, far below 2^31).
+  int nr_iterations {0};
   int warm_starts {0};
   /// Newton sparse LU (every sweep): the backend and its work
   sparse_lu::Backend linear_solver {sparse_lu::Backend::builtin};

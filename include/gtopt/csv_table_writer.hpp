@@ -21,8 +21,9 @@
  *     the plain `a,b,c` lines gtopt always wrote.
  *  2. Otherwise text columns are quoted by Arrow (`QuotingStyle::Needed`,
  *     embedded quotes doubled) and number columns are typed Arrow columns
- *     (int64 when every cell is an integer, else float64 — same values,
- *     never quoted).
+ *     (int32 when every cell is an integer -- an integer outside int32 is
+ *     an error --, float64 otherwise or when the column is declared
+ *     `CsvKind::real`; never quoted).
  *  3. A header name with structural characters gets the header quoted too.
  *
  * `CsvRows` is the typed, row-by-row variant (text / real / integer
@@ -45,6 +46,7 @@
 
 #pragma once
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -70,8 +72,11 @@ namespace gtopt
 /// How a CSV column is rendered when quoting is needed (see file comment).
 enum class CsvKind : std::uint8_t
 {
-  number,  ///< numeric text (`std::format` output); never quoted
+  number,  ///< numeric text (`std::format` output); never quoted; an
+           ///< all-integer column is int32, else float64
   text,  ///< free text / identifiers; quoted by Arrow when needed
+  real,  ///< numeric text that is always a float64 column (a value such
+         ///< as an objective that may happen to be integral); never quoted
 };
 
 /// One column of a `CsvTable`.
@@ -162,10 +167,20 @@ public:
   CsvRows& text(std::string_view v);
   CsvRows& real(double v);
   CsvRows& real(std::optional<double> v);  ///< empty cell when unset
-  CsvRows& integer(std::int64_t v);
+  /// Integer cell, stored and written as an int32 column (the standard
+  /// integer type of every gtopt table).  A value outside the int32 range
+  /// is an error (throws std::out_of_range), never silently widened.
+  template<std::integral T>
+  CsvRows& integer(T v)
+  {
+    if (!std::in_range<std::int32_t>(v)) {
+      throw_integer_out_of_range();
+    }
+    return append_integer(static_cast<std::int32_t>(v));
+  }
 
   /// Number of complete rows.
-  [[nodiscard]] std::int64_t rows() const noexcept { return m_rows_; }
+  [[nodiscard]] std::size_t rows() const noexcept { return m_rows_; }
 
   /// The Arrow table (every row complete).
   [[nodiscard]] std::expected<std::shared_ptr<arrow::Table>, std::string>
@@ -181,15 +196,17 @@ private:
   template<typename T>
   [[nodiscard]] std::vector<T>& cell(Kind kind);
   void advance() noexcept;
+  CsvRows& append_integer(std::int32_t v);
+  [[noreturn]] void throw_integer_out_of_range() const;
 
   std::vector<Column> m_columns_;
   std::vector<std::variant<std::vector<std::string>,
                            std::vector<std::optional<double>>,
-                           std::vector<std::int64_t>>>
+                           std::vector<std::int32_t>>>
       m_cells_;
   bool m_quote_text_ {true};
   std::size_t m_cell_ {0};
-  std::int64_t m_rows_ {0};
+  std::size_t m_rows_ {0};
 };
 
 /// @p table as CSV text, written by `arrow::csv::WriteCSV` with the

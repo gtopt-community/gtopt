@@ -42,6 +42,8 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from gtopt_shared.dataframe import int32_table
+
 _KEYS = ["stage", "block", "uid"]
 #: Rows listed in the report per check (the count is always complete).
 MAX_LISTED = 50
@@ -58,7 +60,9 @@ def _read(path: Path) -> pd.DataFrame | None:
 def _write_like(path: Path, df: pd.DataFrame) -> None:
     schema = pq.read_schema(path)
     pq.write_table(
-        pa.Table.from_pandas(df[schema.names], schema=schema, preserve_index=False),
+        int32_table(
+            pa.Table.from_pandas(df[schema.names], schema=schema, preserve_index=False)
+        ),
         path,
         compression="zstd",
     )
@@ -274,7 +278,9 @@ def _scalar_pmin_to_schedule(
         gpath.parent.mkdir(parents=True, exist_ok=True)
         add = add.astype({"stage": "int32", "block": "int32", "uid": "int32"})
         pq.write_table(
-            pa.Table.from_pandas(add, preserve_index=False), gpath, compression="zstd"
+            int32_table(pa.Table.from_pandas(add, preserve_index=False)),
+            gpath,
+            compression="zstd",
         )
 
 
@@ -488,7 +494,9 @@ def _reconcile_commitments(
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
             pq.write_table(
-                pa.Table.from_pandas(df, preserve_index=False), path, compression="zstd"
+                int32_table(pa.Table.from_pandas(df, preserve_index=False)),
+                path,
+                compression="zstd",
             )
     rep["commitment_pmin_clamped_rows"] = rows_clamped
     rep["commitment_forced_on_released"] = released
@@ -647,7 +655,9 @@ def _move_pmin_to_commitments(
             cpath.parent.mkdir(parents=True, exist_ok=True)
             add = add.astype({"stage": "int32", "block": "int32", "uid": "int32"})
             pq.write_table(
-                pa.Table.from_pandas(add.sort_values(_KEYS), preserve_index=False),
+                int32_table(
+                    pa.Table.from_pandas(add.sort_values(_KEYS), preserve_index=False)
+                ),
                 cpath,
                 compression="zstd",
             )
@@ -857,6 +867,8 @@ def reconcile_battery_close(
         path = in_dir / "Battery" / "annual_standing_loss.parquet"
         path.parent.mkdir(parents=True, exist_ok=True)
         pq.write_table(
-            pa.Table.from_pandas(df, preserve_index=False), path, compression="zstd"
+            int32_table(pa.Table.from_pandas(df, preserve_index=False)),
+            path,
+            compression="zstd",
         )
     return out

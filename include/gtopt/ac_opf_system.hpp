@@ -80,7 +80,9 @@ struct AcOpfStats
   int failed {0};
   int warm {0};
   int fallbacks {0};
-  long iterations {0};
+  /// Saturating sum of the per-block `int` iteration counts (blocks x
+  /// max_iterations, far below 2^31).
+  int iterations {0};
   double cost_dc {0.0};  ///< Σ dispatch cost of the solved blocks [$]
   double cost_ac {0.0};  ///< Σ AC-OPF cost [$]
   double redispatch_mwh {0.0};

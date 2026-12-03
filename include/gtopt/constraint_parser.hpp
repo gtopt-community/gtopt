@@ -32,13 +32,16 @@
 
 #pragma once
 
+#include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <gtopt/constraint_expr.hpp>
 #include <gtopt/pampl_limits.hpp>
@@ -132,6 +135,49 @@ private:
  *        byte length is unchanged (a caret column stays aligned).
  */
 [[nodiscard]] std::string printable_for_diagnostic(std::string_view text);
+
+namespace detail
+{
+/**
+ * @brief Append the inclusive range `start..end` to @p out, in int32.
+ *
+ * The one range expansion of the constraint grammar (`in {a..b}`
+ * if-condition sets and `{a..b}` index sets).  An empty range
+ * (`end < start`) appends nothing.  The count is computed in unsigned
+ * 32-bit arithmetic (exact for any int32 pair) and the loop stops on
+ * `end` itself, so `0..2147483647` neither overflows nor goes through a
+ * 64-bit intermediate.
+ *
+ * @return `false` (and @p out unchanged) when the range would make
+ *         @p out hold more than @p max_values entries.
+ */
+template<typename T>
+  requires std::same_as<T, std::int32_t>
+[[nodiscard]] constexpr bool expand_range(std::vector<T>& out,
+                                          T start,
+                                          T end,
+                                          std::size_t max_values)
+{
+  if (end < start) {
+    return true;
+  }
+  const std::size_t count =
+      static_cast<std::size_t>(static_cast<std::uint32_t>(end)
+                               - static_cast<std::uint32_t>(start))
+      + 1;
+  if (count > max_values || out.size() > max_values - count) {
+    return false;
+  }
+  out.reserve(out.size() + count);
+  for (T v = start;; ++v) {
+    out.push_back(v);
+    if (v == end) {
+      break;
+    }
+  }
+  return true;
+}
+}  // namespace detail
 
 /**
  * @brief Parser for AMPL-inspired user constraint expressions

@@ -7,11 +7,14 @@
  *            see LICENSING.md
  */
 
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -156,6 +159,41 @@ TEST_CASE("CsvTable integer-only number column stays integral")  // NOLINT
   CHECK(*csv == "uid,name,value\n10,\"q\"\"x\",3\n-4,\"y\",12\n");
 }
 
+TEST_CASE("CsvTable number columns: int32, real, beyond int32")  // NOLINT
+{
+  // A text cell that needs quotes makes Arrow type the number columns.
+  CsvTable table {{
+      {.name = "n", .kind = CsvKind::number},
+      {.name = "name", .kind = CsvKind::text},
+      {.name = "obj", .kind = CsvKind::real},
+      {.name = "big", .kind = CsvKind::number},
+  }};
+
+  SUBCASE("int32 cells stay integral; beyond int32 is a real")
+  {
+    table.add_row({"10", "q\"x", "3", "12345678901"});
+    table.add_row({"-4", "y", "1.5", "-2147483649"});
+    const auto csv = table.to_csv();
+    REQUIRE(csv.has_value());
+    CHECK(csv->starts_with("n,name,obj,big\n10,\"q\"\"x\",3,"));
+    const auto back = read_csv_strings(*csv);
+    REQUIRE(back.has_value());
+    CHECK(back->at(1, "n") == "-4");
+    CHECK(back->at(1, "obj") == "1.5");
+    CHECK(std::stod(back->at(0, "big")) == doctest::Approx(12345678901.0));
+    CHECK(std::stod(back->at(1, "big")) == doctest::Approx(-2147483649.0));
+  }
+
+  SUBCASE("a real column with only integral cells stays real")
+  {
+    table.add_row({"1", "a,b", "7", "1"});
+    table.add_row({"2", "c", "8", "2"});
+    const auto csv = table.to_csv();
+    REQUIRE(csv.has_value());
+    CHECK(*csv == "n,name,obj,big\n1,\"a,b\",7,1\n2,\"c\",8,2\n");
+  }
+}
+
 TEST_CASE("CsvTable ragged rows are an error")  // NOLINT
 {
   auto table = sample_table();
@@ -235,6 +273,25 @@ TEST_CASE("CsvRows typed rows: header unquoted, quotes when needed")  // NOLINT
     rows.text("only");
     CHECK_FALSE(rows.table().has_value());
     CHECK_THROWS(rows.integer(1));
+  }
+
+  SUBCASE("integer columns are int32; out-of-range values are an error")
+  {
+    CsvRows rows {cols};
+    rows.text("a").real(1.0).integer(std::int64_t {2147483647});
+    rows.text("b").real(1.0).integer(std::size_t {3});
+    rows.text("c").real(1.0).integer(std::int8_t {-5});
+    const auto table = rows.table();
+    REQUIRE(table.has_value());
+    CHECK((*table)->schema()->GetFieldByName("n")->type()->id()
+          == arrow::Type::INT32);
+
+    CsvRows bad {cols};
+    bad.text("x").real(1.0);
+    CHECK_THROWS_AS(bad.integer(std::int64_t {2147483648}), std::out_of_range);
+    CHECK_THROWS_AS(bad.integer(std::uint32_t {2147483648U}),
+                    std::out_of_range);
+    CHECK_THROWS_AS(bad.integer(std::int64_t {-2147483649}), std::out_of_range);
   }
 
   SUBCASE("write to a file")

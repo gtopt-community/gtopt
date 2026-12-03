@@ -127,3 +127,18 @@ def test_emit_errors_and_no_solar(tmp_path: Path) -> None:
     dlr = em.emit(tmp_path, w, p2, em.uniform_blocks(4, 2), fmt="csv")
     assert dlr["solar_mode"] == "none" and dlr["v_pu"] == pytest.approx(0.98)
     assert "solar_irradiance" not in dlr["critical_spans"][0]
+
+
+def test_write_long_parquet_index_columns_are_int32(tmp_path: Path) -> None:
+    """The long schedule gtopt reads has int32 index columns."""
+    import pyarrow as pa  # pylint: disable=import-outside-toplevel
+    import pyarrow.parquet as pq  # pylint: disable=import-outside-toplevel
+
+    blocks = [em.Block(stage=1, block=1, start=0, hours=1)]
+    path = tmp_path / "Line" / "tmax_ab.parquet"
+    em.write_long(path, blocks, [1001, 1002], np.array([[5.0, 6.0]]))
+    schema = pq.read_schema(path)
+    for col in ("scenario", "stage", "block", "uid"):
+        assert schema.field(col).type == pa.int32(), col
+    assert schema.field("value").type == pa.float64()
+    assert pq.read_table(path).column("uid").to_pylist() == [1001, 1002]

@@ -44,6 +44,8 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from gtopt_shared.dataframe import int32_table
+
 from gtopt_daily.names import NameMap, match_names
 
 PHASE0_DEMAND_MODES = ("pcp-shape", "plp")
@@ -138,7 +140,9 @@ def _replace_rows(path: Path, new: pd.DataFrame, n_hours: int) -> int:
     idx = [c for c in ("scenario", "stage", "block", "uid") if c in out.columns]
     out = out.sort_values(idx, kind="stable").reset_index(drop=True)
     pq.write_table(
-        pa.Table.from_pandas(out, schema=table.schema, preserve_index=False),
+        int32_table(
+            pa.Table.from_pandas(out, schema=table.schema, preserve_index=False)
+        ),
         path,
         compression="zstd",
     )
@@ -306,7 +310,9 @@ def overlay_commitments(
         dst = in_dir / "Commitment" / f"{k}.parquet"
         dst.parent.mkdir(parents=True, exist_ok=True)
         pq.write_table(
-            pa.Table.from_pandas(df, preserve_index=False), dst, compression="zstd"
+            int32_table(pa.Table.from_pandas(df, preserve_index=False)),
+            dst,
+            compression="zstd",
         )
     report.counts["commitments"] = len(out)
     report.counts["commitments_unmapped"] = len(skipped)

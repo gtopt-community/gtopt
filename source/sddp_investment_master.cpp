@@ -725,7 +725,7 @@ auto solve_investment_master(const Planning& planning,
     // cut; see `SceneCapSubgradients`), both in the same folded LP space,
     // using the tested backward-pass cut convention
     // (row[K] = −g, rhs = V − Σ g·K̂).
-    std::size_t cuts_added = 0;
+    int cuts_added = 0;
     const auto scene_lbs = sddp_res->back().scene_lower_bounds;
     const auto subg = read_scene_cap_subgradients(plp, candidates, scene_lbs);
 

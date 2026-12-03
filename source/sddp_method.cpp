@@ -1818,8 +1818,8 @@ auto SDDPPlanningMethod::solve(PlanningLP& planning_lp,
   if (!m_last_results_.empty()) {
     const auto& last = m_last_results_.back();
     // Count only training iterations (all but the final simulation pass).
-    const auto n = std::ssize(m_last_results_);
-    const auto training_iters = n > 1 ? n - 1 : n;
+    const auto n = static_cast<int>(m_last_results_.size());
+    const int training_iters = n > 1 ? n - 1 : n;
     const auto apertures = sddp.aperture_drop_tracker().summary();
     planning_lp.set_sddp_summary({
         .gap = last.gap,

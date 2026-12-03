@@ -131,7 +131,7 @@ struct InvestmentMasterIteration
   /// Proposed integer build count per candidate (candidate order).
   std::vector<double> builds {};
   /// Number of capacity cuts added to the master this iteration.
-  std::size_t cuts_added {};
+  int cuts_added {};
 };
 
 /// Result of running the investment-master loop to convergence (or the

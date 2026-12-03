@@ -13,8 +13,9 @@ from gtopt_config import add_log_level_argument, configure_logging, get_version
 
 __version__ = get_version()
 
-# Columns that are always stored as int32 when present
-_INT32_COLS = {"stage", "block", "scenario"}
+# Columns that are always stored as int32 when present (gtopt's file
+# integer type): the index columns and the long-layout element ``uid``.
+_INT32_COLS = {"stage", "block", "scenario", "uid"}
 
 
 def _infer_schema(df: pd.DataFrame) -> pa.Schema:

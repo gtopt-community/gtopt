@@ -1881,7 +1881,8 @@ ColIndex LinearInterface::emit_cols_to_backend(std::span<const SparseCol> cols,
     return first_col_index;
   }
 
-  const auto ncols = static_cast<int>(std::ssize(cols));
+  const auto ncols =
+      checked_lp_index(cols.size(), "columns", "LinearInterface::add_cols");
   std::vector<int> colbeg(ncols + 1, 0);
   std::vector<int> colind;
   std::vector<double> colval;
@@ -1901,7 +1902,8 @@ ColIndex LinearInterface::emit_cols_to_backend(std::span<const SparseCol> cols,
     colub[c] = uppb;
     colobj[c] =
         apply_col_scale ? col.cost * col.scale * inv_so : col.cost * inv_so;
-    colbeg[c + 1] = static_cast<int>(std::ssize(colind));
+    colbeg[c + 1] = checked_lp_index(
+        colind.size(), "nonzeros", "LinearInterface::add_cols");
 
     // Validation hooks (Phase 2): note bounds + obj per column in
     // the bulk path so bulk callers see the same warnings as
@@ -2486,7 +2488,8 @@ void LinearInterface::add_rows_raw(const std::span<const SparseRow> rows,
     return;
   }
 
-  const auto nrows = static_cast<int>(std::ssize(rows));
+  const auto nrows =
+      checked_lp_index(rows.size(), "rows", "LinearInterface::add_rows");
   const auto first_row_index = RowIndex {m_backend_->get_num_rows()};
 
   // Sum cmap sizes for the CSR reserve hint.  When `eps > 0` this
@@ -2498,6 +2501,10 @@ void LinearInterface::add_rows_raw(const std::span<const SparseRow> rows,
   for (const auto& row : rows) {
     total_nnz += row.cmap.size();
   }
+  // `total_nnz` bounds every `rowind.size()` below (eps only drops
+  // entries), so one check here makes the int32 row starts exact.
+  const auto nnz_bound = static_cast<std::size_t>(
+      checked_lp_index(total_nnz, "nonzeros", "LinearInterface::add_rows"));
 
   // Allocate CSR arrays
   std::vector<int> rowbeg(nrows + 1);
@@ -2505,8 +2512,8 @@ void LinearInterface::add_rows_raw(const std::span<const SparseRow> rows,
   std::vector<double> rowval;
   std::vector<double> rowlb(nrows);
   std::vector<double> rowub(nrows);
-  rowind.reserve(total_nnz);
-  rowval.reserve(total_nnz);
+  rowind.reserve(nnz_bound);
+  rowval.reserve(nnz_bound);
 
   const auto infy = m_backend_->infinity();
   const double infy_guard = bound_note_guard(infy);
@@ -2897,17 +2904,15 @@ namespace
 /// error to ``run_*_pass_all_scenes`` and produces a useful exit
 /// message instead of an opaque SIGSEGV.
 [[gnu::noinline]]
-void check_col_index(const char* fn, ColIndex index, std::int64_t ncols)
+void check_col_index(const char* fn, ColIndex index, Index ncols)
 {
-  if (static_cast<std::int64_t>(index) < 0
-      || static_cast<std::int64_t>(index) >= ncols)
-  {
+  if (const Index i = index.value_of(); i < 0 || i >= ncols) {
     throw std::out_of_range(
         std::format("LinearInterface::{}: col index {} out of range "
                     "[0, {}) — likely a stale ColIndex captured before the "
                     "backend was released and rebuilt with a different layout.",
                     fn,
-                    static_cast<std::int64_t>(index),
+                    index.value_of(),
                     ncols));
   }
 }

@@ -787,6 +787,29 @@ target_link_libraries(
          m
 )
 
+# Imported targets are directory-scoped: without IMPORTED_GLOBAL the
+# standalone / plugin directories do not see them, and
+# configure_install_rpath() (cmake_local/InstallRpath.cmake) silently
+# leaves their directories out of the install RPATH.  An installed gtopt
+# linked against a non-system Arrow (conda, ~/opt prefix) then fails with
+# "libarrow.so.<N>: cannot open shared object file".
+foreach(
+  _gtopt_imported
+  Arrow::arrow_shared
+  Parquet::parquet_shared
+  PkgConfig::SODIUM
+  PkgConfig::LZ4
+  PkgConfig::SNAPPY
+)
+  if(TARGET ${_gtopt_imported})
+    get_target_property(_gtopt_is_imported ${_gtopt_imported} IMPORTED)
+    get_target_property(_gtopt_is_global ${_gtopt_imported} IMPORTED_GLOBAL)
+    if(_gtopt_is_imported AND NOT _gtopt_is_global)
+      set_property(TARGET ${_gtopt_imported} PROPERTY IMPORTED_GLOBAL TRUE)
+    endif()
+  endif()
+endforeach()
+
 # Required: libsodium (Ed25519 verification of signed run policies)
 if(TARGET PkgConfig::SODIUM)
   target_link_libraries(${PROJECT_NAME} PUBLIC PkgConfig::SODIUM)

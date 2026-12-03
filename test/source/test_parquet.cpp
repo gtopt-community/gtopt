@@ -6,6 +6,7 @@
 #include <arrow/io/api.h>
 #include <arrow/util/config.h>
 #include <doctest/doctest.h>
+#include <gtopt/arrow_input_guards.hpp>
 #include <gtopt/arrow_types.hpp>
 #include <gtopt/basic_types.hpp>
 #include <gtopt/schedule.hpp>
@@ -346,9 +347,12 @@ TEST_CASE("Parquet read int16 columns as int32")
     CHECK(table->schema()->field(1)->type()->id() == arrow::Type::INT16);
     CHECK(table->schema()->field(2)->type()->id() == arrow::Type::INT16);
 
-    // Use make_uid_column which should handle int16 -> int32 conversion
+    // Normalised to int32 once, at read time; the index sees int32 only.
+    const auto normalized =
+        normalize_integer_columns_to_int32(table, "int16.parquet");
+    CHECK(normalized->schema()->field(0)->type()->id() == arrow::Type::INT32);
     using TestTraits = UidToArrowIdx<ScenarioUid, StageUid, BlockUid>;
-    auto [result, mask] = TestTraits::make_arrow_uids_idx(table);
+    auto [result, mask] = TestTraits::make_arrow_uids_idx(normalized);
     REQUIRE(result != nullptr);
     CHECK(mask == 7U);
     CHECK(result->size() == 4);

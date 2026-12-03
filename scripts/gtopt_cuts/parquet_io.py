@@ -54,9 +54,11 @@ def _kv(schema: pa.Schema) -> dict[bytes, bytes]:
 
 
 def _int_column(col: pa.ChunkedArray, name: str, path: Path) -> list[int | None]:
-    if not (pa.types.is_int32(col.type) or pa.types.is_int64(col.type)):
+    # Any Arrow integer width is accepted (gtopt writes int32 and casts
+    # every integer input column to int32 at the read boundary).
+    if not pa.types.is_integer(col.type):
         raise CutFormatError(
-            f"{path}: column '{name}' must be int32 or int64, got {col.type}"
+            f"{path}: column '{name}' must be an integer type, got {col.type}"
         )
     return [None if v is None else int(v) for v in col.to_pylist()]
 

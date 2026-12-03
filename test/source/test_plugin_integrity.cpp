@@ -24,6 +24,7 @@
 #include <string_view>
 #include <utility>
 
+#include <dlfcn.h>
 #include <doctest/doctest.h>
 #include <elf.h>
 #include <gnu/libc-version.h>
@@ -750,6 +751,14 @@ TEST_CASE("SolverRegistry - HiGHS plugin identity is verified")  // NOLINT
         CHECK_FALSE(refused(plugin_copy));
         CHECK(logs.contains(plugin_copy.string()));
         CHECK(logs.contains("Loading it anyway"));
+        // Opened but not registered: it stays mapped (never dlclose()d),
+        // so hooks its dependencies installed keep valid code.
+        void* still_loaded =
+            ::dlopen(plugin_copy.c_str(), RTLD_NOW | RTLD_NOLOAD);
+        CHECK(still_loaded != nullptr);
+        if (still_loaded != nullptr) {
+          ::dlclose(still_loaded);  // drop only the NOLOAD reference
+        }
         std::filesystem::remove_all(plugin_copy.parent_path());
       }
       SolverRegistry::set_plugin_check_mode(std::nullopt);

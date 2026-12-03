@@ -21,11 +21,14 @@
 #include <limits>
 #include <map>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 
 #include <arrow/api.h>
 #include <arrow/io/api.h>
+#include <gtopt/arrow_input_guards.hpp>
+#include <gtopt/arrow_types.hpp>
 #include <gtopt/cut_audit.hpp>
 #include <gtopt/path_sandbox_arrow.hpp>
 #include <parquet/arrow/reader.h>
@@ -100,7 +103,13 @@ struct ArrowFile
         std::format("{}: {}", path.string(), combined.status().message()));
   }
   ArrowFile f;
-  f.table = *combined;
+  // Every integer column of any width becomes int32 here, once
+  // (range-checked): the readers below only see int32.
+  try {
+    f.table = normalize_integer_columns_to_int32(*combined, path.string());
+  } catch (const std::runtime_error& e) {
+    return std::unexpected(std::string {e.what()});
+  }
   // The footer key-value metadata is authoritative (every writer puts the
   // manifest there); the Arrow schema metadata fills in missing keys.
   auto kv = std::make_shared<arrow::KeyValueMetadata>();
@@ -147,28 +156,21 @@ struct ArrowFile
   return col->chunk(0);
 }
 
-/// Integer cell (int32 or int64; null → nullopt).
+/// Integer cell (int32: the table is normalised when read; null →
+/// nullopt).
 [[nodiscard]] std::expected<std::optional<int>, std::string> int_cell(
     const std::shared_ptr<arrow::Array>& a, std::int64_t i, std::string_view n)
 {
   if (a->IsNull(i)) {
     return std::optional<int> {};
   }
-  if (const auto i32 = std::dynamic_pointer_cast<arrow::Int32Array>(a)) {
+  if (const auto i32 = as_int32_array(a)) {
     return std::optional<int> {i32->Value(i)};
   }
-  if (const auto i64 = std::dynamic_pointer_cast<arrow::Int64Array>(a)) {
-    const auto v = i64->Value(i);
-    if (v < std::numeric_limits<int>::min()
-        || v > std::numeric_limits<int>::max())
-    {
-      return std::unexpected(
-          std::format("column '{}' row {}: {} out of int range", n, i, v));
-    }
-    return std::optional<int> {static_cast<int>(v)};
-  }
-  return std::unexpected(std::format(
-      "column '{}' must be int32 or int64, got {}", n, a->type()->ToString()));
+  return std::unexpected(
+      std::format("column '{}' must be an integer column, got {}",
+                  n,
+                  a->type()->ToString()));
 }
 
 [[nodiscard]] std::expected<CutTable, std::string> certified_to_table(
@@ -189,12 +191,11 @@ struct ArrowFile
     const auto& name = schema.field(c)->name();
     const auto& type = *schema.field(c)->type();
     auto arr = chunk0(tbl.column(c));
-    const bool is_int =
-        type.id() == arrow::Type::INT32 || type.id() == arrow::Type::INT64;
+    const bool is_int = type.id() == arrow::Type::INT32;
     if (name == "phase" || name == "iteration" || name == "scene") {
       if (!is_int) {
         return std::unexpected(
-            std::format("column '{}' must be int32 or int64, got {}",
+            std::format("column '{}' must be an integer column, got {}",
                         name,
                         type.ToString()));
       }
@@ -283,7 +284,8 @@ internal_rows(const arrow::Table& tbl)
 {
   auto col = [&](std::string_view n)
   { return chunk0(tbl.GetColumnByName(std::string {n})); };
-  const auto type = std::dynamic_pointer_cast<arrow::Int8Array>(col("type"));
+  // `type` is int8 on disk; the read boundary widened it to int32.
+  const auto type = std::dynamic_pointer_cast<arrow::Int32Array>(col("type"));
   const auto phase = std::dynamic_pointer_cast<arrow::Int32Array>(col("phase"));
   const auto scene = std::dynamic_pointer_cast<arrow::Int32Array>(col("scene"));
   const auto iter =

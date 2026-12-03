@@ -631,7 +631,7 @@ TEST_CASE(  // NOLINT
           // Every iteration adds one full-value cut per scene (no α-cut
           // fallback), and LB never decreases across master iterations.
           for (const auto& it : res->iterations) {
-            CHECK(it.cuts_added == planning.simulation.scene_array.size());
+            CHECK(it.cuts_added == std::ssize(planning.simulation.scene_array));
           }
           for (std::size_t i = 1; i < res->iterations.size(); ++i) {
             CHECK(res->iterations[i].lower_bound

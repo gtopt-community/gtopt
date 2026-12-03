@@ -54,6 +54,7 @@ _SCRIPTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 sys.path[:0] = [d for d in (_SCRIPTS_DIR,) if d not in sys.path]
 # pylint: disable-next=wrong-import-position
 from gtopt_shared import safe_archive  # noqa: E402
+from gtopt_shared.dataframe import write_parquet  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -246,7 +247,8 @@ def _build_zip(case_data):
                 else:
                     df = pd.DataFrame(file_content["data"], columns=file_content["columns"])
                     parquet_buf = io.BytesIO()
-                    df.to_parquet(parquet_buf, index=False)
+                    # Integer columns as int32 (gtopt's file integer type).
+                    write_parquet(df, parquet_buf)
                     zf.writestr(
                         f"{input_dir}/{file_path}.parquet",
                         parquet_buf.getvalue(),

@@ -7,6 +7,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from gtopt_shared.case_reader import TimeGrid
@@ -126,4 +128,57 @@ def test_stage_stream_scenario_zero_is_shared(tmp_path: Path, grid: TimeGrid) ->
     res = GtoptResults(tmp_path, grid)
     np.testing.assert_allclose(
         res.stage_of("Line", "capainst_sol", 5), [[3.0, 4.0], [3.0, 4.0]]
+    )
+
+
+_INDEX = ("scenario", "stage", "block", "uid")
+
+
+def _recast_index_columns(root: Path, int_type: str) -> None:
+    """Rewrite every Parquet under *root* with its index columns as *int_type*."""
+    for path in root.rglob("*.parquet"):
+        if path.is_dir():
+            continue
+        df = pd.read_parquet(path)
+        df = df.astype({c: int_type for c in _INDEX if c in df.columns})
+        df.to_parquet(path, index=False)
+
+
+@pytest.mark.parametrize("layout", ("parquet", "hive"))
+def test_tiny_results_parquet_index_columns_are_int32(
+    tmp_path: Path, layout: str
+) -> None:
+    """The fixture mirrors gtopt: integer columns are written as int32."""
+    root = write_tiny_results(tmp_path, layout)
+    files = [p for p in root.rglob("*.parquet") if p.is_file()]
+    assert files
+    for path in files:
+        schema = pq.read_schema(path)
+        for col in _INDEX:
+            if col in schema.names:
+                assert schema.field(col).type == pa.int32(), (path, col)
+
+
+@pytest.mark.parametrize("layout", ("parquet", "hive"))
+@pytest.mark.parametrize("int_type", ("int8", "int16", "int64", "uint32"))
+def test_any_integer_width_reads_the_same(
+    tmp_path: Path, grid: TimeGrid, layout: str, int_type: str
+) -> None:
+    """Index columns of any integer width read to the int32 result."""
+    ref = GtoptResults(write_tiny_results(tmp_path / "ref", layout), grid)
+    other_dir = write_tiny_results(tmp_path / "other", layout)
+    _recast_index_columns(other_dir, int_type)
+    other = GtoptResults(other_dir, grid)
+    for cls, fld in (("Generator", "generation_sol"), ("Bus", "balance_dual")):
+        a, b = ref.blocks(cls, fld), other.blocks(cls, fld)
+        assert sorted(a) == sorted(b)
+        for uid, arr in a.items():
+            np.testing.assert_array_equal(arr, b[uid])
+    np.testing.assert_array_equal(
+        ref.stage_of("Reservoir", "efin_sol", 1),
+        other.stage_of("Reservoir", "efin_sol", 1),
+    )
+    pd.testing.assert_frame_equal(
+        ref.table("Generator", "generation_sol"),
+        other.table("Generator", "generation_sol"),
     )

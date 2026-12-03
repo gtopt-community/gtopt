@@ -29,6 +29,8 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from gtopt_shared.dataframe import int32_table
+
 from gtopt_daily.base import BaseCase
 from gtopt_daily.calendar import Layout
 
@@ -198,8 +200,11 @@ def resample_file(
         idx = table.schema.get_field_index(f.name)
         fields.append(table.schema.field(idx) if idx >= 0 else f)
     dst.parent.mkdir(parents=True, exist_ok=True)
+    # Integer columns as int32 (gtopt file policy), whatever the source had.
     pq.write_table(
-        pa.Table.from_pandas(out, schema=pa.schema(fields), preserve_index=False),
+        int32_table(
+            pa.Table.from_pandas(out, schema=pa.schema(fields), preserve_index=False)
+        ),
         dst,
         compression="zstd",
     )

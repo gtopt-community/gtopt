@@ -13,7 +13,9 @@
 //
 // Helpers are prefixed `asf_` so unity builds don't collide.
 
+#include <cstdint>
 #include <filesystem>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -21,6 +23,8 @@
 #include <arrow/api.h>
 #include <arrow/io/api.h>
 #include <doctest/doctest.h>
+#include <gtopt/array_index_traits.hpp>
+#include <gtopt/arrow_types.hpp>
 #include <gtopt/schedule.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
@@ -309,8 +313,8 @@ TEST_CASE("Integer schedule from a double column — validation")  // NOLINT
 
   SUBCASE("int64 value column: in range loads, 2^32+1 is rejected")
   {
-    // Narrowed once at read time (narrow_wide_int_columns): 4294967297
-    // used to truncate silently to 1 (active) in the int32 widening.
+    // Narrowed once at read time (normalize_integer_columns_to_int32):
+    // 4294967297 used to truncate silently to 1 (active) in the int32 widening.
     asf_write_stage_table(
         input_dir,
         "TestElem",
@@ -410,4 +414,192 @@ TEST_CASE("ObjectLP without input context rejects a file active")  // NOLINT
       .active = Active {FileSched {"act"}},
   };
   CHECK_THROWS_AS(ObjectLP<Bus> {bus}, std::invalid_argument);
+}
+
+// ---------------------------------------------------------------------------
+// Integer input columns of any width are normalised to int32 at read time
+// (normalize_integer_columns_to_int32): the readers downstream only see
+// int32, whatever integer type the file carries.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+/// Write `<input_dir>/<cname>/<fname>.parquet` with stage / uid / value
+/// columns; stage and uid are built from @p stages / @p uids by @p Builder.
+template<typename Builder, typename T>
+void asf_write_typed_table(const std::filesystem::path& input_dir,
+                           std::string_view cname,
+                           std::string_view fname,
+                           const std::vector<T>& stages,
+                           const std::vector<T>& uids,
+                           const ArrowArray& values)
+{
+  const auto dir = input_dir / cname;
+  std::filesystem::create_directories(dir);
+  const auto stage_a = asf_array<Builder>(stages);
+  const auto uid_a = asf_array<Builder>(uids);
+  const arrow::FieldVector fields {
+      arrow::field("stage", stage_a->type()),
+      arrow::field("uid", uid_a->type()),
+      arrow::field("value", values->type()),
+  };
+  const auto table = arrow::Table::Make(arrow::schema(fields),
+                                        {
+                                            stage_a,
+                                            uid_a,
+                                            values,
+                                        });
+  const auto path = (dir / fname).string() + ".parquet";
+  auto out = arrow::io::FileOutputStream::Open(path);
+  REQUIRE(out.ok());
+  REQUIRE(parquet::arrow::WriteTable(
+              *table, arrow::default_memory_pool(), out.ValueOrDie(), 1024)
+              .ok());
+  REQUIRE(out.ValueOrDie()->Close().ok());
+}
+
+/// The error text of loading `TestElem/act` as an `active` schedule.
+[[nodiscard]] auto asf_load_error(const std::filesystem::path& input_dir)
+    -> std::string
+{
+  const auto simulation = asf_simulation();
+  const auto options = asf_options(input_dir);
+  SimulationLP simulation_lp {simulation, options};
+  const System sys;
+  SystemLP system_lp {sys, simulation_lp};
+  const SystemContext sc {simulation_lp, system_lp};
+  const InputContext ic {sc};
+  try {
+    const ActiveSched sched {
+        ic, "TestElem", Id {Uid {7}, "e7"}, Active {FileSched {"act"}}};
+  } catch (const std::runtime_error& e) {
+    return e.what();
+  }
+  return {};
+}
+
+}  // namespace
+
+TEST_CASE_TEMPLATE(  // NOLINT
+    "Integer input columns of every width are read as int32",
+    T,
+    arrow::Int8Builder,
+    arrow::Int16Builder,
+    arrow::Int32Builder,
+    arrow::Int64Builder,
+    arrow::UInt8Builder,
+    arrow::UInt16Builder,
+    arrow::UInt32Builder,
+    arrow::UInt64Builder)
+{
+  using value_t = T::value_type;
+  const auto root = asf_tmp("test_asf_int_widths");
+  const auto input_dir = root / "input";
+  asf_write_typed_table<T>(input_dir,
+                           "TestElem",
+                           "act",
+                           std::vector<value_t> {1, 2},
+                           std::vector<value_t> {7, 7},
+                           asf_array<T>(std::vector<value_t> {0, 1}));
+
+  const auto simulation = asf_simulation();
+  const auto options = asf_options(input_dir);
+  SimulationLP simulation_lp {simulation, options};
+  const System sys;
+  SystemLP system_lp {sys, simulation_lp};
+  const SystemContext sc {simulation_lp, system_lp};
+
+  // The table the schedule readers get: every integer column is int32.
+  const auto table = ArrayIndexBase::read_arrow_table(sc, "TestElem", "act");
+  REQUIRE(table != nullptr);
+  for (const auto& field : table->schema()->fields()) {
+    CHECK(field->type()->id() == arrow::Type::INT32);
+  }
+
+  const InputContext ic {sc};
+  const ActiveSched sched {
+      ic, "TestElem", Id {Uid {7}, "e7"}, Active {FileSched {"act"}}};
+  CHECK(sched.at(make_uid<Stage>(1)) == False);
+  CHECK(sched.at(make_uid<Stage>(2)) == True);
+
+  std::filesystem::remove_all(root);
+}
+
+TEST_CASE("Integer input column outside int32 fails naming it")  // NOLINT
+{
+  const auto root = asf_tmp("test_asf_int_overflow");
+  const auto input_dir = root / "input";
+
+  SUBCASE("int64 stage = 2^31")
+  {
+    asf_write_typed_table<arrow::Int64Builder>(
+        input_dir,
+        "TestElem",
+        "act",
+        std::vector<int64_t> {1, 2147483648},
+        std::vector<int64_t> {7, 7},
+        asf_array<arrow::Int64Builder>(std::vector<int64_t> {0, 1}));
+    const auto what = asf_load_error(input_dir);
+    CHECK(what.find("TestElem/act") != std::string::npos);
+    CHECK(what.find("'stage'") != std::string::npos);
+    CHECK(what.find("row 1") != std::string::npos);
+    CHECK(what.find("2147483648") != std::string::npos);
+    CHECK(what.find("int32 range") != std::string::npos);
+  }
+
+  SUBCASE("uint32 uid = 2^31")
+  {
+    asf_write_typed_table<arrow::UInt32Builder>(
+        input_dir,
+        "TestElem",
+        "act",
+        std::vector<uint32_t> {1, 2},
+        std::vector<uint32_t> {7, 2147483648U},
+        asf_array<arrow::UInt32Builder>(std::vector<uint32_t> {0, 1}));
+    const auto what = asf_load_error(input_dir);
+    CHECK(what.find("TestElem/act") != std::string::npos);
+    CHECK(what.find("'uid'") != std::string::npos);
+    CHECK(what.find("row 1") != std::string::npos);
+    CHECK(what.find("2147483648") != std::string::npos);
+  }
+
+  std::filesystem::remove_all(root);
+}
+
+TEST_CASE("Integer input column nulls survive the int32 read")  // NOLINT
+{
+  const auto root = asf_tmp("test_asf_int_nulls");
+  const auto input_dir = root / "input";
+
+  arrow::Int16Builder vb;
+  REQUIRE(vb.Append(1).ok());
+  REQUIRE(vb.AppendNull().ok());
+  std::shared_ptr<arrow::Array> values;
+  REQUIRE(vb.Finish(&values).ok());
+  asf_write_typed_table<arrow::Int16Builder>(input_dir,
+                                             "TestElem",
+                                             "act",
+                                             std::vector<int16_t> {1, 2},
+                                             std::vector<int16_t> {7, 7},
+                                             values);
+
+  const auto simulation = asf_simulation();
+  const auto options = asf_options(input_dir);
+  SimulationLP simulation_lp {simulation, options};
+  const System sys;
+  SystemLP system_lp {sys, simulation_lp};
+  const SystemContext sc {simulation_lp, system_lp};
+  const auto table = ArrayIndexBase::read_arrow_table(sc, "TestElem", "act");
+  REQUIRE(table != nullptr);
+  const auto value = table->GetColumnByName("value");
+  REQUIRE(value != nullptr);
+  CHECK(value->type()->id() == arrow::Type::INT32);
+  CHECK(value->null_count() == 1);
+  const auto ints = as_int32_array(value->chunk(0));
+  REQUIRE(ints != nullptr);
+  CHECK(ints->Value(0) == 1);
+  CHECK(ints->IsNull(1));
+
+  std::filesystem::remove_all(root);
 }

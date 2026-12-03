@@ -101,6 +101,21 @@ SolverRegistry::~SolverRegistry() = default;
 
 namespace
 {
+/// Keep a plugin that was opened but not registered mapped for the life of
+/// the process (the handle is leaked on purpose, like every registered one).
+/// Opening it ran the initialisers of its whole dependency tree, which may
+/// install process-wide hooks: UCX's libucm (pulled in by the MPI stack a
+/// SCIP build links) patches dlopen/mmap and keeps pointers into libraries
+/// that dlclose() would unmap, so the next dlopen jumped into freed text
+/// and `gtopt --solvers` died with SIGSEGV after refusing a stale plugin.
+void keep_unregistered_plugin_loaded(void* handle) noexcept
+{
+  static_cast<void>(handle);
+}
+}  // namespace
+
+namespace
+{
 /// CLI override of the plugin check mode (`--plugin-check`); 0 = unset,
 /// otherwise `PluginCheckMode` + 1.
 std::atomic<int>& plugin_check_override() noexcept
@@ -795,7 +810,7 @@ bool SolverRegistry::load_plugin(const std::filesystem::path& path)
         std::format("Plugin {} missing required symbols", path.string());
     SPDLOG_WARN("{}", msg);
     m_load_errors_.push_back(msg);
-    ::dlclose(handle);
+    keep_unregistered_plugin_loaded(handle);
     return false;
   }
 
@@ -832,7 +847,7 @@ bool SolverRegistry::load_plugin(const std::filesystem::path& path)
         k_solver_abi_version);
     SPDLOG_ERROR("{}", msg);
     m_load_errors_.push_back(msg);
-    ::dlclose(handle);
+    keep_unregistered_plugin_loaded(handle);
     return false;
   }
 
@@ -843,7 +858,7 @@ bool SolverRegistry::load_plugin(const std::filesystem::path& path)
       SPDLOG_DEBUG("Plugin '{}' already loaded, skipping {}",
                    plugin_name,
                    path.string());
-      ::dlclose(handle);
+      keep_unregistered_plugin_loaded(handle);
       return false;
     }
   }
@@ -863,7 +878,7 @@ bool SolverRegistry::load_plugin(const std::filesystem::path& path)
   report.plugin_name = plugin_name;
   verify_loaded_plugin(handle, path, policy, solver_names, report);
   if (solver_names.empty()) {
-    ::dlclose(handle);
+    keep_unregistered_plugin_loaded(handle);
     return false;
   }
   log_plugin_identity(report, solver_names);

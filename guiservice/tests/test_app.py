@@ -186,6 +186,10 @@ class TestBuildZip:
             # Columns should be readable; no forced type conversion
             assert len(df) == 2
             assert list(df.columns) == ["scenario", "stage", "block", "uid:1"]
+            # Integer columns land as int32 (gtopt file policy), same values.
+            schema = pq.read_schema(io.BytesIO(parquet_bytes))
+            assert all(f.type == pa.int32() for f in schema)
+            assert df["uid:1"].tolist() == [10, 15]
 
     def test_build_zip_preserves_raw_parquet_bytes(self):
         """When raw parquet bytes are available, _build_zip must write them

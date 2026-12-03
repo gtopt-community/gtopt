@@ -2777,10 +2777,7 @@ public:
   [[nodiscard]] ConstraintScaleType col_cost_scale_type_at(
       ColIndex index) const noexcept
   {
-    const auto i = static_cast<size_t>(index);
-    return i < m_scaling_.col_cost_scale_types->size()
-        ? (*m_scaling_.col_cost_scale_types)[i]
-        : ConstraintScaleType::Power;
+    return cost_scale_type_at(*m_scaling_.col_cost_scale_types, index);
   }
 
   /// Whole-vector view of per-column objective time-basis.  Empty when not
@@ -2843,10 +2840,7 @@ public:
   [[nodiscard]] ConstraintScaleType row_cost_scale_type_at(
       RowIndex index) const noexcept
   {
-    const auto i = static_cast<size_t>(index);
-    return i < m_scaling_.row_cost_scale_types->size()
-        ? (*m_scaling_.row_cost_scale_types)[i]
-        : ConstraintScaleType::Power;
+    return cost_scale_type_at(*m_scaling_.row_cost_scale_types, index);
   }
 
   /// Whole-vector view of per-row objective time-basis.  Empty when not

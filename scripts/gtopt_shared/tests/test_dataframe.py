@@ -3,15 +3,24 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from gtopt_shared.dataframe import (
     INDEX_COLS,
+    INT32_MAX,
+    INT32_MIN,
     column_to_uid,
+    int32_columns,
+    int32_table,
     to_long_layout,
     to_wide_layout,
+    write_parquet,
 )
 
 
@@ -157,3 +166,107 @@ def test_plp2gtopt_re_export_shim_preserves_identity() -> None:
 
     assert legacy.to_long_layout is to_long_layout
     assert legacy.to_wide_layout is to_wide_layout
+
+
+# ── int32 file-integer policy ────────────────────────────────────────────
+
+
+def test_int32_columns_casts_every_integer_width() -> None:
+    """Every numpy / nullable integer column becomes int32; others stay."""
+    df = pd.DataFrame(
+        {
+            "scenario": np.array([1, 2], dtype=np.int8),
+            "stage": np.array([1, 2], dtype=np.int16),
+            "block": np.array([1, 2], dtype=np.int64),
+            "uid": np.array([7, 9], dtype=np.uint32),
+            "big": np.array([3, 4], dtype=np.uint64),
+            "opt": pd.array([1, None], dtype="Int64"),
+            "value": [1.5, 2.5],
+            "flag": [True, False],
+            "name": ["a", "b"],
+        }
+    )
+    out = int32_columns(df)
+    for col in ("scenario", "stage", "block", "uid", "big"):
+        assert out[col].dtype == np.int32, col
+        assert out[col].tolist() == df[col].tolist(), col
+    assert out["opt"].dtype == pd.Int32Dtype()
+    assert out["opt"].isna().tolist() == [False, True]
+    assert out["opt"].iloc[0] == 1
+    assert out["value"].dtype == np.float64
+    assert out["flag"].dtype == bool
+    assert out["name"].tolist() == ["a", "b"]
+
+
+def test_int32_columns_keeps_out_of_range_and_no_copy() -> None:
+    """Out-of-range columns are left for gtopt's range check; an all-int32
+    frame is returned as is."""
+    df = pd.DataFrame(
+        {"uid": np.array([1, INT32_MAX + 1], np.int64), "x": np.int32([1, 2])}
+    )
+    out = int32_columns(df)
+    assert out["uid"].dtype == np.int64
+    assert out["x"].dtype == np.int32
+    assert out is df
+    neg = pd.DataFrame({"uid": np.array([INT32_MIN - 1], np.int64)})
+    assert int32_columns(neg)["uid"].dtype == np.int64
+    empty = pd.DataFrame({"uid": pd.Series([], dtype="int64")})
+    assert int32_columns(empty)["uid"].dtype == np.int32
+
+
+def test_int32_table_casts_integer_fields() -> None:
+    """Arrow integer fields of any width become int32 when they fit."""
+    table = pa.table(
+        {
+            "scenario": pa.array([1, None], pa.int64()),
+            "uid": pa.array([3, 4], pa.uint8()),
+            "same": pa.array([5, 6], pa.int32()),
+            "big": pa.array([0, INT32_MAX + 1], pa.int64()),
+            "value": pa.array([1.0, 2.0]),
+        }
+    )
+    out = int32_table(table)
+    assert out.schema.field("scenario").type == pa.int32()
+    assert out.schema.field("uid").type == pa.int32()
+    assert out.schema.field("same").type == pa.int32()
+    assert out.schema.field("big").type == pa.int64()
+    assert out.schema.field("value").type == pa.float64()
+    assert out.column("scenario").to_pylist() == [1, None]
+    assert out.column("uid").to_pylist() == [3, 4]
+    nulls = pa.table({"x": pa.array([None, None], pa.int64())})
+    assert int32_table(nulls).schema.field("x").type == pa.int32()
+
+
+@pytest.mark.parametrize("int_type", ["int8", "int16", "int64", "uint32"])
+def test_write_parquet_index_columns_are_int32(tmp_path: Path, int_type: str) -> None:
+    """A long field table written by :func:`write_parquet` has int32 index
+    columns whatever the in-memory width, and the same values."""
+    df = pd.DataFrame(
+        {
+            "scenario": [1, 1, 2],
+            "stage": [1, 2, 1],
+            "block": [1, 2, 3],
+            "uid": [10, 10, 20],
+            "value": [0.5, 1.5, 2.5],
+        }
+    ).astype({c: int_type for c in ("scenario", "stage", "block", "uid")})
+    path = tmp_path / "f.parquet"
+    write_parquet(df, path, compression="zstd")
+    schema = pq.read_schema(path)
+    for col in ("scenario", "stage", "block", "uid"):
+        assert schema.field(col).type == pa.int32(), col
+    assert schema.field("value").type == pa.float64()
+    back = pd.read_parquet(path)
+    assert back["uid"].tolist() == [10, 10, 20]
+    assert back["value"].tolist() == [0.5, 1.5, 2.5]
+
+
+def test_structural_table_written_as_int32(tmp_path: Path) -> None:
+    """A structural (non-field) table, e.g. a block-hour map built with
+    pandas' default int64, lands as int32 too."""
+    df = pd.DataFrame({"hour": [1, 2, 3], "stage": [1, 1, 1], "block": [1, 1, 2]})
+    assert to_long_layout(df) is None
+    path = tmp_path / "block_hour_map.parquet"
+    write_parquet(df, path)
+    schema = pq.read_schema(path)
+    assert all(f.type == pa.int32() for f in schema)

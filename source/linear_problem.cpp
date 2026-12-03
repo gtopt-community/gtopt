@@ -87,6 +87,20 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
   // when there are no rows to scale.
 
   using fp_index_t = FlatLinearProblem::index_t;
+  // The solver APIs take int32 dimensions.  Checked here, before Pass 1,
+  // so the int32 per-column counts below cannot wrap either: a column
+  // holds at most one entry per row (`row.cmap` is keyed by column).
+  if (std::cmp_greater(ncols, lp_index_limit)
+      || std::cmp_greater(nrows, lp_index_limit)) [[unlikely]]
+  {
+    throw std::overflow_error(
+        std::format("LP '{}' has {} columns and {} rows; the solver APIs "
+                    "accept at most {} of each (32-bit indices)",
+                    pname,
+                    ncols,
+                    nrows,
+                    lp_index_limit));
+  }
   std::vector<fp_index_t> matbeg(ncols + 1, 0);
   std::vector<fp_index_t> matind;
   std::vector<double> matval;
@@ -126,17 +140,17 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
     }
   }
 
-  // Convert counts to start offsets (exclusive prefix sum)
+  // Convert counts to start offsets (exclusive prefix sum).  The total
+  // is summed in 64 bits: past INT32_MAX the int32 starts would wrap
+  // silently and corrupt the matrix handed to the solver.
   {
-    fp_index_t cumsum = 0;
-    for (size_t c = 0; c < ncols; ++c) {
-      const auto count = matbeg[c];
-      matbeg[c] = cumsum;
-      cumsum += count;
+    const auto total = csc_starts_from_counts(matbeg);
+    if (!total) [[unlikely]] {
+      throw std::overflow_error(
+          lp_nnz_overflow_message(total.error(), ncols, nrows, pname));
     }
-    matbeg[ncols] = cumsum;
 
-    const auto nnzero = static_cast<size_t>(cumsum);
+    const auto nnzero = static_cast<size_t>(*total);
     matind.resize(nnzero);
     matval.resize(nnzero);
   }
@@ -1177,6 +1191,61 @@ BoundEnvelopeReport scan_bound_envelope(std::span<const double> collb,
     }
   }
   return report;
+}
+
+std::expected<FlatLinearProblem::index_t, std::int64_t> csc_starts_from_counts(
+    std::span<FlatLinearProblem::index_t> starts) noexcept
+{
+  assert(!starts.empty());
+  const auto counts = starts.first(starts.size() - 1);
+  std::int64_t total = 0;
+  for (const auto count : counts) {
+    total += count;
+  }
+  if (total > lp_index_limit) [[unlikely]] {
+    return std::unexpected(total);
+  }
+  // Every partial sum is <= total <= INT32_MAX: the int32 sum cannot wrap.
+  FlatLinearProblem::index_t cumsum = 0;
+  for (auto& slot : counts) {
+    const auto count = slot;
+    slot = cumsum;
+    cumsum += count;
+  }
+  starts.back() = cumsum;
+  return cumsum;
+}
+
+std::string lp_nnz_overflow_message(std::int64_t nnz,
+                                    std::size_t ncols,
+                                    std::size_t nrows,
+                                    std::string_view lp_name)
+{
+  return std::format(
+      "LP '{}' has {} nonzeros, which exceeds the 32-bit limit ({}) of the "
+      "solver APIs (ncols={}, nrows={}); reduce the problem size (fewer "
+      "blocks, stages or scenarios per LP) or split it",
+      lp_name.empty() ? std::string_view {"<unnamed>"} : lp_name,
+      nnz,
+      lp_index_limit,
+      ncols,
+      nrows);
+}
+
+FlatLinearProblem::index_t checked_lp_index(std::size_t n,
+                                            std::string_view what,
+                                            std::string_view where)
+{
+  if (const auto v = checked_integral<FlatLinearProblem::index_t>(n)) [[likely]]
+  {
+    return *v;
+  }
+  throw std::overflow_error(
+      std::format("{}: {} {} exceeds the 32-bit limit ({}) of the solver APIs",
+                  where,
+                  n,
+                  what,
+                  lp_index_limit));
 }
 
 }  // namespace gtopt

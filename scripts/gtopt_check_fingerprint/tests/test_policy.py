@@ -376,7 +376,7 @@ def test_rules_entries_limits_options() -> None:
         "model_options": {"demand_fail_cost": 1000},
     }
     found = evaluate(policy, facts)
-    assert {v.split(":")[0] for v in found} == {
+    assert {v.split(":", maxsplit=1)[0] for v in found} == {
         "options.scale_objective",
         "options.use_kirchhoff",
     }
@@ -767,8 +767,12 @@ def test_gtopt_signed_policy_end_to_end(tmp_path: Path) -> None:
 
     # 5. An edited input table is refused (the policy pins input hashes).
     lmax = case / "system_c0" / "Demand" / "lmax.parquet"
-    # Same values, other bytes (codec): a different input file.
-    pq.write_table(pq.read_table(lmax), lmax, compression="gzip")
+    # Same values, other bytes: a codec the fixture does not use.  The
+    # fixture is gzip, and a gzip rewrite by the same pyarrow version is
+    # byte-identical (no edit at all).
+    before = hashlib.sha256(lmax.read_bytes()).hexdigest()
+    pq.write_table(pq.read_table(lmax), lmax, compression="zstd")
+    assert hashlib.sha256(lmax.read_bytes()).hexdigest() != before
     bad = tmp_path / "bad"
     proc = _run(
         binary,

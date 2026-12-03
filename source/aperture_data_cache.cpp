@@ -85,10 +85,11 @@ auto load_one_file(const FileInfo& info) -> std::optional<FileResult>
                  table_result.error());
     return std::nullopt;
   }
-  // INT64 / UINT32 / UINT64 columns (pandas default) become int32 here,
-  // range-checked, so the readers below only handle int32.
+  // Every integer column (any width; pandas defaults to int64) becomes
+  // int32 here, range-checked, so the readers below only handle int32.
   try {
-    table_result = narrow_wide_int_columns(*table_result, info.path.string());
+    table_result =
+        normalize_integer_columns_to_int32(*table_result, info.path.string());
   } catch (const std::runtime_error& e) {
     spdlog::warn("ApertureDataCache: {}", e.what());
     return std::nullopt;
@@ -198,8 +199,8 @@ auto load_one_file(const FileInfo& info) -> std::optional<FileResult>
     };
   }
 
-  auto stage_arr = cast_to_int32_array(single_chunk(stage_col));
-  auto block_arr = cast_to_int32_array(single_chunk(block_col));
+  auto stage_arr = as_int32_array(single_chunk(stage_col));
+  auto block_arr = as_int32_array(single_chunk(block_col));
   if (!stage_arr || !block_arr) {
     spdlog::warn(
         "ApertureDataCache: {}: stage/block columns must be integer "
@@ -244,7 +245,7 @@ auto load_one_file(const FileInfo& info) -> std::optional<FileResult>
     auto val_arr = cast_to_double_array(val_chunk);
     std::shared_ptr<arrow::Int32Array> ival_arr;
     if (!val_arr) {
-      ival_arr = cast_to_int32_array(val_chunk);
+      ival_arr = as_int32_array(val_chunk);
     }
     if (!val_arr && !ival_arr) {
       spdlog::warn("ApertureDataCache: {}: column '{}' has non-numeric type {}",

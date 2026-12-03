@@ -15,6 +15,8 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
+#include <expected>
 #include <format>
 #include <limits>
 #include <memory>
@@ -333,6 +335,37 @@ struct BoundEnvelopeReport
     std::span<const double> rowub,
     double infinity,
     double large_bound) noexcept;
+
+/// Largest nonzero / index count the solver C APIs accept: every backend
+/// (CPLEX `CPXcopylp`, HiGHS `HighsInt`, CLP/CBC `CoinBigIndex`, MindOpt,
+/// Gurobi, SCIP) takes 32-bit `int` column starts and indices, and so
+/// does `FlatLinearProblem::index_t`.
+inline constexpr std::int64_t lp_index_limit =
+    std::numeric_limits<FlatLinearProblem::index_t>::max();
+
+/// Turn per-column nonzero counts into CSC column starts, in place.
+///
+/// On entry `starts[0 .. n-1]` hold the per-column counts (the last slot
+/// is ignored); on success `starts[c]` is the exclusive prefix sum and
+/// `starts[n]` the total.  The total is accumulated in 64 bits: when it
+/// exceeds `lp_index_limit` the int32 starts would wrap silently, so
+/// `starts` is left untouched and the exact 64-bit total is returned as
+/// the error instead.  `starts` must not be empty.
+[[nodiscard]] std::expected<FlatLinearProblem::index_t, std::int64_t>
+csc_starts_from_counts(std::span<FlatLinearProblem::index_t> starts) noexcept;
+
+/// Error text for an LP whose nonzero count does not fit the 32-bit
+/// solver APIs (thrown by `LinearProblem::flatten`).
+[[nodiscard]] std::string lp_nnz_overflow_message(std::int64_t nnz,
+                                                  std::size_t ncols,
+                                                  std::size_t nrows,
+                                                  std::string_view lp_name);
+
+/// Narrow a count / CSR-CSC start (`what`, e.g. "nonzeros") to the 32-bit
+/// solver index type.  Throws `std::overflow_error` naming @p where,
+/// @p what and the value when @p n exceeds `lp_index_limit`.
+[[nodiscard]] FlatLinearProblem::index_t checked_lp_index(
+    std::size_t n, std::string_view what, std::string_view where);
 
 /**
  * @class LinearProblem

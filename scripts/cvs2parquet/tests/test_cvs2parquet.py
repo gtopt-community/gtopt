@@ -34,6 +34,23 @@ def test_infer_schema_int32_columns():
     assert schema.field("val").type == pa.float64()
 
 
+@pytest.mark.parametrize("use_schema", [False, True])
+def test_csv_to_parquet_long_layout_uid_is_int32(tmp_path, use_schema):
+    """The long-layout element ``uid`` is an index column: int32, not float."""
+    csv_path = _write_csv(
+        tmp_path,
+        "long.csv",
+        "scenario,stage,block,uid,value\n1,1,1,7,1.5\n1,1,2,7,2.5\n",
+    )
+    out_path = tmp_path / "long.parquet"
+    csv_to_parquet(str(csv_path), str(out_path), use_schema=use_schema)
+    schema = pq.read_schema(out_path)
+    for col in ("scenario", "stage", "block", "uid"):
+        assert schema.field(col).type == pa.int32(), col
+    assert schema.field("value").type == pa.float64()
+    assert pd.read_parquet(out_path)["uid"].tolist() == [7, 7]
+
+
 def test_infer_schema_no_index_cols():
     df = pd.DataFrame({"a": [1.0], "b": [2.0]})
     schema = _infer_schema(df)
