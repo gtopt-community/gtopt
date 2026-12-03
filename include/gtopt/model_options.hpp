@@ -1123,7 +1123,7 @@ struct ModelOptions
   /// @name Security-constrained dispatch (`contingency_*`)
   /// @{
   /// Security-constrained dispatch (preventive branch N-1 via LODF,
-  /// docs/analysis/security_constrained_dispatch.md): `off` (default; LP
+  /// formulation §5.6 quater): `off` (default; LP
   /// and outputs untouched), `report` (post-solve DC check of the listed
   /// contingencies, no rows added) or `preventive` (lazy C81 rows +
   /// warm re-solve until no violation).  `corrective` is reserved

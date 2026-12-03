@@ -558,6 +558,21 @@ elseif(DEFINED GTOPT_BINARY_PATH AND GTOPT_BINARY_PATH)
   )
 endif()
 
+# Unit suites also hold a few small solves (plp2gtopt ray / seepage /
+# results round trips, igtopt kitchen sink): give every *-unit test the
+# compiled gtopt, or the test guard stub fails them with rc 127.
+get_property(_scripts_tests DIRECTORY PROPERTY TESTS)
+list(FILTER _scripts_tests INCLUDE REGEX "^scripts-.*-unit$")
+if(TARGET gtoptStandalone)
+  set(_scripts_unit_bin "$<TARGET_FILE:gtoptStandalone>")
+elseif(DEFINED GTOPT_BINARY_PATH AND GTOPT_BINARY_PATH)
+  set(_scripts_unit_bin "${GTOPT_BINARY_PATH}")
+endif()
+if(_scripts_tests AND _scripts_unit_bin)
+  set_property(TEST ${_scripts_tests} APPEND PROPERTY
+    ENVIRONMENT "GTOPT_BIN=${_scripts_unit_bin}")
+endif()
+
 # ---- Public-CLI round trips (tool -> gtopt solve) ----
 # The needs_gtopt cases of scripts/tests/test_public_cli.py; they skip
 # cleanly when no gtopt binary is found.

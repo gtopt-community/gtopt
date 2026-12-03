@@ -133,8 +133,8 @@ def _uids(names: Sequence[str]) -> dict[str, int]:
 
 
 def planning_json(v: Variant) -> dict[str, Any]:
-    """gtopt planning JSON of a variant (schema of
-    docs/analysis/security_constrained_dispatch.md §9.2)."""
+    """gtopt planning JSON of a variant (``contingency_array`` of
+    docs/input-data.md §3.37)."""
     net = v.net
     mo: dict[str, Any] = {
         "use_single_bus": False,

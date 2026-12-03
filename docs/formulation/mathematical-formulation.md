@@ -3403,8 +3403,7 @@ limit: soft-row slack or residual overload), then the block, the
 outaged lines, the pre-contingency flow and both directions' limits and
 ratings.
 
-**Not in the MVP** (see
-`docs/analysis/security_constrained_dispatch.md` §11): SDDP / cascade
+**Not in the MVP**: SDDP / cascade
 (rejected), MIP (rejected in `preventive`), generator contingencies
 (rejected), corrective mode (rejected), `contingency_islanding = shed`
 (rejected), expansion candidates (rejected).

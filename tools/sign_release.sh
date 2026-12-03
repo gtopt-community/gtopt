@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 #
 # Sign the files of a gtopt release with minisign (docs/security.md,
-# "Release signing"; design: docs/design/release-signing.md).
+# "Release signing").
 #
 #   tools/sign_release.sh [--require-key] [--key FILE] [--comment TEXT] DIR
 #

@@ -24,7 +24,8 @@
  * }
  * ```
  *
- * @see docs/analysis/security_constrained_dispatch.md §9 for the design
+ * @see docs/formulation/mathematical-formulation.md §5.6 quater for the
+ *      model and docs/input-data.md §3.37 for the input
  * @see contingency_check.hpp for the screening loop
  */
 

@@ -1,8 +1,7 @@
 # `ntsycs_hard_soft` — infeasible N-1: hard error vs soft penalty
 
 Synthetic case (no CEN data) for the owner decision "hard rows unless a
-penalty is given" (docs/analysis/security_constrained_dispatch.md §12,
-item 4).
+penalty is given" (docs/input-data.md §3.37, `penalty`).
 
 ## Norm
 

@@ -63,8 +63,7 @@ std::expected<ContingencyConfig, std::string> ContingencyConfig::from(
     c.mode = ContingencyMode::preventive;
   } else if (mode == "corrective") {
     return std::unexpected(std::string {
-        "contingency_mode = 'corrective' is not implemented yet (Phase 2 "
-        "of docs/analysis/security_constrained_dispatch.md); use "
+        "contingency_mode = 'corrective' is not implemented yet; use "
         "'preventive' or 'report'"});
   } else {
     return bad("contingency_mode", mode, "off, report or preventive");

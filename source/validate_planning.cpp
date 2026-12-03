@@ -4880,8 +4880,7 @@ void check_contingencies(ValidationResult& result, const Planning& planning)
     if (method != MethodType::monolithic) {
       result.errors.emplace_back(
           "contingency_mode is supported on method = 'monolithic' only "
-          "(the SDDP / cascade row pool is Phase 1 of "
-          "docs/analysis/security_constrained_dispatch.md); set "
+          "(the SDDP / cascade row pool is not implemented yet); set "
           "contingency_mode = 'off' or method = 'monolithic'");
     }
     if (planning.options.model_options.use_single_bus.value_or(false)) {

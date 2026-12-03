@@ -495,7 +495,6 @@ collection: CC-BY 4.0; cite T. A. Davis and Y. Hu, "The University of
 Florida Sparse Matrix Collection", ACM TOMS 38(1), 2011,
 <https://doi.org/10.1145/2049662.2049663>.
 
-
 ## SolverOptions Fields
 
 The `solver_options` sub-object (also embedded in `monolithic_options`,

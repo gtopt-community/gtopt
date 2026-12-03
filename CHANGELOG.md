@@ -258,8 +258,8 @@ in [docs/whats-new.md](docs/whats-new.md).
   `gtopt --list-linear-solvers`) now names the CMake option;
   `ldf_ac_check` reports the same reason.  `setup_sandbox.sh
   --with-sparse-lu --configure` passes the three options;
-  `tools/nightly_full.sh` keeps building every backend whose library the
-  host has (`GTOPT_NIGHTLY_SPARSE_LU=0` skips them).
+  the nightly full run keeps building every backend whose library the
+  host has.
 
 - **Builtin sparse LU pivot test is relative by default**
   (`sparse_lu::Options::pivot_mode`, `ac_check_lu_pivot_mode`, default

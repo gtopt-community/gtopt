@@ -14,7 +14,7 @@ compared with the golden of the same name:
 * level 1 (CTest ``fingerprint_golden_<case>``): the structural template
   (``gtopt_check_fingerprint compare``) -- which LP variable and row types
   exist;
-* level 2 (nightly, ``tools/nightly_full.sh``): also the value digests
+* level 2 (nightly full run): also the value digests
   (``values.exact``: every bound, cost, coefficient and RHS); a mismatch
   prints ``gtopt_check_fingerprint values-diff``, which names the class and
   element that changed.

@@ -494,9 +494,10 @@ Design decisions:
   price-revealing file in the clear; under `encrypt_outputs` no dual
   value at all and no per-bus LMP (bus LMPs only as averages, counts and
   shares; binding reserve zones / user constraints named, never their
-  duals), and it seals its summary JSON under `encrypt_outputs` (to the operator + `seal_recipients`, matched to the
-  key ids of a sealed output; else a redacted summary).  Without the key
-  it reports each check it cannot run as `SKIPPED`.
+  duals), and it seals its summary JSON under `encrypt_outputs` (to the
+  operator + `seal_recipients`, matched to the key ids of a sealed
+  output; else a redacted summary).  Without the key it reports each
+  check it cannot run as `SKIPPED`.
 
 Limitations:
 

@@ -1,7 +1,7 @@
 # `n1_textbook` — 3-bus LODF example and PJM 5-bus with N-1
 
-Literature cases for preventive N-1 branch contingencies (validation plan,
-docs/analysis/security_constrained_dispatch.md §10, tier 2).
+Literature cases for preventive N-1 branch contingencies (model:
+docs/formulation/mathematical-formulation.md §5.6 quater).
 
 ## Sources
 

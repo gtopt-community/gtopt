@@ -2,7 +2,7 @@
 
 Synthetic 3-bus case (no CEN data) for the default `contingency_auto =
 none`: only the contingencies the operator lists constrain the dispatch
-(docs/analysis/security_constrained_dispatch.md §12, item 5).
+(docs/input-data.md §3.37).
 
 ## Norm
 

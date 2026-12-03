@@ -23,7 +23,7 @@
  *
  * A final check always runs (cheap) and reports the residual violations.
  * See docs/formulation/mathematical-formulation.md ("Preventive N-1
- * security") and docs/analysis/security_constrained_dispatch.md §9.
+ * security", §5.6 quater) and docs/input-data.md §3.37.
  */
 
 #pragma once

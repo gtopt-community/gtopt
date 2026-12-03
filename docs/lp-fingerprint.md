@@ -350,7 +350,7 @@ to be built at all; its goldens match a CPLEX build too):
 | Level | Where | Checks |
 |-------|-------|--------|
 | 1 | CTest `fingerprint_golden_<case>` (label `fingerprint`) | structural template of every cell |
-| 2 | nightly (`tools/nightly_full.sh`), cases listed under `level2` | also the value digests; a mismatch prints `values-diff`, naming the class and element that changed |
+| 2 | nightly full run, cases listed under `level2` | also the value digests; a mismatch prints `values-diff`, naming the class and element that changed |
 
 A missing or extra (scene, phase) cell fails too.  After an intended
 formulation or data change, regenerate with one command and commit the

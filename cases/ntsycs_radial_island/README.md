@@ -11,8 +11,8 @@ The loss of a radial circuit disconnects its load: that is a supply
 interruption handled by the contingency-control schemes (EDAC / ERAG,
 which Título 5-2 excludes from the programming criterion), not a flow
 that redispatch can fix.  gtopt therefore skips islanding contingencies
-with a warning by default (docs/analysis/security_constrained_dispatch.md
-§12, item 7; option `contingency_islanding`).
+with a warning by default (option `contingency_islanding`,
+docs/input-data.md §3.37).
 
 ## Expected results (reference: `tools/n1_reference.py`)
 

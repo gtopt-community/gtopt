@@ -25,7 +25,7 @@ Conventions: flows in MW, reactance in p.u. (only ratios matter for
 PTDF), costs in $/MWh times the block ``duration`` [h]; line ``rate`` is
 the normal (continuous) rating, ``lte``/``ste`` the long/short-term
 emergency ratings.  The post-contingency rating follows the gtopt rule
-``ste -> lte -> normal`` (security_constrained_dispatch.md, §12).
+``ste -> lte -> normal`` (docs/input-data.md §3.37).
 """
 
 from __future__ import annotations

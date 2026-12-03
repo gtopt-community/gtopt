@@ -1,8 +1,7 @@
 # `ntsycs_ste_15min` — post-contingency overload up to the STE (Art. 5-30)
 
 Synthetic 4-bus meshed case (no CEN data) for the default
-`contingency_rating = ste` (docs/analysis/security_constrained_dispatch.md
-§12, item 3).
+`contingency_rating = ste` (docs/input-data.md §3.37).
 
 ## Norm
 

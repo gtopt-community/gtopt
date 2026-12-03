@@ -86,16 +86,6 @@ docs/**/*.out
 *.synctex.gz
 cases/sddp_hydro_3phase/cuts/
 
-# Regenerated converter output (created on the fly by plexos2gtopt from a
-# CEN PCP bundle; a committed copy lives in the external case repository)
-support/new_bess_emissions/reference/
-support/new_bess_emissions/bess_battery_array.json
-support/new_bess_emissions/bess_battery_array.provenance.json
-support/new_bess_emissions/plp_overlay_report.json
-# Figure data of the marginal-CO2 white paper (CEN-derived; a copy lives in
-# the external case repository)
-docs/white_paper_marg_co2/figures/data_*.parquet
-
 # gtopt LP-dump artefacts (lp_error / lp_debug), various namings, written to
 # the run CWD when solving in the repo root — intermediate, never source.
 ERROR*.lp

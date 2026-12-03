@@ -99,6 +99,18 @@ KITCHEN_SINK: dict[str, list[dict[str, Any]]] = {
             "tmax_ba": 300,
         }
     ],
+    # N-1 contingency on l1, inactive: the 2-bus kitchen sink would
+    # island; the sheet still exercises conversion and JSON load.
+    "contingency_array": [
+        {
+            "uid": 1,
+            "name": "c_l1",
+            "active": 0,
+            "lines": _J(["l1"]),
+            "rating": "ste",
+            "penalty": 5000,
+        }
+    ],
     "generator_profile_array": [
         {"uid": 1, "name": "gp1", "generator": "g1", "profile": 1.0}
     ],

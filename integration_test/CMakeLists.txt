@@ -200,7 +200,7 @@ add_case_lp_only_tests(script_case_lp_only
 # structural fingerprint of every (scene, phase) against the committed
 # golden.  Regenerate after an intended formulation change with
 #   python tools/fingerprint_goldens.py update [CASE ...]
-# The level-2 (value digest) check runs nightly (tools/nightly_full.sh).
+# The level-2 (value digest) check runs in the nightly full run.
 set(_fp_root "${CMAKE_CURRENT_LIST_DIR}/fingerprints")
 file(READ "${_fp_root}/cases.json" _fp_spec)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
@@ -665,7 +665,8 @@ foreach(_rm rm_4b_hard rm_4b_hard_nosettle rm_4b_cap rm_4b_cap_nosettle)
 endforeach()
 # Large tier: a synthetic reserve-market day on IEEE 118 (24 h, CEN rule
 # profile, both clearing rules, settlement on).  MIP: CPLEX only; the
-# script skips (77) without the CPLEX plugin.
+# script skips (77) without the CPLEX plugin or when GTOPT_SOLVER names
+# another solver (GTOPT_LARGE_MIP_ANY_SOLVER=1 forces it).
 add_test(NAME slow_reserve_market_ieee118
   COMMAND ${Python3_EXECUTABLE}
     "${CMAKE_CURRENT_LIST_DIR}/../tools/check_reserve_market_ieee118.py"
@@ -758,8 +759,8 @@ foreach(_pm case5_asym_dc case5_asym_dcpll_sending)
     CASE_DIR pm_case5_asym LABELS "line_losses")
 endforeach()
 
-# N-1 security-constrained dispatch (docs/analysis/
-# security_constrained_dispatch.md §10): literature cases and synthetic
+# N-1 security-constrained dispatch (formulation §5.6 quater):
+# literature cases and synthetic
 # cases of the Chilean NTSyCS, checked against the independent reference
 # of tools/n1_reference.py (numpy PTDF / angle copies + HiGHS; goldens
 # written by tools/n1_cases.py).  Skipped (exit 77, tools/n1_gate.py)

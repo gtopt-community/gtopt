@@ -11,9 +11,8 @@ solved two ways at three operating points (synthetic, no CEN data):
 
 NTSyCS [1] **Título 6-5** (ERST): yearly study, 12-month horizon, gives
 maximum transfers on critical facilities as preventive control.  The CEN
-PCP carries them as exogenous generic constraints (`SD_*`).  The owner
-decision (docs/analysis/security_constrained_dispatch.md §12, item 2) is
-to replace them by endogenous N-1 when it is on.
+PCP carries them as exogenous generic constraints (`SD_*`).  The design
+decision is to replace them by endogenous N-1 when it is on.
 
 ## The SD limit
 
@@ -23,7 +22,8 @@ after the loss of one of two equal circuits the other carries
 
   c1 + c2 ≤ 2 · STE / (1 + LODF) = 2 · 900 / 1.9375 = **929.032 MW**
 
-(`tools/n1_cases.py::sd_limit`; rounded to 1e-6, the value both the JSON and the reference use).
+(`tools/n1_cases.py::sd_limit`; rounded to 1e-6, the value both the JSON
+and the reference use).
 
 ## Expected results (reference: `tools/n1_reference.py`)
 

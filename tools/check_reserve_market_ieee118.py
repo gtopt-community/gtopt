@@ -461,6 +461,13 @@ def main(argv: list[str] | None = None) -> int:
     if solver not in (listed.stdout + listed.stderr):
         print(f"SKIP: solver '{solver}' not available")
         return 77
+    if solver != "cplex" and os.environ.get("GTOPT_LARGE_MIP_ANY_SOLVER") != "1":
+        print(
+            "SKIP: the IEEE 118 market day is a large MIP and runs with "
+            "CPLEX only (GTOPT_LARGE_MIP_ANY_SOLVER=1 forces "
+            f"'{solver}')"
+        )
+        return 77
 
     try:
         fails: list[str] = []
