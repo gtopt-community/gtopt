@@ -456,7 +456,8 @@ in [docs/whats-new.md](docs/whats-new.md).
   backend after its solve and rebuild it from the uncompressed snapshot
   plus the saved basis (as `compress` with `memory_codec:
   uncompressed`). On a large hydrothermal SDDP case the memory peak
-  drops about sixfold; wall time is unchanged within noise. The bounds match `compress` exactly and move ~0.025 %
+  drops about sixfold; wall time is unchanged within noise. The bounds match
+  `compress` exactly and move ~0.025 %
   against live backends (degenerate ties). `--set
   sddp_options.release_backends=false` restores the previous behaviour
   (every LP live). Monolithic runs are unaffected.
@@ -509,7 +510,8 @@ in [docs/whats-new.md](docs/whats-new.md).
   artifact now ships each plugin's `.so.build-id` manifest.
 - **Lower SDDP memory.** On a large hydrothermal SDDP case peak RSS
   drops by about a tenth under `low_memory_mode: off` and by almost half
-  under `compress`, with identical bounds. Each low-memory backend is released right after
+  under `compress`, with identical bounds. Each low-memory backend is released
+  right after
   alpha registration; the copy-out scratch of the CPLEX, Gurobi and
   MindOpt plugins is freed after each forward solve; compressed buffers
   are exact-size; with LP names off no label metadata is kept at all
@@ -1007,7 +1009,8 @@ in [docs/whats-new.md](docs/whats-new.md).
   form (`segment_at_start`: the segment frozen at the start-of-stage
   volume, one equality row) imposed per-stage volume floors wherever a
   segment has a negative constant, well above the reservoir's `emin`;
-  the envelope has none and keeps PLP's seepage values on the curve.  A chord row caps the
+  the envelope has none and keeps PLP's seepage values on the curve.  A chord
+  row caps the
   flow from above so the seepage outlet cannot become a bypass to
   downstream plants.  The rows no longer
   depend on the trial state, so `update_lp` does nothing for them under
@@ -2620,7 +2623,8 @@ in [docs/whats-new.md](docs/whats-new.md).
   backend after its solve and rebuild it from the uncompressed snapshot
   plus the saved basis (as `compress` with `memory_codec:
   uncompressed`). On a large hydrothermal SDDP case the memory peak
-  drops about sixfold; wall time is unchanged within noise. The bounds match `compress` exactly and move ~0.025 %
+  drops about sixfold; wall time is unchanged within noise. The bounds match
+  `compress` exactly and move ~0.025 %
   against live backends (degenerate ties). `--set
   sddp_options.release_backends=false` restores the previous behaviour
   (every LP live). Monolithic runs are unaffected.
@@ -3527,7 +3531,8 @@ in [docs/whats-new.md](docs/whats-new.md).
     attests the asset like the plain tarball.  Minimum contents: at least
     one LP solver (the pinned HiGHS and its plugin are built only when
     the build has none) and the built-in sparse LU (`eigen` too when
-    built with `-DGTOPT_SPARSE_LU_EIGEN=ON`), both asserted from the installed tree.  `--site` makes
+    built with `-DGTOPT_SPARSE_LU_EIGEN=ON`), both asserted from the installed
+    tree.  `--site` makes
     the same package from a site's own build with its proprietary solvers
     (never redistributed).  Sealed Python tools as a release asset: follow-up.
   - **Static site variant** (optional): `-DGTOPT_STATIC_BUILD=ON` also
