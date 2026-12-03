@@ -131,6 +131,14 @@ def test_block_mode_relaxes_iuc(system: int, reserve: float, tmp_path: Path) -> 
     its objective is below the IUC (39-bus: -12.5 % / -12.1 %, mostly the
     dropped no-load cost) -- far from the paper's CCUC error (-0.7 %).
     """
+    solver = os.environ.get("GTOPT_SOLVER", "")
+    if solver not in ("", "cplex") and os.environ.get(
+        "GTOPT_LARGE_MIP_ANY_SOLVER", ""
+    ) in ("", "0"):
+        pytest.skip(
+            f"IUC block-mode MIP runs with CPLEX only, not {solver!r} "
+            "(GTOPT_LARGE_MIP_ANY_SOLVER=1 forces it)"
+        )
     gtopt = find_gtopt_binary()
     if gtopt is None:
         pytest.skip("gtopt binary not found (set GTOPT_BIN)")
