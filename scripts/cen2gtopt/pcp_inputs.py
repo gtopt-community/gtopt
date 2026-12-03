@@ -53,16 +53,13 @@ from typing import Any
 
 import pandas as pd
 
-from cen2gtopt._cen_client import (
-    add_insecure_tls_argument,
-    apply_insecure_tls_argument,
-)
 from cen2gtopt._id_bridge import norm as _norm, resolve as bridge_resolve
 from cen2gtopt.pcp_archive import (
     DEFAULT_DOWNLOAD_ROOT,
     download_one,
     fetch_index,
 )
+from gtopt_shared import safe_archive
 
 _LOG = logging.getLogger("cen2gtopt.pcp_inputs")
 
@@ -772,17 +769,17 @@ def _load_pcp(
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
             with zipfile.ZipFile(plexos_zip) as z:
-                z.extractall(tmp)
+                safe_archive.extractall_zip(z, tmp)
             inner = tmp / f"DATOS{ymd}.zip"
             if not inner.exists():
                 raise FileNotFoundError(f"DATOS{ymd}.zip missing inside {plexos_zip}")
             datos_dir.mkdir(parents=True, exist_ok=True)
             with zipfile.ZipFile(inner) as z:
-                z.extractall(datos_dir)
+                safe_archive.extractall_zip(z, datos_dir)
     elif datos_zip.exists():
         datos_dir.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(datos_zip) as z:
-            z.extractall(datos_dir)
+            safe_archive.extractall_zip(z, datos_dir)
     else:
         raise FileNotFoundError(
             f"no PCP archive found for {date_iso} under {download_root}"
@@ -833,7 +830,7 @@ def _load_pid(
         raise FileNotFoundError(f"{pid_zip} not found")
     extract_dir.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(pid_zip) as z:
-        z.extractall(extract_dir)
+        safe_archive.extractall_zip(z, extract_dir)
 
     # The PID ZIP unpacks as PID_{ymd}_{pp}/{everything}
     inner = extract_dir / pid_name.removesuffix(".zip")
@@ -1045,7 +1042,6 @@ def build_parser() -> argparse.ArgumentParser:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    add_insecure_tls_argument(p)
     p.add_argument("-v", "--verbose", action="store_true")
     p.add_argument("-q", "--quiet", action="store_true")
     p.add_argument(
@@ -1096,7 +1092,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    apply_insecure_tls_argument(args)
     if args.quiet:
         log_level = logging.WARNING
     elif args.verbose:

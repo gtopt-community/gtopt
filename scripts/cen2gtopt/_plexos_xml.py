@@ -32,7 +32,6 @@ from functools import lru_cache
 from pathlib import Path
 
 import pandas as pd
-
 from gtopt_shared import safe_xml
 
 _LOG = logging.getLogger("cen2gtopt.plexos_xml")

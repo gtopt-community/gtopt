@@ -28,7 +28,6 @@ import collections
 import hashlib
 import json
 import lzma
-import shutil
 import statistics
 import zipfile
 from collections.abc import Callable
@@ -36,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+from gtopt_shared import safe_archive
 
 SYSTEM_CLASS_ID = "1"
 ST_PHASE = "3"
@@ -56,14 +56,14 @@ def extract_accdb(res: Path, workdir: Path) -> Path:
     if res.suffix == ".xz":
         plain = workdir / res.with_suffix("").name
         with lzma.open(res, "rb") as fi, plain.open("wb") as fo:
-            shutil.copyfileobj(fi, fo, 1 << 20)
+            safe_archive.copy_limited(fi, fo)
     with zipfile.ZipFile(plain) as zf:
         names = [n for n in zf.namelist() if n.lower().endswith((".accdb", ".mdb"))]
         if not names:
             raise FileNotFoundError(f"{res}: no .accdb/.mdb inside")
         out = workdir / Path(names[0]).name
         with zf.open(names[0]) as fi, out.open("wb") as fo:
-            shutil.copyfileobj(fi, fo, 1 << 20)
+            safe_archive.copy_limited(fi, fo)
     return out
 
 

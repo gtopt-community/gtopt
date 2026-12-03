@@ -29,6 +29,11 @@ and configuration metadata).
 Discovered 2026-05-06 by reading ``costosvariables.coordinador.cl``'s
 Angular bundle ``main.<hash>.js`` for the URL constructed under
 ``app-cv-rpt`` route.
+
+TLS: the server sends its leaf certificate without the intermediate, so
+the request verifies against certifi's roots plus the public intermediate
+shipped in ``gtopt_operators/cen/certs`` (see
+:func:`gtopt_operators.tls.tls_verify`; ``$GTOPT_CA_BUNDLE`` overrides).
 """
 
 from __future__ import annotations
@@ -40,13 +45,28 @@ from pathlib import Path
 import pandas as pd
 import requests
 
-from cen2gtopt._cen_client import tls_verify_default
-
 from gtopt_operators.registry import endpoint_url
+from gtopt_shared.resources import package_data_file
+from gtopt_operators.tls import tls_verify
 
 _LOG = logging.getLogger("cen2gtopt.scvic_api")
 
 CV_RPT_BASE = endpoint_url("cen", "costos_variables")
+
+#: Intermediate certificate(s) the SCVIC server does not send.
+SCVIC_INTERMEDIATES: tuple[str, ...] = ("rapidssl_tls_rsa_ca_g1.pem",)
+
+
+def scvic_tls_verify() -> bool | str:
+    """``verify=`` for SCVIC: certifi roots + the shipped intermediate(s)."""
+    return tls_verify(
+        extra_intermediates=[
+            package_data_file(
+                "gtopt_operators", "cen", "certs", name, purpose="SCVIC TLS chain"
+            )
+            for name in SCVIC_INTERMEDIATES
+        ]
+    )
 
 
 def _to_float_es(s: object) -> float:
@@ -108,7 +128,7 @@ def fetch_cv_rpt(
     resp = requests.get(
         url,
         params=params,
-        verify=tls_verify_default(),
+        verify=scvic_tls_verify(),
         headers={"Accept": "application/json", "User-Agent": "cen2gtopt/0.1"},
         timeout=timeout,
     )

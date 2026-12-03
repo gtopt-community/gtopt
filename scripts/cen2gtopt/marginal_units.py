@@ -70,8 +70,6 @@ from cen2gtopt._emission_factors import UpstreamBasis, lookup_scvic
 from cen2gtopt._id_bridge import (
     build_alias_index,
     index_stats,
-)
-from cen2gtopt._id_bridge import (
     resolve as bridge_resolve,
 )
 from cen2gtopt._scvic_api import cv_rpt_for_date

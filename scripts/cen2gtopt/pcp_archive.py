@@ -145,11 +145,6 @@ from urllib.parse import urlparse
 
 import requests
 
-from cen2gtopt._cen_client import (
-    add_insecure_tls_argument,
-    apply_insecure_tls_argument,
-    redact_secrets,
-)
 from gtopt_operators.auth import (
     MissingCredentialError,
     install_http_log_redaction,
@@ -636,7 +631,7 @@ def _cmd_download(args: argparse.Namespace) -> int:
             )
         except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-except
             failures += 1
-            _LOG.error("failed %s: %s", f.nombre, redact_secrets(exc))
+            _LOG.error("failed %s: %s", f.nombre, exc)
     print(f"  done: {len(files) - failures} ok, {failures} failed")
     return 1 if failures else 0
 
@@ -689,7 +684,6 @@ def build_parser() -> argparse.ArgumentParser:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    add_insecure_tls_argument(p)
     p.add_argument("-v", "--verbose", action="store_true")
     p.add_argument("-q", "--quiet", action="store_true")
     p.add_argument(
@@ -784,7 +778,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    apply_insecure_tls_argument(args)
     print(
         "note: cen2gtopt-pcp-archive is deprecated; use `gtopt-fetch cen ...`",
         file=sys.stderr,

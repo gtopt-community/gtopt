@@ -115,10 +115,6 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from cen2gtopt._cen_client import (
-    add_insecure_tls_argument,
-    apply_insecure_tls_argument,
-)
 from cen2gtopt._bus_catalogue import (
     discover_buses_from_api,
     discover_buses_from_cache,
@@ -426,7 +422,6 @@ def build_parser() -> argparse.ArgumentParser:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    add_insecure_tls_argument(p)
     g = p.add_argument_group("period (pick one)")
     g.add_argument("--start-date", help="YYYY-MM-DD (inclusive)")
     g.add_argument("--end-date", help="YYYY-MM-DD (inclusive)")
@@ -541,7 +536,6 @@ _BUDGET_THRESHOLD = 100_000
 def main(argv: list[str] | None = None) -> int:
     p = build_parser()
     args = p.parse_args(argv)
-    apply_insecure_tls_argument(args)
 
     if args.quiet:
         log_level = logging.WARNING

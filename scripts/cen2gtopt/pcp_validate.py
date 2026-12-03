@@ -63,13 +63,7 @@ from pathlib import Path
 import pandas as pd
 
 from cen2gtopt._cached_extractor import fetch_by_name
-from cen2gtopt._cen_client import (
-    CenApiClient,
-    CenApiConfig,
-    add_insecure_tls_argument,
-    apply_insecure_tls_argument,
-    user_keys_from_env,
-)
+from cen2gtopt._cen_client import CenApiClient, CenApiConfig, user_keys_from_env
 from cen2gtopt.marginal_units import (
     REF_BUSES,
     compute_marginal_units_for_day,
@@ -271,7 +265,8 @@ def validate_one_day(
 
     The **per-bus per-hour** granularity is critical: prior versions
     medianed across buses, manufacturing aggregation noise where the
-    pipeline was actually accurate.
+    pipeline was actually accurate.  See the 2026-04-22 analysis in
+    docs/scripts/cen_marginal_emissions_review.md.
     """
     sip_cfg = CenApiConfig(user_keys=user_keys_from_env())
     with CenApiClient(sip_cfg) as client:
@@ -484,7 +479,6 @@ def build_parser() -> argparse.ArgumentParser:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    add_insecure_tls_argument(p)
     g = p.add_argument_group("date selection (pick one)")
     g.add_argument("--date", help="YYYY-MM-DD")
     g.add_argument("--start-date", help="YYYY-MM-DD (inclusive, with --end-date)")
@@ -518,7 +512,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    apply_insecure_tls_argument(args)
     if not (args.date or (args.start_date and args.end_date)):
         print("error: must specify --date OR --start-date+--end-date")
         return 2

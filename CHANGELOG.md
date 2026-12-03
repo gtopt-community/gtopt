@@ -28,6 +28,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   contingencies and corrective mode are rejected with a clear error.
   See formulation §5.6 quater and input data §3.37.
 
+- **Sealed offer books and confidential market mode.**  The
+  `ReserveMarket` offer book and the operator margin δ can be given as
+  sealed `*.gtseal` files (`gtopt-seal`: encrypted to the operator key,
+  optionally signed by the bidder, decrypted in memory only).  Loading
+  one switches the run into confidential market mode: offer prices,
+  non-awarded offers, the clearing price, payments and every
+  price-revealing dual go to sealed outputs only (`solution.csv`
+  `obj_value` is left empty, the full row sealed); awards,
+  requirements and the energy LMPs stay public; LP / MPS export, solver
+  logs, debug logging, SDDP / cascade, core dumps and temp files are
+  refused, and objective values in logs are redacted.  Plaintext books
+  run unchanged.  `gtopt-rm-mapping` checks the plaintext unit-to-bidder
+  mapping.  See [encrypted inputs](docs/security/encrypted-inputs.md)
+  and [reserve market](docs/reserve-market.md#7-encrypted-sealed-offer-book).
+
 - **Parallel output checks.**  `gtopt_check_output --workers N` runs the
   independent checks on a thread pool and the (scene, phase) partitions
   of the negative-dual attribution, loss eps exposure and battery

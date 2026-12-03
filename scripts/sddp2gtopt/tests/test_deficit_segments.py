@@ -74,9 +74,14 @@ def _convert(case: Path, parent: Path, mode: str | None) -> dict[str, Any]:
     return planning
 
 
+_CREATED_AT = re.compile(rb'"created_at": "[^"]*"')
+
+
 def _tree_bytes(root: Path) -> dict[str, bytes]:
+    """Every file's bytes; the case credential's wall-clock stamp is masked
+    (two conversions a second apart differ only there)."""
     return {
-        str(p.relative_to(root)): p.read_bytes()
+        str(p.relative_to(root)): _CREATED_AT.sub(b'"created_at": ""', p.read_bytes())
         for p in sorted(root.rglob("*"))
         if p.is_file()
     }

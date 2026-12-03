@@ -38,10 +38,7 @@ it never reaches a log line or an exception message unredacted
 
 from __future__ import annotations
 
-import argparse
 import logging
-import os
-import re
 import time
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
@@ -62,79 +59,6 @@ from gtopt_operators.tls import TLS_HINT, require_verification, tls_verify
 
 _LOG = logging.getLogger("cen2gtopt.client")
 install_http_log_redaction()
-
-#: Environment variable that, when truthy, disables TLS certificate
-#: verification for every cen2gtopt HTTP call (explicit opt-out only).
-INSECURE_TLS_ENV = "CEN2GTOPT_INSECURE_TLS"
-
-_TRUTHY = frozenset({"1", "true", "yes", "on"})
-
-_insecure_warned = False  # pylint: disable=invalid-name
-
-
-def insecure_tls_requested() -> bool:
-    """Return True iff ``$CEN2GTOPT_INSECURE_TLS`` is set to a truthy value."""
-    return os.environ.get(INSECURE_TLS_ENV, "").strip().lower() in _TRUTHY
-
-
-def tls_verify_default() -> bool:
-    """Return the ``verify=`` value to use for outgoing HTTPS requests.
-
-    Verification is ON unless the user explicitly opted out through
-    ``--insecure`` / ``$CEN2GTOPT_INSECURE_TLS``; the opt-out is logged
-    once as a WARNING.
-    """
-    global _insecure_warned  # pylint: disable=global-statement
-    if not insecure_tls_requested():
-        return True
-    if not _insecure_warned:
-        _LOG.warning(
-            "TLS certificate verification DISABLED (%s is set / --insecure) — "
-            "connections are vulnerable to interception; prefer pointing "
-            "REQUESTS_CA_BUNDLE at a bundle that trusts the CEN gateways",
-            INSECURE_TLS_ENV,
-        )
-        _insecure_warned = True
-    return False
-
-
-def add_insecure_tls_argument(parser: argparse.ArgumentParser) -> None:
-    """Add the ``--insecure`` opt-out flag to a cen2gtopt CLI parser."""
-    parser.add_argument(
-        "--insecure",
-        action="store_true",
-        help=(
-            "Disable TLS certificate verification for CEN HTTPS calls "
-            f"(not recommended; equivalent to {INSECURE_TLS_ENV}=1)."
-        ),
-    )
-
-
-def apply_insecure_tls_argument(args: argparse.Namespace) -> None:
-    """Honour ``--insecure`` by exporting ``$CEN2GTOPT_INSECURE_TLS``.
-
-    Exporting the variable (rather than threading a flag through every
-    call) also reaches worker processes spawned afterwards.
-    """
-    if getattr(args, "insecure", False):
-        os.environ[INSECURE_TLS_ENV] = "1"
-
-
-#: Query-string / header-like parameters whose values must never be logged.
-_SECRET_PARAM_RE = re.compile(
-    r"(?i)\b(user_key|api_key|apikey|access_token|token|"
-    r"x-amz-signature|x-amz-credential|x-amz-security-token)=([^&\s'\"<>]+)"
-)
-
-
-def redact_secrets(text: object) -> str:
-    """Return ``str(text)`` with secret query-parameter values replaced by ``***``.
-
-    Applied to every URL / exception message that may end up in a log
-    or a raised error (``requests`` errors embed the full request URL,
-    including ``?user_key=<KEY>``).
-    """
-    return _SECRET_PARAM_RE.sub(r"\1=***", str(text))
 
 
 #: The six gateway services.  Base URLs and the environment variables
@@ -311,12 +235,10 @@ class CenApiClient:
                 # 3scale "Authentication failed" — typically 21 bytes body.
                 raise CenAuthError(
                     f"403 from {service}{path}: "
-                    f"{redact_secrets(resp.text[:120])} (key probably not subscribed to {service})"
+                    f"{resp.text[:120]} (key probably not subscribed to {service})"
                 )
             if resp.status_code == 404:
-                raise CenNotFoundError(
-                    f"404 from {service}{path}: {redact_secrets(resp.text[:120])}"
-                )
+                raise CenNotFoundError(f"404 from {service}{path}: {resp.text[:120]}")
             if resp.status_code in (429, 500, 502, 503, 504):
                 wait = self.config.backoff_base * (2**attempt)
                 _LOG.warning(
@@ -326,7 +248,7 @@ class CenApiClient:
                     path,
                     attempt + 1,
                     self.config.max_retries + 1,
-                    redact_secrets(resp.text[:80]),
+                    resp.text[:80],
                     wait,
                 )
                 time.sleep(wait)
@@ -334,7 +256,7 @@ class CenApiClient:
             # Other 4xx/5xx — give up.
             raise CenApiError(
                 f"unexpected HTTP {resp.status_code} from {service}{path}: "
-                f"{redact_secrets(resp.text[:200])}"
+                f"{resp.text[:200]}"
             )
 
         raise CenServerError(
