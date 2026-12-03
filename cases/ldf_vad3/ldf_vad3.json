@@ -1,0 +1,77 @@
+{
+  "options": {
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "model_options": {
+      "use_single_bus": false,
+      "use_kirchhoff": true,
+      "use_line_losses": false,
+      "demand_fail_cost": 1000,
+      "scale_objective": 1,
+      "network_model": "lindistflow",
+      "ldf_radiality": true
+    }
+  },
+  "simulation": {
+    "annual_discount_rate": 0.06,
+    "block_array": [
+      {"uid": 1, "duration": 4380},
+      {"uid": 2, "duration": 4380}
+    ],
+    "stage_array": [{"uid": 1, "first_block": 0, "count_block": 2}],
+    "scenario_array": [{"uid": 1, "probability_factor": 1}]
+  },
+  "system": {
+    "name": "ldf_vad3",
+    "bus_array": [
+      {"uid": 1, "name": "s", "voltage": 12.47, "reference_theta": 0,
+       "reference_voltage": 1.0},
+      {"uid": 2, "name": "a", "voltage": 12.47, "vmin_pu": 0.95,
+       "vmax_pu": 1.05},
+      {"uid": 3, "name": "b", "voltage": 12.47, "vmin_pu": 0.95,
+       "vmax_pu": 1.05},
+      {"uid": 4, "name": "c", "voltage": 12.47, "vmin_pu": 0.95,
+       "vmax_pu": 1.05}
+    ],
+    "generator_array": [
+      {"uid": 1, "name": "source", "bus": "s", "gcost": 60, "pmax": 100,
+       "qmin": -100, "qmax": 100}
+    ],
+    "demand_array": [
+      {"uid": 1, "name": "db", "bus": "b", "lmax": [[2.0, 1.0]],
+       "power_factor": 0.9},
+      {"uid": 2, "name": "dc", "bus": "c", "lmax": [[2.5, 1.2]],
+       "power_factor": 0.85}
+    ],
+    "line_array": [
+      {"uid": 1, "name": "l_sa", "bus_a": "s", "bus_b": "a",
+       "voltage": 12.47, "resistance": 0.6, "reactance": 1.2,
+       "tmax_ab": 10, "tmax_ba": 10},
+      {"uid": 2, "name": "l_ab", "bus_a": "a", "bus_b": "b",
+       "voltage": 12.47, "resistance": 1.2, "reactance": 2.4,
+       "tmax_ab": 6, "tmax_ba": 6},
+      {"uid": 3, "name": "l_bc", "bus_a": "b", "bus_b": "c",
+       "voltage": 12.47, "resistance": 1.0, "reactance": 2.0,
+       "tmax_ab": 6, "tmax_ba": 6, "switchable": true},
+      {"uid": 4, "name": "l_ac", "bus_a": "a", "bus_b": "c",
+       "voltage": 12.47, "resistance": 1.5, "reactance": 3.0,
+       "tmax_ab": 6, "tmax_ba": 6, "switchable": true},
+      {"uid": 5, "name": "l_ab_rc", "bus_a": "a", "bus_b": "b",
+       "voltage": 12.47, "resistance": 0.6, "reactance": 1.2,
+       "type": "candidate", "replaces": "l_ab", "capacity": 0,
+       "expcap": 12, "expmod": 1, "integer_expmod": true,
+       "annual_capcost": 2500},
+      {"uid": 6, "name": "l_sa_reg", "bus_a": "s", "bus_b": "a",
+       "voltage": 12.47, "resistance": 0.6, "reactance": 1.2,
+       "type": "candidate", "replaces": "l_sa", "tap_ratio_min": 0.9,
+       "tap_ratio_max": 1.1, "tap_steps": 16, "capacity": 0,
+       "expcap": 10, "expmod": 1, "integer_expmod": true,
+       "annual_capcost": 2000}
+    ],
+    "capacitor_array": [
+      {"uid": 1, "name": "cap_c", "bus": "c", "q_step": 0.3,
+       "switched": true, "capacity": 0, "expcap": 0.3, "expmod": 6,
+       "integer_expmod": true, "annual_capcost": 3000}
+    ]
+  }
+}

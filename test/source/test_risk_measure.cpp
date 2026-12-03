@@ -146,7 +146,9 @@ Solved solve(const std::string& json)
   if (const auto& layout = system_lp.cvar_layout()) {
     out.has_cvar = true;
     out.layout = *layout;
-    out.cvar = evaluate_cvar(out.layout, sol, li.get_row_dual());
+    const auto cvar = evaluate_cvar(out.layout, sol, li.get_row_dual());
+    REQUIRE(cvar.has_value());
+    out.cvar = cvar.value_or(CvarSolution {});
   }
   return out;
 }
@@ -370,9 +372,19 @@ TEST_CASE("risk_measure.csv line format")  // NOLINT
       .risk_probability = 0.25,
       .risk_factor = 1.0,
   };
-  CHECK(risk_measure_csv_header().starts_with("scene,phase,scenario,"));
-  CHECK(risk_measure_csv_line(1, 2, 8.0, layout, r)
-        == "1,2,3,0.25,10,8,2,0.125,0.25,1,0.9,0.5,cvar,cost,upper\n");
+  CsvTable table {risk_measure_csv_columns()};
+  table.add_row(risk_measure_csv_cells(1, 2, 8.0, layout, r));
+  const auto csv = table.to_csv();
+  REQUIRE(csv.has_value());
+  CHECK(*csv
+        == "scene,phase,scenario,probability,cost,eta,excess,dual,"
+           "risk_probability,risk_factor,alpha,weight,measure,rank_by,tail\n"
+           "1,2,3,0.25,10,8,2,0.125,0.25,1,0.9,0.5,cvar,cost,upper\n");
+  const auto back = read_csv_strings(*csv);
+  REQUIRE(back.has_value());
+  REQUIRE(back->rows.size() == 1);
+  CHECK(back->at(0, "tail") == "upper");
+  CHECK(back->at(0, "dual") == "0.125");
 }
 
 TEST_CASE("CVaR screening: expectation, tail and worst case")  // NOLINT
@@ -519,7 +531,7 @@ TEST_CASE("risk_measure.csv is written by PlanningLP::write_out")  // NOLINT
   std::stringstream ss;
   ss << f.rdbuf();
   const auto csv = ss.str();
-  CHECK(csv.starts_with(risk_measure_csv_header()));
+  CHECK(csv.starts_with("scene,phase,scenario,probability,"));
   CHECK(std::ranges::count(csv, '\n') == 4);
   std::filesystem::remove_all(tmpdir);
 }

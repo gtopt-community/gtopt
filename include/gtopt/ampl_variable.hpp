@@ -395,12 +395,15 @@ using AmplElementMetadataMap = flat_map<AmplMetadataKey, AmplElementMetadata>;
 class SystemContext;  // forward
 
 /// Resolver signature for a class+attribute parameter.  Returns the
-/// physical (scaled) value of the parameter at this (stage, block), or
-/// `nullopt` when the schedule has no entry.  Element type is fixed by
-/// the registration; the function knows internally which `*LP` class to
+/// physical (scaled) value of the parameter at this (scenario, stage,
+/// block), or `nullopt` when the schedule has no entry.  Most parameters
+/// ignore the scenario (TB / T / scalar schedules); scenario-indexed ones
+/// such as `generator.gcost` read it.  Element type is fixed by the
+/// registration; the function knows internally which `*LP` class to
 /// look up via `SystemContext::get_element`.
 using AmplParamFn = std::optional<double> (*)(const SystemContext& sc,
                                               Uid element_uid,
+                                              ScenarioUid scenario_uid,
                                               StageUid stage_uid,
                                               BlockUid block_uid);
 

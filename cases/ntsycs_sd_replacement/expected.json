@@ -1,0 +1,325 @@
+{
+ "sd_op1_sd": {
+  "description": "exogenous SD_corridor_n_s <= 929.032 MW; operating point of the study: SD = N-1",
+  "expect": "optimal",
+  "objective": 40800.000005,
+  "rtol": 1e-06,
+  "atol": 0.0001,
+  "checks": [
+   {
+    "file": "Generator/generation_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 960.0
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 240.0
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 464.516129
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 464.516129
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": 30.967742
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 4,
+    "stage": 1,
+    "value": 30.967742
+   }
+  ],
+  "binding": [],
+  "n1_audit_max_violation_mw": 0.0,
+  "cross_checks": [
+   "lodf_err"
+  ]
+ },
+ "sd_op1_n1": {
+  "description": "endogenous N-1 (STE); operating point of the study: SD = N-1",
+  "expect": "optimal",
+  "objective": 40800.0,
+  "rtol": 1e-06,
+  "atol": 0.0001,
+  "checks": [
+   {
+    "file": "Generator/generation_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 960.0
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 240.0
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 464.516129
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 464.516129
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": 30.967742
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 4,
+    "stage": 1,
+    "value": 30.967742
+   }
+  ],
+  "binding": [
+   "ctg_c1_n_s|c2_n_s",
+   "ctg_c2_n_s|c1_n_s"
+  ],
+  "cross_checks": [
+   "copies_gap",
+   "lodf_err"
+  ]
+ },
+ "sd_op2_pv_m_sd": {
+  "description": "exogenous SD_corridor_n_s <= 929.032 MW; 300 MW solar at m: SD misses the weak-path overload",
+  "expect": "optimal",
+  "objective": 31006.451617,
+  "rtol": 1e-06,
+  "atol": 0.0001,
+  "checks": [
+   {
+    "file": "Generator/generation_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 870.967742
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 150.967742
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": 178.064516
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 464.516129
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 464.516129
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": -58.064516
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 4,
+    "stage": 1,
+    "value": 120.0
+   }
+  ],
+  "binding": [],
+  "n1_audit_max_violation_mw": 38.064516,
+  "cross_checks": [
+   "lodf_err"
+  ]
+ },
+ "sd_op2_pv_m_n1": {
+  "description": "endogenous N-1 (STE); 300 MW solar at m: SD misses the weak-path overload",
+  "expect": "optimal",
+  "objective": 33100.0,
+  "rtol": 1e-06,
+  "atol": 0.0001,
+  "checks": [
+   {
+    "file": "Generator/generation_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 890.0
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 170.0
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": 140.0
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 464.516129
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 464.516129
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": -39.032258
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 4,
+    "stage": 1,
+    "value": 100.967742
+   }
+  ],
+  "binding": [
+   "ctg_c1_n_s|c2_n_s",
+   "ctg_c2_n_s|c1_n_s",
+   "ctg_w_m_s|w_n_m",
+   "ctg_w_n_m|w_m_s"
+  ],
+  "cross_checks": [
+   "copies_gap",
+   "lodf_err"
+  ]
+ },
+ "sd_op3_reinforced_sd": {
+  "description": "exogenous SD_corridor_n_s <= 929.032 MW; weak path reinforced: SD is conservative",
+  "expect": "optimal",
+  "objective": 34838.709682,
+  "rtol": 1e-06,
+  "atol": 0.0001,
+  "checks": [
+   {
+    "file": "Generator/generation_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 1045.16129
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 154.83871
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 464.516129
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 464.516129
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": 116.129032
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 4,
+    "stage": 1,
+    "value": 116.129032
+   }
+  ],
+  "binding": [],
+  "n1_audit_max_violation_mw": 0.0,
+  "cross_checks": [
+   "lodf_err"
+  ]
+ },
+ "sd_op3_reinforced_n1": {
+  "description": "endogenous N-1 (STE); weak path reinforced: SD is conservative",
+  "expect": "optimal",
+  "objective": 29250.0,
+  "rtol": 1e-06,
+  "atol": 0.0001,
+  "checks": [
+   {
+    "file": "Generator/generation_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 1125.0
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 75.0
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 500.0
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 500.0
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": 125.0
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 4,
+    "stage": 1,
+    "value": 125.0
+   }
+  ],
+  "binding": [
+   "ctg_c1_n_s|c2_n_s",
+   "ctg_c2_n_s|c1_n_s"
+  ],
+  "cross_checks": [
+   "copies_gap",
+   "lodf_err"
+  ]
+ }
+}

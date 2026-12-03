@@ -40,7 +40,11 @@ modern electricity market.  These agreements constrain how much water a
 hydro operator can turbine, divert, or store, depending on reservoir
 volume, season, and accumulated rights usage.
 
-GTOpt currently models two agreements:
+The agreement texts (public acts), their updates and the analysis
+behind the model are collected in
+[`irrigation/README.md`](irrigation/README.md).
+
+gtopt currently models two agreements:
 
 | Feature | Laja Agreement | Maule Agreement |
 |---------|----------------|-----------------|
@@ -354,6 +358,20 @@ captured by individual FlowRight or VolumeRight entities:
 
 ### 5.2 PAMPL File Format
 
+**Warning: user constraints can break the LP.**  A user row can bring
+numerical problems (coefficients of very different size, mixed units),
+singularity or degeneracy (rows that repeat or depend on the built-in
+balances) and infeasibility.  Before adding one:
+
+1. write it in physical units and let gtopt scale the columns;
+2. prefer an inequality, and never restate a balance the model has;
+3. make it soft with a `penalty` in the range of the other costs;
+4. test on a small case and check the `LP_QUALITY` lines and kappa.
+
+See
+[User constraints in LP numerics](methods/lp-numerics.md#68-user-constraints)
+for the reasons and a real incident.
+
 Constraints are defined in `.pampl` files (pseudo-AMPL) with
 parameterized Jinja2 templates:
 
@@ -552,6 +570,51 @@ complete constraint expression syntax.
 | `maule_pct_ordinario_elec` | `elec_ord <= pct% × (elec_ord + irr_ord)` | Electric share cap in ordinary zone |
 | `maule_pct_ordinario_riego` | `irr_ord <= pct% × (elec_ord + irr_ord)` | Irrigation share cap in ordinary zone |
 | `dist_retiro_*` | `district.flow {<= or =} pct% × normal_irrigation` | Per-district proportional allocation |
+
+### 7.5 2025 agreements (opt-in, alongside the 1947 Convenio + Res. 105)
+
+Two later agreements run on top of §7.1–7.4 without replacing it, and
+only when `plp2gtopt --expand-water-rights --maule-agreements FILE` (or
+`gtopt_expand maule` with an `agreements` block) is given; without the
+file the Maule output is byte-identical.  Full clause → primitive
+mapping, options and PLP discrepancies:
+[maule_savings_2025_design.md](irrigation/analysis/maule_savings_2025_design.md).
+
+- **Colbún–Pehuenche–JVRM savings / return 2025–2035**
+  ([source](irrigation/sources/2025-08-29_Acuerdo_Ahorro_Devolucion_JVRM_Pehuenche_Colbun_2025-2035.pdf)):
+  FlowRights `maule_ahorro_deposito` / `maule_ahorro_devolucion` coupled
+  into the `maule_armerillo_105` row, VolumeRight `maule_vol_ahorro`
+  (×0.98, cap ≤ 250 hm³, zeroed in May: no carry-over), Volumen
+  Pehuenche `maule_vol_ahorro_pehuenche` (factors 0.7 / 1.0 / 1.6 with a
+  COLBUN bound_rule gate at V(422.3 m)), 1 Sep snapshot
+  `maule_vol_lmaule_1sep` feeding the deficit caps, Colbún ≥ 422.3 m
+  net of the savings, optional planned saving `target_volume`.
+  The savings are the irrigators' right: the LP does not time their
+  use.  Accumulation defaults to the conservative electrical planning
+  assumption (`savings_accumulation: max_allowed`: each saving month at
+  its cap until 250 hm³ credited, taken out of the irrigators'
+  immediate right, the water staying in Colbún); `savings_near_term:
+  reported` loads the current season's reported state and JVRM plan
+  (`savings_state`).  By default the return is exogenous (`return_mode: exogenous`),
+  physical (`return_release: physical`: a forced discharge from Colbún
+  at one constant rate per stage) and levelled (`return_profile:
+  level`: q = available balance / window to 30 Apr, capped month by
+  month by `return_pct` × the Res. 105 curve).  Reported actuals are
+  fixed, manual `return_projections` come next, the constant fill takes
+  the rest; the shortfall is priced and reported, never silent.
+  `savings_seepage` defaults to `none`: A25 §4.2's ×0.98 already covers
+  "evaporación e infiltración"; `proportional` (opt-in) debits the
+  savings' stage-start share of Colbún's LP seepage.
+- **DOH–Enel upper-portion seasonal agreement**
+  ([source](irrigation/sources/2025-12-29_Acuerdo_Operacion_Porcion_Superior_Laguna_Maule_2024-2025.pdf)):
+  ledger `maule_doh_enel_gen_ordinaria` (120 hm³ Apr–Dec charged with the
+  Laguna del Maule electric rights) and the stage-scope mixed-use rows
+  `maule_doh_enel_uso_mixto_s<stage>` on the La Invernada release (never
+  an economía: no ledger reads it).
+
+Everything is VolumeRight / FlowRight / bound_rule / UserConstraint
+(PAMPL).  The one C++ change: a `stage_uniform` FlowRight is visible to
+PAMPL as `flow` (the constant-rate physical return).
 
 ---
 
@@ -1184,6 +1247,7 @@ routine it encodes.
 | L2 | Ledgers: remaining rights (`eini = cap − used`), extraction ≤ remaining, dual ≥ 0; anticipado up-counter + December debit | `test_irrigation_maule_ledger.cpp`, `test_irrigation_reset_cross_phase.cpp` |
 | L3 | One user constraint at a time: Laja partition / cap without seepage; Maule partition, ordinary reserve, Invernada, Res. 105 split, Cota 425, manual years | `test_irrigation_laja_cap.cpp`, `test_irrigation_invernada_boundary.cpp`, `gtopt_expand/tests/test_laja_plp_fidelity.py`, `test_maule_plp_fidelity.py` |
 | L4–L5 | End-to-end PLP → plp2gtopt → gtopt on `scripts/cases/plp_min_irrigation` (12 months × 2 hydrologies): Laja-only, Maule-only and both, strict PAMPL (every constraint assembled; a dangling reference aborts), monolithic and SDDP layouts | `scripts/plp2gtopt/tests/test_irrigation_e2e.py` (`-m integration`, ~20 s) |
+| 2025 agreements | Savings / return, Volumen Pehuenche, deficit snapshot (799.9 / 800 / 800.1), 422.3 m target, DOH–Enel ledger and mixed use: C++ per mechanism; Python rendering + validation; e2e invariants (mass balance, windows, caps, level return to 30 Apr, exogenous schedule and cost-inert withdrawals, actuals, seepage none / proportional, Pehuenche ≥ 0, 120 hm³) | `test_irrigation_maule_savings.cpp`, `gtopt_expand/tests/test_maule_savings.py`, `plp2gtopt/tests/test_irrigation_maule_savings_e2e.py` |
 | SDDP | Stop/sentinel mid-forward is not an infeasibility; hot start loads N > 0 cuts and warns when it ends cold | `test_sddp_forward_stop.cpp`, `test_sddp_hot_start_load.cpp` |
 
 Global invariant checked by the e2e suite: no negative reservoir water
@@ -1350,6 +1414,13 @@ and constraints can be inspected.
   storage, Resolution 105 ecological flow, 7 irrigation districts,
   entity definitions (`maule.tson`) and constraints (`maule.tampl`)
 
+### Agreement Texts and Analysis
+
+- **[Irrigation sources and analysis](irrigation/README.md)** — index of
+  the agreement PDFs (title, issuer, date, official URL) in
+  [`irrigation/sources/`](irrigation/sources/), and the clause-to-model
+  analyses in [`irrigation/analysis/`](irrigation/analysis/)
+
 ### Reference Documentation
 
 - **[User Constraints — Syntax Reference](user-constraints.md)** —
@@ -1358,6 +1429,10 @@ and constraints can be inspected.
   FlowRight, VolumeRight, and UserConstraint fields
 - **[Mathematical Formulation](formulation/mathematical-formulation.md)**
   — LP/MIP formulation including water rights
-- **[PLP vs GTOpt LP Comparison](lp-comparison.md)** — Full LP
+- **[PLP Implementation Analysis](irrigation/analysis/plp_implementation.md)**
+  — Detailed Fortran source analysis
+- **[PLP vs gtopt LP Comparison](lp-comparison.md)** — Full LP
   comparison covering generators, demands, lines, hydro, batteries,
   and SDDP structure (non-irrigation elements)
+- **[LP Column & Row Audit](irrigation/analysis/lp_column_row_audit.md)**
+  — Exhaustive PLP vs gtopt variable/constraint comparison

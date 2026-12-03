@@ -11,6 +11,7 @@
 #include <format>
 
 #include <gtopt/fcut_log.hpp>
+#include <gtopt/path_sandbox.hpp>
 
 #ifndef SPDLOG_ACTIVE_LEVEL
 #  define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
@@ -39,9 +40,13 @@ void FcutLogWriter::write(std::string_view record)
   const std::scoped_lock lock(m_mutex_);
   if (!m_out_.is_open()) {
     std::error_code mkdir_ec;
-    std::filesystem::create_directories(m_directory_, mkdir_ec);
+    sandbox_create_directories(m_directory_, mkdir_ec);
     const auto path = std::filesystem::path(m_directory_) / filename;
-    m_out_.open(path, std::ios::out | std::ios::app);
+    if (auto ok = sandbox_check(path, SandboxAccess::write); !ok) {
+      spdlog::error("{}", ok.error());
+    } else {
+      m_out_ = sandbox_ofstream(path, std::ios::out | std::ios::app);
+    }
     if (!m_out_.is_open()) {
       spdlog::warn("fcut_log: cannot open {} — disabling the fcut log",
                    path.string());

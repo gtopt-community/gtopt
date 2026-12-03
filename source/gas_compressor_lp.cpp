@@ -11,17 +11,18 @@
 #include <cmath>
 #include <format>
 #include <ranges>
-#include <stdexcept>
 
 #include <gtopt/ampl_variable.hpp>
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/gas_compressor_lp.hpp>
 #include <gtopt/gas_node_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/sparse_col.hpp>
 #include <gtopt/sparse_row.hpp>
 #include <gtopt/system_context.hpp>
+#include <gtopt/utils.hpp>
 
 namespace gtopt
 {
@@ -94,17 +95,24 @@ bool GasCompressorLP::add_to_lp(SystemContext& sc,
   }
   const auto& cs = gas_compressor();
   if (!cs.fuel_model_enum()) {
-    throw std::runtime_error(
-        std::format("GasCompressor '{}': unknown fuel_model '{}' (none, "
-                    "fixed_fraction, saldarriaga)",
-                    cs.name,
-                    cs.fuel_model.value_or("")));
+    fail_lp(*this,
+            scenario,
+            stage,
+            {
+                .field = "fuel_model",
+                .value = cs.fuel_model.value_or(""),
+                .expected = "none, fixed_fraction or saldarriaga",
+            });
   }
   if (!cs.drive_enum()) {
-    throw std::runtime_error(
-        std::format("GasCompressor '{}': unknown drive '{}' (gas, electric)",
-                    cs.name,
-                    cs.drive.value_or("")));
+    fail_lp(*this,
+            scenario,
+            stage,
+            {
+                .field = "drive",
+                .value = cs.drive.value_or(""),
+                .expected = "gas or electric",
+            });
   }
   const auto& node_in = sc.element<GasNodeLP>(GasNodeLPSId {cs.gas_node_in});
   const auto& node_out = sc.element<GasNodeLP>(GasNodeLPSId {cs.gas_node_out});
@@ -131,8 +139,14 @@ bool GasCompressorLP::add_to_lp(SystemContext& sc,
 
   const auto fmax_opt = fmax_.at(stage_uid);
   if (!fmax_opt) {
-    throw std::runtime_error(
-        std::format("GasCompressor '{}': fmax is required", cs.name));
+    fail_lp(*this,
+            scenario,
+            stage,
+            {
+                .field = "fmax",
+                .value = "unset",
+                .expected = "the compressor capacity (required)",
+            });
   }
   const double fmax = std::max(0.0, *fmax_opt);
   const double cr = max_ratio();
@@ -140,10 +154,15 @@ bool GasCompressorLP::add_to_lp(SystemContext& sc,
   const bool electric = is_electric() && model != FuelModel::none;
   const bool bidirectional = cs.bidirectional.value_or(false);
   if (bidirectional && (cr > 1.0 + 1e-12 || model != FuelModel::none)) {
-    throw std::runtime_error(
-        std::format("GasCompressor '{}': bidirectional is an open valve; "
-                    "it needs max_ratio 1 and fuel_model 'none'",
-                    cs.name));
+    fail_lp(*this,
+            scenario,
+            stage,
+            {
+                .field = "bidirectional",
+                .value = "true",
+                .expected = "max_ratio 1 and fuel_model 'none' (an open "
+                            "valve)",
+            });
   }
   // A bidirectional valve is π_out = π_in (ratio row + no-expand row).
   const bool allow_bypass = !bidirectional
@@ -163,8 +182,33 @@ bool GasCompressorLP::add_to_lp(SystemContext& sc,
     if (betas.empty()) {
       betas.push_back(1.0 + (0.5 * (cr - 1.0)));
     }
+    // The plane divides by the suction pressure² (default: mid suction
+    // band, 0 for a node without a pressure range) and raises β0 to
+    // α − 2 < 0.  validate_planning rejects explicit bad values;
+    // guarded here for the defaults and the library path.
+    if (!is_finite_positive(p_in0)) {
+      fail_lp(*this,
+              scenario,
+              stage,
+              {
+                  .field = "op_suction_pressure",
+                  .value = std::format("{}", p_in0),
+                  .expected = "> 0 (set it, or give gas_node_in a "
+                              "pressure range)",
+              });
+    }
     planes.reserve(betas.size());
     for (const double b : betas) {
+      if (!is_finite_positive(b)) {
+        fail_lp(*this,
+                scenario,
+                stage,
+                {
+                    .field = "op_ratio",
+                    .value = std::format("{}", b),
+                    .expected = "finite and > 0",
+                });
+      }
       planes.push_back(gas::saldarriaga_plane(g, a, psi0, b, p_in0));
     }
   }
@@ -175,8 +219,14 @@ bool GasCompressorLP::add_to_lp(SystemContext& sc,
   const BIndexHolder<RowIndex>* bus_rows = nullptr;
   if (electric) {
     if (!cs.bus) {
-      throw std::runtime_error(std::format(
-          "GasCompressor '{}': drive 'electric' needs a bus", cs.name));
+      fail_lp(*this,
+              scenario,
+              stage,
+              {
+                  .field = "bus",
+                  .value = "unset",
+                  .expected = "a bus (drive 'electric')",
+              });
     }
     const auto& bus = sc.element<BusLP>(BusLPSId {*cs.bus});
     if (bus.is_active(stage)) {

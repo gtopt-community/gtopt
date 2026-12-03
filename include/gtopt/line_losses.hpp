@@ -105,6 +105,12 @@ namespace line_losses
  *
  * Built once per (line, stage) and used for every block in that stage.
  */
+/// Single-secant loss factor (``R·fmax/V²``, p.u. of the flow) at or
+/// above which `LineLP` warns that the secant is sized by an unrated
+/// line: 20 % of every MW booked as loss, far above any real
+/// line at its rating.
+inline constexpr double secant_lossfactor_warn = 0.2;
+
 struct LossConfig
 {
   LineLossesMode mode {};  ///< Fully resolved (no `adaptive`)
@@ -177,10 +183,18 @@ struct LossConfig
   /// LP exploits the segment freedom to maximise the chord ceiling;
   /// with SOS2 at most two consecutive ``v_l`` are non-zero, forcing
   /// fill order ``v_1`` → … → ``v_L``.  Requires a MIP-capable LP
-  /// backend with native SOS2 (CPLEX / Gurobi / HiGHS ≥ 1.6); see
-  /// ``SolverBackend::add_sos2`` for the support matrix.  Inert
-  /// outside ``tangent_signed_flow`` mode or when ``nseg_secant ≤ 1``.
+  /// backend with native SOS2 (CPLEX / Gurobi / SCIP) unless
+  /// ``sos2_binary`` is set; see ``SolverBackend::add_sos2`` for the
+  /// support matrix.  Inert outside ``tangent_signed_flow`` mode or
+  /// when ``nseg_secant ≤ 1``.
   bool use_sos2 {false};
+  /// Encode the λ-ladder SOS2 with binaries instead of a native SOS2
+  /// set (``model_options.sos2_fallback``, resolved by ``LineLP``
+  /// against the backend's ``supports_sos2``): ``n−1`` segment
+  /// selectors ``z_s ∈ {0,1}``, ``Σ z_s = 1`` and
+  /// ``λ_l ≤ z_{l−1} + z_l``.  Same feasible set, so the same
+  /// optimum.  Inert unless ``use_sos2``.
+  bool sos2_binary {false};
   /// Price [$/MWh] on the loss carried by the OVERFLOW tier past a
   /// decoupled ``loss_envelope`` (flow in ``(envelope, fmax]``).  Each
   /// overflow column is charged this price times its marginal loss —
@@ -202,6 +216,16 @@ struct LossConfig
   /// ``LineLP`` resolves it (per-line override, else
   /// ``model_options.line_thermal_limit_mode``, else ``flow``).
   LineThermalLimitMode thermal_limit {LineThermalLimitMode::flow};
+  /// PWL shape of the ``tangent_signed_flow`` loss rows
+  /// (``LineLossPwl``): ``tangent`` (default, the K tangents, outer
+  /// approximation) or ``secant`` (⌈K/2⌉ secants of ``c·|f|²`` per
+  /// direction, inner approximation).  ``LineLP`` resolves it (per-line
+  /// override, else ``model_options.line_losses_pwl``).
+  LineLossPwl pwl {LineLossPwl::tangent};
+  /// Tangent points of ``tangent_signed_flow`` under
+  /// ``pwl = tangent`` (``LineLossTangentPoints``): ``midpoint``
+  /// (default, historical), ``rating`` or ``minimax``.
+  LineLossTangentPoints tangent_points {LineLossTangentPoints::midpoint};
   /// Ordered-fill cap on the PWL segment columns
   /// (`model_options.loss_segment_bound`, default `true`).
   bool segment_flow_cap {true};
@@ -294,6 +318,36 @@ struct TangentGeom
     int nseg,
     int k,
     LinePwlLayout layout = LinePwlLayout::tangent) noexcept;
+
+// ─── tangent_signed_flow lower-bound geometry ──────────────────────
+
+/// Per-direction piece count ``m = ⌈K/2⌉`` of the ``tangent_signed_flow``
+/// lower bound for ``K = nseg`` pieces over the signed range (K = 8 →
+/// 4 per direction).  Under ``pwl = secant`` / ``centered`` with a segment-form
+/// or SOS2 chord of ``nseg_secant = L > 1`` pieces, ``m`` is rounded up
+/// to a multiple of ``L`` so that every chord node is a secant node:
+/// the secant PWL then never exceeds the L-piece chord (otherwise the
+/// LP would be infeasible at some flows).  ``nseg < 1`` → 0.
+[[nodiscard]] int tsf_pieces_per_direction(int nseg,
+                                           LineLossPwl pwl,
+                                           int nseg_secant = 1) noexcept;
+
+/// Signed tangent points ``t`` of the ``tangent_signed_flow`` tangent
+/// lower bound on ``[−F, +F]`` (``F = envelope``) for ``K = nseg``:
+///   * ``midpoint``: ``F·(2k − K − 1)/K``, k = 1..K (historical order);
+///   * ``rating``:   ``∓j·F/m``, j = 1..m (exact at 0 via ``ℓ ≥ 0`` and
+///     at ``±F``);
+///   * ``minimax``:  ``∓j·F/(m + ½)`` (max error ``c·F²/(2m + 1)²``).
+/// ``m = ⌈K/2⌉``; the non-midpoint lists run from ``−t_m`` up to
+/// ``+t_m``.  Empty when ``nseg < 1`` or ``envelope ≤ 0``.
+[[nodiscard]] std::vector<double> tsf_tangent_points(
+    double envelope, int nseg, LineLossTangentPoints placement);
+
+/// Nodes ``0 = x_0 < x_1 < … < x_m = envelope`` (``x_j = j·F/m``) of the
+/// secant lower bound of one direction.  Each consecutive pair
+/// ``(x_{j−1}, x_j)`` gives the row
+/// ``ℓ ≥ c·(x_{j−1} + x_j)·|f| − c·x_{j−1}·x_j``.
+[[nodiscard]] std::vector<double> tsf_secant_nodes(double envelope, int m);
 
 // ─── Adaptive per-line K allocation (cube-root rule) ───────────────
 

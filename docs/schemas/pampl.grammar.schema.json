@@ -2,9 +2,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://gtopt.dev/schemas/pampl.grammar.schema.json",
   "title": "gtopt PAMPL document grammar",
-  "description": "Structure the gtopt PAMPL reader (source/pampl_parser.cpp) accepts: a document of param/var declarations + linear constraints.  Valid element classes / attributes / shapes live in the companion data file ampl_registry.data.json \u2014 load both in the editor.",
+  "description": "Structure the gtopt PAMPL reader (source/pampl_parser.cpp) accepts: a document of set/param/var declarations + linear constraints.  Valid element classes / attributes / shapes live in the companion data file ampl_registry.data.json \u2014 load both in the editor.",
   "type": "object",
   "properties": {
+    "sets": {
+      "type": "array",
+      "title": "sets",
+      "items": {
+        "$ref": "#/$defs/set"
+      }
+    },
     "params": {
       "type": "array",
       "title": "params",
@@ -36,9 +43,41 @@
       "type": "string",
       "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
     },
+    "set": {
+      "type": "object",
+      "title": "set  \u00b7  set <NAME> within stage := <uid> <uid> ...;",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+          "title": "name"
+        },
+        "within": {
+          "enum": [
+            "stage"
+          ],
+          "title": "axis",
+          "description": "index axis of the set elements (only 'stage': elements are stage uids)"
+        },
+        "elements": {
+          "type": "array",
+          "title": "elements",
+          "items": {
+            "type": "integer"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "name",
+        "within",
+        "elements"
+      ],
+      "additionalProperties": false
+    },
     "param": {
       "type": "object",
-      "title": "param  \u00b7  param <name> [month] = <value>;",
+      "title": "param  \u00b7  param <name> [month] = <value>;  |  param <name>{<SET>} [default <value>] := <uid> <value> ...;",
       "properties": {
         "name": {
           "type": "string",
@@ -62,6 +101,42 @@
               "type": "string"
             }
           ]
+        },
+        "index_set": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+          "title": "index set",
+          "description": "stage set the param is indexed over (param <name>{<SET>}); excludes 'month'"
+        },
+        "default": {
+          "title": "default",
+          "description": "value for stages without an entry (AMPL 'default'); absent \u2192 referencing such a stage is an error",
+          "oneOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "data": {
+          "type": "array",
+          "title": "data",
+          "description": "<stage uid> <value> pairs; every uid must be a member of index_set",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          }
         }
       },
       "required": [

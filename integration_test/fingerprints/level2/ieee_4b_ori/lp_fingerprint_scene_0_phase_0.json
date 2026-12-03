@@ -1,0 +1,75 @@
+{
+  "version": 2,
+  "level": 2,
+  "scene_uid": 0,
+  "phase_uid": 0,
+  "structural": {
+    "columns": {
+      "template": [
+        {"class": "Bus", "variable": "theta", "context_type": "BlockContext"},
+        {"class": "Demand", "variable": "load", "context_type": "BlockContext"},
+        {"class": "Generator", "variable": "generation", "context_type": "BlockContext"},
+        {"class": "Line", "variable": "flowp", "context_type": "BlockContext"}
+      ],
+      "untracked_count": 0,
+      "hash": "6f4a437d87cbde3073d43fd8efb536a21f44701b3214c370475247cbb1dfecf7"
+    },
+    "rows": {
+      "template": [
+        {"class": "Bus", "constraint": "balance", "context_type": "BlockContext"},
+        {"class": "Line", "constraint": "theta", "context_type": "BlockContext"}
+      ],
+      "untracked_count": 0,
+      "hash": "1be3b805c031291ece3f2f0601c1e2261a869d8938226ece7f7e347124ab9434"
+    },
+    "hash": "4de060c34eaa16c5dbce6b3131def546fb0286924a9b8dc8470b77b255ee8718"
+  },
+  "stats": {
+    "total_cols": 13,
+    "total_rows": 9,
+    "cols_by_class": {
+      "Bus": 4,
+      "Demand": 2,
+      "Generator": 2,
+      "Line": 5
+    },
+    "rows_by_class": {
+      "Bus": 4,
+      "Line": 5
+    }
+  },
+  "incidence": [
+    {"row_class": "Bus", "col_class": "Demand", "nnz": 2},
+    {"row_class": "Bus", "col_class": "Generator", "nnz": 2},
+    {"row_class": "Bus", "col_class": "Line", "nnz": 10},
+    {"row_class": "Line", "col_class": "Bus", "nnz": 10},
+    {"row_class": "Line", "col_class": "Line", "nnz": 5}
+  ],
+  "values": {
+    "exact": "d35941be172a0de5e13cb5eda974bf2ef3b8bf089243213c153d3effca1784f8",
+    "rounded": "5ec4bb52f1105f4bfedde87f667c280c332de8a38edbed06e4f5c27387343ef2",
+    "classes": [
+      {"class": "Bus", "exact": "6a0847673c1d490f34e1336a035529f5115149844788926913c42480a002b876", "rounded": "406b4188632972bd4da945a31a92fa5bc465222d24cc0db5325240aac990a7b1", "elements": [
+        {"uid": 1, "cols": 1, "rows": 1, "exact": "a58f8f8527f05b709d2bd3eb84bf4df0c8086381f09c48f53432add5f56091a7", "rounded": "2e6b370f71bcd4aa668ec41eb5ffd6bf8540503be8aa783c09264344a05c08c7"},
+        {"uid": 2, "cols": 1, "rows": 1, "exact": "bcd38b2f6c6ab0326b586a6c2471a1060ed7743a304b681dfc7cd0668d372c1d", "rounded": "ecfe3137d461861c48299be22a35d88c01ccad4ffbdc4bc03bb24cc71142c146"},
+        {"uid": 3, "cols": 1, "rows": 1, "exact": "6f648ff3c76e36c65b4e2c228149b201e3827385f2ac1f770a97b2f90252b1ee", "rounded": "2733407c0a500008eff3e9d321d32a65071993e73fe0972fe8225adaacd9995f"},
+        {"uid": 4, "cols": 1, "rows": 1, "exact": "dde92c1aabde975220a09919cf2327107f0007e49b66dd52f9f5a1f3e2ee19aa", "rounded": "dedde4044461cd21000461ee60671abb93604a76e20d55ba4da847b4cbcda2bc"}
+      ]},
+      {"class": "Demand", "exact": "7fd7024024126c9bd9ddbc876fb2ab0cba5a8b14e2900dc360a52b673c73ff17", "rounded": "324582f28167632dc536e2409edbcd4d18b59633431ea900b151b64a6af78d38", "elements": [
+        {"uid": 1, "cols": 1, "rows": 0, "exact": "2bef692c9e66b97e1cbf6dc19d998a2ecd1f9bd5d7c780c6898342aeb8612a4b", "rounded": "32089a5518f70a5ed80d0677c108e76071c28b62a7fd4a0e2b39930117e06c90"},
+        {"uid": 2, "cols": 1, "rows": 0, "exact": "f224878ec4e9852cd28311eb447113132f9d59f6422ee8c114ce11fa51b33367", "rounded": "3bbce0f8d85313a8c00ed95e6a12356a6b62c045a81f29d0dccf02d030b2b8c4"}
+      ]},
+      {"class": "Generator", "exact": "78fdddf8b6a29fabf9fb54c488c5ac53cb5ed769ad6addebfe8c919677bca287", "rounded": "b588ddc91c42cb1232436928082fd3eb7709d54a6c5911490991bf1339cd95f2", "elements": [
+        {"uid": 1, "cols": 1, "rows": 0, "exact": "10968c2fa995edf4d69f92a1098f06f2e0735962b7faf5c860979fbb3663da55", "rounded": "368d09dcbc3572fe64a2e0b001d9704d3293da2999a4bc372f3f54bdbfac2d86"},
+        {"uid": 2, "cols": 1, "rows": 0, "exact": "2972568793f5169d9f6ae13b45f751893360e2d60f554d646e0696b56844e7b5", "rounded": "ce86b98c8d0decd7763f1343b4f8789eae51dcd4b050096e3668e7accdf13812"}
+      ]},
+      {"class": "Line", "exact": "27ee6eeb4ae2fb3b4a530f04d0931f2b3d0e533d918d5c6e7fa4541d78ebb960", "rounded": "8aa0bd7a143f7972c51c7bf69267345c59eebee112a43d5805e1de750c285c99", "elements": [
+        {"uid": 1, "cols": 1, "rows": 1, "exact": "5f0cb5abf807bff80b14aef870f64c1503aa7e84ffea30030ec81ba718f35766", "rounded": "01c52a8ecdcc2e76a308d032f57fcdde30bc40e572416cf7a39075ecf8005f33"},
+        {"uid": 2, "cols": 1, "rows": 1, "exact": "d7642ee88a916d94eccf2d843f751e31eda8d64efa4938940656b2cfae989141", "rounded": "375c3f64147ee318b3b9529db6938e643697caa66abc44c57a1edec98a9ca1f0"},
+        {"uid": 3, "cols": 1, "rows": 1, "exact": "e656532165a2df7a2ad1d9eb68ddddb95ad0e065ac4a16ca58c71ad5165c1505", "rounded": "3730ab54312cdc8567e8006cf0fed1d37b15b3a6af5af4ae0a4105110d304b70"},
+        {"uid": 4, "cols": 1, "rows": 1, "exact": "424e73cb662c36a7498e9a4bebce93a27818b9d0b5abfb5452c11208cf5a64b0", "rounded": "e5d70f8dc7ee3e0cd45ad1950a2b6c48c63b2afd22bb2818652cfeeb3cf292c8"},
+        {"uid": 5, "cols": 1, "rows": 1, "exact": "bb09f8de741d4e2fd98d40334b28012b9b0f4d93e1185ef88aecd5fc42f7aaa3", "rounded": "2f404fc857213bc62903f45585adbe7d2aa129256857b32e62c62e08e3d4bcb5"}
+      ]}
+    ]
+  }
+}

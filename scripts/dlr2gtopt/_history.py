@@ -25,8 +25,9 @@ The output is an ordinary :class:`~dlr2gtopt._weather.Weather` table
 Sources and licences:
 
 * Explorador Eólico, Ministerio de Energía / DGF Universidad de Chile,
-  <https://eolico.minenergia.cl>; no licence stated -- cite it and do not
-  redistribute the series.
+  <https://eolico.minenergia.cl>; public open-access, open-use tool (no
+  licence text) -- cite it; derived data are withdrawn on the owner's
+  request.
 * ERA5: Hersbach et al. (2020), Q. J. R. Meteorol. Soc. 146:1999-2049,
   DOI 10.1002/qj.3803; Copernicus Climate Change Service, licence
   "Licence to use Copernicus Products" (free, attribution required).

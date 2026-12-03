@@ -119,7 +119,38 @@ the full derivation.
    `K_g` column and pins the same `n*` to every stage.  Per-stage
    staggered builds are the documented remainder.
 
-## 5. Related
+## 5. Objective: AC validation in the investment loop
+
+The investment master is one of the expansion processes that the AC
+work targets (see the [objectives](distribution-expansion.md#open-auditable-tools-for-a-vad-study) in the distribution-expansion
+notes; [monolithic.md](monolithic.md) has the same summary):
+
+1. **AC validation integrated into the loop.** Each master iterate is
+   checked with an AC power flow per block from the operational
+   oracle's dispatch, in parallel on the solver work pool, on a
+   representative subset of blocks while iterating and on every block
+   at the end.
+2. **AC feedback as tightenings, not relaxations.** Line derates,
+   AC-tangent loss corrections and reactive-support / fault-level
+   requirements on the reserve zones enter the operational model and
+   are carried forward across master iterations and cascade levels, so
+   the master never revisits a plan the AC check rejected for the same
+   reason. A fast relaxed AC screen proposes them; the full AC power
+   flow confirms the final plan.
+3. **Endogenous AC formulations** (sequential LP, LPAC-style linearised
+   AC, second-order-cone relaxations) as selectable network modes of
+   the operational model, with the full AC power flow as the
+   acceptance test.
+4. **Linearised AC constraints with correct prices** (under study), so
+   that the duals the master uses as capacity subgradients include the
+   loss, voltage and reactive value of each candidate, not only its
+   active-power value.
+5. **Candidates beyond generation and demand.** The master supports
+   Generator and Demand candidates today; AC-driven reinforcements
+   (lines, capacitors, reactors, synchronous condensers, batteries)
+   need Line, Capacitor and Battery subgradients in the master.
+
+## 6. Related
 
 - [Investment Economics](investment-economics.md) — cost recovery of the
   built projects at the marginal prices, MIP uplift and per-candidate

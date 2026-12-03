@@ -1,0 +1,3 @@
+variant,max_abs_flow_diff_mw,within_1e-6
+dc_base,1.1e-13,1
+dc_n1_ste,1.1e-13,1

@@ -1,0 +1,13 @@
+# ====================================================================ion constraint
+# ============================================================================
+##=
+ Limits the total output of two generators operating in the same zone.
+# Useful for modeling shared fuel supply or environmental emission caps.
+
+# Parameters
+param max_combined_output = 500;
+
+conscombined_output = 500;
+
+constraint combined_gen "Combined output limit for G1 and G2":
+  generato€ÿÿÿÿÿÿþgeneration + generator('G2').generation <= max_combined_output;

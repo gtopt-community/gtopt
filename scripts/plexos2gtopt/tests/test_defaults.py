@@ -3,7 +3,7 @@
 
 Regression guards for two historical bugs:
 
-* a hardcoded ``/home/<user>/.../share/gtopt`` candidate that only
+* a hardcoded ``/home/<user>/git/gtopt/share/gtopt`` candidate that only
   resolved on one developer machine, and
 * the repo-root ``share/gtopt/emissions`` lookup that silently returned
   ``None`` (→ fall back to the IPCC defaults) in wheel installs.

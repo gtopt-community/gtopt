@@ -17,6 +17,7 @@ from gtopt_check_solvers._solver_tests import (
     _parse_cpp_check_output,
     _read_solution_csv,
     list_available_solvers,
+    probe_available_solvers,
     run_cpp_solver_tests,
     run_solver_tests,
 )
@@ -579,3 +580,64 @@ class TestRunSolverTestsDispatch:
         assert not cpp_called
         assert len(report.results) == 1
         assert report.results[0].name == "single_bus_lp"
+
+
+# ---------------------------------------------------------------------------
+# _solver_tests.py  — probe_available_solvers (explain missing solvers)
+# ---------------------------------------------------------------------------
+
+
+class TestProbeAvailableSolvers:
+    def test_reports_dropped_solver_reason(self):
+        stdout = (
+            "Available LP solvers:\n  clp\n\nPlugin details:\n"
+            "  highs: /p/libgtopt_solver_highs.so\n"
+            "\nPlugin load errors:\n"
+            "  Solver 'highs' removed: failed subprocess validation "
+            "(probe killed by signal 6 (SIGABRT))\n"
+            "\nplugin check: error\n"
+        )
+        stderr = (
+            "[warning] Validation of solver 'highs' (plugin 'highs') failed "
+            "(probe killed by signal 6 (SIGABRT)); retrying once\n"
+            "[info] unrelated\n"
+        )
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(
+                stdout=stdout, stderr=stderr, returncode=0
+            )
+            listing = probe_available_solvers("/fake/gtopt")
+        assert listing.solvers == ["clp"]
+        assert len(listing.problems) == 2
+        assert listing.problems[0].startswith("Solver 'highs' removed")
+        assert "retrying once" in listing.problems[1]
+        assert listing.reasons_for("highs") == listing.problems
+        assert listing.reasons_for("cbc") == listing.problems  # none named
+
+    def test_reports_timeout_and_missing_binary(self):
+        import subprocess  # noqa: PLC0415
+
+        with patch(
+            "subprocess.run",
+            side_effect=subprocess.TimeoutExpired("/fake/gtopt", 600),
+        ):
+            listing = probe_available_solvers("/fake/gtopt", timeout=600)
+        assert not listing.solvers
+        assert "did not finish in 600 s" in listing.problems[0]
+        with patch("subprocess.run", side_effect=FileNotFoundError("nope")):
+            listing = probe_available_solvers("/nonexistent/gtopt")
+        assert "cannot run /nonexistent/gtopt" in listing.problems[0]
+
+    def test_reports_nonzero_exit(self):
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(
+                stdout="No LP solver plugins found.\n", stderr="", returncode=2
+            )
+            listing = probe_available_solvers("/fake/gtopt")
+        assert listing.problems == ["'/fake/gtopt --solvers' exited with code 2"]
+
+    def test_default_timeout_is_generous(self):
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(stdout="", stderr="", returncode=0)
+            list_available_solvers("/fake/gtopt")
+        assert mock_run.call_args.kwargs["timeout"] >= 300

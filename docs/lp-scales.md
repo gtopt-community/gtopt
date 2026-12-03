@@ -1,5 +1,9 @@
 # LP Scales Sidecar
 
+> See also [Numerical stability of gtopt LPs](methods/lp-numerics.md):
+> theory, quality indicators, what gtopt does and how to diagnose a
+> high-kappa case.
+
 A model file written with `--lp-file` (`.lp` or `.mps`) carries the whole
 optimization problem: matrix, bounds, integer columns, names and the
 objective constant.  Any solver can read it and reproduce gtopt's optimum.
@@ -8,7 +12,9 @@ What the file cannot carry is how gtopt **scaled** the problem.  The model
 is written in gtopt's internal units, so a solution read back from an
 external solver cannot be mapped to MW, hm³ or $/MWh without:
 
-- the objective scale (`scale_objective`, 1000 by default);
+- the objective scale (`scale_objective`, default 1000 for every
+  method: monolithic, SDDP and cascade, for real-system cost magnitudes;
+  1 is acceptable for small verification cases);
 - the per-block weights (`cost_factor`) folded into every cost;
 - the scale factor of every column and row that gtopt scaled (reservoir
   volumes, voltage angles, equilibrated rows, ...).

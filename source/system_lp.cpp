@@ -21,6 +21,7 @@
 #include <exception>
 #include <filesystem>
 #include <format>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <ranges>
@@ -33,9 +34,13 @@
 #include <gtopt/ampl_dispatch_registry.hpp>
 #include <gtopt/basis_io.hpp>
 #include <gtopt/bus_island.hpp>
+#include <gtopt/confidential_mode.hpp>
 #include <gtopt/constraint_names.hpp>
 #include <gtopt/gtopt_main.hpp>
+#include <gtopt/kirchhoff_candidate.hpp>
 #include <gtopt/kirchhoff_cycle_basis.hpp>
+#include <gtopt/lindistflow_loops.hpp>
+#include <gtopt/lindistflow_radiality.hpp>
 #include <gtopt/line_direction.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/lp_build_error.hpp>
@@ -46,7 +51,9 @@
 #include <gtopt/mip_start.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/pricing_mode.hpp>
+#include <gtopt/resource_limits.hpp>
 #include <gtopt/risk_measure_lp.hpp>
+#include <gtopt/run_manifest.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/utils.hpp>
 #include <spdlog/spdlog.h>
@@ -467,6 +474,7 @@ constexpr auto flatten_from_collections(auto& collections,
   LinearProblem lp(as_label("gtopt", scene.uid(), phase.uid()));
   lp.set_label_maker(label_maker);
   lp.set_infinity(solver_infinity);
+  lp.set_solver_name(flat_opts.solver_name);
   lp.set_variable_scale_map(system_context.options().variable_scale_map());
 
   // Pre-reserve capacity.  On the first call we use a shape heuristic
@@ -499,6 +507,8 @@ constexpr auto flatten_from_collections(auto& collections,
   // Theta-pin sweep is needed only in node_angle mode — cycle_basis
   // has no theta variables to pin.
   const bool check_islands = kirchhoff_active && !is_cycle_basis;
+  const bool use_candidate_kvl =
+      kirchhoff_active && sc_opts.candidate_line_kvl_disjunctive();
 
   // One-time per-cell INFO so operators can confirm which Kirchhoff
   // formulation actually fires.  Without this the JSON might say
@@ -533,6 +543,11 @@ constexpr auto flatten_from_collections(auto& collections,
     }
   }
 
+  const bool use_ldf_radiality =
+      sc_opts.use_lindistflow() && sc_opts.ldf_radiality();
+  const bool use_ldf_loops =
+      sc_opts.use_lindistflow() && sc_opts.ldf_loop_rows() != LdfLoopRows::off;
+
   // Process all active stages in phase
   for (auto&& stage : phase.stages()) {
     // Process all active scenarios in simulation
@@ -545,6 +560,73 @@ constexpr auto flatten_from_collections(auto& collections,
         in.col_ranges.emplace_back(static_cast<Index>(cvar_col_begin),
                                    static_cast<Index>(lp.get_numcols()));
         in.obj_constant += lp.get_obj_constant() - cvar_constant_begin;
+      }
+
+      // Switchable (LineCommitment) lines, indexed like the lines.
+      const auto& lines_coll = std::get<Collection<LineLP>>(collections);
+      const auto& lcoms_coll =
+          std::get<Collection<LineCommitmentLP>>(collections);
+      std::vector<bool> switchable;
+      if (use_candidate_kvl || !lcoms_coll.elements().empty()) {
+        switchable.assign(lines_coll.elements().size(), false);
+        for (const auto& lcom : lcoms_coll.elements()) {
+          const auto li = static_cast<std::size_t>(
+              lines_coll.element_index(lcom.line_sid()));
+          if (li < switchable.size()) {
+            switchable[li] = true;
+          }
+        }
+      }
+
+      // Existing-path big-M bound of the switchable lines
+      // (`kvl_big_m_mode = shortest_path`): +inf entries otherwise.
+      std::vector<double> switchable_path_m;
+      if (!lcoms_coll.elements().empty() && kirchhoff_active
+          && sc_opts.kvl_big_m_mode() == KvlBigMMode::shortest_path)
+      {
+        switchable_path_m = kirchhoff::candidate::path_bounds(
+            system_context,
+            scenario,
+            stage,
+            lp,
+            std::get<Collection<BusLP>>(collections),
+            lines_coll,
+            switchable);
+        if (!is_cycle_basis) {
+          for (const auto& lcom : lcoms_coll.elements()) {
+            const auto li = static_cast<std::size_t>(
+                lines_coll.element_index(lcom.line_sid()));
+            if (li < switchable_path_m.size()) {
+              lcom.tighten_kvl_big_m(
+                  scenario, stage, lp, switchable_path_m[li]);
+            }
+          }
+        }
+      }
+
+      // Candidate lines (new corridors): disjunctive KVL, opt-in via
+      // `model_options.candidate_line_kvl_disjunctive`.  Default off:
+      // no candidate is resolved and the LP is unchanged.
+      kirchhoff::candidate::CandidateKvls candidate_kvls;
+      if (use_candidate_kvl) {
+        candidate_kvls = kirchhoff::candidate::resolve(
+            system_context,
+            scenario,
+            stage,
+            lp,
+            std::get<Collection<BusLP>>(collections),
+            lines_coll,
+            switchable);
+        if (!is_cycle_basis) {
+          std::ignore = kirchhoff::candidate::rewrite_node_angle_rows(
+              system_context,
+              scenario,
+              stage,
+              lp,
+              std::get<Collection<BusLP>>(collections),
+              lines_coll,
+              candidate_kvls);
+        }
       }
 
       // cycle_basis: emit the per-cycle KVL rows now that every
@@ -581,6 +663,7 @@ constexpr auto flatten_from_collections(auto& collections,
             }
           }
           switchable_lookup = [by_line_idx = std::move(by_line_idx),
+                               path_m = switchable_path_m,
                                &scenario,
                                &stage](std::size_t line_idx, BlockUid buid)
               -> std::optional<kirchhoff::cycle_basis::SwitchableEdge>
@@ -596,7 +679,13 @@ constexpr auto flatten_from_collections(auto& collections,
             if (!col.has_value()) {
               return std::nullopt;
             }
-            return kirchhoff::cycle_basis::SwitchableEdge {*col};
+            return kirchhoff::cycle_basis::SwitchableEdge {
+                .u_col = *col,
+                .big_m = lcom->line_commitment().kvl_big_m.value_or(0.0),
+                .path_m = line_idx < path_m.size()
+                    ? path_m[line_idx]
+                    : std::numeric_limits<double>::infinity(),
+            };
           };
         }
 
@@ -606,7 +695,31 @@ constexpr auto flatten_from_collections(auto& collections,
                                              lp,
                                              buses,
                                              lines,
-                                             switchable_lookup);
+                                             switchable_lookup,
+                                             candidate_kvls);
+      }
+
+      // LinDistFlow radiality (reconfiguration): spanning-forest rows
+      // over the in-service lines, after every line has its status.
+      if (use_ldf_radiality) {
+        add_ldf_radiality(system_context,
+                          scenario,
+                          stage,
+                          lp,
+                          std::get<Collection<BusLP>>(collections),
+                          std::get<Collection<LineLP>>(collections));
+      }
+
+      // LinDistFlow loop rows (meshed sectors): one linearised
+      // angle-drop row per fundamental cycle and block.
+      if (use_ldf_loops) {
+        std::ignore =
+            add_ldf_loop_rows(system_context,
+                              scenario,
+                              stage,
+                              lp,
+                              std::get<Collection<BusLP>>(collections),
+                              std::get<Collection<LineLP>>(collections));
       }
 
       // node_angle: after all elements are added, check for
@@ -683,7 +796,8 @@ constexpr auto flatten_from_collections(auto& collections,
   // available in the raw cols/rows vectors).  Skipped unless the user
   // requested fingerprint output (--lp-fingerprint).
   auto fingerprint = flat_opts.compute_fingerprint
-      ? compute_lp_fingerprint(lp.get_cols(), lp.get_rows())
+      ? compute_lp_fingerprint(
+            lp.get_cols(), lp.get_rows(), flat_opts.fingerprint_level)
       : LpFingerprint {};
 
   // Inject scene/phase context so the per-cell LP_QUALITY message
@@ -694,6 +808,12 @@ constexpr auto flatten_from_collections(auto& collections,
   cell_flat_opts.flatten_phase_uid = phase.uid();
 
   auto flat_lp = lp.flatten(cell_flat_opts);
+
+  // Fingerprint level 3: exact hash of the flat LP the solver receives.
+  if (flat_opts.compute_fingerprint && flat_opts.fingerprint_level >= 3) {
+    fingerprint.flat_hash = flat_lp_hash(flat_lp);
+    fingerprint.flat_nnz = flat_lp.matval.size();
+  }
 
   // The per-cell AMPL variable/metadata registry is only read to resolve
   // user constraints during the build above; it is never read after
@@ -727,6 +847,17 @@ constexpr auto create_linear_interface(auto& collections,
       flatten_from_collections(
           collections, system_context, phase, scene, flat_opts, li.infinity());
 
+  // Opt-in LP size limits (options.resource_limits.max_lp_*; unset =
+  // unlimited): refuse an oversized LP before it reaches the solver.
+  if (auto err = check_lp_limits(system_context.options().resource_limits(),
+                                 flat_lp.name,
+                                 static_cast<std::size_t>(flat_lp.nrows),
+                                 static_cast<std::size_t>(flat_lp.ncols),
+                                 flat_lp.matval.size()))
+  {
+    throw ResourceLimitError(*err);
+  }
+
   // Install the LabelMaker on the LinearInterface so labels on any
   // cols/rows added after load_flat() use the same LpNamesLevel as
   // the flatten() pass.
@@ -737,6 +868,9 @@ constexpr auto create_linear_interface(auto& collections,
   // default behavior (enabled with the standard threshold envelope)
   // means validation runs by default for every (scene, phase) LP.
   li.set_validation_options(flat_opts.validation);
+  // NaN / Inf entries met by flatten() (a NaN coefficient never reaches
+  // the matrix): count them so the first solve refuses the LP.
+  li.note_flat_non_finite(flat_lp);
 
   // `lp_matrix_options.share_label_meta` (default true): alias the label
   // metadata with the flat-LP snapshot instead of deep-copying it.
@@ -756,6 +890,11 @@ constexpr auto create_linear_interface(auto& collections,
   if (flat_opts.low_memory_mode != LowMemoryMode::off) {
     li.set_low_memory(flat_opts.low_memory_mode,
                       select_codec(flat_opts.memory_codec));
+    li.set_memory_checksum(flat_opts.memory_checksum);
+    li.set_snapshot_label(std::format("scene {} phase {} (kind {})",
+                                      scene.uid().value(),
+                                      phase.uid().value(),
+                                      static_cast<int>(system_context.kind())));
     // Drop the LP-file-name label metadata under low-memory mode when names
     // were not requested.  `col/row_labels_meta` exist only to synthesise
     // human-readable names for `write_lp` / failed-solve dumps; parquet
@@ -896,6 +1035,8 @@ void create_collections(const auto& system_context,
       make_collection<CapacityProfileLP>(ic, sys.capacity_profile_array);
   std::get<Collection<BatteryLP>>(colls) =
       make_collection<BatteryLP>(ic, sys.battery_array);
+  std::get<Collection<CapacitorLP>>(colls) =
+      make_collection<CapacitorLP>(ic, sys.capacitor_array);
   std::get<Collection<ThermalNodeLP>>(colls) =
       make_collection<ThermalNodeLP>(ic, sys.thermal_node_array);
   std::get<Collection<ThermalStorageLP>>(colls) =
@@ -998,6 +1139,11 @@ void create_collections(const auto& system_context,
   // before any UserConstraint touches the LP.
   std::get<Collection<PlantLP>>(colls) =
       make_collection<PlantLP>(ic, sys.plant_array);
+  // ReserveMarketLP runs after ReserveZoneLP / ReserveProvisionLP /
+  // CommitmentLP: it reads their requirement rows, provision columns and
+  // status columns.
+  std::get<Collection<ReserveMarketLP>>(colls) =
+      make_collection<ReserveMarketLP>(ic, sys.reserve_market_array);
 
   // UserConstraintLP is the last OPERATIONAL collection so user-constraint rows
   // are added after all other elements whose columns they reference.
@@ -1071,6 +1217,7 @@ void register_element_names(SimulationLP& sim, const Array& arr)
 void register_all_ampl_element_names(SimulationLP& sim, const System& sys)
 {
   register_element_names<BatteryLP>(sim, sys.battery_array);
+  register_element_names<CapacitorLP>(sim, sys.capacitor_array);
   register_element_names<ThermalNodeLP>(sim, sys.thermal_node_array);
   register_element_names<ThermalStorageLP>(sim, sys.thermal_storage_array);
   register_element_names<HydrogenNodeLP>(sim, sys.hydrogen_node_array);
@@ -1112,6 +1259,7 @@ void register_all_ampl_element_names(SimulationLP& sim, const System& sys)
   register_element_names<WaterwayLP>(sim, sys.waterway_array);
   register_element_names<LngTerminalLP>(sim, sys.lng_terminal_array);
   register_element_names<PlantLP>(sim, sys.plant_array);
+  register_element_names<ReserveMarketLP>(sim, sys.reserve_market_array);
 
   // UserModel bundles vars/constraints; register each sub-declaration under
   // the SAME AMPL class as its standalone counterpart so expressions resolve
@@ -1485,6 +1633,8 @@ compute_line_decisions(const auto& collections,
 
   std::size_t n_applied = 0;
   std::size_t n_protected = 0;
+  std::size_t n_kept_ldf = 0;
+  const bool use_ldf = opts.use_lindistflow();
   for (const auto& [ei, lc] : enumerate(classes)) {
     const auto& line = lines.elements()[edge_line[ei]];
     const auto& raw = line.line();
@@ -1511,6 +1661,16 @@ compute_line_decisions(const auto& collections,
       ++n_protected;
       continue;
     }
+    // LinDistFlow: a dead-end line carries no active flow but still
+    // carries reactive flow (bus shunt_q, line charging, reactive
+    // generators) and couples the squared voltages of its ends, so it
+    // is kept (dropping it leaves `B_n w_n = 0` on the cut-off bus:
+    // infeasible).  One-way lines stay valid: only the active flow is
+    // restricted, the reactive flow `qflow` stays free.
+    if (lc.verdict == Verdict::dead_end && use_ldf) {
+      ++n_kept_ldf;
+      continue;
+    }
     if (lc.verdict != Verdict::both) {
       ++n_applied;
       decisions.emplace(raw.uid,
@@ -1529,7 +1689,8 @@ compute_line_decisions(const auto& collections,
   const auto sum = line_direction::summarize(classes);
   const auto msg = std::format(
       "line_direction ({}): phase {}: {} lines, {} radial ({} one-way, {} "
-      "dead-end, {} mixed); applied {} line(s), {} protected",
+      "dead-end, {} mixed); applied {} line(s), {} protected, {} dead-end "
+      "kept (lindistflow)",
       enum_name(mode),
       phase.uid(),
       sum.lines,
@@ -1538,7 +1699,8 @@ compute_line_decisions(const auto& collections,
       sum.dead_end,
       sum.mixed,
       n_applied,
-      n_protected);
+      n_protected,
+      n_kept_ldf);
   if (first) {
     spdlog::info("{}", msg);
   } else {
@@ -1911,6 +2073,12 @@ SystemLP::SystemLP(const System& system,
     , m_system_context_(simulation, *this, kind)
     , m_phase_(std::move(phase))
     , m_scene_(std::move(scene))
+    // Placeholder interface until create_linear_interface() assigns the
+    // real one: give it the requested solver (initialised before
+    // m_flat_opts_ takes flat_opts), so an empty default does not
+    // resolve the priority solver (cplex > highs > ...) and dlopen /
+    // instantiate a backend the run never uses.
+    , m_linear_interface_(flat_opts.solver_name)
     , m_flat_opts_(std::move(flat_opts))
 {
   // Enable the per-cell AMPL variable registry when user constraints
@@ -1981,13 +2149,51 @@ SystemLP::SystemLP(SystemLP&& other) noexcept
     , m_cvar_layout_(std::move(other.m_cvar_layout_))
     , m_cvar_solution_(std::move(other.m_cvar_solution_))
     , m_single_bus_id_(std::move(other.m_single_bus_id_))
+    , m_last_mip_start_report_(std::move(other.m_last_mip_start_report_))
+    , m_last_unserved_check_report_(other.m_last_unserved_check_report_)
     , m_flat_opts_(std::move(other.m_flat_opts_))
     , m_fingerprint_was_set_(other.m_fingerprint_was_set_)
     , m_collections_built_(other.m_collections_built_)
     , m_disposable_collections_built_(other.m_disposable_collections_built_)
+    , m_output_written_(other.m_output_written_)
+    , m_output_skipped_(other.m_output_skipped_)
+    , m_drop_collections_on_release_(other.m_drop_collections_on_release_)
     , m_pending_state_links_(std::move(other.m_pending_state_links_))
     , m_prev_phase_sys_(other.m_prev_phase_sys_)
 {
+  // Drift guard: the hand-written moves (here and in `operator=`) must
+  // name every data member.  `Members` mirrors them in declaration
+  // order; a member added to `SystemLP` changes its size and breaks this
+  // assert until it is added to both moves and to `Members`.  (A new
+  // `bool` may fit in the padding after the existing flags: list it
+  // anyway.)
+  struct Members
+  {
+    decltype(m_system_) system;
+    decltype(m_system_context_) system_context;
+    decltype(m_collections_) collections;
+    decltype(m_phase_) phase;
+    decltype(m_scene_) scene;
+    decltype(m_linear_interface_) linear_interface;
+    decltype(m_fingerprint_) fingerprint;
+    decltype(m_cvar_layout_) cvar_layout;
+    decltype(m_cvar_solution_) cvar_solution;
+    decltype(m_single_bus_id_) single_bus_id;
+    decltype(m_last_mip_start_report_) last_mip_start_report;
+    decltype(m_last_unserved_check_report_) last_unserved_check_report;
+    decltype(m_flat_opts_) flat_opts;
+    decltype(m_fingerprint_was_set_) fingerprint_was_set;
+    decltype(m_collections_built_) collections_built;
+    decltype(m_disposable_collections_built_) disposable_collections_built;
+    decltype(m_output_written_) output_written;
+    decltype(m_output_skipped_) output_skipped;
+    decltype(m_drop_collections_on_release_) drop_collections_on_release;
+    decltype(m_pending_state_links_) pending_state_links;
+    decltype(m_prev_phase_sys_) prev_phase_sys;
+  };
+  static_assert(sizeof(Members) == sizeof(SystemLP),
+                "SystemLP gained or lost a data member: update the move "
+                "constructor, the move assignment and `Members`");
   // After member-wise move, m_system_context_ still holds a
   // reference_wrapper to the moved-from SystemLP and stale interior
   // pointers into the moved-from m_collections_ tuple.  Re-point both
@@ -2029,10 +2235,15 @@ SystemLP& SystemLP::operator=(SystemLP&& other) noexcept
   m_cvar_layout_ = std::move(other.m_cvar_layout_);
   m_cvar_solution_ = std::move(other.m_cvar_solution_);
   m_single_bus_id_ = std::move(other.m_single_bus_id_);
+  m_last_mip_start_report_ = std::move(other.m_last_mip_start_report_);
+  m_last_unserved_check_report_ = other.m_last_unserved_check_report_;
   m_flat_opts_ = std::move(other.m_flat_opts_);
   m_fingerprint_was_set_ = other.m_fingerprint_was_set_;
   m_collections_built_ = other.m_collections_built_;
   m_disposable_collections_built_ = other.m_disposable_collections_built_;
+  m_output_written_ = other.m_output_written_;
+  m_output_skipped_ = other.m_output_skipped_;
+  m_drop_collections_on_release_ = other.m_drop_collections_on_release_;
   m_pending_state_links_ = std::move(other.m_pending_state_links_);
   m_prev_phase_sys_ = other.m_prev_phase_sys_;
   m_system_context_.rebind_system(*this);
@@ -2073,8 +2284,16 @@ void SystemLP::write_out()
   // while the primal / dual vectors are resident (`risk_measure.csv`).
   if (m_cvar_layout_) {
     auto& li = linear_interface();
-    m_cvar_solution_ =
-        evaluate_cvar(*m_cvar_layout_, li.get_col_sol(), li.get_row_dual());
+    if (auto cvar =
+            evaluate_cvar(*m_cvar_layout_, li.get_col_sol(), li.get_row_dual()))
+    {
+      m_cvar_solution_ = std::move(*cvar);
+    } else {
+      // Never a silently wrong CVaR: no risk_measure rows for this cell.
+      m_cvar_solution_.reset();
+      SPDLOG_ERROR(
+          "scene {} phase {}: {}", scene().uid(), phase().uid(), cvar.error());
+    }
   }
 
   // Early-exit when no output fields are requested.  Every per-element
@@ -2096,6 +2315,7 @@ void SystemLP::write_out()
                                 .string();
       write_lp_fingerprint(
           fingerprint(), filepath, scene().uid(), phase().uid());
+      record_fingerprint_in_manifest();
     }
     m_output_written_ = true;
     return;
@@ -2165,6 +2385,16 @@ void SystemLP::write_out()
   oc.write();
   const auto t_write = clock::now();
 
+  // Run-failing checks found while emitting (battery_spill_check = error):
+  // raised only now, so the cell's output streams are complete on disk.
+  if (const auto& errors = oc.deferred_errors(); !errors.empty()) {
+    std::string msg;
+    for (const auto& e : errors) {
+      msg += msg.empty() ? e : "; " + e;
+    }
+    throw std::runtime_error(msg);
+  }
+
   const auto total_cell_ms =
       std::chrono::duration<double, std::milli>(t_write - t_start).count();
 
@@ -2195,6 +2425,7 @@ void SystemLP::write_out()
                            / (fname + ".json"))
                               .string();
     write_lp_fingerprint(fingerprint(), filepath, scene().uid(), phase().uid());
+    record_fingerprint_in_manifest();
   }
 
   m_output_written_ = true;
@@ -2343,6 +2574,60 @@ std::expected<int, Error> SystemLP::resolve(const SolverOptions& solver_options)
   const auto solve_t0 = std::chrono::steady_clock::now();
   bool ran_mip_start = false;
 
+  // Served-load columns for the unserved-energy guard and the post-MIP
+  // unserved check: the load / failure-curve tranche columns of every
+  // demand whose curtailment is penalised (failure = upper bound − value),
+  // with their block durations.  Coupled loads (a Converter's battery
+  // charge, a Pump's demand) are dispatchable, not demand to serve, and are
+  // skipped.  Collected only for problems with integer columns.
+  const auto ms_all_opts = options().mip_start_options();
+  const bool ms_runs = ms_all_opts.enabled.value_or(false)
+      || ms_all_opts.relax.check.value_or(false);
+  const bool check_on = ms_all_opts.unserved_check.enabled.value_or(true);
+  const bool guard_on =
+      ms_runs && ms_all_opts.unserved_guard.enabled.value_or(true);
+  std::vector<int> served_load_cols;
+  std::vector<double> served_load_dur;
+  if ((guard_on || check_on) && li.has_integer_cols()) {
+    std::unordered_set<std::size_t> coupled;
+    for (const auto& conv : elements<ConverterLP>()) {
+      coupled.insert(
+          static_cast<std::size_t>(element_index(conv.demand_sid())));
+    }
+    for (const auto& pump : elements<PumpLP>()) {
+      coupled.insert(
+          static_cast<std::size_t>(element_index(pump.demand_sid())));
+    }
+    const auto& demands = elements<DemandLP>();
+    for (std::size_t d = 0; d < demands.size(); ++d) {
+      const auto& dem = demands[d];
+      if (coupled.contains(d) || !dem.fail_penalized()) {
+        continue;
+      }
+      for (const auto& scenario : scene().scenarios()) {
+        for (const auto& stage : phase().stages()) {
+          for (const auto& blk : stage.blocks()) {
+            const auto& load_cols = dem.lookup_load_cols(scenario, stage);
+            const auto it = load_cols.find(blk.uid());
+            if (it == load_cols.end()) {
+              continue;
+            }
+            const auto segs = dem.load_segment_cols(scenario, stage, blk.uid());
+            if (segs.empty()) {
+              served_load_cols.push_back(static_cast<int>(it->second));
+              served_load_dur.push_back(blk.duration());
+              continue;
+            }
+            for (const auto& seg : segs) {
+              served_load_cols.push_back(static_cast<int>(seg));
+              served_load_dur.push_back(blk.duration());
+            }
+          }
+        }
+      }
+    }
+  }
+
   // ── Initial-MIP-solution (warm-start) pipeline ────────────────────────
   //
   // Before the MIP solve, optionally solve the LP relaxation (diagnosing
@@ -2365,6 +2650,9 @@ std::expected<int, Error> SystemLP::resolve(const SolverOptions& solver_options)
     std::vector<CommitmentRunInfo> commitments;
     for (const auto& scenario : scene().scenarios()) {
       for (const auto& comm : elements<CommitmentLP>()) {
+        if (!comm.targets_generator()) {
+          continue;  // demand target (battery charge mode)
+        }
         CommitmentRunInfo info {
             .min_up_hours = comm.commitment().min_up_time.value_or(0.0),
             .min_down_hours = comm.commitment().min_down_time.value_or(0.0),
@@ -2477,6 +2765,9 @@ std::expected<int, Error> SystemLP::resolve(const SolverOptions& solver_options)
       if (!hydro_gen_uids.empty() || !battery_gen_uids.empty()) {
         for (const auto& scenario : scene().scenarios()) {
           for (const auto& comm : elements<CommitmentLP>()) {
+            if (!comm.targets_generator()) {
+              continue;
+            }
             const Uid gu = gen_uid_of(comm.generator_sid());
             const bool is_battery = battery_gen_uids.contains(gu);
             const bool is_hydro = !is_battery && hydro_gen_uids.contains(gu);
@@ -2532,10 +2823,12 @@ std::expected<int, Error> SystemLP::resolve(const SolverOptions& solver_options)
                               mip_start_opts,
                               commitments,
                               injections,
-                              li.flat_lp_snapshot());
+                              li.flat_lp_snapshot(),
+                              served_load_cols);
     if (!ms) {
       return std::unexpected(std::move(ms.error()));
     }
+    m_last_mip_start_report_ = std::move(*ms);
     ran_mip_start = true;
   }
 
@@ -2570,17 +2863,21 @@ std::expected<int, Error> SystemLP::resolve(const SolverOptions& solver_options)
         if (li.set_basis(std::move(*basis))) {
           // Honor the installed basis: force the (MIP root or LP) solve onto
           // primal simplex with Advance=1 so the barrier is skipped.
+          // `dual` (rolling re-dispatch): only RHS / bounds changed since
+          // the basis was saved, so it is still dual feasible.
           effective_opts.advanced_basis = true;
-          effective_opts.algorithm = LPAlgo::primal;
+          effective_opts.algorithm =
+              rb_opts.root_basis_cache_dual() ? LPAlgo::dual : LPAlgo::primal;
           rb_loaded = true;
           spdlog::info(
               "root-basis [scene={} phase={}]: loaded from {} ({} cols, {} "
-              "rows) — root enters at cached vertex (primal simplex)",
+              "rows) — root enters at cached vertex ({} simplex)",
               scene().uid(),
               phase().uid(),
               rb_path.string(),
               li.get_numcols(),
-              li.get_numrows());
+              li.get_numrows(),
+              rb_opts.root_basis_cache_dual() ? "dual" : "primal");
         } else {
           spdlog::warn(
               "root-basis [scene={} phase={}]: set_basis rejected the cached "
@@ -2695,41 +2992,98 @@ std::expected<int, Error> SystemLP::resolve(const SolverOptions& solver_options)
       } else if (pol->polished) {
         spdlog::info(
             "SystemLP::resolve [scene={} phase={}]: MIP stopped non-optimal "
-            "(status {}) — polished incumbent: objective {:.6g} -> {:.6g} "
+            "(status {}) — polished incumbent: objective {} -> {} "
             "({:+.3g}%, {} column(s) fixed)",
             scene().uid(),
             phase().uid(),
             result.error().status,
-            pol->incumbent_obj,
-            pol->polished_obj,
+            confidential_value(pol->incumbent_obj, 6),
+            confidential_value(pol->polished_obj, 6),
             pol->incumbent_obj != 0.0
                 ? 100.0 * (pol->polished_obj - pol->incumbent_obj)
                     / std::abs(pol->incumbent_obj)
                 : 0.0,
             pol->fixed_columns);
         result.error().message += std::format(
-            " (limit reached, incumbent polished: objective {:.6g} -> {:.6g})",
-            pol->incumbent_obj,
-            pol->polished_obj);
+            " (limit reached, incumbent polished: objective {} -> {})",
+            confidential_value(pol->incumbent_obj, 6),
+            confidential_value(pol->polished_obj, 6));
       } else if (pol->bailed) {
         spdlog::warn(
             "SystemLP::resolve [scene={} phase={}]: MIP polish after a "
             "non-optimal stop could not solve the fixed-integer LP — "
-            "keeping the solver incumbent (objective {:.6g}); duals "
+            "keeping the solver incumbent (objective {}); duals "
             "unavailable",
             scene().uid(),
             phase().uid(),
-            pol->incumbent_obj);
+            confidential_value(pol->incumbent_obj, 6));
       }
     }
     return result;
+  }
+
+  // ── Post-MIP unserved-energy check ─────────────────────────────
+  //
+  // A relative MIP gap accepts any incumbent within `mip_gap × |obj|` of the
+  // bound, including one that sheds load a commitment could serve for less
+  // than that slack.  Measure the result's unserved energy (beyond the LP
+  // relaxation when the MIP-start pipeline solved one) and, while its cost
+  // fits inside the gap, re-solve with the gap tightened below it.
+  m_last_unserved_check_report_.reset();
+  if (check_on && !served_load_cols.empty()) {
+    const std::span<const double> relax_ref =
+        (ran_mip_start && m_last_mip_start_report_)
+        ? std::span<const double> {m_last_mip_start_report_->relax_served_load}
+        : std::span<const double> {};
+    // The re-solves draw from what is left of the `time_limit` budget (minus
+    // the polish reserve), at least `min_retry_time_slice_s` each.
+    auto check_opts = budgeted;
+    if (solver_options.time_limit.has_value()) {
+      const double elapsed = std::chrono::duration<double>(
+                                 std::chrono::steady_clock::now() - solve_t0)
+                                 .count();
+      if (const auto remaining =
+              remaining_time_limit(solver_options.time_limit, elapsed))
+      {
+        const double reserve =
+            polish_on ? mip_polish_reserve(solver_options.time_limit) : 0.0;
+        check_opts.time_limit =
+            std::max(*remaining - reserve, min_retry_time_slice_s);
+      }
+    }
+    auto chk = check_unserved_after_mip(li,
+                                        check_opts,
+                                        ms_all_opts.unserved_check,
+                                        served_load_cols,
+                                        served_load_dur,
+                                        relax_ref);
+    if (!chk) {
+      return std::unexpected(std::move(chk.error()));
+    }
+    if (chk->rounds > 0 || chk->accepted_with_unserved) {
+      spdlog::info(
+          "SystemLP::resolve [scene={} phase={}]: unserved check: {:.3f} -> "
+          "{:.3f} MWh unserved {} after {} tightened re-solve(s){}",
+          scene().uid(),
+          phase().uid(),
+          chk->initial_unserved_mwh,
+          chk->final_unserved_mwh,
+          chk->relaxation_reference ? "beyond the LP relaxation" : "in total",
+          chk->rounds,
+          chk->accepted_with_unserved ? " — still inside the MIP gap" : "");
+    }
+    m_last_unserved_check_report_ = *chk;
   }
 
   // Cold path: no cache file yet → capture the root LP basis and persist it so
   // the next run loads it and skips the barrier.  Done after a successful solve
   // (the LP carries an optimal basis) and before the dump / dual-recovery
   // passes relax integrality.
-  if (rb_enabled && !rb_loaded) {
+  // `root_basis_cache_refresh`: also after a warm solve, so a chain of
+  // runs (rolling re-dispatch windows) starts each from the previous one.
+  if (rb_enabled
+      && (!rb_loaded || rb_opts.root_basis_cache_refresh.value_or(false)))
+  {
     const std::filesystem::path rb_path {*rb_opts.root_basis_cache_file};
     if (auto basis = li.get_basis(); basis.has_value()) {
       if (auto saved = save_basis(rb_path, *basis); saved) {
@@ -2907,11 +3261,11 @@ std::expected<int, Error> SystemLP::resolve(const SolverOptions& solver_options)
       if (std::abs(rel) > 1e-9) {
         spdlog::info(
             "SystemLP::resolve [scene={} phase={}]: MIP polish: objective "
-            "{:.6g} -> {:.6g} ({:+.3g}%, {} column(s) fixed)",
+            "{} -> {} ({:+.3g}%, {} column(s) fixed)",
             scene().uid(),
             phase().uid(),
-            fix->incumbent_obj,
-            fix->polished_obj,
+            confidential_value(fix->incumbent_obj, 6),
+            confidential_value(fix->polished_obj, 6),
             100.0 * rel,
             fix->fixed_columns);
       } else {
@@ -3007,6 +3361,15 @@ double SystemLP::total_write_ms() noexcept
 std::size_t SystemLP::total_write_cells() noexcept
 {
   return write_out_cells_counter().load(std::memory_order_relaxed);
+}
+
+void SystemLP::record_fingerprint_in_manifest() const
+{
+  if (auto& manifest = RunManifest::instance(); manifest.enabled()) {
+    manifest.set_fingerprint(static_cast<int>(scene().uid()),
+                             static_cast<int>(phase().uid()),
+                             fingerprint_summary_json(fingerprint()));
+  }
 }
 
 }  // namespace gtopt

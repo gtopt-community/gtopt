@@ -1,0 +1,13 @@
+contingency,line,flow,limit,rating_used,loading,dual,violation,binding,unique
+ctg_c1_n_s,c2_n_s,900,900,ste,1,-74.666667,0,1,1
+ctg_c1_n_s,w_n_m,60,140,ste,0.428571,0,0,0,1
+ctg_c1_n_s,w_m_s,60,140,ste,0.428571,0,0,0,1
+ctg_c2_n_s,c1_n_s,900,900,ste,1,0,0,1,1
+ctg_c2_n_s,w_n_m,60,140,ste,0.428571,0,0,0,1
+ctg_c2_n_s,w_m_s,60,140,ste,0.428571,0,0,0,1
+ctg_w_n_m,c1_n_s,480,900,ste,0.533333,0,0,0,1
+ctg_w_n_m,c2_n_s,480,900,ste,0.533333,0,0,0,1
+ctg_w_n_m,w_m_s,0,140,ste,0,0,0,0,1
+ctg_w_m_s,c1_n_s,480,900,ste,0.533333,0,0,0,1
+ctg_w_m_s,c2_n_s,480,900,ste,0.533333,0,0,0,1
+ctg_w_m_s,w_n_m,0,140,ste,0,0,0,0,1

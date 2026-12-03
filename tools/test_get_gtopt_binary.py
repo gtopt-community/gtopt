@@ -9,6 +9,7 @@ ZIP must match the artifact's SHA-256 digest.  The GitHub API is mocked.
 from __future__ import annotations
 
 import hashlib
+import importlib
 import io
 import subprocess
 import sys
@@ -217,6 +218,7 @@ def _zip_bytes():
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("gtopt", "#!/bin/sh\n")
         zf.writestr("libgtopt_solver_highs.so", "")
+        zf.writestr("gtopt-defaults.conf", "[defaults]\nschema-version = 1\n")
     return buf.getvalue()
 
 
@@ -248,11 +250,30 @@ class TestDownloadGtoptFromCi:
         assert downloads == [(REPO, "11")]
         assert result == tmp_path / "bin" / "gtopt"
         assert result.stat().st_mode & 0o111
+        assert (tmp_path / "share" / "gtopt" / "gtopt-defaults.conf").is_file()
 
     def test_digest_mismatch_aborts_before_extraction(self, tmp_path, monkeypatch):
         with pytest.raises(RuntimeError, match="digest mismatch"):
             self._run_download(tmp_path, monkeypatch, lambda p: "sha256:" + "0" * 64)
         assert not (tmp_path / "bin" / "gtopt").exists()
+
+
+def test_defaults_file_moved_to_share(tmp_path):
+    """The flat gtopt-defaults.conf lands at <bin>/../share/gtopt, 0644."""
+    bin_dir = tmp_path / "ci-bin"
+    bin_dir.mkdir()
+    (bin_dir / "gtopt-defaults.conf").write_text("[defaults]\n")
+    ggb._place_defaults_file(bin_dir)  # pylint: disable=protected-access
+    target = tmp_path / "share" / "gtopt" / "gtopt-defaults.conf"
+    assert target.read_text() == "[defaults]\n"
+    assert target.stat().st_mode & 0o777 == 0o644
+    assert not (bin_dir / "gtopt-defaults.conf").exists()
+
+
+def test_defaults_file_missing_only_warns(tmp_path, caplog):
+    ggb._place_defaults_file(tmp_path)  # pylint: disable=protected-access
+    assert "no gtopt-defaults.conf" in caplog.text
+    assert not (tmp_path.parent / "share").exists()
 
 
 def test_download_zip_token_path_keeps_token_off_redirects(tmp_path):
@@ -275,11 +296,30 @@ def test_download_zip_token_path_keeps_token_off_redirects(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_default_ci_bin_dir_is_per_user():
-    """The artifact never lands in a fixed, shared /tmp directory."""
-    default = ggb._DEFAULT_CI_BIN_DIR  # pylint: disable=protected-access
-    assert not str(default).startswith("/tmp/")
-    assert default.parts[-2:] == ("gtopt", "ci-bin")
+@pytest.mark.parametrize("xdg", [None, "/srv/cache-x"])
+def test_default_ci_bin_dir_is_per_user(monkeypatch, tmp_path, xdg):
+    """The artifact never lands in a fixed, shared /tmp directory.
+
+    The default is computed at import time from ``$XDG_CACHE_HOME`` /
+    ``$HOME``, so the module is reloaded under a controlled environment:
+    the result must not depend on the TMPDIR / XDG of the test run.
+    """
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    if xdg is None:
+        monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+        expected = home / ".cache" / "gtopt" / "ci-bin"
+    else:
+        monkeypatch.setenv("XDG_CACHE_HOME", xdg)
+        expected = Path(xdg) / "gtopt" / "ci-bin"
+    try:
+        module = importlib.reload(ggb)
+        default = module._DEFAULT_CI_BIN_DIR  # pylint: disable=protected-access
+        assert default == expected
+        assert default.parts[-2:] == ("gtopt", "ci-bin")
+    finally:
+        monkeypatch.undo()
+        importlib.reload(ggb)
 
 
 def _colons(*fprs):

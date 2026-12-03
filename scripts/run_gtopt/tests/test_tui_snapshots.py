@@ -11,8 +11,6 @@ from __future__ import annotations
 
 import dataclasses
 import re
-from importlib.metadata import version
-from pathlib import Path
 
 import pytest
 
@@ -20,19 +18,17 @@ from gtopt_shared.testing import assert_text_snapshot
 from run_gtopt.tui.frame import render_frame
 from run_gtopt.tui.model import OVERLAY_HELP, layout_for
 
-from ._tui_states import SCENARIOS, VIEWS, render_text
+from ._tui_states import (
+    GOLDEN_DIR,
+    SCENARIOS,
+    VIEWS,
+    render_text,
+    requires_golden_rich,
+)
 
-GOLDEN_DIR = Path(__file__).parent / "data" / "tui_frames"
 _REFRESH = "run_gtopt/tests/test_tui_snapshots.py"
 
-# The goldens hold Rich's exact output; another Rich major may change
-# spacing or escape codes without any change on our side.
-_RICH_MAJOR = version("rich").split(".", maxsplit=1)[0]
-_GOLDEN_RICH_MAJOR = (GOLDEN_DIR / "rich_major.txt").read_text("utf-8").strip()
-pytestmark = pytest.mark.skipif(
-    _RICH_MAJOR != _GOLDEN_RICH_MAJOR,
-    reason=f"goldens rendered with rich {_GOLDEN_RICH_MAJOR}.x, have {_RICH_MAJOR}.x",
-)
+pytestmark = requires_golden_rich
 
 _SGR_RE = re.compile(r"\x1b\[([0-9;]*)m")
 

@@ -33,7 +33,6 @@ and day, columns ``HORA 1..HORA 25`` (or ``1..25``) in local civil time
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 import unicodedata
@@ -44,7 +43,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from dlr2gtopt._towers import PoliteCache
+from gtopt_shared.infotecnica import InfotecnicaClient
 from re2gtopt import _equipment as eq
 
 logger = logging.getLogger("re2gtopt")
@@ -153,17 +152,8 @@ def tracking_from_text(text: Any) -> str | None:
     return None
 
 
-class Infotecnica:
+class Infotecnica(InfotecnicaClient):
     """Polite, cached client of the Infotécnica public API."""
-
-    def __init__(self, cache: PoliteCache, base: str = INFOTECNICA_API) -> None:
-        self.cache = cache
-        self.base = base.rstrip("/")
-
-    def get(self, path: str) -> Any:
-        """JSON of an API path (cached)."""
-        key = "infotecnica/" + norm(path) + ".json"
-        return json.loads(self.cache.fetch(key, self.base + path))
 
     def plants(self) -> list[dict[str, Any]]:
         """Every plant with coordinates (``/centrales/extended/``)."""
@@ -174,10 +164,6 @@ class Infotecnica:
         """Generating units of a plant."""
         data = self.get(f"/unidades-generadoras/?id_central={central_id}")
         return data if isinstance(data, list) else data.get("results", [])
-
-    def ficha(self, kind: str, ident: int, slug: str) -> Any:
-        """A technical sheet (``kind`` = centrales | unidades-generadoras)."""
-        return self.get(f"/{kind}/{ident}/fichas-tecnicas/{slug}/")
 
 
 @dataclass

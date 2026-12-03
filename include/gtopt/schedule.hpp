@@ -136,6 +136,12 @@ using OptActiveSched = OptSchedule<IntBool, StageUid>;
 using TBIntBoolSched = Schedule<IntBool, StageUid, BlockUid>;
 using OptTBIntBoolSched = OptSchedule<IntBool, StageUid, BlockUid>;
 
+// Per-(scenario, stage, block) IntBool schedule.  Backs
+// `Line.scenario_in_service` (line open/closed per scenario and block).
+using STBIntBoolSched = Schedule<IntBool, ScenarioUid, StageUid, BlockUid>;
+using OptSTBIntBoolSched =
+    OptSchedule<IntBool, ScenarioUid, StageUid, BlockUid>;
+
 using TRealSched = Schedule<Real, StageUid>;
 using STRealSched = Schedule<Real, ScenarioUid, StageUid>;
 using TBRealSched = Schedule<Real, StageUid, BlockUid>;
@@ -145,6 +151,101 @@ using OptTRealSched = OptSchedule<Real, StageUid>;
 using OptSTRealSched = OptSchedule<Real, ScenarioUid, StageUid>;
 using OptTBRealSched = OptSchedule<Real, StageUid, BlockUid>;
 using OptSTBRealSched = OptSchedule<Real, ScenarioUid, StageUid, BlockUid>;
+
+/// LP-side lookup for an `OptTBSTBRealFieldSched` (a per-(stage, block)
+/// schedule that may also vary by scenario, e.g. `Generator.gcost`).
+///
+/// The TB alternatives (scalar, `[stage][block]` array) are resolved by
+/// an `OptTBRealSched` exactly as a plain TB field, so a TB input builds
+/// the same LP as before.  The `[scenario][stage][block]` array and the
+/// file form go through an `OptSTBRealSched`; a file without a
+/// `scenario` column broadcasts over scenarios (the long reader stores
+/// the absent axis as a default uid), so a TB file reads the same values.
+class OptTBSTBRealSched
+{
+public:
+  using value_type = Real;
+
+private:
+  OptTBRealSched m_tb_;
+  OptSTBRealSched m_stb_;
+
+  [[nodiscard]] static auto tb_part(OptTBSTBRealFieldSched& sched)
+      -> OptTBRealFieldSched
+  {
+    if (!sched.has_value()) {
+      return std::nullopt;
+    }
+    if (const auto* v = std::get_if<Real>(&*sched)) {
+      return TBRealFieldSched {*v};
+    }
+    if (auto* v = std::get_if<std::vector<std::vector<Real>>>(&*sched)) {
+      return TBRealFieldSched {std::move(*v)};
+    }
+    return std::nullopt;
+  }
+
+  [[nodiscard]] static auto stb_part(OptTBSTBRealFieldSched& sched)
+      -> OptSTBRealFieldSched
+  {
+    if (!sched.has_value()) {
+      return std::nullopt;
+    }
+    if (auto* v = std::get_if<FileSched>(&*sched)) {
+      return STBRealFieldSched {std::move(*v)};
+    }
+    if (auto* v =
+            std::get_if<std::vector<std::vector<std::vector<Real>>>>(&*sched))
+    {
+      return STBRealFieldSched {std::move(*v)};
+    }
+    return std::nullopt;
+  }
+
+public:
+  OptTBSTBRealSched() = default;
+
+  // Templated on the context so the member schedules (and the array-index
+  // machinery that needs a complete SystemContext) are only instantiated
+  // at the point of use, as for `Schedule`.
+  template<typename IC>
+  explicit OptTBSTBRealSched(const IC& ic,
+                             std::string_view cname,
+                             const Id& id,
+                             OptTBSTBRealFieldSched psched)
+      : m_tb_(ic, cname, id, tb_part(psched))
+      , m_stb_(ic, cname, id, stb_part(psched))
+  {
+  }
+
+  [[nodiscard]] constexpr bool has_value() const
+  {
+    return m_tb_.has_value() || m_stb_.has_value();
+  }
+
+  constexpr explicit operator bool() const { return has_value(); }
+
+  /// True when the value is read through the scenario axis (3-D array or
+  /// file); false for the scenario-independent scalar / 2-D array.
+  [[nodiscard]] constexpr bool scenario_indexed() const
+  {
+    return m_stb_.has_value();
+  }
+
+  [[nodiscard]] constexpr std::optional<Real> at(ScenarioUid sc,
+                                                 StageUid st,
+                                                 BlockUid b) const
+  {
+    return m_stb_.has_value() ? m_stb_.at(sc, st, b) : m_tb_.at(st, b);
+  }
+
+  [[nodiscard]] constexpr std::optional<Real> optval(ScenarioUid sc,
+                                                     StageUid st,
+                                                     BlockUid b) const
+  {
+    return m_stb_.has_value() ? m_stb_.optval(sc, st, b) : m_tb_.optval(st, b);
+  }
+};
 
 // Per-(stage, block) Uid schedule — Uid is a strong-type alias for
 // `int32_t`, so the OptSchedule infra reuses the int32 access path

@@ -52,7 +52,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from gtopt_shared.pampl_ident import pampl_ident as _pampl_ident
+from gtopt_shared.case_credential import CREDENTIAL_FILE_NAME
+from gtopt_shared.pampl_ident import pampl_ident_collisions, unique_pampl_idents
 from gtopt_shared.resources import package_data_path
 
 from ._uc_policy import read_uc_name_list
@@ -565,7 +566,9 @@ def discover_gtopt_lp(gtopt_dir: Path) -> Path | None:
 # Comparison rules (DIRECTIONAL — PLEXOS Max Rating is the forward/export
 # limit, Min Rating the reverse/import limit stored negative):
 #   * generators: gtopt ``pmax`` vs max(Gen_Rating profile);
-#                 gtopt ``pmin`` vs max(Gen_MinStableLevel profile).
+#                 gtopt ``Commitment.pmin`` (peak) vs max(Gen_MinStableLevel
+#                 profile), and ``Generator.pmin`` vs 0 (MSL is the
+#                 when-committed floor, never the always-on one).
 #   * lines fwd:  gtopt ``tmax_ab`` / ``tmax_normal_ab`` vs
 #                 max(Lin_MaxRating profile).
 #   * lines rev:  gtopt ``tmax_ba`` / ``tmax_normal_ba`` vs
@@ -640,12 +643,26 @@ def _parse_gtopt_bounds(
         return [], []
     data = json.loads(planning_json.read_text())
     system = data.get("system", {})
+    # Commitment.pmin (the Min Stable Level, when-committed floor) by
+    # generator name: B12 audits the MSL there, not on Generator.pmin.
+    cmt_pmin: dict[str, Any] = {}
+    for c in system.get("commitment_array", []):
+        ref = c.get("generator")
+        if ref is not None:
+            cmt_pmin[str(ref)] = c.get("pmin")
     gens: list[dict[str, Any]] = []
     for g in system.get("generator_array", []):
         name = g.get("name")
         if name is None:
             continue
-        gens.append({"name": str(name), "pmin": g.get("pmin"), "pmax": g.get("pmax")})
+        gens.append(
+            {
+                "name": str(name),
+                "pmin": g.get("pmin"),
+                "pmax": g.get("pmax"),
+                "commitment_pmin": cmt_pmin.get(str(name)),
+            }
+        )
     lines: list[dict[str, Any]] = []
     for ln in system.get("line_array", []):
         name = ln.get("name")
@@ -763,8 +780,9 @@ def _expected_gen_bounds(
       * Fixed Load set → expected ``pmin = pmax = max(|Gen_FixedLoad|)``.
         PLEXOS Fixed Load is a hard required-generation equality that
         OVERRIDES MinStableLevel for non-renewable units.
-      * Otherwise   → expected ``pmax = max(Gen_Rating)``,
-        ``pmin = max(Gen_MinStableLevel)`` (the legacy comparison).
+      * Otherwise   → expected ``pmax = max(Gen_Rating)`` and the Min
+        Stable Level ``max(Gen_MinStableLevel)``, which the caller checks
+        on ``Commitment.pmin`` (``Generator.pmin`` must stay 0).
 
     Returns ``(expected_pmin, expected_pmax, explanation)`` where each
     bound is ``None`` when the driving CSV is missing (so the caller skips
@@ -824,7 +842,23 @@ def build_b12_bounds(planning_json: Path, input_dir: Path) -> list[dict[str, Any
             it = _bounds_item(name, "pmax", g["pmax"], exp_pmax)
             if it is not None:
                 items.append(it)
-        if exp_pmin is not None:
+        if exp_pmin is not None and why is None:
+            # Min Stable Level is commitment-conditional: it belongs on
+            # Commitment.pmin (clamped by the parser to the smallest
+            # positive rating); Generator.pmin -- the always-on floor --
+            # must stay 0.
+            rating = raw_rating.get(name)
+            pos = [v for v in rating or () if v > 0.0]
+            exp_cmt = min(exp_pmin, *pos)
+            it = _bounds_item(
+                name, "commitment.pmin", _field_peak(g.get("commitment_pmin")), exp_cmt
+            )
+            if it is not None:
+                items.append(it)
+            it = _bounds_item(name, "pmin", g["pmin"], 0.0)
+            if it is not None:
+                items.append(it)
+        elif exp_pmin is not None:
             it = _bounds_item(name, "pmin", g["pmin"], exp_pmin)
             if it is not None:
                 items.append(it)
@@ -2644,8 +2678,18 @@ def run_audit(inputs: AuditInputs) -> AuditResult:
     # Without this, PLEXOS names containing ``-``, ``.``, ``(``, ``)``,
     # spaces, or leading digits show up as "missing from gtopt" and their
     # sanitised gtopt counterparts as "synthetic", inflating B3 / B7 / B8
-    # with naming-only noise (~95 false-positive entries on the reference case).
-    plexos_to_sanitised: dict[str, str] = {n: _pampl_ident(n) for n in plexos}
+    # with naming-only noise (~95 false-positive entries on v0407).
+    # ``_pampl_ident`` is many-to-one: names differing only in ``+``/``-``
+    # (or other folded characters) would silently merge into one key.
+    # Warn and disambiguate with the writer's ``_2``/``_3`` suffixes.
+    for ident, raws in sorted(pampl_ident_collisions(plexos).items()):
+        logger.warning(
+            "uc_audit: PLEXOS constraint names %s share the identifier %s; keyed as %s",
+            ", ".join(raws),
+            ident,
+            ", ".join(unique_pampl_idents(raws).values()),
+        )
+    plexos_to_sanitised: dict[str, str] = unique_pampl_idents(plexos)
     # Rekey the PLEXOS dict by sanitised identifier (only for diff matching;
     # the original raw name is still available via ``plexos_to_sanitised``).
     plexos_keyed = {plexos_to_sanitised[n]: r for n, r in plexos.items()}
@@ -3140,7 +3184,8 @@ def _resolve_gtopt_json(args: argparse.Namespace) -> Path:
         return gtopt_json
     gtopt_dir: Path = args.gtopt_dir
     for p in sorted(gtopt_dir.glob("*.json")):
-        if not p.name.endswith(".provenance.json"):
+        # Skip the run sidecar and the case credential.
+        if not p.name.endswith(".provenance.json") and p.name != CREDENTIAL_FILE_NAME:
             return p
     raise SystemExit(
         f"no planning JSON found in {args.gtopt_dir} (pass --gtopt-json explicitly)"

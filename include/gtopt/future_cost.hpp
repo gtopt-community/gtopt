@@ -176,6 +176,42 @@ struct FutureCost
   /// realised value.  Typed `Uid` (not a name) so it resolves through the
   /// state-variable registry without a string lookup.
   OptUid user_alpha_uid {};
+
+  // ── Cut splice (docs/cut-auditing.md) ─────────────────────
+  // How `cuts_file` is re-referenced onto THIS run when it was produced by
+  // another one (e.g. year-5 cuts of a 20-year run as the boundary of a
+  // 5-year run).  The transform is computed from the cut file's manifest
+  // and this run, logged, and recorded in the run manifest; the original
+  // file still verifies.  `gtopt-cuts transform --auto` gives the same
+  // result offline.
+
+  /// `auto` (default): compute the transform from the cut manifest (phase
+  /// alignment, present-value shift, probability re-weighting, units, state
+  /// matching).  `off`: use the cuts as-is (the earlier behaviour);
+  /// explicit overrides below still apply.
+  OptName cut_splice {};
+
+  /// Multiply every rhs and coefficient by this factor (replaces the
+  /// automatic time / probability factor).
+  OptReal cut_scale {};
+
+  /// `src:dst` — take the cuts of source phase `src` (the file's `phase`
+  /// column) as this run's boundary.
+  OptName cut_phase_map {};
+
+  /// `old:new,...` state renames (`Reservoir:A:Reservoir:B` or `A=B`); an
+  /// empty `new` drops the state.
+  OptName cut_state_map {};
+
+  /// Annual discount rate of the source run (for files without manifest).
+  OptReal cut_source_discount_rate {};
+
+  /// The source-run time (hours) at which this run starts (PV re-reference).
+  OptReal cut_pv_offset_hours {};
+
+  /// `drop` (default: warn and let `missing_cut_var_mode` drop the
+  /// coefficient) or `fail` for cut states without a match in this run.
+  OptName cut_missing_state {};
 };
 
 }  // namespace gtopt

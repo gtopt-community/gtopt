@@ -105,7 +105,7 @@
   Catalina~L\'opez,
   Marcos~Falcone~Salazar,
   and~Gonzalo~Bustos~Turu%
-  \thanks{Preprint, November 2026.  Source code, data and documentation:
+  \thanks{Preprint, December 2026.  Source code, data and documentation:
     \url{https://github.com/gtopt-community/gtopt}.}%
   \thanks{M.~Matus~A. is with Black Bear Engineering SpA, Santiago,
     Chile (\url{https://www.blackbeareng.cl}), and is a Fellow of
@@ -144,21 +144,29 @@ GTOpt, an open-source optimizer written in C++26 for the expansion
 planning of generation, transmission, storage and demand, hydrothermal
 scheduling, and unit commitment and dispatch.  The same formulation is
 used at every time scale, from 15-minute blocks to 30-year horizons.  It
-covers DC power flow with Kirchhoff constraints and line losses, hydro
+covers DC power flow with Kirchhoff constraints and line losses, a
+LinDistFlow distribution model with voltages, reactive power,
+reconductoring and reconfiguration, usable per zone together with the
+DC model, hydro
 cascades with water rights, batteries, energy-block and power-based
-unit commitment, reserves and inertia, multi-carrier chains (fuels, LNG, hydrogen, ammonia, heat),
+unit commitment, reserves, a reserve auction and inertia, multi-carrier chains (fuels, LNG, hydrogen, ammonia, heat),
 a steady-state natural-gas network with Weymouth pipes, compressors,
 line pack and pressure-limited gas-fired units, and multi-pollutant
-emission zones with caps and allowance banking.  The time scales are coupled through optimality cuts, which
+emission zones with multi-stage caps and allowance banking.  The time scales are coupled through optimality cuts, which
 carry water values and storage opportunity costs, and through
 feasibility cuts, which enforce reservoir and water-right limits.  Three
 methods are provided: a monolithic LP/MIP; stochastic dual
 dynamic programming (SDDP) with backward-pass apertures, multi-cut and
 elastic-filter feasibility cuts; and a multi-level cascade that refines
-a coarse model into a detailed one while inheriting its cuts.  Operating
+a coarse model into a detailed one while inheriting its cuts.  The
+linear plans are checked by an AC power flow of every block, whose
+violations are fed back as line derates and reactive investments, with
+an AC optimal power flow as a reference.  Operating
 rules such as the Chilean irrigation agreements are added without code
 through PAMPL, an AMPL-like constraint language, and LP/MIP solvers are
-loaded at run time as plugins.  GTOpt is validated against IEEE
+loaded at run time as verified plugins; run manifests, signed run
+policies and certified cut files make each result auditable.  GTOpt is
+validated against IEEE
 benchmark networks, pandapower, published SDDP benchmarks, the
 unit-commitment models of UnitCommitment.jl, PowerSimulations.jl and a
 published clustered unit-commitment study, open gas and gas--electric
@@ -176,9 +184,10 @@ outer approximation with a small loss price stays within 5\%.
 \begin{IEEEkeywords}
 Energy system optimization, generation and transmission expansion
 planning, hydrothermal scheduling, stochastic dual dynamic programming,
-multi-scale consistency, DC optimal power flow, line losses, energy
-storage, water values, irrigation agreements, natural-gas networks,
-emissions, open-source software.
+multi-scale consistency, DC optimal power flow, line losses,
+distribution networks, LinDistFlow, AC feasibility, energy storage,
+water values, irrigation agreements, natural-gas networks, emissions,
+auditability, open-source software.
 \end{IEEEkeywords}
 
 % ========== Sections ==========
@@ -208,8 +217,8 @@ run them, are published at
 % ========== Acknowledgments ==========
 \section*{Acknowledgments}
 The authors thank the Coordinador El\'ectrico Nacional (CEN) for
-publishing the input data and solutions of the daily schedule used in
-Section~\ref{sec:cases}.
+publishing the input data and solutions of the daily operation
+programme referred to in Section~\ref{sec:cases}.
 
 % ========== References ==========
 \bibliographystyle{IEEEtran}

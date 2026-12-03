@@ -8,8 +8,11 @@ The workbooks have no licence, so they are never part of gtopt: the test
 uses the download cache (``$GTOPT_CUCDATA_DIR`` / ``~/.cache/gtopt/cucdata``,
 filled by ``cucdata2gtopt --fetch-only``) and skips when the data is not
 cached and cannot be downloaded (``GTOPT_OFFLINE=1``) or when no gtopt
-binary is found.  The 118-bus cases (540 binaries x 24 h) only run with
-``GTOPT_CUC_118=1``.
+binary is found.  The IUC MIP solves are a literature benchmark, not a
+validation test (the 39-bus case takes hours under load at the paper's
+10^-4 gap), so they run only on request: ``GTOPT_CUC_PAPER=1`` for the
+39-bus cases, plus ``GTOPT_CUC_118=1`` for the 118-bus cases (540
+binaries x 24 h).
 """
 
 from __future__ import annotations
@@ -88,6 +91,11 @@ def _solve(case_json: Path, out_dir: Path, gtopt: str) -> float:
 def test_iuc_objective_matches_paper(
     system: int, reserve: float, tmp_path: Path
 ) -> None:
+    if os.environ.get("GTOPT_CUC_PAPER", "") in ("", "0"):
+        pytest.skip(
+            "IUC paper benchmark is a long MIP, not a validation test; "
+            "set GTOPT_CUC_PAPER=1 to run it"
+        )
     if system == 118 and os.environ.get("GTOPT_CUC_118", "") in ("", "0"):
         pytest.skip("118-bus IUC is long; set GTOPT_CUC_118=1 to run it")
     gtopt = find_gtopt_binary()

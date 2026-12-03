@@ -38,7 +38,8 @@ def _spec(oid: int, name: str, **kw: object) -> GeneratorSpec:
 
 
 def test_max_starts_and_fixed_load(tmp_path: Path) -> None:
-    """Max Starts scope + Fixed Load zeroes the MSL and seeds initial power."""
+    """Max Starts scope; Fixed Load keeps the MSL (the writer zeroes it
+    only on the forced blocks) and seeds initial power."""
     kit, ids = _setup(("G",))
     kit.sysprop("Generator", ids["G"], "Max Starts Week", 3.0)
     kit.sysprop("Generator", ids["G"], "Min Up Time", 2.0)
@@ -48,9 +49,11 @@ def test_max_starts_and_fixed_load(tmp_path: Path) -> None:
     (cmt,) = P.extract_commitments(kit.db, b, (gen,))
     assert cmt.max_starts == 3
     assert cmt.starts_scope == "week"
-    assert cmt.pmin == 0.0
+    # MSL stays on the commitment: it is the when-committed floor of the
+    # free (Fixed Load = 0) blocks.
+    assert cmt.pmin == pytest.approx(10.0)
     assert cmt.initial_power == pytest.approx(30.0)
-    assert not cmt.pmin_profile
+    assert cmt.pmin_profile[:2] == (10.0, 20.0)
 
 
 def test_msl_capped_by_min_positive_pmax(tmp_path: Path) -> None:

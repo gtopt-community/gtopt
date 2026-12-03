@@ -9,19 +9,23 @@
  * `PlanningLP::write_out()` emits one `solution.csv` per run summarising, for
  * every solved `(scene, phase)` cell, the terminal status and the accumulated
  * solver-effort counters.  The column layout is defined once here so the
- * header string and the per-row format string cannot drift apart (a mismatch
- * would silently shift every column and break the downstream `gtopt_compare`
- * reader).  Keeping the model + formatters header-visible also lets them be
- * unit-tested without standing up a full `PlanningLP`.
+ * header and the per-row cells cannot drift apart (a mismatch would
+ * silently shift every column and break the downstream `gtopt_compare`
+ * reader); the CSV itself is written by Arrow (`CsvTable`).  Keeping the model
+ * + formatters header-visible also lets them be unit-tested without standing up
+ * a full `PlanningLP`.
  */
 
 #pragma once
 
 #include <cstddef>
 #include <format>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
+#include <gtopt/csv_table_writer.hpp>
 #include <gtopt/phase.hpp>
 #include <gtopt/scene.hpp>
 
@@ -94,63 +98,105 @@ inline constexpr int solution_status_limit_polished = 5;
   }
 }
 
-/// The single source of truth for the CSV column order/names (trailing
-/// newline included).  Its comma count MUST equal the field count emitted by
-/// `solution_csv_line`; `test_solution_csv` pins that invariant.
+/// The single source of truth for the CSV column order/names.
+/// `solution_csv_cells` emits one cell per column (`test_solution_csv`
+/// pins that invariant); the file itself is written by Arrow
+/// (`CsvTable`), so a cell with a comma or a quote (e.g. a `git describe`
+/// revision) is quoted instead of shifting every later column.
 ///
 /// @p with_kappa = false (`kappa_mode = off` everywhere) drops the `kappa`
 /// and `max_kappa` columns: kappa is neither queried nor printed.
-[[nodiscard]] constexpr std::string_view solution_csv_header(
-    bool with_kappa = true) noexcept
+[[nodiscard]] inline std::vector<CsvColumn> solution_csv_columns(
+    bool with_kappa = true)
 {
-  return with_kappa
-      ? "scene,phase,status,status_name,obj_value,kappa,max_kappa,"
-        "gap,gap_change,solve_ticks,solve_time_s,solve_calls,"
-        "infeasible_count,scale_objective,gtopt_version,gtopt_revision\n"
-      : "scene,phase,status,status_name,obj_value,"
-        "gap,gap_change,solve_ticks,solve_time_s,solve_calls,"
-        "infeasible_count,scale_objective,gtopt_version,gtopt_revision\n";
+  constexpr auto N = CsvKind::number;
+  constexpr auto T = CsvKind::text;
+  std::vector<CsvColumn> cols {
+      {.name = "scene", .kind = N},
+      {.name = "phase", .kind = N},
+      {.name = "status", .kind = N},
+      {.name = "status_name", .kind = T},
+      {.name = "obj_value", .kind = N},
+  };
+  if (with_kappa) {
+    cols.push_back({.name = "kappa", .kind = N});
+    cols.push_back({.name = "max_kappa", .kind = N});
+  }
+  for (const auto* const name : {"gap",
+                                 "gap_change",
+                                 "solve_ticks",
+                                 "solve_time_s",
+                                 "solve_calls",
+                                 "infeasible_count",
+                                 "scale_objective"})
+  {
+    cols.push_back({.name = name, .kind = N});
+  }
+  cols.push_back({.name = "gtopt_version", .kind = T});
+  cols.push_back({.name = "gtopt_revision", .kind = T});
+  return cols;
 }
 
-/// Format one @p row as a CSV line (trailing newline included), matching the
-/// column order of `solution_csv_header`.
-[[nodiscard]] inline std::string solution_csv_line(const SolutionRow& row,
-                                                   bool with_kappa = true)
+/// The header line of `solution.csv` (column names, comma-joined, trailing
+/// newline): what Arrow writes for `solution_csv_columns`, whose names
+/// need no quoting.
+[[nodiscard]] inline std::string solution_csv_header(bool with_kappa = true)
 {
-  if (!with_kappa) {
-    return std::format("{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
-                       row.scene_uid,
-                       row.phase_uid,
-                       row.status,
-                       solution_status_name(row.status),
-                       row.obj_value,
-                       row.gap,
-                       row.gap_change,
-                       row.solve_ticks,
-                       row.solve_time_s,
-                       row.solve_calls,
-                       row.infeasible_count,
-                       row.scale_objective,
-                       row.gtopt_version,
-                       row.gtopt_revision);
+  std::string out;
+  for (const auto& col : solution_csv_columns(with_kappa)) {
+    if (!out.empty()) {
+      out += ',';
+    }
+    out += col.name;
   }
-  return std::format("{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
-                     row.scene_uid,
-                     row.phase_uid,
-                     row.status,
-                     solution_status_name(row.status),
-                     row.obj_value,
-                     row.kappa,
-                     row.max_kappa,
-                     row.gap,
-                     row.gap_change,
-                     row.solve_ticks,
-                     row.solve_time_s,
-                     row.solve_calls,
-                     row.infeasible_count,
-                     row.scale_objective,
-                     row.gtopt_version,
-                     row.gtopt_revision);
+  out += '\n';
+  return out;
+}
+
+/// The text of each cell of @p row, in the order of
+/// `solution_csv_columns(with_kappa)`.  Numbers use `std::format("{}")`
+/// (shortest round-trip), as `solution.csv` always did.  @p omit_objective
+/// leaves `obj_value` empty (confidential market mode: the objective holds
+/// the offer-cost term, docs/security/encrypted-inputs.md).
+[[nodiscard]] inline std::vector<std::string> solution_csv_cells(
+    const SolutionRow& row, bool with_kappa = true, bool omit_objective = false)
+{
+  const auto f = [](const auto& v) { return std::format("{}", v); };
+  std::vector<std::string> cells {
+      f(row.scene_uid),
+      f(row.phase_uid),
+      f(row.status),
+      std::string {solution_status_name(row.status)},
+      omit_objective ? std::string {} : f(row.obj_value),
+  };
+  if (with_kappa) {
+    cells.push_back(f(row.kappa));
+    cells.push_back(f(row.max_kappa));
+  }
+  cells.push_back(f(row.gap));
+  cells.push_back(f(row.gap_change));
+  cells.push_back(f(row.solve_ticks));
+  cells.push_back(f(row.solve_time_s));
+  cells.push_back(f(row.solve_calls));
+  cells.push_back(f(row.infeasible_count));
+  cells.push_back(f(row.scale_objective));
+  cells.emplace_back(row.gtopt_version);
+  cells.emplace_back(row.gtopt_revision);
+  return cells;
+}
+
+/// The `solution.csv` table of @p rows (write it with `CsvTable::write`);
+/// @p omit_objective as in `solution_csv_cells`.
+[[nodiscard]] inline CsvTable solution_csv_table(
+    std::span<const SolutionRow> rows,
+    bool with_kappa = true,
+    bool omit_objective = false)
+{
+  CsvTable table {solution_csv_columns(with_kappa)};
+  for (const auto& row : rows) {
+    table.add_row(solution_csv_cells(row, with_kappa, omit_objective));
+  }
+  return table;
 }
 
 }  // namespace gtopt

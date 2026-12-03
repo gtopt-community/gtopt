@@ -103,6 +103,15 @@ struct SolverStatusSnapshot
   /// Distinct (scene, phase, aperture) triples dropped in the last
   /// recorded iteration.
   int aperture_dropped_last_iteration {};
+  /// Infeasible apertures replaced by a feasibility cut.
+  std::int64_t aperture_fcuts {};
+  /// Infeasible apertures whose feasibility cut could not be built and
+  /// that fell back to drop-and-renormalise (subset of
+  /// `aperture_infeasible`).
+  std::int64_t aperture_fcut_fallbacks {};
+  /// Distinct (scene, phase, aperture) switched from drop to feasibility
+  /// cuts (`aperture_fcut_after_drops`).
+  int aperture_fcut_switched {};
 };
 
 /// Build the ITERATION portion of the solver-status JSON document.
@@ -129,6 +138,12 @@ struct SolverStatusSnapshot
     const std::vector<SDDPIterationResult>& results,
     double elapsed_seconds,
     const SolverStatusSnapshot& snapshot);
+
+/// The `"solver_plugins"` member of the status JSON: name,
+/// path, content SHA-256 (hashed before dlopen) and ELF build-id of every
+/// solver plugin loaded by this process, as one `  "solver_plugins": [...],\n`
+/// line.  Empty when no plugin is loaded.
+[[nodiscard]] std::string solver_plugins_status_json();
 
 /// Register this run in the run-discovery registry (idempotent).
 ///

@@ -8,14 +8,18 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <format>
+#include <optional>
 #include <ranges>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 
+#include <gtopt/battery_lp.hpp>
 #include <gtopt/constraint_expr.hpp>
 #include <gtopt/constraint_parser.hpp>
 #include <gtopt/cost_helper.hpp>
@@ -111,6 +115,48 @@ template<typename T>
           name));
     }
     return monthly[idx];
+  }
+
+  // Stage-indexed parameter (PAMPL ``param p{S} := uid value ...;``):
+  // the stage's entry, else the default (``value``), else an error —
+  // a silent 0 would quietly distort the constraint.
+  if (param.stage_uids.has_value()) {
+    const auto& uids = *param.stage_uids;
+    const auto& values = param.stage_values.value_or(std::vector<Real> {});
+    const auto stage_uid = value_of(stage.uid());
+    const auto it = std::ranges::find(uids, stage_uid);
+    if (it != uids.end()) {
+      const auto idx = static_cast<std::size_t>(it - uids.begin());
+      if (idx >= values.size()) {
+        throw std::runtime_error(std::format(
+            "UserConstraint stage-indexed parameter '{}' has {} stage_uids "
+            "but {} stage_values. Fix: give one value per stage uid.",
+            name,
+            uids.size(),
+            values.size()));
+      }
+      return values[idx];
+    }
+    if (param.value.has_value()) {
+      return param.value;
+    }
+    // Joined by hand: libstdc++ 14 has no std::formatter for ranges.
+    std::string indexed;
+    for (const auto uid : uids) {
+      indexed += indexed.empty() ? "" : ", ";
+      indexed += std::to_string(uid);
+    }
+    throw std::runtime_error(std::format(
+        "UserConstraint stage-indexed parameter '{}' has no value for stage "
+        "uid={} (indexed stages: [{}]). Fix: add `default <value>` to the "
+        "PAMPL `param {}{{...}}` declaration (JSON: \"value\"), add stage "
+        "{} to its set and data, or restrict the constraint with "
+        "`for(stage in {{...}})`.",
+        name,
+        stage_uid,
+        indexed,
+        name,
+        stage_uid));
   }
 
   // Scalar parameter
@@ -598,6 +644,99 @@ void reject_nested_wrappers(const LowerCtx& ctx,
       hint);
 }
 
+// `battery_flow_mode = single` (battery_flow_mode.hpp): the battery has
+// no synthetic `<bat>_gen` / `<bat>_dem` / `<bat>_conv` / `uc_<bat>_gen`
+// elements and no `charge` / `discharge` columns, only the signed `flow`.
+// A reference to any of them would otherwise be an "unknown element" or,
+// next to `split` batteries that do register `charge`, a silent zero.
+// Returns the error message for such a reference, else nullopt.
+[[nodiscard]] std::optional<std::string> single_flow_battery_ref_error(
+    const LowerCtx& ctx,
+    std::string_view type,
+    std::string_view id,
+    std::string_view attr)
+{
+  static constexpr std::array battery_attrs {
+      std::string_view {"charge"},
+      std::string_view {"discharge"},
+      std::string_view {"finp"},
+      std::string_view {"fout"},
+  };
+  const bool battery_attr = type == "battery"
+      && std::ranges::find(battery_attrs, attr) != battery_attrs.end();
+  if (!battery_attr && type != "generator" && type != "demand"
+      && type != "converter" && type != "commitment")
+  {
+    return std::nullopt;
+  }
+  for (const auto& bat : ctx.sc.elements<BatteryLP>()) {
+    if (!bat.single_flow()) {
+      continue;
+    }
+    const auto& name = bat.battery().name;
+    bool hit = false;
+    if (battery_attr) {
+      hit = id == name || id == std::format("uid:{}", bat.uid());
+    } else if (type == "generator") {
+      hit = id == name + "_gen";
+    } else if (type == "demand") {
+      hit = id == name + "_dem";
+    } else if (type == "converter") {
+      hit = id == name + "_conv";
+    } else {
+      hit = id == "uc_" + name + "_gen";
+    }
+    if (hit) {
+      return std::format(
+          "user_constraint '{}': reference '{}(\"{}\").{}' targets Battery "
+          "'{}', which is under battery_flow_mode=single: it has no "
+          "synthetic {}_gen / {}_dem / {}_conv / uc_{}_gen elements and no "
+          "charge / discharge columns.  Use battery_flow_mode=split for this "
+          "battery (Battery.flow_mode = \"split\"), or the signed single-flow "
+          "variable battery(\"{}\").flow (+ = discharge)",
+          ctx.uc.name,
+          type,
+          id,
+          attr,
+          name,
+          name,
+          name,
+          name,
+          name,
+          name);
+    }
+  }
+  return std::nullopt;
+}
+
+// A `sum(...)` over single-flow battery leftovers: explicit ids are
+// checked one by one; `sum(battery(all).charge|discharge)` is rejected
+// when any single-flow battery exists (its term would be a silent 0).
+[[nodiscard]] std::optional<std::string> single_flow_battery_sum_error(
+    const LowerCtx& ctx, const SumElementRef& sum_ref)
+{
+  for (const auto& id : sum_ref.element_ids) {
+    if (auto err = single_flow_battery_ref_error(
+            ctx, sum_ref.element_type, id, sum_ref.attribute))
+    {
+      return err;
+    }
+  }
+  if (sum_ref.all_elements && sum_ref.element_type == "battery") {
+    for (const auto& bat : ctx.sc.elements<BatteryLP>()) {
+      if (!bat.single_flow()) {
+        continue;
+      }
+      if (auto err = single_flow_battery_ref_error(
+              ctx, "battery", bat.battery().name, sum_ref.attribute))
+      {
+        return err;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
 // Recursive row-builder.  Handles element / sum / param terms directly
 // and lowers `abs`, `min`/`max`, `if` wrappers into auxiliary columns
 // and helper rows on the fly.
@@ -651,6 +790,13 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
               coef,
               res.offset_shift);
         }
+      } else if (auto sf_err =
+                     single_flow_battery_ref_error(ctx,
+                                                   term.element->element_type,
+                                                   term.element->element_id,
+                                                   term.element->attribute))
+      {
+        throw std::runtime_error(*sf_err);
       } else if (auto pval = resolve_single_param(
                      ctx.sc, ctx.scenario, ctx.stage, ctx.block, *term.element))
       {
@@ -728,6 +874,9 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
 
     if (term.sum_ref) {
       const auto& sum_ref = *term.sum_ref;
+      if (auto sf_err = single_flow_battery_sum_error(ctx, sum_ref)) {
+        throw std::runtime_error(*sf_err);
+      }
       const std::size_t before = row.size();
       std::vector<UnreachableSumElement> unreachable;
       const double sum_offset_shift = collect_sum_cols(ctx.sc,
@@ -1206,7 +1355,8 @@ UserConstraintLP::UserConstraintLP(const UserConstraint& uc, InputContext& ic)
 
   if (!uc.expression.empty()) {
     try {
-      m_expr_ = ConstraintParser::parse(uc.name, uc.expression);
+      m_expr_ = ConstraintParser::parse(
+          uc.name, uc.expression, ic.system_context().options().pampl_limits());
     } catch (const std::exception& ex) {
       // A malformed expression is a genuine *undefined* situation: the
       // constraint the user wrote cannot be turned into LP rows.  Silently

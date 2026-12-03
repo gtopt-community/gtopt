@@ -34,12 +34,15 @@ import time
 import unicodedata
 import urllib.parse
 import urllib.request
-import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
 from dlr2gtopt._spans import Tower, haversine_m
+from gtopt_operators.tls import raise_if_tls_failure, ssl_context
+from gtopt_shared import safe_xml
+from gtopt_shared.net import require_http_url
+from gtopt_shared.infotecnica import PoliteCache as SharedPoliteCache
 
 logger = logging.getLogger("dlr2gtopt")
 
@@ -52,16 +55,31 @@ HttpGet = Callable[[str], bytes]
 
 
 def urllib_get(url: str, timeout: float = 120.0) -> bytes:
-    """Plain HTTP GET with a generic User-Agent."""
-    req = urllib.request.Request(  # noqa: S310 - callers pass https URLs
-        url, headers={"User-Agent": USER_AGENT}
+    """HTTPS GET with a generic User-Agent and verified certificates.
+
+    Trust comes from :func:`gtopt_operators.tls.ssl_context` (system
+    store plus certifi, or ``$GTOPT_CA_BUNDLE``); a certificate failure
+    raises :class:`gtopt_operators.tls.TlsVerificationError` naming the
+    fix instead of a bare ``URLError``.
+    """
+    req = urllib.request.Request(  # noqa: S310 - scheme checked
+        require_http_url(url), headers={"User-Agent": USER_AGENT}
     )
-    with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310
-        return bytes(r.read())
+    try:
+        with urllib.request.urlopen(  # noqa: S310
+            req, timeout=timeout, context=ssl_context()
+        ) as r:
+            return bytes(r.read())
+    except OSError as exc:
+        raise_if_tls_failure(exc, url)
+        raise
 
 
-class PoliteCache:
-    """File cache in front of an HTTP getter, with a pause between requests."""
+class PoliteCache(SharedPoliteCache):
+    """:class:`gtopt_shared.infotecnica.PoliteCache` with this tool's getter.
+
+    The default getter is this module's :func:`urllib_get` (looked up at
+    construction, so tests can patch it)."""
 
     def __init__(
         self,
@@ -72,44 +90,14 @@ class PoliteCache:
         retries: int = 0,
         backoff: float = 30.0,
     ) -> None:
-        self.cache_dir = cache_dir
-        self.get = get or urllib_get
-        self.pause = pause
-        self.sleep = sleep
-        self.retries = retries
-        self.backoff = backoff
-        self._last = -math.inf
-        self.requests = 0
-
-    def fetch(self, key: str, url: str) -> bytes:
-        """Return the cached body for ``key`` or GET ``url`` and cache it.
-
-        Transient failures (dropped connections, timeouts, HTTP 429/5xx) are
-        retried ``retries`` times, waiting ``backoff * 2**k`` seconds; other
-        HTTP errors (4xx) are raised at once."""
-        path = self.cache_dir / key
-        if path.exists():
-            return path.read_bytes()
-        for attempt in range(self.retries + 1):
-            wait = self._last + self.pause - time.monotonic()
-            if wait > 0:
-                self.sleep(wait)
-            try:
-                body = self.get(url)
-                break
-            except OSError as e:
-                self._last = time.monotonic()
-                code = getattr(e, "code", None)
-                permanent = isinstance(code, int) and code < 500 and code != 429
-                if permanent or attempt == self.retries:
-                    raise
-                logger.warning("retry %d/%d after %s", attempt + 1, self.retries, e)
-                self.sleep(self.backoff * 2**attempt)
-        self._last = time.monotonic()
-        self.requests += 1
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(body)
-        return body
+        super().__init__(
+            cache_dir,
+            get=get or urllib_get,
+            pause=pause,
+            sleep=sleep,
+            retries=retries,
+            backoff=backoff,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -291,7 +279,7 @@ def pdf_to_text(path: Path) -> str:
     exe = shutil.which("pdftotext")
     if exe is None:
         raise RuntimeError("pdftotext (poppler-utils) is required to read PDFs")
-    out = subprocess.run(
+    out = subprocess.run(  # noqa: S603 - argument list, no shell
         [exe, "-layout", str(path), "-"], check=True, capture_output=True
     )
     return out.stdout.decode("utf-8", errors="replace")
@@ -623,7 +611,7 @@ def osm_tower_traced(towers: list[Tower], lo: float = 150.0, hi: float = 700.0) 
 def read_kml(path: Path, line: str) -> list[Tower]:
     """Towers from a KML: the first LineString, else the Placemark points in
     document order."""
-    root = ET.parse(path).getroot()  # noqa: S314 -- local, user-supplied file
+    root = safe_xml.parse(path).getroot()  # no DOCTYPE / entities
     ns = {"k": root.tag.split("}")[0].strip("{")} if root.tag.startswith("{") else {}
     pre = "k:" if ns else ""
 

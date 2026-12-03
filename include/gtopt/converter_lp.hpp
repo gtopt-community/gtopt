@@ -30,6 +30,11 @@ class ReserveProvisionLP;
 class ConverterLP : public CapacityObjectLP<Converter>
 {
 public:
+  /// Every per-side BESS reserve split column (r_dis / r_chg of the
+  /// up and down provisions; empty without Max Response caps).  The
+  /// reserve-market settlement frees them with the provision columns.
+  [[nodiscard]] std::vector<ColIndex> reserve_split_columns() const;
+
   static constexpr std::string_view GenerationName {"generation"};
   static constexpr std::string_view DemandName {"demand"};
   static constexpr std::string_view CapacityName {"capacity"};

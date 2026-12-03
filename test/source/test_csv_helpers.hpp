@@ -21,7 +21,7 @@
 #include <vector>
 
 #include <arrow/array.h>
-#include <gtopt/array_index_traits.hpp>
+#include <gtopt/csv_table_writer.hpp>
 
 namespace gtopt::test_helpers
 {
@@ -58,28 +58,26 @@ inline auto chunk_value_at(const std::shared_ptr<arrow::Array>& chunk,
 /// zeros, so an all-zero field is a header-only (or unwritten) table that
 /// reads back as every uid == 0.  Intended for single-period OPF cases.
 ///
-/// `csv_read_table` is the strict input reader: a header-only CSV has
-/// inferred-`null` columns that it rejects by throwing.  That is exactly the
-/// "all uids zero" case here, so the read is wrapped to swallow it.
+/// Output tables are read with the general `read_csv_output_table` (not
+/// the strict numeric INPUT reader `csv_read_table`): a header-only CSV
+/// reads back as an empty table, i.e. every uid == 0.
 inline auto read_uid_values_long(const std::filesystem::path& path, int count)
     -> std::vector<double>
 {
   std::vector<double> out(static_cast<std::size_t>(count), 0.0);
 
-  std::shared_ptr<arrow::Table> table;
-  try {
-    auto tbl = csv_read_table(path);
-    if (!tbl.has_value()) {
-      auto sharded = path;
-      sharded += "_s0_p0";
-      tbl = csv_read_table(sharded);
-    }
-    if (!tbl.has_value()) {
-      return out;  // unwritten dataset → every uid is 0
-    }
-    table = *tbl;
-  } catch (const std::exception&) {
-    return out;  // header-only all-zero field → every uid is 0
+  auto tbl = read_csv_output_table(path);
+  if (!tbl.has_value()) {
+    auto sharded = path;
+    sharded += "_s0_p0";
+    tbl = read_csv_output_table(sharded);
+  }
+  if (!tbl.has_value()) {
+    return out;  // unwritten dataset → every uid is 0
+  }
+  const auto table = tbl.value_or(nullptr);
+  if (!table) {
+    return out;
   }
 
   auto uid_col = table->GetColumnByName("uid");

@@ -13,6 +13,7 @@
  *   case                 family
  *   ieee_14b             DC OPF, Kirchhoff, binding line limits
  *   bat_4b_24            battery (SoC balance, charge/discharge)
+ *   bat_4b_24_eps        the same with battery_cost_eps = 0.1
  *   sddp_hydro_3phase    reservoir + turbine + waterway, 3 phases
  *   line_loss_envelope   piecewise line losses (no Kirchhoff)
  *   uc_small             unit commitment (MIP) + ramp limits
@@ -168,6 +169,19 @@ constexpr auto kCases = std::to_array<CaseSpec>({
             {
                 .matrix = 3,
                 .objective = 3,
+                .rhs = 3,
+                .bounds = 4,
+            },
+    },
+    {
+        .name = "bat_4b_24_eps",
+        .json = "bat_4b_24_eps/bat_4b_24_eps.json",
+        .limits =
+            {
+                .matrix = 3,
+                // battery_cost_eps = 0.1 $/MWh (/ scale_objective) adds
+                // one decade below the energy costs (4.01 measured).
+                .objective = 4.1,
                 .rhs = 3,
                 .bounds = 4,
             },
@@ -576,6 +590,11 @@ TEST_CASE("numerical stability - ieee_14b (Kirchhoff network)")  // NOLINT
 TEST_CASE("numerical stability - bat_4b_24 (battery)")  // NOLINT
 {
   check_case("bat_4b_24");
+}
+
+TEST_CASE("numerical stability - bat_4b_24_eps (battery_cost_eps)")  // NOLINT
+{
+  check_case("bat_4b_24_eps");
 }
 
 TEST_CASE("numerical stability - sddp_hydro_3phase (hydro)")  // NOLINT

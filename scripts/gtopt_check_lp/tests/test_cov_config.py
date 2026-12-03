@@ -197,7 +197,7 @@ def test_wizard_defaults_with_git_email(
     cfg = _wizard(monkeypatch, path, [""] * 7, "git@x")
     assert cfg["email"] == "git@x"
     assert cfg["solver"] == "auto"
-    assert cfg["timeout"] == "5"
+    assert cfg["timeout"] == "7200"
     assert cfg["ai_enabled"] in ("true", "false")
     out = capsys.readouterr().out
     assert "Found git user.email: git@x" in out
@@ -214,7 +214,7 @@ def test_wizard_invalid_answers(
     cfg = _wizard(monkeypatch, path, answers, "git@x")
     assert cfg["email"] == "cur@x"
     assert cfg["solver"] == "all"
-    assert cfg["timeout"] == "5"
+    assert cfg["timeout"] == "7200"
     assert cfg["color"] == "auto"
     # An invalid answer falls back to "false": AI stays opt-in.
     assert cfg["ai_enabled"] == "false"

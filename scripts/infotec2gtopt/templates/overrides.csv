@@ -1,0 +1,30 @@
+# infotec2gtopt overrides: manual repairs of the rebuilt network and of
+# the gtopt <-> Infotecnica name mapping.  Copy this file, edit it and
+# pass it with `infotec2gtopt build --overrides FILE` (merge, tie,
+# map_bus, map_unit) and `infotec2gtopt oppoint --overrides FILE` (drop).
+# The rows below are SYNTHETIC examples (the test network's names).
+#
+# Bus names are the network's "SITE kV" names (network.json, mapping.csv,
+# islands_left.csv); `islands_left.csv` lists what is still apart, with
+# the two best-named candidates in the main island.
+#
+# action    a                         b                       use
+# merge     bus to remove             bus that takes its elements
+# tie       bus                       bus  (a short line; r_ohm/x_ohm/
+#                                           rate_mva or typical 1 km)
+# map_bus   gtopt bus name            Infotecnica bus name (share 0..1)
+# map_unit  gtopt generator name      Infotecnica unit name (share 0..1)
+# drop      gtopt bus name            -  (its load and generation are
+#                                           left out of the operating point)
+#
+# A plant whose tap no host circuit names in the registry is a dead end
+# (it reaches the grid only through a station-service transformer, and
+# `oppoint` reports it under `relocated_pockets`).  Tie the tap to the
+# nearer end of the circuit it sits on, with the section's impedance:
+# tie,TAP PLANTA 110,ESTE 110,,5.2,15.8,67,36.7 km section of ESTE - OESTE 110
+action,a,b,share,r_ohm,x_ohm,rate_mva,note
+merge,PLANTA 220,NORTE 220,,,,,plant switchyard is a bay of NORTE
+tie,SUR 66,CENTRO 66,,0.5,2.0,80,66 kV link missing from the registry
+map_bus,Norte220,NORTE 220,1.0,,,,PLP bus name
+map_unit,PLANTA_U1,PLANTA U1,1.0,,,,PLP unit name
+drop,Ficticia220,,,,,,a PLP fictitious bus

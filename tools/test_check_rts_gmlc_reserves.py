@@ -111,7 +111,7 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_run(cmd: list[str], check: bool, cwd: Path) -> None:
         assert check
         calls.append(cmd)
-        if "rts_gmlc_to_gtopt" in cmd:
+        if "rtsgmlc2gtopt" in cmd:
             out_json = Path(cmd[cmd.index("-o") + 1])
             out_json.write_text(json.dumps(_case()), encoding="utf-8")
         else:
@@ -133,7 +133,7 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_main_check_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_run(cmd: list[str], check: bool, cwd: Path) -> None:
         del check
-        if "rts_gmlc_to_gtopt" in cmd:
+        if "rtsgmlc2gtopt" in cmd:
             Path(cmd[cmd.index("-o") + 1]).write_text(
                 json.dumps(_case()), encoding="utf-8"
             )

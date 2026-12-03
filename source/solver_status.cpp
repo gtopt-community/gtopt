@@ -22,9 +22,13 @@
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <string_view>
 
 #include <gtopt/build_info.hpp>
+#include <gtopt/path_sandbox.hpp>
+#include <gtopt/run_manifest.hpp>
 #include <gtopt/solver_monitor.hpp>
+#include <gtopt/solver_registry.hpp>
 #include <gtopt/solver_status.hpp>
 #include <gtopt/utils.hpp>
 #include <unistd.h>
@@ -72,12 +76,12 @@ void register_run_once(const std::string& filepath)
                        return;
                      }
                      std::error_code ec;
-                     std::filesystem::create_directories(dir, ec);
+                     sandbox_create_directories(dir, ec);
                      if (ec) {
                        return;
                      }
                      const auto entry = dir / std::to_string(::getpid());
-                     std::ofstream out(entry, std::ios::trunc);
+                     auto out = sandbox_ofstream(entry, std::ios::trunc);
                      if (!out) {
                        return;
                      }
@@ -111,6 +115,45 @@ void register_run_once(const std::string& filepath)
 void register_solver_run(const std::string& filepath)
 {
   register_run_once(filepath);
+}
+
+std::string solver_plugins_status_json()
+{
+  std::string json;
+  if (const auto plugins = SolverRegistry::instance().plugin_reports();
+      !plugins.empty())
+  {
+    const auto quote = [](std::string_view text)
+    {
+      std::string q;
+      q.reserve(text.size() + 2);
+      q.push_back('"');
+      for (const char c : text) {
+        if (c == '"' || c == '\\') {
+          q.push_back('\\');
+          q.push_back(c);
+        } else if (static_cast<unsigned char>(c) < 0x20) {
+          q += std::format("\\u{:04x}", static_cast<unsigned>(c));
+        } else {
+          q.push_back(c);
+        }
+      }
+      q.push_back('"');
+      return q;
+    };
+    json += "  \"solver_plugins\": [";
+    for (const auto& [i, rep] : enumerate(plugins)) {
+      json += std::format(
+          R"({}{{"name": {}, "path": {}, "sha256": {}, "build_id": {}}})",
+          i > 0 ? ", " : "",
+          quote(rep.plugin_name),
+          quote(rep.path.string()),
+          quote(rep.sha256),
+          quote(rep.build_id));
+    }
+    json += "],\n";
+  }
+  return json;
 }
 
 std::string build_iteration_status_json(
@@ -155,6 +198,13 @@ std::string build_iteration_status_json(
   const auto build = build_info();
   json += std::format("  \"gtopt_version\": \"{}\",\n", build.version);
   json += std::format("  \"gtopt_revision\": \"{}\",\n", build.git_revision);
+  // Run-manifest audit block (empty unless the manifest is on).
+  if (auto audit = RunManifest::instance().audit_json_member("  ");
+      !audit.empty())
+  {
+    json += audit;
+    json += ",\n";
+  }
   json += std::format("  \"timestamp\": {:.3f},\n", now_ts);
   json += std::format("  \"elapsed_s\": {:.3f},\n", elapsed_seconds);
   // PID lets external tools (run_gtopt --attach, --list) verify the
@@ -187,6 +237,8 @@ std::string build_iteration_status_json(
   if (!snapshot.method.empty()) {
     json += std::format("  \"method\": \"{}\",\n", snapshot.method);
   }
+
+  json += solver_plugins_status_json();
 
   // ── Async scene execution state (only when max_async_spread > 0) ──
   if (snapshot.max_async_spread > 0) {
@@ -249,8 +301,13 @@ std::string build_iteration_status_json(
     json += std::format("\"solves\": {}, ", snapshot.aperture_solves);
     json += std::format("\"infeasible\": {}, ", snapshot.aperture_infeasible);
     json += std::format("\"failed\": {}, ", snapshot.aperture_failed);
-    json += std::format("\"dropped_last_iteration\": {}",
+    json += std::format("\"dropped_last_iteration\": {}, ",
                         snapshot.aperture_dropped_last_iteration);
+    json += std::format("\"fcuts\": {}, ", snapshot.aperture_fcuts);
+    json += std::format("\"fcut_fallbacks\": {}, ",
+                        snapshot.aperture_fcut_fallbacks);
+    json +=
+        std::format("\"fcut_switched\": {}", snapshot.aperture_fcut_switched);
     json += "},\n";
   }
 
@@ -273,6 +330,7 @@ std::string build_iteration_status_json(
                         r.infeasible_cuts_added);
     json +=
         std::format("      \"apertures_dropped\": {},\n", r.apertures_dropped);
+    json += std::format("      \"aperture_fcuts\": {},\n", r.aperture_fcuts);
     json +=
         std::format("      \"forward_pass_s\": {:.4f},\n", r.forward_pass_s);
     json +=

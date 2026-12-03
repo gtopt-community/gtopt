@@ -21,6 +21,7 @@ at build time and installed to ``lib/gtopt/plugins``.
 
 include_guard(GLOBAL)
 include(InstallRpath)
+include(${CMAKE_CURRENT_LIST_DIR}/Coverage.cmake)
 
 # GTOPT_SOLVER_LIB_FULL_HASH (option of the library project, CMakeLists.txt)
 # makes _gtopt_plugin_linked_libraries record the SHA-256 of every library.
@@ -80,6 +81,13 @@ function(gtopt_add_solver_plugin)
 
   # Paths relative to this file (the include_guard makes a file-scope
   # variable visible only in the first includer's directory).
+  # Sealed static build: the backend is compiled into gtopt, never a .so.
+  if(GTOPT_STATIC_BUILD)
+    _gtopt_add_builtin_solver(${_P_NAME} "${_P_SOURCES}" "${_P_INCLUDES}"
+                              "${_P_LIBRARIES}" "${_P_DEFINITIONS}")
+    return()
+  endif()
+
   set(GTOPT_PLUGIN_CMAKE_DIR "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
   get_filename_component(GTOPT_PLUGIN_COMMON_DIR
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../plugins/common" ABSOLUTE)
@@ -125,10 +133,13 @@ function(gtopt_add_solver_plugin)
     ${_P_LIBRARIES}
   )
 
-  # Coverage builds: the plugin embeds instrumented gtopt objects, so it
-  # must link the gcov runtime itself (otherwise dlopen fails with an
-  # undefined __gcov_merge_add and every solver test loses its plugins).
+  # Coverage builds: instrument the plugin's own sources too (otherwise
+  # plugins/ never shows up in lcov), and link the gcov runtime -- the
+  # plugin embeds instrumented gtopt objects, so without it dlopen fails
+  # with an undefined __gcov_merge_add and every solver test loses its
+  # plugins.
   if(ENABLE_TEST_COVERAGE AND NOT MSVC)
+    target_enable_coverage(${_P_NAME} PRIVATE)
     target_link_options(${_P_NAME} PRIVATE --coverage)
   endif()
 
@@ -170,8 +181,12 @@ function(gtopt_add_solver_plugin)
       COMMENT "Writing build-id manifest for ${_P_NAME}"
       VERBATIM
     )
+    set(_bid_optional "")
+    if(GTOPT_SEALED)
+      set(_bid_optional OPTIONAL)  # see gtopt_install_with_rpath
+    endif()
     install(FILES "$<TARGET_FILE:${_P_NAME}>.build-id"
-            DESTINATION lib/gtopt/plugins)
+            DESTINATION lib/gtopt/plugins ${_bid_optional})
   elseif(NOT APPLE AND NOT WIN32
          AND GTOPT_PLUGIN_CHECK_DEFAULT STREQUAL "error")
     # No manifest = an unidentified plugin, which the default plugin check
@@ -269,6 +284,20 @@ Usage::
 
 #]=======================================================================]
 function(gtopt_require_solver_plugins _target)
+  # Sealed static build: the solvers are built in (no plugin files).
+  # Linked once per target (gtoptStandalone links them itself and the
+  # integration tests call this again on it).
+  if(GTOPT_STATIC_BUILD)
+    get_target_property(_linked ${_target} GTOPT_BUILTIN_SOLVERS_LINKED)
+    if(NOT _linked)
+      # Plain signature: the callers' targets use it too.
+      target_link_libraries(${_target}
+        "$<LINK_LIBRARY:WHOLE_ARCHIVE,gtopt::builtin_solvers>")
+      set_target_properties(${_target} PROPERTIES
+                            GTOPT_BUILTIN_SOLVERS_LINKED ON)
+    endif()
+    return()
+  endif()
   foreach(_plugin
       gtopt_solver_osi gtopt_solver_cplex gtopt_solver_highs
       gtopt_solver_mindopt gtopt_solver_gurobi gtopt_solver_scip
@@ -300,4 +329,127 @@ function(gtopt_require_solver_plugins _target)
       )
     endif()
   endif()
+endfunction()
+
+#[=======================================================================[.rst:
+_gtopt_add_builtin_solver(<name> <sources> <includes> <libraries> <defs>)
+(internal, sealed builds -- cmake_local/SealedBuild.cmake)
+
+``<name>`` = ``gtopt_solver_<id>``.  When ``<id>`` is in
+``GTOPT_SEALED_SOLVERS``: an OBJECT library of the backend sources whose
+``extern "C"`` plugin entry points are renamed to
+``gtopt_builtin_<id>_<entry>`` (preprocessor definitions, so the plugin
+sources are unchanged and several backends coexist in one executable);
+recorded in the global ``GTOPT_BUILTIN_SOLVERS`` list for
+``gtopt_builtin_solvers`` (gtopt_finalize_builtin_solvers).  Otherwise an
+OBJECT library excluded from ``all`` (nothing builds or links it; it only
+keeps the plugin's own CMakeLists working).
+#]=======================================================================]
+set(GTOPT_PLUGIN_ENTRY_POINTS
+    gtopt_plugin_abi_version gtopt_plugin_name gtopt_solver_names
+    gtopt_create_backend gtopt_solver_infinity
+    gtopt_solver_resource_descriptor gtopt_solver_build_info
+    gtopt_solver_version_pin
+    CACHE INTERNAL "extern C entry points of a solver plugin")
+
+function(_gtopt_add_builtin_solver _name _sources _includes _libraries _defs)
+  string(REGEX REPLACE "^gtopt_solver_" "" _id "${_name}")
+  gtopt_sealed_solver_wanted("${_id}" _wanted)
+  if(NOT _wanted)
+    add_library(${_name} OBJECT EXCLUDE_FROM_ALL ${_sources})
+    message(STATUS "Solver backend ${_id}: not built in (GTOPT_SEALED_SOLVERS)")
+    return()
+  endif()
+  add_library(${_name} OBJECT ${_sources})
+  target_include_directories(${_name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  if(_includes)
+    target_include_directories(${_name} SYSTEM PRIVATE ${_includes})
+  endif()
+  target_link_libraries(${_name} PUBLIC gtopt::gtopt ${_libraries})
+  if(_defs)
+    target_compile_definitions(${_name} PRIVATE ${_defs})
+  endif()
+  set(_renames "")
+  foreach(_entry IN LISTS GTOPT_PLUGIN_ENTRY_POINTS)
+    string(REGEX REPLACE "^gtopt_" "" _short "${_entry}")
+    list(APPEND _renames "${_entry}=gtopt_builtin_${_id}_${_short}")
+  endforeach()
+  target_compile_definitions(${_name} PRIVATE ${_renames}
+                                              GTOPT_BUILTIN_SOLVER=1)
+  set_property(GLOBAL APPEND PROPERTY GTOPT_BUILTIN_SOLVERS "${_id}")
+  set_property(GLOBAL APPEND PROPERTY GTOPT_BUILTIN_SOLVER_TARGETS "${_name}")
+  message(STATUS "Solver backend ${_id}: BUILT IN (sealed static build)")
+endfunction()
+
+#[=======================================================================[.rst:
+gtopt_finalize_builtin_solvers()  (sealed builds)
+
+Generate ``gtopt_builtin_solvers.cpp`` -- the table of built-in backends
+installed by a static initialiser (``set_builtin_solver_plugins``) -- and
+the static library ``gtopt_builtin_solvers`` (alias
+``gtopt::builtin_solvers``) holding it and every built-in backend.  Link
+it with ``$<LINK_LIBRARY:WHOLE_ARCHIVE,gtopt::builtin_solvers>`` so the
+initialiser is kept.  Fails when a backend of ``GTOPT_SEALED_SOLVERS`` was
+not found.
+#]=======================================================================]
+function(gtopt_finalize_builtin_solvers)
+  get_property(_ids GLOBAL PROPERTY GTOPT_BUILTIN_SOLVERS)
+  get_property(_targets GLOBAL PROPERTY GTOPT_BUILTIN_SOLVER_TARGETS)
+  foreach(_want IN LISTS GTOPT_SEALED_SOLVERS)
+    if(NOT _want IN_LIST _ids)
+      message(FATAL_ERROR
+        "GTOPT_SEALED_SOLVERS names '${_want}', but its solver library was "
+        "not found (static archives, -DCMAKE_PREFIX_PATH=<sealed deps>; "
+        "tools/build_sealed_deps.sh)")
+    endif()
+  endforeach()
+  set(_decl "")
+  set(_rows "")
+  foreach(_id IN LISTS _ids)
+    set(_p "gtopt_builtin_${_id}_")
+    string(APPEND _decl
+      "int ${_p}plugin_abi_version();\n"
+      "const char* ${_p}plugin_name();\n"
+      "const char* const* ${_p}solver_names();\n"
+      "gtopt::SolverBackend* ${_p}create_backend(const char*);\n"
+      "[[gnu::weak]] double ${_p}solver_infinity(const char*);\n"
+      "[[gnu::weak]] int ${_p}solver_resource_descriptor(\n"
+      "    const char*, gtopt::SolverResourceDescriptor*);\n")
+    string(APPEND _rows
+      "    gtopt::BuiltinSolverPlugin {\n"
+      "        .abi_version = &${_p}plugin_abi_version,\n"
+      "        .name = &${_p}plugin_name,\n"
+      "        .solver_names = &${_p}solver_names,\n"
+      "        .create = &${_p}create_backend,\n"
+      "        .infinity = &${_p}solver_infinity,\n"
+      "        .resource_descriptor = &${_p}solver_resource_descriptor,\n"
+      "    },\n")
+  endforeach()
+  set(_out "${CMAKE_BINARY_DIR}/generated/gtopt_builtin_solvers.cpp")
+  file(CONFIGURE OUTPUT "${_out}" @ONLY CONTENT [==[
+// Generated by cmake_local/GtoptPlugin.cmake (sealed static build).
+// The solver backends linked into this gtopt; see sealed_mode.hpp.
+#include <array>
+
+#include <gtopt/sealed_mode.hpp>
+
+// NOLINTBEGIN
+extern "C"
+{
+@_decl@}
+
+namespace
+{
+const auto k_builtin_solvers = std::to_array<gtopt::BuiltinSolverPlugin>({
+@_rows@});
+
+[[maybe_unused]] const bool k_builtin_solvers_installed =
+    (gtopt::set_builtin_solver_plugins(k_builtin_solvers), true);
+}  // namespace
+// NOLINTEND
+]==])
+  add_library(gtopt_builtin_solvers STATIC "${_out}")
+  add_library(gtopt::builtin_solvers ALIAS gtopt_builtin_solvers)
+  target_link_libraries(gtopt_builtin_solvers PUBLIC gtopt::gtopt ${_targets})
+  message(STATUS "gtopt: built-in solver backends: ${_ids}")
 endfunction()

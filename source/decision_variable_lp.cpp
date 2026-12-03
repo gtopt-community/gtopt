@@ -284,10 +284,8 @@ bool DecisionVariableLP::add_to_lp(SystemContext& sc,
   const auto energy_factor = CostHelper::cost_factor(
       scenario.probability_factor(), stage.discount_factor());
 
-  const auto domain = integer_domain(
-      sc.simulation().phases()[stage.phase_index()].is_continuous(),
-      lower,
-      upper);
+  const auto domain =
+      integer_domain(sc.simulation().phase_is_continuous(stage), lower, upper);
   // Stage scope registers every block of the stage in the integer registry
   // fan-out (`IntegerVariable::blocks()`); only built when needed.
   std::vector<BlockUid> stage_block_uids;
@@ -520,9 +518,6 @@ bool DecisionVariableLP::build_cell_col(SystemContext& sc,
   // `this_phase.stages().back()`.  Anchoring on the literal `.back()` (not the
   // last *active* stage) guarantees the keys round-trip across the boundary.
   const StageLP* rep_stage = &stages.back();
-  if (!is_active(*rep_stage)) {
-    return true;  // inactive terminal stage: nothing to anchor in this cell
-  }
   const auto& scenarios = scene.scenarios();
   if (scenarios.empty()) {
     return true;
@@ -556,6 +551,26 @@ bool DecisionVariableLP::build_cell_col(SystemContext& sc,
   const bool state_opt_out = decision_variable().state.has_value()
       && !decision_variable().state.value_or(false);
   const bool implicit_state = global_multi_phase && !state_opt_out;
+  if (!is_active(*rep_stage)) {
+    // Inactive terminal stage: nothing to anchor in this cell — except for
+    // an implicit global state active somewhere in the horizon.  Its chain
+    // needs a column in EVERY phase (the next phase links to this phase's
+    // key, and the cost is charged in phase 0 only), so an inactive anchor
+    // stage must not drop it: the key stays on `stages.back()` either way.
+    const auto active_in_horizon = [&]
+    {
+      return std::ranges::any_of(
+          sc.simulation().phases(),
+          [&](const auto& ph)
+          {
+            return std::ranges::any_of(
+                ph.stages(), [&](const auto& st) { return is_active(st); });
+          });
+    };
+    if (!implicit_state || !active_in_horizon()) {
+      return true;
+    }
+  }
   const bool first_cell =
       scene.index() == SceneIndex {0} && phase.index() == PhaseIndex {0};
   if (global_multi_phase && first_cell) {

@@ -162,7 +162,12 @@ def test_read_dispatch(tmp_path: Path) -> None:
     _write(out / "Battery" / "finp_sol_s0_p0.csv", [(2, 1, 0.05)])
     cap = out / "Line" / "capainst_sol_s0_p0.csv"
     cap.write_text('"scenario","stage","uid","value"\n1,1,2,7.5\n')
-    d = read_dispatch(_planning(), out, 1)
+    # qgen_sol is read only for units with a reactive column (qmin/qmax);
+    # a power-factor unit's Q follows its P
+    assert "pv" not in read_dispatch(_planning(), out, 1).qgen
+    planning = _planning()
+    planning["system"]["generator_array"][1].update(qmin=-0.2, qmax=0.2)
+    d = read_dispatch(planning, out, 1)
     assert d.load["d1"] == pytest.approx(1.5)
     assert d.qload["d1"] == pytest.approx(1.5 * 0.75)
     assert d.gen["pv"] == pytest.approx(0.3) and d.qgen["pv"] == pytest.approx(0.1)
@@ -190,3 +195,48 @@ def test_unbuilt_candidate_lines_are_skipped() -> None:
     assert "Line.cand" not in planning_to_dss(p)
     built = Dispatch(line_capacity={"cand": 5.0})
     assert "New Line.cand" in planning_to_dss(p, dispatch=built)
+
+
+def test_built_alternative_replaces_its_line() -> None:
+    p = _planning()
+    p["system"]["line_array"].append(
+        {
+            "uid": 9,
+            "name": "l1_rc",
+            "bus_a": "s",
+            "bus_b": "a",
+            "resistance": 0.25,
+            "reactance": 0.5,
+            "capacity": 0,
+            "expcap": 5,
+            "replaces": "l1",
+        }
+    )
+    unbuilt = planning_to_dss(p)
+    assert "New Line.l1 " in unbuilt and "Line.l1_rc" not in unbuilt
+    built = planning_to_dss(p, dispatch=Dispatch(line_capacity={"l1_rc": 5.0}))
+    assert "New Line.l1 " not in built and "New Line.l1_rc" in built
+    # by uid
+    p["system"]["line_array"][-1]["replaces"] = 1
+    built = planning_to_dss(p, dispatch=Dispatch(line_capacity={"l1_rc": 5.0}))
+    assert "New Line.l1 " not in built
+
+
+def test_capacitor_element(tmp_path: Path) -> None:
+    p = _planning()
+    p["system"]["capacitor_array"] = [
+        {"uid": 1, "name": "cap", "bus": "c", "capacity": 0.6, "q_step": 0.3},
+        {"uid": 2, "name": "fix", "bus": "b", "capacity": 0.2},
+        {"uid": 3, "name": "exp", "bus": "b", "capacity": 0, "expcap": 0.1},
+    ]
+    text = planning_to_dss(p)
+    assert "New Capacitor.cap bus1=c phases=3 kV=4.16 kvar=600" in text
+    assert "Capacitor.exp" not in text
+    out = tmp_path / "out"
+    _write(out / "Capacitor" / "steps_sol_s0_p0.csv", [(1, 1, 1.0), (1, 2, 1.0)])
+    cap = out / "Capacitor" / "capainst_sol_s0_p0.csv"
+    cap.write_text('"scenario","stage","uid","value"\n1,1,2,0.2\n')
+    d = read_dispatch(p, out, 0)
+    assert d.cap_mvar["cap"] == pytest.approx(0.3)
+    assert d.cap_mvar["fix"] == pytest.approx(0.2)
+    assert "kvar=300" in planning_to_dss(p, dispatch=d)

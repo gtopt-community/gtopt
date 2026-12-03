@@ -99,6 +99,45 @@ TEST_CASE("StableVector keeps references across growth")  // NOLINT
   }
 }
 
+TEST_CASE("StableVector moved-from source is empty and reusable")  // NOLINT
+{
+  StableVector<std::string> v;
+  for (int i = 0; i < 300; ++i) {
+    v.emplace_back(std::to_string(i));
+  }
+
+  SUBCASE("move construction")
+  {
+    StableVector<std::string> dst {std::move(v)};
+    CHECK(dst.size() == 300);
+    CHECK(dst[299] == "299");
+    // NOLINTBEGIN(bugprone-use-after-move)
+    CHECK(v.empty());
+    CHECK(v.size() == 0);  // NOLINT(readability-container-size-empty)
+    CHECK(v.begin() == v.end());
+    CHECK(v.capacity() == 0);
+    v.emplace_back("again");
+    CHECK(v.size() == 1);
+    CHECK(v[0] == "again");
+    // NOLINTEND(bugprone-use-after-move)
+  }
+
+  SUBCASE("move assignment")
+  {
+    StableVector<std::string> dst;
+    dst.emplace_back("old");
+    dst = std::move(v);
+    CHECK(dst.size() == 300);
+    CHECK(dst.back() == "299");
+    // NOLINTBEGIN(bugprone-use-after-move)
+    CHECK(v.empty());
+    CHECK(std::ranges::distance(v.begin(), v.end()) == 0);
+    v.emplace_back("again");
+    CHECK(v.back() == "again");
+    // NOLINTEND(bugprone-use-after-move)
+  }
+}
+
 TEST_CASE("LinearProblem row_at/col_at survive add_row/add_col")  // NOLINT
 {
   LinearProblem lp;

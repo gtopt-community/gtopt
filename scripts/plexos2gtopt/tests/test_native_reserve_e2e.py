@@ -216,14 +216,48 @@ def test_exogenous_conversion(tmp_path: Path) -> None:
     assert factors["CSF_UpMinProvision"] == (1.0, 0.0)
     assert "CSF_RS" not in factors
 
+    # Default --plexos-reserve-ucs auto: native zones were built, so the
+    # PLEXOS reserve rows are gone; the native-owned requirement-cost link
+    # rows stay, and the variables only the dropped rows used are pruned.
     text = _pampl(out_dir)
-    # Replaced rows are inactive stubs; CTFOFF and the ST-excluded row
-    # are untouched (the latter stays inactive, never converted).
+    for name in (
+        "CPF_Up10Calculation_I",
+        "CPF_Up10MinProvision",
+        "CTFOFF_GAS",
+        "CSF_RS_Def",
+        "MAXCSF_COAL",
+        "UPStorageBound_BAT1",
+        "DOWNStorageBound_BAT1",
+        "SpecialCPFNorth:",
+    ):
+        assert f"constraint {name}" not in text, name
+    for zone in ("CPF10s", "CPF5mUp", "CPF5mDown"):
+        assert f"constraint {zone}_RequirementCost:" in text
+    dvs = {d["name"] for d in planning["system"]["decision_variable_array"]}
+    assert "CPF10s_Requirement" in dvs
+    assert "CSF_RS_Requirement" not in dvs
+    # Non-reserve families are untouched.
+    assert "inactive constraint Generation_Calculation" in text
+    for name in ("InertiaNRMin_D", "InertiaNRMin_N", "InertiaCommitGuacolda2"):
+        assert f"inactive constraint {name}" in text
+
+    # --plexos-reserve-ucs keep: the PLEXOS reserve rows ship as before.
+    _, keep_dir = _convert(tmp_path / "keep", plexos_reserve_ucs="keep")
+    text = _pampl(keep_dir)
+    # Replaced rows are inactive stubs; the ST-excluded row stays inactive,
+    # never converted.  CTFOFF_GAS (GAS may not offer CTF) is now the zero
+    # up cap of the GAS CTF provision (--plexos-provision-off).
     assert "inactive constraint CPF_Up10Calculation_I" in text
     assert "inactive constraint CPF_Up10MinProvision" in text
     assert "inactive constraint Generation_Calculation" in text
-    assert "constraint CTFOFF_GAS" in text
-    assert "inactive constraint CTFOFF_GAS" not in text
+    assert "inactive constraint CTFOFF_GAS" in text
+    gas_ctf = [
+        p
+        for p in provs.values()
+        if p["generator"] == "GAS" and any("CTF" in z for z in p["reserve_zones"])
+    ]
+    assert len(gas_ctf) == 1
+    assert gas_ctf[0]["urmax"] == [[0.0] * 24]
     assert "inactive constraint SpecialCPFNorth:" in text
     assert "replaced by ReserveZone 'SpecialCPFNorth'" not in text
     assert 'reserve_zone("CPF10s").up = 0' in text
@@ -391,3 +425,39 @@ def test_single_zone_dual_is_net_of_duplicates(tmp_path: Path) -> None:
         )
     ]
     assert single == pytest.approx(net, rel=1e-6, abs=1e-3)
+
+
+def test_provision_off_uc_mode_keeps_the_row(tmp_path: Path) -> None:
+    """``--plexos-provision-off uc``: CTFOFF_GAS stays an active row."""
+    planning, out_dir = _convert(
+        tmp_path, plexos_provision_off="uc", plexos_reserve_ucs="keep"
+    )
+    text = _pampl(out_dir)
+    assert "constraint CTFOFF_GAS" in text
+    assert "inactive constraint CTFOFF_GAS" not in text
+    for p in planning["system"]["reserve_provision_array"]:
+        if p["generator"] == "GAS":
+            assert p.get("urmax") != [[0.0] * 24]
+
+
+@pytest.mark.skipif(
+    _gtopt_binary() is None,
+    reason="gtopt binary not available (set GTOPT_BIN or build standalone)",
+)
+def test_default_native_reserves_solve_without_plexos_reserve_rows(
+    tmp_path: Path,
+) -> None:
+    """Default options (hard rows, --plexos-reserve-ucs auto) solve the LP.
+
+    The PLEXOS reserve rows that were jointly infeasible as hard rows
+    (``CSF_RS_Def`` / ``MAXCSF_COAL`` / ``CTFOFF_GAS``) are gone; the native
+    zones carry the requirements.
+    """
+    pytest.importorskip("pandas")
+    binary = _gtopt_binary()
+    assert binary is not None
+    planning, out_dir = _convert(tmp_path)
+    assert planning["system"]["reserve_zone_array"]
+    out = _solve(binary, out_dir, "native_reserve.json", "output")
+    req = next(iter((out / "ReserveZone").glob("urequirement_sol*")))
+    assert req.stat().st_size > 0

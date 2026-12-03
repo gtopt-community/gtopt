@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import tempfile
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
@@ -406,10 +407,16 @@ def main() -> None:
     parser.add_argument(
         "--workdir",
         type=Path,
-        default=Path("/tmp/validate_network_reduction"),
-        help="scratch directory for reduced JSONs",
+        default=None,
+        help=(
+            "scratch directory for reduced JSONs (default: a fresh private "
+            "temp directory, kept and printed)"
+        ),
     )
     args = parser.parse_args()
+    if args.workdir is None:
+        args.workdir = Path(tempfile.mkdtemp(prefix="validate_network_reduction_"))
+        print(f"workdir: {args.workdir}")
     args.workdir.mkdir(parents=True, exist_ok=True)
     case_obj = load_case(args.case)
     if args.compare_transport_uplift:

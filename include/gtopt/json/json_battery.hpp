@@ -136,6 +136,9 @@ struct json_data_contract<Battery>
                         jvtl_TRealFieldSched>,
       json_bool_null<"use_state_variable", OptBool>,  ///< Stage/phase coupling
       json_bool_null<"daily_cycle", OptBool>,  ///< Daily cycle operation
+      json_variant_null<"cycle_close",
+                        OptCycleCloseSched,
+                        jvtl_CycleCloseSched>,
       json_string_null<"storage_integration", OptName>,
       json_number_null<"max_cycles_day", OptReal>,  ///< Daily throughput
                                                     ///< limit (PLEXOS Max
@@ -178,7 +181,10 @@ struct json_data_contract<Battery>
       json_variant_null<"power_fixed_om_cost",
                         OptTRealFieldSched,
                         jvtl_TRealFieldSched>,
-      json_number_null<"energy_power_ratio", OptReal>>;
+      json_number_null<"energy_power_ratio", OptReal>,
+      json_variant_null<"offtake", OptTBRealFieldSched, jvtl_TBRealFieldSched>,
+      json_number_null<"cost_eps", OptReal>,
+      json_string_null<"flow_mode", OptName>>;
 
   /**
    * @brief Converts a Battery object to a tuple for JSON serialization
@@ -226,6 +232,7 @@ struct json_data_contract<Battery>
                                  battery.fixed_om_cost,
                                  battery.use_state_variable,
                                  battery.daily_cycle,
+                                 battery.cycle_close,
                                  battery.storage_integration,
                                  battery.max_cycles_day,
                                  battery.commitment,
@@ -242,7 +249,10 @@ struct json_data_contract<Battery>
                                  battery.power_annual_derating,
                                  battery.power_overnight_capcost,
                                  battery.power_fixed_om_cost,
-                                 battery.energy_power_ratio);
+                                 battery.energy_power_ratio,
+                                 battery.offtake,
+                                 battery.cost_eps,
+                                 battery.flow_mode);
   }
 };
 }  // namespace daw::json

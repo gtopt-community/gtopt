@@ -26,6 +26,12 @@ clients send ``Authorization: Bearer <token>`` (or ``X-GTOpt-Auth``).
 CSRF: every state-changing request must also carry the ``X-GTOpt-GUI``
 header (see ``app._request_guards``); browsers cannot add it cross-origin
 without a CORS preflight, which this service never grants.
+``GTOPT_GUI_CSRF`` = ``on`` (default) | ``off``.
+
+Non-loopback binds: :func:`bind_policy_error` refuses to start a service
+on a non-loopback address with authentication or CSRF protection turned
+off, unless ``GTOPT_GUI_ALLOW_INSECURE=1`` (e.g. a trusted, authenticating
+reverse proxy on another host).
 
 Security headers
 ----------------
@@ -57,6 +63,8 @@ AUTH_MODE_ENV = "GTOPT_GUI_AUTH"
 AUTH_TOKEN_ENV = "GTOPT_GUI_AUTH_TOKEN"  # noqa: S105 - env var name
 SECRET_KEY_ENV = "GTOPT_GUI_SECRET_KEY"  # noqa: S105 - env var name
 COOKIE_SECURE_ENV = "GTOPT_GUI_COOKIE_SECURE"
+CSRF_ENV = "GTOPT_GUI_CSRF"
+ALLOW_INSECURE_ENV = "GTOPT_GUI_ALLOW_INSECURE"
 AUTH_HEADER = "X-GTOpt-Auth"
 SESSION_KEY = "gtopt_auth"
 
@@ -114,6 +122,38 @@ def auth_mode(environ: Mapping[str, str] | None = None) -> str:
     if mode not in _AUTH_MODES:
         raise ValueError(f"{AUTH_MODE_ENV}={mode!r} is invalid; use one of {sorted(_AUTH_MODES)}")
     return mode
+
+
+def csrf_required(environ: Mapping[str, str] | None = None) -> bool:
+    """``GTOPT_GUI_CSRF``: ``on`` (default) or ``off``."""
+    env = os.environ if environ is None else environ
+    mode = env.get(CSRF_ENV, "on").strip().lower() or "on"
+    if mode not in ("on", "off"):
+        raise ValueError(f"{CSRF_ENV}={mode!r} is invalid; use 'on' or 'off'")
+    return mode == "on"
+
+
+def bind_policy_error(host: str, environ: Mapping[str, str] | None = None) -> str | None:
+    """Why a service on *host* must not start (``None``: it may).
+
+    A non-loopback bind needs authentication and CSRF protection;
+    ``GTOPT_GUI_ALLOW_INSECURE=1`` lifts the rule.
+    """
+    env = os.environ if environ is None else environ
+    if is_loopback_host(host) or env.get(ALLOW_INSECURE_ENV, "").strip().lower() in _TRUE:
+        return None
+    off = []
+    if auth_mode(env) == "off":
+        off.append(f"{AUTH_MODE_ENV}=off")
+    if not csrf_required(env):
+        off.append(f"{CSRF_ENV}=off")
+    if not off:
+        return None
+    return (
+        f"refusing to serve non-loopback host '{host}' with {' and '.join(off)}: "
+        f"bind to 127.0.0.1 behind the proxy, or set {ALLOW_INSECURE_ENV}=1 if "
+        "a trusted reverse proxy authenticates every request"
+    )
 
 
 def resolve_auth_token(

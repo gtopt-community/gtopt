@@ -278,6 +278,37 @@ improve solver numerical conditioning.  Concretely, each operational LP
 cost coefficient is weighted by $\omega_{s,t,b} = \pi_s \delta_t
 \Delta_b / \sigma$, so the reported objective equals $z/\sigma$.
 
+The annuity $K$ of an expansion candidate is either given directly or
+derived from an overnight cost $I$, an economic life $n$ and a
+per-candidate cost of capital $\rho$, $K = I\,\rho(1+\rho)^n /
+\bigl((1+\rho)^n - 1\bigr)$, plus a fixed operation and maintenance
+cost per installed unit, so that candidates with different financing
+can be compared in one plan.
+
+\paragraph{Risk-averse objective.}
+Optionally, the expectation over the scenarios is replaced by the
+mean-CVaR blend of Rockafellar and Uryasev~\cite{rockafellar2000cvar}.
+With $F$ the scenario-independent part of~\eqref{eq:objective} (the
+investment annuities) and $O_s$ the discounted operating cost of
+scenario~$s$, a weight $\lambda \in [0,1]$ and a tail level
+$\alpha \in [0,1)$, the LP solves
+\begin{multline}
+\label{eq:cvar}
+\min\; F + (1-\lambda)\sum_s \pi_s O_s
+  + \lambda\Bigl(\eta + \tfrac{1}{1-\alpha}\sum_s \pi_s u_s\Bigr), \\
+u_s \geq O_s - \eta, \quad u_s \geq 0,
+\end{multline}
+where $\eta$ is the value at risk at the optimum.  Since the CVaR is
+translation-equivariant, the investment columns keep their coefficients
+and only the operating costs are risk-adjusted.  The duals $\mu_s$ of
+the tail rows define risk-adjusted probabilities
+$\tilde\pi_s = (1-\lambda)\pi_s + \mu_s$, so every reported price of
+scenario~$s$ is scaled by $\tilde\pi_s/\pi_s$, and a built project
+recovers its annuity under $\tilde\pi$ rather than under $\pi$; the
+difference is the risk premium paid by the risk-averse planner.  The
+construct adds $1 + |\setS|$ columns and $|\setS|$ rows; without it the
+LP is unchanged.
+
 \subsection{Bus Power Balance}
 \label{sec:balance}
 \begin{multline}
@@ -398,16 +429,61 @@ The converter \texttt{dlr2gtopt} builds these inputs from tower
 coordinates (operator structure lists, OpenStreetMap or a file),
 hourly weather (a mesoscale hindcast or open forecasts) interpolated to
 each span, and the critical-span selection
-of~\cite{matus2012criticalspans}.
+of~\cite{matus2012criticalspans}.  Long-term studies have no forecast,
+so the converter also builds typical meteorological years of the
+critical spans from multi-year hindcasts: a mean case selected by the
+Finkelstein--Schafer statistic on the line rating, and a P90 case with
+the rating exceeded 90\% of the time, both taken after the minimum over
+the spans so that every hour keeps the weather of all spans from one
+historical hour.  A companion converter, \texttt{re2gtopt}, derives the
+wind and photovoltaic plant profiles from the same historical hours, and
+a shared weather tool (\texttt{gtopt\_weather}) maps bias-corrected
+historical weather years to the hydrological years of a plan, so that
+line ratings, renewable output and temperature-driven demand of
+transmission and distribution studies come from one consistent set of
+weather scenarios, identified by a manifest that both levels check.
 
 \paragraph{Loop-flow formulation and switching.}
-Besides the angle-based form~\eqref{eq:kirchhoff}, Kirchhoff's voltage
-law can be written over a cycle basis of the network (one row per
-independent loop, with no angle variables), which is smaller for
-radial-heavy systems.  Lines can be declared switching candidates with a
-binary state; the Kirchhoff row of a switchable line (or of every cycle
-through it) is relaxed with a big-M disjunction, giving optimal
-transmission switching as a MIP.
+Besides the angle-based form~\eqref{eq:kirchhoff} (the default),
+Kirchhoff's voltage law can be written over a cycle basis of the network
+(one row per independent loop, with no angle variables), which is
+smaller for radial-heavy systems.  Lines can be declared switching
+candidates with a binary state; the Kirchhoff row of a switchable line
+(or of every cycle through it) is relaxed with a big-M disjunction,
+giving optimal transmission switching as a MIP.  An energised-hour
+price on the line status turns switching into an endogenous public
+safety power shutoff, in which a line is opened when its monetized
+wildfire ignition risk exceeds the value of the load it keeps served,
+as in the optimal power shutoff of Rhodes et al.~\cite{rhodes2021psps}.
+A per-scenario service flag opens a line in chosen scenarios and blocks
+only, removing its flow column and Kirchhoff row (a true open circuit,
+unlike a zero rating), while the investment decisions stay shared
+across the scenarios.
+
+\paragraph{Candidate lines.}
+A candidate line of a new corridor has no installed capacity, and its
+flow is forced to zero while it is not built.  The plain Kirchhoff
+row~\eqref{eq:kirchhoff} would then pin the angles of its end buses,
+so that the unbuilt corridor acts as a zero-impedance tie that changes
+the dispatch of the existing network and the value of every other
+candidate.  The disjunctive form of Binato et
+al.~\cite{binato2001benders} is written instead,
+\begin{equation}
+\label{eq:kvl_candidate}
+\bigl| -\theta_{a_\ell} + \theta_{b_\ell} + x_\ell f_\ell + \psi_\ell
+  \bigr| \leq M_\ell\,(1 - u_\ell),
+\end{equation}
+with $u_\ell$ the built fraction $\bar{C}_\ell/\overline{C}_\ell$ of a
+continuous candidate, or a binary build indicator with
+$\bar{C}_\ell \leq \overline{C}_\ell u_\ell$ for integer modules.
+$M_\ell$ is the angle spread along the shortest path between the end
+buses over the existing lines, $\sum_e (x_e \overline{F}_e +
+|\psi_e|)$, capped by the bus-angle range, which never cuts off a
+feasible operating point.  Under the cycle-basis form, candidates enter
+the spanning tree last, so that each candidate closes only its own
+fundamental cycle, whose row receives the same slack; when a candidate
+cannot be relaxed cycle by cycle exactly, the case is switched to the
+angle form with a warning rather than relaxed silently.
 
 \paragraph{Transformer model.}
 For tap-changing and phase-shifting transformers, the Kirchhoff
@@ -451,8 +527,6 @@ renewables, inflexible units or congestion with angular coupling, the
 LP can fill expensive segments first or circulate flow in both
 directions at once.  The losses then become a fictitious energy sink
 that sets prices at zero instead of letting them become negative.
-Section~\ref{sec:cases} shows the size of this effect on the Chilean
-system.
 
 \paragraph{Tangent outer approximation with a loss price.}
 The \texttt{tangent\_signed\_flow} model uses a signed flow
@@ -476,6 +550,21 @@ piecewise and bidirectional models, where it also breaks the degeneracy
 between one-way and two-way flow.  It defaults to 0.1~\$/MWh, can be
 raised per line on the corridors where the arbitrage appears, and is
 disabled with $\varepsilon_\ell = 0$.
+The tangent points $f^{(k)}_\ell$ are placed at the midpoints of $K$
+equal pieces of $[-\overline{F}_\ell, \overline{F}_\ell]$ by default;
+alternatively they are placed so that the bound is exact at the rating,
+or at $\pm j\overline{F}_\ell/(m+\tfrac12)$ with $m = K/2$ pieces per
+direction, which equalizes the error at every intersection and at the
+rating (the \emph{minimax} placement, with a maximum error of
+$c_\ell\overline{F}_\ell^2/(2m+1)^2$).  The tangents can also be
+replaced by $m$ secants per direction written on the proxy $v_\ell$,
+which are exact at zero and at the rating, overestimate the quadratic
+by at most $c_\ell\overline{F}_\ell^2/(4m^2)$, and need half the rows.
+The tangents converge from below and the secants from above; since the
+DC quadratic itself books only about 0.9 of the AC loss of the same
+dispatch, the secants' overestimate brings the booked loss close to the
+AC level (Section~\ref{sec:ac_validation}).  The piecewise models use
+four segments by default.
 For lines where the chord is too loose, an $L$-segment chord
 with a type-2 special ordered set makes the upper bound tight at the
 breakpoints, with a worst-case error of
@@ -499,6 +588,122 @@ loss is bought only for an incentive above $\kappa_\ell$; a genuine
 overload stays feasible with a physical loss, at a marginal price spread
 of about $2\kappa_\ell c_\ell |f|$, which is the least any linear guard
 must charge.
+
+\subsection{Distribution Networks: LinDistFlow}
+\label{sec:lindistflow}
+
+Distribution feeders are radial or weakly meshed, have resistances
+comparable to their reactances, and are planned against voltage limits
+rather than angle differences, so the DC model does not apply.  An
+alternative network model replaces the Kirchhoff rows by the linearised
+DistFlow equations of Baran and Wu~\cite{baran1989reconfiguration},
+either for the whole system or per zone.  Each bus~$n$ has a squared
+voltage $w_n = |V_n|^2 \in [\underline{v}_n^2, \overline{v}_n^2]$ and a
+reactive balance,
+\begin{equation}
+\label{eq:ldf_qbal}
+\sum_{g \in \setG_n} Q_g - \sum_{d \in \setD_n} \rho_d \ell_d
+  + B_n w_n + \sum_{\ell: b_\ell = n} Q_\ell
+  - \sum_{\ell: a_\ell = n} Q_\ell = 0 ,
+\end{equation}
+where $Q_g$ is a reactive output within the unit's limits (or its
+power factor times its active output), $\rho_d$ the reactive ratio of
+the served load $\ell_d$, $B_n$ the bus shunt (line charging and fixed
+capacitors) and $Q_\ell$ the reactive flow of line~$\ell$.  The voltage
+drop of each line, with resistance $r_\ell$, reactance $x_\ell$,
+voltage base $V_\ell$ and tap $t_\ell$, is
+\begin{equation}
+\label{eq:ldf_drop}
+\frac{w_{a_\ell}}{t_\ell^2} - w_{b_\ell}
+  - \frac{2\,(r_\ell P_\ell + x_\ell Q_\ell)}{V_\ell^2} = 0 ,
+\end{equation}
+and the apparent power is bounded by a $K$-sided polygon that
+circumscribes the circle $P^2 + Q^2 \leq S^2$,
+\begin{equation}
+\label{eq:ldf_mva}
+\cos\tfrac{2\pi k}{K}\, P_\ell + \sin\tfrac{2\pi k}{K}\, Q_\ell
+  \leq f_{\ell,b}\, S_\ell , \quad k = 0,\dots,K-1,
+\end{equation}
+where $S_\ell$ is the rating, or the capacity column when the line can
+be expanded, so that reconductoring and transformer upgrades size the
+MVA rating, $f_{\ell,b}$ is an optional per-block thermal derate, and
+a dynamic rating tightens the polygon block by block.  A regulator or
+on-load tap changer with a tap range replaces $w_{a_\ell}/t_\ell^2$ by
+a column $y_\ell$ with $w_{a_\ell}/\overline{t}_\ell^{\,2} \leq y_\ell
+\leq w_{a_\ell}/\underline{t}_\ell^{\,2}$, an exact change of variable
+for a continuous tap; discrete taps add one binary per position.
+Active losses use the loss models of Section~\ref{sec:losses}, and the
+reactive series losses $r_\ell Q_\ell^2/V_\ell^2$ can be added with
+ordered secant segments.
+
+\paragraph{Planning decisions.}
+A candidate feeder section with built fraction $\alpha_\ell$ (a binary
+under integer modules) relaxes its drop row by big-M rows and bounds
+its drop by hull rows,
+\begin{equation}
+\label{eq:ldf_candidate}
+\Bigl| \frac{w_{a_\ell}}{t_\ell^2} - w_{b_\ell} - z_\ell \Bigr|
+  \leq M_\ell (1 - \alpha_\ell), \qquad
+|z_\ell| \leq M_\ell \alpha_\ell ,
+\end{equation}
+with $z_\ell = 2(r_\ell P_\ell + x_\ell Q_\ell)/V_\ell^2$ and $M_\ell$
+the largest drop the voltage bounds and the tap range allow, so that
+the constant comes from data and not from tuning.  Reconductoring is a
+set of mutually exclusive alternatives $k$ that \emph{replace} an
+existing section $e$, $\sum_k \alpha_k \leq 1$: the existing section
+keeps its drop row and its polygon only while no alternative is built,
+and a built alternative swaps the impedance, rating and taps of the
+section instead of adding a parallel circuit.  An optional hull form
+gives each alternative its own flows and one exact drop row, which is
+the convex hull of the disjunction and tightens the LP relaxation.
+Capacitor banks inject $q_c \underline{v}_n^2 n_{c,b}$ with an integer
+number of steps $n_{c,b}$ in service, which never overstates the
+support, and their size may be expanded; switchable sections carry a
+binary status per stage.  Radiality is imposed with a fictitious
+single-commodity flow on the edge statuses $y_e$,
+\begin{equation}
+\label{eq:ldf_radiality}
+\sum_e y_e = N - N^{\text{src}}, \quad
+\sum_{e \to i} \phi_e - \sum_{e \leftarrow i} \phi_e = 1, \quad
+|\phi_e| \leq N y_e ,
+\end{equation}
+for every non-source bus~$i$, so that every bus, with or without
+distributed generation, is supplied from a substation and no island is
+fed by distributed generation alone~\cite{lavorato2012radiality};
+spanning-tree and multi-commodity variants tighten the relaxation.
+On meshed sectors, the linearised phase-angle condition of the branch
+flow model~\cite{farivar2013bfm} adds the loop rows, with the
+disjunctive form for lines whose status is a decision.  Photovoltaic
+and battery inverters have a reactive capability and an apparent-power
+polygon that scale with the built capacity, and an optional volt-var
+droop $q_g = -k\,C_g\,(w_n - v_r^2)/(2v_r)$, with a dead band modelled
+by binaries; the hosting capacity of a feeder is the largest
+zero-cost photovoltaic build the voltage band and the polygons allow.
+
+\paragraph{Mixed transmission and distribution models.}
+Buses above a voltage threshold may keep the DC model while the
+feeders below use LinDistFlow.  A transformer between the zones is a
+boundary branch whose transmission-side voltage is fixed and whose
+reactive exchange stays within a power-factor band, so that one LP
+co-optimizes the expansion of both networks, including candidate
+transmission circuits with~\eqref{eq:kvl_candidate}.  The scales of the
+two networks differ by orders of magnitude; an optional per-area power
+base rescales the columns of each feeder area, an exact change of
+variable that leaves the objective, the prices and the outputs
+unchanged.
+
+\paragraph{AC consistency.}
+LinDistFlow drops the loss term of the voltage drop, so its voltages
+are approximations.  After the solve, every block can be checked by an
+in-process AC power flow of the same network (a backward--forward sweep
+on radial feeders, with loop compensation or Newton--Raphson on meshed
+ones).  In a sequential-LP mode, the squared AC currents $\ell^k_\ell$
+of iterate~$k$ (under-relaxed) are frozen into the full DistFlow
+equations, $w_b = w_a/t^2 - 2(rP + xQ)/V^2 + |z|^2 \ell^k$, with the
+active and reactive losses $r\ell^k$ and $x\ell^k$ booked at the
+receiving end and the capacitor support evaluated at the AC voltage;
+the LP is re-solved until the LinDistFlow voltages match the AC ones,
+so that a fixed point of the iteration is an AC-feasible dispatch.
 
 \subsection{Battery Energy Storage}
 \label{sec:battery}
@@ -532,6 +737,17 @@ phase) is created, so the new unit cannot start with free stored
 energy; a reactivation after an inactive gap is rejected by the input
 validation.
 
+\paragraph{Stage cycle close.}
+A storage without a state variable (a daily-cycling battery, or one
+whose state link is switched off) closes each stage with
+$e_{e,s,t,|\setB_t|} = e_{e,s,t,0}$ by default.  The close can be
+relaxed per stage to $e_{e,s,t,|\setB_t|} \leq e_{e,s,t,0}$, in which
+the stored energy may only decay or be discharged, or removed so that
+the level carries into the next stage.  The input validation detects
+stages whose close cannot be met for lack of charging capability (no
+charge source on any block, or a full start under standing losses) and
+reports them, or relaxes them to the inequality when so configured.
+
 \paragraph{Charge and discharge modes.}
 A valid inequality
 $p^\text{in}_{e}/\overline{P}^\text{in}_{e}
@@ -561,7 +777,17 @@ is added by default, so that a committed battery is never in both modes
 in the same block; when it is disabled, simultaneous partial operation
 is limited only by the envelope above.  In LP-relaxed (continuous)
 phases the binaries take values in $[0,1]$ and the floors no longer
-bind.
+bind.  A pure LP alternative is an optional throughput cost
+$\varepsilon_e$ on both the charge and the discharge column, the
+storage analogue of the loss price of Section~\ref{sec:losses}:
+simultaneous charge and discharge then no longer pays while the bus
+price stays above $-\varepsilon_e(1+\eta^\text{rt}_e)/(1-\eta^\text{rt}_e)$,
+with $\eta^\text{rt}_e$ the round-trip efficiency, and the zero-cost
+degeneracy between the two columns is broken.  The same commitment
+element gates a generator, a dispatchable demand or one battery mode
+with the same rows, so that minimum up and down times, start costs and
+commitment periods can also be applied to the charge side of a
+battery.
 
 \begin{figure}[t]
   \centering
@@ -684,8 +910,24 @@ of the average volume:
   \frac{v_{r,s,t,b-1} + v_{r,s,t,b}}{2}
 \end{equation}
 where $a_i$ is a constant term and $b_i$ is the seepage rate per unit
-volume.  As with turbine efficiency, this admits a piecewise-linear
-extension selected by the last known volume.
+volume.  A piecewise-linear seepage curve with segments
+$(c_k, s_k)$ is evaluated by default at the end-of-stage volume as the
+upper envelope of its lines,
+\begin{equation}
+\label{eq:seepage_envelope}
+\varphi_{i,s,t,b} \geq c_k + s_k\, v_{r,s,t}^{\text{end}}
+  \quad \forall k, \qquad \varphi_{i,s,t,b} \geq \underline{\varphi}_i ,
+\end{equation}
+with a chord row that caps the flow from above, so that the seepage
+outlet cannot become a bypass to the plants downstream.  The rows do
+not depend on a trial state, so they are not updated between SDDP
+iterations.  The PLP form, which freezes the segment selected by the
+start-of-stage volume in an equality row, remains available; a segment
+with a negative constant then imposes hidden per-stage volume floors
+above the reservoir minimum, which the envelope avoids while keeping
+the same seepage values on the curve.  The PLP converter detects such
+segments and can move their start volume to the zero crossing of their
+line.
 
 \begin{figure}[t]
   \centering
@@ -867,6 +1109,49 @@ cannot create negative prices at a bus with a disposable resource,
 unlike formulations that represent the reserve as an auxiliary
 injection.
 
+\paragraph{Reserve market.}
+A day-ahead reserve auction can be laid over the reserve model as an
+offer book: participants and their business groups, the
+configurations that may bid (a unit and its provision, with a
+technology), their available capacity $\bar O_i$, price caps
+$\theta$ per technology and service, and price-only offers $b_{i,s,B}$
+per service $s$ (one direction of one zone) and offer block $B$ (a
+range of clock hours of the auction day).  The book creates no reserve
+variable; it prices and ranks the provision columns $r_i$ that
+already enter~\eqref{eq:reserve_up}.  For every auction day, service
+and block, a residual supply index of the three largest groups,
+\begin{equation}
+\label{eq:rsi3}
+\mathrm{RSI3}_{s,B} = \bigl(Q_{s,B} - Q^{\mathrm{top3}}_{s,B}\bigr)
+  / \mathrm{Req}_{s,B},
+\end{equation}
+with $Q$ the offered capacity, decides which groups are pivotal
+($\mathrm{RSI3} < 1$); their offers are capped at $\theta$ and the
+others at $\theta(1+m) + \delta$, where $\delta$ is a confidential
+operator margin.  Offers above their cap are removed, and every
+decision is written to an audit file.  The configurations with a kept
+offer (bidders, $\mathcal B_{s,h}$) are given priority over the other
+providers of the zone in one of two ways: a hard priority cut
+\begin{equation}
+\label{eq:rm_priority}
+\sum_{i \in \mathcal B_{s,h}} c_{i,s}\, r_{i,h} \geq
+  \min\Bigl(\sum_{i \in \mathcal B_{s,h}} a_{i,h} u_{i,h},\;
+  \mathrm{Req}_{s,h}\Bigr),
+\end{equation}
+linearised with one binary per service and hour, where $a_{i,h}$ is
+the deliverable offer and $u_{i,h}$ the commitment status, so that the
+cut never requires an offline bidder to start; or a soft rule in
+which the reserve of a non-bidder is priced at the cap of its
+technology.  The \texttt{cen} rule profile follows the Chilean
+ancillary-services auction (five fixed offer blocks, price format,
+caps and pivotal test of the public regulation~\cite{cne2020res443}).
+After the co-optimized solve, an optional second stage fixes the
+energy and commitment decisions and re-allocates the reserve among
+the bidders to settle the auction pay-as-bid: it first maximises the
+bidder share up to the requirement and then minimises
+$\sum b_{i,s,B}\, r_{i,h}$, reporting awards, payments and the highest
+accepted price per service.
+
 \subsection{Hydro Pump}
 \label{sec:pump}
 
@@ -957,10 +1242,20 @@ v^{\text{lng}}_{\tau,s,|\setT|,|\setB_{|\setT|}|} + s^{\text{fin}}_{\tau,s}
   &\geq V^{\text{fin}}_\tau . \label{eq:lng_efin}
 \end{align}
 Each slack exists only when its cost is positive; otherwise the row is
-hard (or, for~\eqref{eq:lng_soft_emin}, absent).  The regasification
-limits of the input schema (\texttt{sendout\_min},
-\texttt{sendout\_max}) are not written into the LP: the send-out
-$\sum_g \kappa_g^{hr} p_g$ is bounded only by the generator limits.
+hard (or, for~\eqref{eq:lng_soft_emin}, absent).  Regasification
+limits bound the send-out $\sum_g \kappa_g^{hr} p_g$ per block, with
+their own dual.  Optionally, a linked unit draws gas along its
+heat-rate curve (the slopes of its piecewise heat rate and the no-load
+fuel of a committed unit) instead of a single average rate, so that
+holding reserve at part load costs gas.  Up reserve of the linked
+units can be required to be sustainable from the tank for a given
+number of hours, $v^{\text{lng}}_{\tau,s,t,b} - \rho_\tau T^\text{sus}_\tau
+\sum_g \kappa^{hr}_g r^\text{up}_{g,s,t,b} \geq \underline{V}_\tau$, and
+within the send-out limit, so that the reserve price rises when the
+tank runs low.  Optional spot cargoes add one priced column per stage
+(integer slots make the problem a MIP) that arrives in the first block
+of the stage, needs room in the tank and can be capped per planning
+year; a contract price may also be given to the scheduled deliveries.
 
 The end-of-stage volume is a state variable by default.  Within a phase
 the next stage reuses the same column; at a phase boundary it is an
@@ -1058,6 +1353,10 @@ not on the number of nodes.  On a periodic stage the transition row of
 the first period wraps to the last, $u_1 - u_P = v_1 - w_1$, the
 minimum up and down windows are taken modulo the period, and startup
 and shutdown costs are multiplied by the number of repetitions~$n_t$.
+The grid may also be non-uniform, given by daily boundaries (for
+instance the evening peak as one cell) per unit, per stage or
+system-wide, on block and point stages alike, so that the binaries
+follow the operating pattern of the day rather than a fixed period.
 
 \subsection{Power-Based Unit Commitment}
 \label{sec:pbuc}
@@ -1201,9 +1500,56 @@ $s^{\text{cap}}$ makes the cap soft.  For cap-and-trade, zones draw on
 an allowance pool that reuses the storage balance: allocations flow in,
 emissions are withdrawn, auction purchases are allowed at a price, and
 unused allowances are banked across stages, so the cap becomes a
-multi-stage budget.  From the bus and cap duals, GTOpt also reports
-marginal emission factors per bus and hour, including the emissions
-avoided or caused by storage operation.
+multi-stage budget.
+
+\paragraph{Multi-stage caps.}
+A cap may also apply to a window of stages (annual, monthly, the whole
+horizon or a number of stages).  The zone then carries the cumulative
+emissions of the window,
+\begin{equation}
+\label{eq:emission_window}
+E^{\text{cum}}_{z,s,t} = (1 - \chi_{z,t})\, E^{\text{cum}}_{z,s,t-1}
+  + \sum_{b \in \setB_t} \sum_{\nu \in z}
+  \alpha^{\text{em}}_{\nu,t,b}\, p_{g(\nu),s,t,b},
+\end{equation}
+with $\chi_{z,t} = 1$ at the first stage of each window (a reset), and
+bound by
+$\overline{E}_z$ (or softened by a priced slack) at its last stage.
+The cumulative total is an SDDP state variable, so the backward pass
+cuts on the remaining budget, and the monolithic and SDDP bounds agree
+on the test cases.
+
+\paragraph{Emissions objective and social prices.}
+Besides the cost objective, the LP can minimize emissions, in tonnes
+of CO\textsubscript{2}-equivalent of a reference zone: every other
+zone weighs its tonne by the ratio of the zone prices, and every other
+objective term (unserved demand, penalties, start-ups, terminal values
+and boundary cuts) is read in the same unit, so that the objective and
+all duals are in t\,CO\textsubscript{2}-eq and the dispatch does not
+depend on the carbon price.  The duals of the storage balances then
+give the carbon value of stored water and energy.  For cost studies,
+the converters can price the system-wide greenhouse-gas zone with the
+official Chilean social price of carbon per stage
+year~\cite{mds2025preciossociales}, weight CH\textsubscript{4} and
+N\textsubscript{2}O by their GWP-100 factors or by published
+social-cost ratios, and price local pollutants per commune with the
+formula of the Chilean green tax; all options are off by default.
+
+\paragraph{Marginal emissions.}
+From the bus and cap duals, GTOpt also reports marginal emission
+factors per bus and hour, including the emissions avoided or caused by
+storage operation.  Negative prices are kept as computed (they arise
+from Kirchhoff coupling or soft constraints) and labelled.  Since a
+binding line inside a meshed network does not split it into price
+zones, an optional sensitivity method computes the locational marginal
+emission of bus~$i$ from the participation of the marginal units $M$,
+with $\sum_{m} \alpha_{im} = 1$ and
+$\mathrm{PTDF}_{K,b(M)}\alpha_i = \mathrm{PTDF}_{K,i}$ on the binding
+lines~$K$, as $\mathrm{LME}_i = \sum_m \alpha_{im} e_m$.  The weights
+may be negative and the LME keeps its sign; the identity
+$\sum_m \alpha_{im} c_m = \mathrm{LMP}_i$ is checked, and a degenerate
+or inconsistent case falls back to the zonal rule with a recorded
+reason.
 
 \subsection{Multi-Carrier Chains}
 \label{sec:carriers}
@@ -1480,6 +1826,27 @@ Zone~4     & 3\,682  & 0.25   & 0.65   & 0.00 \\
 m$^3$/s per hm$^3$.  Caps: 5\,000 / 1\,200 / 30~m$^3$/s.}
 \end{table}
 
+\subsubsection{The 2025 Maule Agreements}
+Two later agreements of the Maule basin run on top of the 1947
+Convention without replacing it: the 2025--2035 savings and return
+agreement between the irrigators and the two upstream generators, and
+a seasonal agreement on the upper portion of the Laguna del Maule.
+Both are expressed with the same primitives---flow rights for the
+deposits and returns, volume-right ledgers with caps, resets and loss
+factors, volume-dependent gates on the downstream reservoir and a
+dated snapshot of the lake volume that feeds the deficit caps---plus
+PAMPL rows, with a single change to the C++ code (a stage-uniform
+flow right is visible to PAMPL as a flow).  The savings are the
+irrigators' right and are not timed by the optimizer: by default their
+accumulation follows a conservative planning assumption (each saving
+month at its cap), and the return is an exogenous, physical release
+from the downstream reservoir at one constant rate per stage, levelled
+over the remaining return window and capped month by month by the
+agreed curve; reported actuals and manual projections take precedence,
+and any shortfall is priced and reported.  Without the agreement file
+the Maule model is unchanged, and the agreement texts, not the
+encoding of the operator's model, are taken as the source of truth.
+
 \subsubsection{Design Advantages}
 
 The rights-domain abstraction provides three advantages over the
@@ -1562,6 +1929,16 @@ C48 & Point-stage storage (banded)  & \eqref{eq:point_banded}     & $e,s,t,b$ \\
 C49 & Thermal limit with losses     & \eqref{eq:thermal_full}     & $\ell,s,t,b$ \\
 C50 & Power-based boundary power    & \eqref{eq:pb_power}--\eqref{eq:pb_trap} & $g,s,t,b$ \\
 C51 & Power-based capacity and ramp & \eqref{eq:pb_cap}--\eqref{eq:pb_ramp} & $g,s,t,b$ \\
+C52 & Risk-averse tail (CVaR)       & \eqref{eq:cvar}            & $s$ \\
+C53 & Candidate-line KVL disjunction & \eqref{eq:kvl_candidate}   & $\ell,s,t,b$ \\
+C54 & LinDistFlow reactive balance  & \eqref{eq:ldf_qbal}        & $n,s,t,b$ \\
+C55 & LinDistFlow voltage drop      & \eqref{eq:ldf_drop}        & $\ell,s,t,b$ \\
+C56 & LinDistFlow MVA polygon       & \eqref{eq:ldf_mva}         & $\ell,s,t,b,k$ \\
+C57 & Candidate / replaced feeder   & \eqref{eq:ldf_candidate}   & $\ell,s,t,b$ \\
+C58 & Radiality (single commodity)  & \eqref{eq:ldf_radiality}   & $i,s,t$ \\
+C59 & Seepage envelope              & \eqref{eq:seepage_envelope} & $i,s,t,b,k$ \\
+C60 & Cumulative emission window    & \eqref{eq:emission_window} & $z,s,t$ \\
+C61 & Reserve-market bidder priority & \eqref{eq:rm_priority}    & $s,h$ \\
 \bottomrule
 \end{tabular}
 \end{table}

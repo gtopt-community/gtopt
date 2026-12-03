@@ -1,0 +1,4 @@
+name,reg_up,reg_down,ramp_mw_min,offer,pf
+coal,5,5,1.5,20,1
+ccgt,15,15,4,45,2
+peaker,0,0,8,90,0

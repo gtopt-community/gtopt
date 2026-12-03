@@ -80,7 +80,7 @@ def test_history_explorador_calendar(case: Path) -> None:
     assert prov["climatology"] == "calendar"
     assert prov["requested_years"] == [2021]
     assert prov["tool"] == "dlr2gtopt history"
-    assert "no licence stated" in prov["licence"]
+    assert "open-use" in prov["licence"]
 
 
 def test_history_open_meteo(case: Path) -> None:

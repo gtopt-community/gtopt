@@ -161,7 +161,7 @@ def explorador_levels(
         u, v = dwx.uv_from_dir(s_lv[top], d_lv[top])
         u_acc = w * u if u_acc is None else u_acc + w * u
         v_acc = w * v if v_acc is None else v_acc + w * v
-    assert u_acc is not None and v_acc is not None
+    assert u_acc is not None and v_acc is not None  # noqa: S101 - invariant / type narrowing
     return times, spd, dwx.dir_from_uv(u_acc, v_acc)
 
 

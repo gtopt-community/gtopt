@@ -51,6 +51,14 @@ proportional allocation among 7 irrigation districts.
 
 - [Irrigation Agreements — Modeling Guide](../../../docs/irrigation-agreements.md) —
   Architecture overview, LP formulation, and PLP comparison
+- [Irrigation Sources and Analysis](../../../docs/irrigation/README.md) —
+  Maule agreement texts (public acts) and official URLs
+- [Maule Agreement Research](../../../docs/irrigation/analysis/maule_agreement_research.md) —
+  Historical and legal context
+- [Right Junctions Analysis](../../../docs/irrigation/analysis/right_junctions_analysis.md) —
+  Armerillo balance point and district allocation details
+- [Seepage and Colchones Analysis](../../../docs/irrigation/analysis/seepage_and_colchones_analysis.md) —
+  Volume zone model and filtration curves
 
 ### Key Design Difference: PLP vs gtopt
 
@@ -859,7 +867,7 @@ against annual/seasonal caps using the StorageLP energy balance pattern:
 
 $$E_{\text{fin}} = E_{\text{ini}} - f_{\text{cr}} \cdot \frac{\sum_{b} \text{dur}(b) \cdot q(b)}{E_{\text{scale}}}$$
 
-where $f_{\text{cr}} = 0.0036 \;\text{hm}^3/(\text{m}^3/\text{s} \cdot \text{h})$ is the
+where $`f_{\text{cr}} = 0.0036 \;\text{hm}^3/(\text{m}^3/\text{s} \cdot \text{h})`$ is the
 flow-to-volume conversion rate, $\text{dur}(b)$ is the block duration in hours,
 $q(b)$ is the extraction flow in block $b$, and $E_{\text{scale}}$ is
 the energy scaling factor.
@@ -1125,7 +1133,9 @@ FlowRights sets them to 0, making these constraints trivially satisfied
 
 For district $i$ with percentage $p_i$, the proportional allocation is:
 
-$$q_{\text{dist}_i} \;[\leq | =]\; \frac{p_i}{100} \cdot q_{\text{normal-riego}}$$
+```math
+q_{\text{dist}_i} \;[\leq | =]\; \frac{p_i}{100} \cdot q_{\text{normal-riego}}
+```
 
 where districts with `has_slack=True` use $\leq$ and others use $=$.
 

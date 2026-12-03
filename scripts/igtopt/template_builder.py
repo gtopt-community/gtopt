@@ -67,7 +67,7 @@ __all__ = [
 #: System arrays deliberately absent from the Excel template: nested
 #: ``variable_array`` / ``constraint_array`` blocks that do not flatten
 #: into one sheet — author them in JSON.
-TEMPLATE_EXCLUDED_ARRAYS = frozenset({"user_model_array"})
+TEMPLATE_EXCLUDED_ARRAYS = frozenset({"user_model_array", "reserve_market_array"})
 
 #: FIELD_META entries that describe an ``options`` sub-object, not a sheet
 #: of the contract (rendered by their own handlers).

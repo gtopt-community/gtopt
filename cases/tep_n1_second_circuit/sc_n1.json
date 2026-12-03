@@ -1,0 +1,173 @@
+{
+ "options": {
+  "annual_discount_rate": 0.0,
+  "output_format": "csv",
+  "output_compression": "uncompressed",
+  "model_options": {
+   "use_single_bus": false,
+   "use_kirchhoff": true,
+   "line_losses_mode": "none",
+   "scale_objective": 1,
+   "demand_fail_cost": 1000.0,
+   "candidate_line_kvl_disjunctive": true,
+   "contingency_mode": "preventive",
+   "contingency_rating": "ste"
+  }
+ },
+ "simulation": {
+  "block_array": [
+   {
+    "uid": 1,
+    "duration": 8760.0
+   }
+  ],
+  "stage_array": [
+   {
+    "uid": 1,
+    "first_block": 0,
+    "count_block": 1
+   }
+  ],
+  "scenario_array": [
+   {
+    "uid": 1,
+    "probability_factor": 1
+   }
+  ]
+ },
+ "system": {
+  "name": "sc_n1",
+  "bus_array": [
+   {
+    "uid": 1,
+    "name": "n",
+    "reference_theta": 0
+   },
+   {
+    "uid": 2,
+    "name": "m"
+   },
+   {
+    "uid": 3,
+    "name": "s"
+   }
+  ],
+  "generator_array": [
+   {
+    "uid": 1,
+    "name": "g_n",
+    "bus": "n",
+    "pmin": 0.0,
+    "pmax": 1500.0,
+    "gcost": 20.0,
+    "capacity": 1500.0
+   },
+   {
+    "uid": 2,
+    "name": "g_s",
+    "bus": "s",
+    "pmin": 0.0,
+    "pmax": 1000.0,
+    "gcost": 90.0,
+    "capacity": 1000.0
+   }
+  ],
+  "demand_array": [
+   {
+    "uid": 1,
+    "name": "d_s",
+    "bus": "s",
+    "lmax": [
+     [
+      900.0
+     ]
+    ]
+   }
+  ],
+  "line_array": [
+   {
+    "uid": 1,
+    "name": "e1_n_s",
+    "bus_a": "n",
+    "bus_b": "s",
+    "reactance": 0.04,
+    "tmax_ab": 1000.0,
+    "tmax_ba": 1000.0,
+    "lte_rating_ab": 1050.0,
+    "lte_rating_ba": 1050.0,
+    "ste_rating_ab": 1100.0,
+    "ste_rating_ba": 1100.0
+   },
+   {
+    "uid": 2,
+    "name": "c2_n_s",
+    "bus_a": "n",
+    "bus_b": "s",
+    "reactance": 0.04,
+    "tmax_ab": 1000.0,
+    "tmax_ba": 1000.0,
+    "lte_rating_ab": 1050.0,
+    "lte_rating_ba": 1050.0,
+    "ste_rating_ab": 1100.0,
+    "ste_rating_ba": 1100.0,
+    "capacity": 0,
+    "expcap": 1000.0,
+    "expmod": 1,
+    "integer_expmod": true,
+    "annual_capcost": 50000.0
+   },
+   {
+    "uid": 3,
+    "name": "w_n_m",
+    "bus_a": "n",
+    "bus_b": "m",
+    "reactance": 0.3,
+    "tmax_ab": 120.0,
+    "tmax_ba": 120.0,
+    "ste_rating_ab": 140.0,
+    "ste_rating_ba": 140.0
+   },
+   {
+    "uid": 4,
+    "name": "w_m_s",
+    "bus_a": "m",
+    "bus_b": "s",
+    "reactance": 0.3,
+    "tmax_ab": 120.0,
+    "tmax_ba": 120.0,
+    "ste_rating_ab": 140.0,
+    "ste_rating_ba": 140.0
+   }
+  ],
+  "contingency_array": [
+   {
+    "uid": 1,
+    "name": "ctg_e1_n_s",
+    "lines": [
+     "e1_n_s"
+    ]
+   },
+   {
+    "uid": 2,
+    "name": "ctg_c2_n_s",
+    "lines": [
+     "c2_n_s"
+    ]
+   },
+   {
+    "uid": 3,
+    "name": "ctg_w_n_m",
+    "lines": [
+     "w_n_m"
+    ]
+   },
+   {
+    "uid": 4,
+    "name": "ctg_w_m_s",
+    "lines": [
+     "w_m_s"
+    ]
+   }
+  ]
+ }
+}

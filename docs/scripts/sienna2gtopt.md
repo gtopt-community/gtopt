@@ -86,7 +86,7 @@ commit; anything else is undetectable and `--source-version` decides.
 
 ## See also
 
-- [`rts_gmlc_to_gtopt`](rts_gmlc_to_gtopt.md) and
-  [`nrel118_to_gtopt`](nrel118_to_gtopt.md) — emission benchmarks.
+- [`rtsgmlc2gtopt`](rtsgmlc2gtopt.md) and
+  [`nrel2gtopt`](nrel2gtopt.md) — emission benchmarks.
 - `tools/test_sienna_vs_gtopt.py` — end-to-end comparison against the
   PowerSimulations.jl goldens.

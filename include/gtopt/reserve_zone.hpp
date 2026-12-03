@@ -230,10 +230,70 @@ struct ReserveZone
   OptTBRealFieldSched ursurplus_cost {};  ///< Up surplus penalty [$/MW]
   OptTBRealFieldSched drsurplus_cost {};  ///< Down surplus penalty [$/MW]
 
+  /// @name Reactive (voltage-support) and fault-level requirements
+  /// Opt-in requirements on the SAME zone and provisions as the active
+  /// reserve (every field unset = no row, LP unchanged).  Each one is a
+  /// row per (scenario, stage, block) of the same form as `urreq`:
+  ///
+  ///   Σ_k w_k · q_k − served ≥ 0,   0 ≤ served ≤ Q_req   (priced)
+  ///   Σ_k w_k · q_k ≥ Q_req                               (hard)
+  ///
+  /// over the zone's provisions (`ReserveProvision.reactive_*`,
+  /// `fault_level_*`).  See docs/formulation §"Reactive and fault-level
+  /// reserve".
+  /// @{
+  /// Reactive (injection) reserve requirement [MVAr] (capacitive).
+  OptTBRealFieldSched reactive_req {};
+  /// Reactive absorption reserve requirement [MVAr] (inductive).
+  OptTBRealFieldSched reactive_absorb_req {};
+  /// Reactive shortage penalty [$/MVAr·h] (both directions); unset =
+  /// `model_options.reserve_shortage_cost`, else a hard requirement.
+  OptTBRealFieldSched reactive_cost {};
+  /// `"static"` (default: capacitors, generators, condensers, inverters
+  /// count) or `"dynamic"` (fast-acting devices only: capacitor banks do
+  /// not count).
+  OptName reactive_kind {};
+  /// Minimum fault level (short-circuit MVA) at the zone [MVA].
+  OptTBRealFieldSched fault_level_req {};
+  /// Fault-level shortage penalty [$/MVA·h]; unset as `reactive_cost`.
+  OptTBRealFieldSched fault_level_cost {};
+  /// Minimum short-circuit ratio of the zone's inverter-based resources:
+  /// adds `scr_min · Σ_{i ∈ ibr_generators} capainst_i` to the
+  /// fault-level requirement (an expandable IBR enters with its capacity
+  /// column, a fixed one with its capacity on the RHS).
+  OptTBRealFieldSched scr_min {};
+  /// Inverter-based generators of the zone (SCR term).
+  Array<SingleId> ibr_generators {};
+  /// Fault level from sources outside the provisions S0 [MVA]
+  /// (subtracted from the requirement).  Unset: 0, or the Z-bus value of
+  /// the AC-check calibration (`model_options.ac_check_calibrate`).
+  OptTBRealFieldSched fault_level_base {};
+  /// Buses of the zone (AC-check calibration only).  Empty: the buses of
+  /// the zone's provisions.
+  Array<SingleId> buses {};
+  /// Pilot bus of the zone (AC-check calibration: where the deficit is
+  /// measured and the fault level evaluated).  Unset: the worst bus.
+  OptSingleId pilot_bus {};
+  /// Let the AC-check calibration raise the reactive requirement and set
+  /// unset effectiveness / fault-level coefficients (default false; the
+  /// requirements that `ac_check_calibrate_zones` adds are calibrated).
+  OptBool auto_calibrate {};
+  /// @}
+
   /// True when either direction uses a plane-based requirement.
   [[nodiscard]] bool has_dynamic_requirement() const noexcept
   {
     return !urreq_planes.empty() || !drreq_planes.empty();
+  }
+  /// True when the zone has a reactive requirement.
+  [[nodiscard]] bool has_reactive_requirement() const noexcept
+  {
+    return reactive_req.has_value() || reactive_absorb_req.has_value();
+  }
+  /// True when the zone has a fault-level requirement.
+  [[nodiscard]] bool has_fault_level_requirement() const noexcept
+  {
+    return fault_level_req.has_value() || scr_min.has_value();
   }
 };
 

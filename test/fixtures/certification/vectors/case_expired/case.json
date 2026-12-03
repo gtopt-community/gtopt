@@ -1,0 +1,52 @@
+{
+  "options": {
+    "input_directory": "input",
+    "input_format": "csv"
+  },
+  "simulation": {
+    "block_array": [
+      {
+        "uid": 1,
+        "duration": 1
+      }
+    ],
+    "stage_array": [
+      {
+        "uid": 1,
+        "first_block": 0,
+        "count_block": 1
+      }
+    ],
+    "scenario_array": [
+      {
+        "uid": 1
+      }
+    ]
+  },
+  "system": {
+    "name": "vector_case",
+    "bus_array": [
+      {
+        "uid": 1,
+        "name": "b1"
+      }
+    ],
+    "generator_array": [
+      {
+        "uid": 1,
+        "name": "g1",
+        "bus": 1,
+        "gcost": 10.0,
+        "capacity": 200.0
+      }
+    ],
+    "demand_array": [
+      {
+        "uid": 1,
+        "name": "d1",
+        "bus": 1,
+        "lmax": "lmax"
+      }
+    ]
+  }
+}

@@ -2,7 +2,7 @@
 //
 // Port of the NREL-118 (Pena, Martinez-Anido, Hodge 2017) test system into
 // gtopt's emission-framework integration test.  The Python converter
-// ``scripts/nrel118_to_gtopt`` does the full 118-bus / 186-line /
+// ``scripts/nrel2gtopt`` does the full 118-bus / 186-line /
 // 327-generator conversion (DC network, per-bus hourly load, hourly
 // renewable profiles, multi-stage time grid, piecewise heat-rate
 // collapse); the C++ test that follows mirrors the analytic pattern of
@@ -44,7 +44,7 @@
 // derived scalars here so the test does NOT depend on the converter's
 // CSV cache being primed at C++ build / CTest time.  The converter's
 // own piecewise-collapse logic is exercised by the Python unit tests in
-// ``scripts/nrel118_to_gtopt/tests/``.
+// ``scripts/nrel2gtopt/tests/``.
 //
 // Capacities and demand are chosen so that:
 //   1. The baseline (no renewables) saturates coal + gas before tapping
@@ -84,7 +84,7 @@ constexpr Real kEfBiomass = 0.0;  // biogenic-zero
 
 // ── Representative pmax-weighted scalar heat rates (GJ / MWh)
 // matching what
-// `scripts/nrel118_to_gtopt._converter.collapse_piecewise_heat_rate` produces
+// `scripts/nrel2gtopt._converter.collapse_piecewise_heat_rate` produces
 // for the named NREL-118 rows.  Verified by piping the cached Generators.csv
 // through that helper:
 //

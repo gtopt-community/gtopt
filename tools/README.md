@@ -259,10 +259,45 @@ tools/update_python_locks.sh --check    # exit 1 when a lock is stale
 CI installs from the locks with `--require-hashes` (then the package
 itself with `--no-deps`), and a light `pip-audit` job scans both locks
 for known vulnerabilities.  The nightly run repeats the scan, audits its
-venv (newest allowed versions) and checks lock freshness.
+venv (newest allowed versions) and checks lock freshness.  Both feed the
+JSON reports to `pip_audit_gate.py`, which fails only on advisories with
+a fixed release (run `--upgrade` above) and lists the ones without a
+fix as warnings (and in the GitHub job summary); a missing or broken
+report fails too.
 `gtopt_shared/tests/test_requirements_sync.py` fails when a lock no
 longer satisfies the `pyproject.toml` / `requirements.txt` specifiers.
 Needs `uv` and network access to PyPI.
+
+---
+
+### `run_cppcheck.sh`
+
+Optional [cppcheck](https://cppcheck.sourceforge.io/) pass, a second
+static analyser next to clang-tidy (not a per-commit requirement; the
+nightly runs it advisory, stage 5a).  It reuses the configure-only
+compile DB of `run_tidy.sh` (`./build-tidy`, or `-p DIR`), hands cppcheck
+a filtered copy (selected TUs, project `-I` paths only: the CPM
+third-party `-isystem` paths are dropped, so their headers are neither
+parsed nor reported), and runs
+`--enable=warning,performance,portability --std=c++26 --inline-suppr
+--suppressions-list=tools/cppcheck.supp`.  `style`, `information` and
+`unusedFunction` are off on purpose (reasons in the script header).
+Results are cached per checkout in `--cppcheck-build-dir`
+(`${TMPDIR}/cppcheck-$USER/<hash>`).
+
+```bash
+tools/run_cppcheck.sh                      # *.cpp changed vs HEAD
+tools/run_cppcheck.sh --base origin/master # changed on the branch
+tools/run_cppcheck.sh --all -j 16          # every library TU
+tools/run_cppcheck.sh --all --tests        # + test/source/*.cpp
+tools/run_cppcheck.sh --all --fail-on none --report findings.txt
+```
+
+Exit status 1 only for findings of a `--fail-on` severity (default
+`error,warning`; `performance` / `portability` are advisory), 2 on a
+setup error.  A per-id count is printed.  Silence a false positive with
+`// cppcheck-suppress <id>` on the line before, or an entry in
+`tools/cppcheck.supp` with a one-line reason; never a blanket id.
 
 ---
 
@@ -283,3 +318,81 @@ python tools/make_interface_screenshots.py tui     # one part: tui | webservice 
 Needs `playwright` (Python package; the system Chrome is used), the
 scripts and GUI requirements, and a built `webservice/`
 (`npm ci && npm run build`).  See the last section of `docs/interfaces.md`.
+
+### `run_emissions_lt.py`
+
+Long-term emissions runs of a PLP case: converts the case
+twice with `plp2gtopt` (cost mode and `--only-emissions`, both with
+`--plexos-overlay-mode emissions` so the PLP costs stay as they are and
+the fossil units get heat rates, fuels and emission factors from a
+PLEXOS conversion), writes annual-cap variants of the cost case, solves
+with gtopt, post-processes (`gtopt_check_output`, `gtopt_marginal_units`
+sensitivity / walk_up, `gtopt_emission_dual`) and summarises.
+
+```bash
+eval "$(bash tools/get_cases.sh)"
+C=$GTOPT_CASES_DIR/<PLP case>               # a PLP case of the case data
+OV=<PLEXOS daily case>.json                  # plexos2gtopt output (overlay)
+O=<out dir>                                  # outside the repository
+T=tools/run_emissions_lt.py
+export GTOPT_BIN=<build>/standalone/gtopt
+$T convert --source $C/source --out $O --plexos-overlay $OV \
+    -- -y 16,17,19,48 -a all --method sddp
+$T solve --out $O --case cost --solver cplex
+$T solve --out $O --case emis --solver cplex
+$T caps  --out $O --levels 0.9,0.75          # from the solved cost run
+$T solve --out $O --case cost_cap90 --solver cplex
+$T solve --out $O --case cost_cap75 --solver cplex
+$T post  --out $O
+$T summary --out $O                          # summary.json + summary.md
+```
+
+`solve` runs gtopt under `ulimit -c unlimited` and `/usr/bin/time -v`
+into `<out>/runs/<name>`; extra `--set` options and gtopt arguments
+(after `--`) pass through; `stop --out $O --name <run>` asks a running
+SDDP solve to stop after its current iteration (it still writes the
+outputs).  The cap variants put a soft annual
+`cap_window` (default `cap_cost` 2000 USD/tCO2e) on the CO2-eq zone at
+the given fractions of the cost run's yearly emissions; the carbon price
+is `-cap_dual`.  The cap binds per hydrology, so a fraction of the
+*expected* emissions that a dry hydrology cannot meet prices at
+`cap_cost` there.  Emission totals weight each source by its zone weight
+(GWP-100); `caps` / `summary --ghg-weights gwp100` re-account
+a run converted with unit weights (exact for cost-mode runs), and
+`summary --runs a,b` restricts the runs.  Units are catalog symbols
+(tCO2e, USD/tCO2e, tCO2e/MWh).  The summary has emissions per
+year, the cap price per
+window, generation by fuel family, the marginal-emission-factor
+distribution, the carbon value of reservoirs and batteries, and the
+SDDP bounds, wall time and memory of every run.  The outputs are CEN
+study-scale data: keep them private.
+
+Social prices ([Social costs](../docs/emissions.md#social-costs)):
+`social` writes `cost_carbon` (the `global_ghg` zone priced per stage at
+the Chilean social price of carbon, `--schedule psc-cl`, or `constant`
+with `--carbon-price`), `cost_carbon_local` (plus the green-tax MP / NOx
+/ SO2 price per commune) and `emis_social` (the emissions case with
+both) from the converted cases; `--start-year` is the calendar year of
+the first stage.  The commune map comes from `build_commune_map.py`:
+
+```bash
+tools/build_commune_map.py --planning $O/cost/cost.json --out $O/communes.csv
+$T social --out $O --start-year 2025 --commune-map $O/communes.csv
+$T solve --out $O --case cost_carbon_local --solver cplex
+```
+
+When `cost_carbon_local` exists, `summary` values every run ex post at
+its prices (`--social-reference`): GHG tonnes and discounted carbon
+cost, local-pollutant tonnes and cost, the top communes and units.
+GHG totals count only the `global_ghg` sources (the local and per-gas
+zones are left out).
+
+### `build_commune_map.py`
+
+`generator,commune` CSV of the fuel units of a planning, for
+`--local-pollutants green-tax`: each unit name is matched to the CEN
+Infotécnica plant list (`/v1/centrales/`, downloaded unless
+`--centrales FILE`) by the longest plant-name prefix, after the CEN
+alias rewrites (`--alias PREFIX=PLANT` adds more).  Unmatched units are
+written with an empty commune and listed on stderr.  The map is
+plant-level operator data: keep it with the private study files.

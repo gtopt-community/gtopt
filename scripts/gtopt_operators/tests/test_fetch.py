@@ -327,6 +327,36 @@ def test_http_download_ok_and_redacted(
     assert not (tmp_path / "y.part").exists()
 
 
+def test_http_download_tls_failure_names_ca_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import requests
+
+    err = requests.exceptions.SSLError("CERTIFICATE_VERIFY_FAILED user_key=SECRET")
+    monkeypatch.setattr(requests, "get", lambda url, **_: _Resp([], err))
+    with pytest.raises(FetchError, match="--ca-bundle") as info:
+        http_download("https://h/x?user_key=SECRET", tmp_path / "y")
+    assert "SECRET" not in str(info.value)
+
+
+def test_cli_ca_bundle_option(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # setenv (not delenv) so monkeypatch restores what --ca-bundle exports.
+    monkeypatch.setenv("GTOPT_CA_BUNDLE", "")
+    missing = tmp_path / "missing.pem"
+    assert cli.main(["--ca-bundle", str(missing), "operators"]) == 1
+    assert "does not exist" in capsys.readouterr().err
+    ca = tmp_path / "ca.pem"
+    ca.write_text("PEM", encoding="ascii")
+    assert cli.main(["--ca-bundle", str(ca), "operators"]) == 0
+    import os
+
+    assert os.environ["GTOPT_CA_BUNDLE"] == str(ca)
+
+
 # ---------------------------------------------------------------------------
 # cache / verify
 # ---------------------------------------------------------------------------

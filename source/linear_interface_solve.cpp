@@ -33,10 +33,12 @@
 #include <utility>
 #include <vector>
 
+#include <gtopt/confidential_mode.hpp>
 #include <gtopt/enum_option.hpp>
 #include <gtopt/error.hpp>
 #include <gtopt/kappa_mode.hpp>
 #include <gtopt/linear_interface.hpp>
+#include <gtopt/path_sandbox.hpp>
 #include <gtopt/pricing_mode.hpp>
 #include <gtopt/solver_options.hpp>
 #include <spdlog/spdlog.h>
@@ -78,7 +80,7 @@ namespace
     return it->second;
   }
   std::optional<double> found;
-  std::ifstream in {path};
+  auto in = sandbox_ifstream(path);
   std::string line;
   while (in && std::getline(in, line)) {
     std::istringstream ls {line};
@@ -178,6 +180,25 @@ void scale_optimality_tol_for_objective(SolverOptions& opts,
       scale_objective));
 }
 
+/// Convert ``solver_options.mip_gap_abs`` from PHYSICAL objective units
+/// (what the user sets, see `SolverOptions::mip_gap_abs`) to the solver's
+/// RAW units.  ``flatten()`` divides the objective by ``scale_objective``,
+/// so the incumbent-bound gap the backend measures is
+/// ``gap_raw = gap_phys / scale_objective``; passing the physical value
+/// unchanged made the stop ``scale_objective`` times looser.
+/// Every backend (CPLEX ``EPAGAP``, HiGHS ``mip_abs_gap``, Gurobi
+/// ``MIPGapAbs``, MindOpt ``MIP/GapAbs``, SCIP ``limits/absgap``, CBC
+/// ``allowableGap``, cuOpt) receives the raw value from here.
+void scale_mip_gap_abs_for_objective(SolverOptions& opts,
+                                     double scale_objective) noexcept
+{
+  if (opts.mip_gap_abs.has_value() && scale_objective > 0.0
+      && scale_objective != 1.0)
+  {
+    *opts.mip_gap_abs /= scale_objective;
+  }
+}
+
 /// Clamp the next fallback attempt to what is left of the solve's
 /// wall-clock `time_limit` budget (started at @p solve_t0).
 ///
@@ -253,6 +274,11 @@ std::expected<int, Error> LinearInterface::initial_solve(
   // CPLEX silently "solves" nothing).  No-op when not released (compress off).
   ensure_backend();
 
+  // Refuse an LP holding NaN / Inf entries: throws
+  // LpNonFiniteError unless `validation.non_finite_fatal` is false.
+  m_validation_stats_.throw_if_blocks_solve(m_validation_options_,
+                                            get_prob_name());
+
   // A new solve supersedes any bailed dual-recovery state (the latch
   // and the incumbent republished through the LI cache).
   clear_dual_recovery_bail_state();
@@ -272,7 +298,14 @@ std::expected<int, Error> LinearInterface::initial_solve(
     // the scale_objective-derived one (EPOPT scale-leak, see helper).
     scale_optimality_tol_for_objective(
         effective, solver_options, m_scale_objective_);
+    scale_mip_gap_abs_for_objective(effective, m_scale_objective_);
     effective.kappa_mode = resolve_kappa_mode(effective.kappa_mode);
+    // Confidential market mode: no solver log file and no solver echo
+    // (coefficient ranges could reveal an offer price).
+    if (confidential_mode_active()) {
+      effective.log_mode = SolverLogMode::nolog;
+      effective.log_level = 0;
+    }
     m_last_solver_options_ = effective;
 
     m_backend_->apply_options(effective);
@@ -438,6 +471,8 @@ std::expected<int, Error> LinearInterface::resolve(
   using Clock = std::chrono::steady_clock;
 
   ensure_backend();
+  m_validation_stats_.throw_if_blocks_solve(m_validation_options_,
+                                            get_prob_name());
 
   // A new solve supersedes any bailed dual-recovery state (the latch
   // and the incumbent republished through the LI cache).
@@ -458,7 +493,14 @@ std::expected<int, Error> LinearInterface::resolve(
     // the scale_objective-derived one (EPOPT scale-leak, see helper).
     scale_optimality_tol_for_objective(
         effective, solver_options, m_scale_objective_);
+    scale_mip_gap_abs_for_objective(effective, m_scale_objective_);
     effective.kappa_mode = resolve_kappa_mode(effective.kappa_mode);
+    // Confidential market mode: no solver log file and no solver echo
+    // (coefficient ranges could reveal an offer price).
+    if (confidential_mode_active()) {
+      effective.log_mode = SolverLogMode::nolog;
+      effective.log_level = 0;
+    }
     m_last_solver_options_ = effective;
 
     m_backend_->apply_options(effective);
@@ -643,6 +685,7 @@ LinearInterface::fix_integers_and_resolve(const SolverOptions& opts)
   auto effective = m_backend_->optimal_options();
   effective.overlay(opts);
   scale_optimality_tol_for_objective(effective, opts, m_scale_objective_);
+  scale_mip_gap_abs_for_objective(effective, m_scale_objective_);
   effective.kappa_mode = resolve_kappa_mode(effective.kappa_mode);
   m_last_solver_options_ = effective;
 
@@ -780,9 +823,12 @@ namespace
 /// call (cold path: once per MIP cell).
 [[nodiscard]] bool test_force_pricing_fail() noexcept
 {
-  // NOLINTNEXTLINE(concurrency-mt-unsafe)
+#ifdef GTOPT_TEST_HOOKS
   const char* const v = std::getenv("GTOPT_TEST_FORCE_PRICING_FAIL");
   return v != nullptr && v[0] == '1';
+#else
+  return false;  // test hooks compiled out (GTOPT_TEST_HOOKS, Release)
+#endif
 }
 
 }  // namespace

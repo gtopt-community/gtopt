@@ -5,7 +5,7 @@
 # basis is reused.  No `simplex_strategy` on purpose: the warm simplex
 # method comes from the typed `algorithm` (dual -> 1, otherwise 4 primal,
 # set in code).  This file is applied last, so pinning it here would
-# override the `algorithm = dual` plp2gtopt writes for SDDP / cascade.
+# override the `algorithm = dual` the converters write for SDDP / cascade.
 solver = simplex
 presolve = off
 run_crossover = off

@@ -81,3 +81,28 @@ if(OSICBC_FOUND)
     message(STATUS "Solver plugin: CBC disabled (ABI mismatch)")
   endif()
 endif()
+
+# ---- Sealed static build: the transitive COIN-OR archives ----
+# The shared libCbc / libClp carry their dependencies as DT_NEEDED; the
+# static archives do not (pkg-config --static --libs cbc osi-cbc osi-clp).
+# COIN-OR's LAPACK is Fortran: libgfortran / libquadmath of the compiler.
+if(GTOPT_STATIC_BUILD)
+  set(_coin_static_libs)
+  foreach(_lib CbcSolver Cgl ClpSolver Osi CoinUtils lapack blas bz2 z)
+    find_library(GTOPT_COIN_STATIC_${_lib} NAMES lib${_lib}.a
+                 PATH_SUFFIXES lapack blas)
+    if(GTOPT_COIN_STATIC_${_lib})
+      list(APPEND _coin_static_libs "${GTOPT_COIN_STATIC_${_lib}}")
+    endif()
+  endforeach()
+  foreach(_rt gfortran quadmath)
+    execute_process(
+      COMMAND ${CMAKE_CXX_COMPILER} -print-file-name=lib${_rt}.a
+      OUTPUT_VARIABLE _rt_path OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(IS_ABSOLUTE "${_rt_path}" AND EXISTS "${_rt_path}")
+      list(APPEND _coin_static_libs "${_rt_path}")
+    endif()
+  endforeach()
+  target_link_libraries(gtopt_solver_osi PRIVATE ${_coin_static_libs})
+  message(STATUS "Solver backend osi: static COIN-OR link: ${_coin_static_libs}")
+endif()

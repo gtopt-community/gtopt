@@ -44,6 +44,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from gtopt_operators.registry import endpoint_url
+from gtopt_operators.tls import raise_if_tls_failure, ssl_context
 from gtopt_shared.net import require_http_url
 
 SIPUB_BASE_URL = endpoint_url("cen", "sipub_v2")
@@ -59,13 +60,19 @@ logger = logging.getLogger(__name__)
 def _default_fetcher(url: str, timeout: float = DEFAULT_TIMEOUT_S) -> Any:
     """Fetch ``url`` and return the decoded JSON body.
 
-    Uses :mod:`urllib` so the package has no third-party runtime deps.
+    Uses :mod:`urllib` with a verifying :func:`ssl_context` (system store
+    plus certifi, or ``$GTOPT_CA_BUNDLE``); a certificate failure raises
+    :class:`gtopt_operators.tls.TlsVerificationError` with the fix.
     """
     req = Request(  # noqa: S310 - scheme checked
         require_http_url(url), headers={"Accept": "application/json"}
     )
-    with urlopen(req, timeout=timeout) as resp:  # noqa: S310
-        return json.loads(resp.read().decode("utf-8"))
+    try:
+        with urlopen(req, timeout=timeout, context=ssl_context()) as resp:  # noqa: S310
+            return json.loads(resp.read().decode("utf-8"))
+    except OSError as exc:
+        raise_if_tls_failure(exc, url)
+        raise
 
 
 @dataclass(frozen=True)

@@ -6,7 +6,7 @@ Chebyshev operators.
 Mapping of the C++ operators (``src/tschedht/ChebyLib.cpp``):
 
 * ``ChebyLib::extremes(n)`` — n Chebyshev–Lobatto points ascending on
-  [−1, 1] -> :func:`plexos2gtopt.week_sampler.chebyshev_nodes`
+  [−1, 1] -> :func:`gtopt_shared.week_sampler.chebyshev_nodes`
   (``n − 1``, ``"lobatto"``).
 * ``vandermonde_extremes_op`` / ``vandermonde_op`` (``T_j(x_i)``) ->
   :func:`plexos2gtopt.week_reconstruct.node_vandermonde`.
@@ -38,7 +38,7 @@ from plexos2gtopt.week_reconstruct import (
     cumulative_integration_matrix,
     node_vandermonde,
 )
-from plexos2gtopt.week_sampler import chebyshev_nodes, interpolatory_weights
+from gtopt_shared.week_sampler import chebyshev_nodes, interpolatory_weights
 
 
 def extremes(n: int) -> np.ndarray:

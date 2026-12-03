@@ -17,6 +17,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.case_credential import emit_case_credential, tool_version
 from gtopt_shared.json_utils import strip_internal_keys
 from gtopt_shared.resources import REINSTALL_HINT, MissingDataFileError
 from gtopt_shared.sanity_report import run_sanity_report
@@ -910,6 +911,11 @@ def convert_plp_case(options: dict[str, Any]) -> int:
             invariant=bool(options.get("solver_invariant")),
         )
 
+        # Case credential: pins the JSON, every table, the solver
+        # parameter files and the boundary cuts, with the PLP source hash.
+        if not excel_output and options.get("case_credential", True):
+            _emit_plp_credential(output_file, writer.planning, options)
+
         # --- Outside the progress context: print tables ---
         _log_stats(writer.planning, elapsed, options)
 
@@ -974,6 +980,33 @@ def convert_plp_case(options: dict[str, Any]) -> int:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
     return critical_count
+
+
+def _emit_plp_credential(
+    output_file: Path, planning: dict[str, Any], options: dict[str, Any]
+) -> None:
+    """Write ``gtopt_case.cred.json`` next to the converted case."""
+    # pylint: disable-next=import-outside-toplevel
+    from plp2gtopt import __version__ as plp2gtopt_version
+
+    input_dir = Path(options.get("input_dir", "") or ".")
+    sources = (
+        sorted(f for f in input_dir.iterdir() if f.is_file())
+        if input_dir.is_dir()
+        else []
+    )
+    emit_case_credential(
+        output_file,
+        strip_internal_keys(planning),
+        enabled=True,
+        tool="plp2gtopt",
+        version=tool_version(plp2gtopt_version),
+        author=str(options.get("author") or ""),
+        source=f"PLP case {input_dir.resolve().name}",
+        source_files=sources,
+        source_root=input_dir,
+        sign_key=options.get("case_sign_key"),
+    )
 
 
 def generate_variable_scales_template(options: dict[str, Any]) -> str:

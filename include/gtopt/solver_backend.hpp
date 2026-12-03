@@ -46,7 +46,7 @@ namespace gtopt
  * SolverRegistry checks the plugin's reported ABI version at load time
  * and rejects incompatible plugins with a clear error instead of crashing.
  */
-inline constexpr int k_solver_abi_version = 18;
+inline constexpr int k_solver_abi_version = 20;
 
 /// TEST-ONLY hook: true when the environment variable
 /// `GTOPT_TEST_FORCE_SOS_BAIL=1` is set.  Forces the dual-recovery pass
@@ -553,6 +553,11 @@ public:
   virtual int fix_mip_and_resolve_duals(const SolverOptions& opts,
                                         std::span<const int> sos_member_cols)
   {
+    if (fixed_mip_live()) {
+      // Already the frozen-plan LP of a previous pass (see the post-fix
+      // contract on `unfix_mip`): nothing discrete is left to pin.
+      return 0;
+    }
     const int n = get_num_cols();
     // Read the current (MIP-optimal) primal BEFORE any bound mutation —
     // the first `set_col_lower/upper` may invalidate the solution view.
@@ -629,10 +634,53 @@ public:
       return -1;
     }
 
+    record_fixed_mip(pinned_cols, lb0, ub0, std::move(integer_cols));
     return static_cast<int>(pinned_cols.size());
   }
 
+  /// Undo a successful `fix_mip_and_resolve_duals`: give every pinned
+  /// column (integers + SOS members) back its pre-fix bounds and restore
+  /// integrality (and SOS sets), so the next `resolve()` re-optimizes the
+  /// full MIP.  Returns the number of columns released; `0` when no fixed
+  /// pass is active (pure LP, never fixed, already released, or the pass
+  /// bailed — a bail restores the MIP itself).
+  ///
+  /// **Post-fix contract (every backend identical)**: after a successful
+  /// fix pass the live problem is the FROZEN-PLAN LP — integrality
+  /// relaxed, every integer column pinned to its rounded incumbent value
+  /// and every SOS member to its incumbent value.  Row / column / bound /
+  /// objective edits and `resolve()` then act on that LP: the discrete
+  /// plan stays fixed and only the continuous part is re-optimized.  A
+  /// second fix pass is a no-op (`0`).  Re-optimizing the discrete
+  /// decisions happens only when the caller asks for it with this call.
+  /// Edits made in between are kept, except bound edits on the pinned
+  /// columns themselves, which the release overwrites with the pre-fix
+  /// bounds.
+  virtual int unfix_mip()
+  {
+    if (!fixed_mip_live()) {
+      return 0;
+    }
+    auto rec = std::move(*m_fixed_mip_);
+    m_fixed_mip_.reset();
+    for (std::size_t k = 0; k < rec.pinned_cols.size(); ++k) {
+      set_col_lower(rec.pinned_cols[k], rec.lb0[k]);
+      set_col_upper(rec.pinned_cols[k], rec.ub0[k]);
+    }
+    restore_integers(rec.integer_cols);
+    return static_cast<int>(rec.pinned_cols.size());
+  }
+
+  /// True while a successful fix pass is active (the frozen-plan LP).
+  [[nodiscard]] virtual bool mip_fixed() { return fixed_mip_live(); }
+
   // ---- SOS (special-ordered set) constraints ----
+
+  /// True iff this backend enforces SOS2 natively (overrides
+  /// `add_sos2`).  Queried at LP-build time (via
+  /// `SolverRegistry::supports_sos2`) to decide whether the
+  /// `sos2_fallback = "binary"` encoding is needed.  Default `false`.
+  [[nodiscard]] virtual bool supports_sos2() const noexcept { return false; }
 
   /// Declare a Type-2 Special-Ordered-Set (SOS2) over the given column
   /// indices.  SOS2 enforces that at most TWO of the listed columns
@@ -653,21 +701,30 @@ public:
   /// SOS2 weights since the segment widths are already encoded in
   /// the column upper bounds.
   ///
-  /// Backend support matrix:
+  /// Backend support matrix (keep in sync with ``supports_sos2()`` and
+  /// the table in docs/solvers.md):
   ///   * CPLEX    — overrides with ``CPXaddsos`` (sostype 2)
   ///   * Gurobi   — overrides with ``GRBaddsos`` (GRB_SOS_TYPE2)
-  ///   * HiGHS    — overrides with ``Highs_addSos`` when linked
-  ///                against HiGHS ≥ 1.6 (older versions: default
-  ///                fallback fires)
+  ///   * SCIP     — overrides with ``SCIPcreateConsBasicSOS2``
+  ///   * HiGHS    — NO native SOS constraints (no ``Highs_addSos`` in
+  ///                any HiGHS release); default throw fires
   ///   * CBC/OSI  — no SOS2 entry point on the OSI bridge gtopt
-  ///                uses; default fallback fires
-  ///   * MindOpt  — TBD; default fallback fires
+  ///                uses; default throw fires
+  ///   * MindOpt  — deliberately NOT overridden (2.3.0 mis-handles
+  ///                SOS2, see mindopt_solver_backend.hpp); default
+  ///                throw fires
+  ///
+  /// Backends without native SOS2 can still run the SOS2 λ-form loss
+  /// model through ``model_options.sos2_fallback = "binary"``: the LP
+  /// build then emits the equivalent binary segment-selector encoding
+  /// (no ``add_sos2`` call at all).
   ///
   /// Default implementation throws ``std::runtime_error`` so a
   /// misconfigured LP (``loss_use_sos2 = true`` against an
-  /// unsupporting plugin) surfaces at LP-build time rather than
-  /// silently dropping the SOS2 declaration.  Backends that DO
-  /// support SOS2 override this method.
+  /// unsupporting plugin, ``sos2_fallback = "error"``) surfaces at
+  /// LP-load time rather than silently dropping the SOS2 declaration.
+  /// Backends that DO support SOS2 override this method AND
+  /// ``supports_sos2()``.
   ///
   /// @param columns Column indices, ordered to match the geometric
   ///                breakpoint sequence (`v_1, v_2, …, v_L`).
@@ -679,11 +736,12 @@ public:
       return;
     }
     throw std::runtime_error(
-        std::format("SolverBackend '{}': add_sos2 not implemented.  "
-                    "Issue gtopt#504 needs a MIP backend with native "
-                    "SOS2 (CPLEX / Gurobi / HiGHS ≥ 1.6); the current "
-                    "backend cannot enforce SOS2 over {} columns.  "
-                    "Either switch solver via --solver, or disable "
+        std::format("SolverBackend '{}': no native SOS2 support; "
+                    "cannot enforce an SOS2 set over {} columns "
+                    "(loss_use_sos2).  Native SOS2: cplex, "
+                    "gurobi, scip.  Either switch solver via --solver, "
+                    "set model_options.sos2_fallback = \"binary\" "
+                    "(binary segment-selector encoding), or disable "
                     "loss_use_sos2 on the affected line(s).",
                     solver_name(),
                     columns.size()));
@@ -984,6 +1042,20 @@ public:
   /** @brief Query the current solver log verbosity level (0 = off). */
   [[nodiscard]] virtual int get_log_level() const = 0;
 
+  /** @brief Absolute MIP gap the native solver currently holds, in the
+   *  solver's RAW (scale_objective-divided) objective units.
+   *
+   *  Read back from the native parameter where the backend can (CPLEX
+   *  `EPAGAP`, HiGHS `mip_abs_gap`, Gurobi `MIPGapAbs`, MindOpt
+   *  `MIP/GapAbs`, CBC `allowableGap`), else the value the next solve
+   *  will apply.  `nullopt` = the backend has no absolute MIP gap
+   *  (e.g. CLP).  Introspection for tests and diagnostics.
+   */
+  [[nodiscard]] virtual std::optional<double> get_mip_gap_abs() const
+  {
+    return std::nullopt;
+  }
+
   // ---- diagnostics ----
 
   /** @brief Condition number of the current basis.
@@ -1049,6 +1121,78 @@ public:
   // ---- deep copy ----
 
   [[nodiscard]] virtual std::unique_ptr<SolverBackend> clone() const = 0;
+
+protected:
+  /// What `unfix_mip` needs to release a fixed pass: the pinned columns
+  /// with their pre-fix bounds, and the columns to re-mark integer.
+  struct FixedMipRecord
+  {
+    std::vector<int> pinned_cols;
+    std::vector<double> lb0;  ///< pre-fix lower bound, per pinned col
+    std::vector<double> ub0;  ///< pre-fix upper bound, per pinned col
+    std::vector<int> integer_cols;
+  };
+
+  /// Record an active fix pass.  @p lb0 / @p ub0 are indexed by column
+  /// (full-width snapshots) and are subset to @p pinned_cols here.
+  void record_fixed_mip(std::span<const int> pinned_cols,
+                        std::span<const double> lb0,
+                        std::span<const double> ub0,
+                        std::vector<int> integer_cols)
+  {
+    FixedMipRecord rec {
+        .pinned_cols = {pinned_cols.begin(), pinned_cols.end()},
+        .lb0 = {},
+        .ub0 = {},
+        .integer_cols = std::move(integer_cols),
+    };
+    rec.lb0.reserve(pinned_cols.size());
+    rec.ub0.reserve(pinned_cols.size());
+    for (const int c : pinned_cols) {
+      rec.lb0.push_back(lb0[static_cast<std::size_t>(c)]);
+      rec.ub0.push_back(ub0[static_cast<std::size_t>(c)]);
+    }
+    m_fixed_mip_ = std::move(rec);
+  }
+
+  /// True when the record still describes the live problem: every pinned
+  /// column still has equal bounds and no recorded integer column is
+  /// integer again.  A reload (`load_problem`, low-memory reconstruct) or
+  /// an external `restore_integers` invalidates it; the stale record is
+  /// dropped here so a fresh MIP is never mistaken for a fixed one.
+  [[nodiscard]] bool fixed_mip_live()
+  {
+    if (!m_fixed_mip_.has_value()) {
+      return false;
+    }
+    const auto& rec = *m_fixed_mip_;
+    const int n = get_num_cols();
+    const double* lb = rec.pinned_cols.empty() ? nullptr : col_lower();
+    const double* ub = rec.pinned_cols.empty() ? nullptr : col_upper();
+    bool live = true;
+    for (const int c : rec.pinned_cols) {
+      if (c < 0 || c >= n
+          || lb[static_cast<std::size_t>(c)] != ub[static_cast<std::size_t>(c)])
+      {
+        live = false;
+        break;
+      }
+    }
+    if (live) {
+      live = std::ranges::none_of(rec.integer_cols,
+                                  [this](int c) { return is_integer(c); });
+    }
+    if (!live) {
+      m_fixed_mip_.reset();
+    }
+    return live;
+  }
+
+  /// Drop the record (a fresh `load_problem`, or a backend that released
+  /// the pass natively).
+  void clear_fixed_mip() noexcept { m_fixed_mip_.reset(); }
+
+  std::optional<FixedMipRecord> m_fixed_mip_ {};
 };
 
 /// RAII helper that engages the solver's robust-solve mode for the

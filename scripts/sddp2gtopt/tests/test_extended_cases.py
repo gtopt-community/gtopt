@@ -19,6 +19,7 @@ end-to-end conversion.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -32,6 +33,11 @@ from sddp2gtopt.parsers import (
 )
 from sddp2gtopt.psrclasses_loader import PsrClassesLoader
 from sddp2gtopt.sddp2gtopt import convert_sddp_case, validate_sddp_case
+
+
+def _plan_jsons(out_dir: Path) -> Iterator[Path]:
+    """Planning JSONs in *out_dir*, without the gtopt_case.cred.json sidecar."""
+    return (p for p in out_dir.glob("*.json") if not p.name.endswith(".cred.json"))
 
 
 # --- case1 (IEEE-123) -------------------------------------------------
@@ -103,7 +109,7 @@ def test_multi_system_cases_convert_to_multi_bus(
     out_dir = tmp_path / "multi_sys"
     rc = convert_sddp_case({"input_dir": case_dir, "output_dir": out_dir})
     assert rc == 0
-    plan = json.loads(next(out_dir.glob("*.json")).read_text(encoding="utf-8"))
+    plan = json.loads(next(_plan_jsons(out_dir)).read_text(encoding="utf-8"))
     assert plan["options"]["model_options"]["use_single_bus"] is False
     # Both PSRSystems materialise as buses.
     assert len(plan["system"]["bus_array"]) >= 2
@@ -131,3 +137,60 @@ def test_case2_systems_have_distinct_names(psri_case2_dir: Path) -> None:
 def test_case2_hydro_plants_named(psri_case2_dir: Path) -> None:
     hydros = parse_hydro_plants(PsrClassesLoader.from_case_dir(psri_case2_dir))
     assert {h.name for h in hydros} == {"Hydro 1", "Hydro 2"}
+
+
+@pytest.mark.parametrize("fixture_name", ["psri_case2_dir", "psri_case3_dir"])
+def test_thermal_costs_from_fuel_consumption(
+    fixture_name: str, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    """The newer PSR schema keeps ``G`` / ``CEsp`` / ``O&MCost`` on
+    ``PSRFuelConsumption`` (linked by ``plant`` + ``fuel``), not on the
+    plant.  They used to be dropped, so every thermal had
+    gcost 0.  Hand values: CEsp(1,1) x fuel ``Custo`` (O&M is 0 here).
+    """
+    import json
+
+    case_dir: Path = request.getfixturevalue(fixture_name)
+    thermals = parse_thermal_plants(PsrClassesLoader.from_case_dir(case_dir))
+    assert {t.name: t.g_segments for t in thermals} == {
+        "Thermal 1": [(100.0, 10.0 * 0.8)],
+        "Thermal 2": [(100.0, 15.0 * 0.8)],
+        "Thermal 3": [(100.0, 12.5 * 1.2)],
+    }
+    out_dir = tmp_path / "costs"
+    assert convert_sddp_case({"input_dir": case_dir, "output_dir": out_dir}) == 0
+    plan = json.loads(next(_plan_jsons(out_dir)).read_text(encoding="utf-8"))
+    gcost = {g["name"]: g["gcost"] for g in plan["system"]["generator_array"]}
+    assert gcost["Thermal 1"] == pytest.approx(8.0)
+    assert gcost["Thermal 2"] == pytest.approx(12.0)
+    assert gcost["Thermal 3"] == pytest.approx(15.0)
+
+
+def test_fuel_consumption_o_and_m_and_fallback_price() -> None:
+    """``O&MCost`` adds to every segment; a consumption entity without a
+    usable ``fuel`` is priced at the plant's first fuel."""
+
+    class _Loader:
+        def __init__(self, data: dict) -> None:
+            self._data = data
+
+        def entities(self, cls: str) -> list[dict]:
+            return self._data.get(cls, [])
+
+    loader = _Loader(
+        {
+            "PSRFuel": [{"reference_id": 7, "Custo": [2.0]}],
+            "PSRThermalPlant": [
+                {"reference_id": 1, "name": "A", "fuels": [7]},
+                {"reference_id": 2, "name": "B", "fuels": [7]},
+            ],
+            "PSRFuelConsumption": [
+                {"plant": 1, "fuel": 7, "G(1)": [50.0], "CEsp(1,1)": [3.0],
+                 "O&MCost": [1.5]},
+                {"plant": 2, "fuel": None, "G(1)": [100.0], "CEsp(1,1)": [4.0]},
+                {"plant": None},
+            ],
+        }
+    )  # fmt: skip
+    thermals = parse_thermal_plants(loader)  # type: ignore[arg-type]
+    assert [t.g_segments for t in thermals] == [[(50.0, 7.5)], [(100.0, 8.0)]]

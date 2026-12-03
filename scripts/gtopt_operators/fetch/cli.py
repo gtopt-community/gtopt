@@ -55,6 +55,11 @@ from gtopt_operators.registry import (
     available_operators,
     load_registry,
 )
+from gtopt_operators.tls import (
+    TlsConfigError,
+    add_ca_bundle_argument,
+    apply_ca_bundle,
+)
 
 _LOG = logging.getLogger("gtopt_operators.fetch")
 
@@ -219,6 +224,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="cache root (default: $GTOPT_FETCH_CACHE or ~/.cache/gtopt/fetch)",
     )
+    add_ca_bundle_argument(p)
     sub = p.add_subparsers(dest="command", metavar="COMMAND")
     sub.required = True
 
@@ -286,6 +292,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # urllib3 logs full request lines (with query keys) at DEBUG.
     install_http_log_redaction()
     try:
+        apply_ca_bundle(args.ca_bundle)
         return int(args.func(args))
     except MissingCredentialError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -293,7 +300,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ManualActionRequired as exc:
         print(f"manual download required:\n{exc}", file=sys.stderr)
         return EXIT_MANUAL
-    except (FetchError, RegistryError, OSError) as exc:
+    except (FetchError, RegistryError, TlsConfigError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
 

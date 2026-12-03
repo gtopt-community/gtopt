@@ -116,7 +116,7 @@ PROFILES: tuple[VersionProfile, ...] = (
         solution_ext=".accdb",
         bess_model="Battery class + 2025 pumped hydro BESS",
         data_files=("BESS_IniValue.csv", "Res_Requirement.csv", "Res_Timeslice.csv"),
-        tested_on="CEN PCP 2025-2026 (20 loss-study / worst-day cases)",
+        tested_on="CEN PCP 2025-2026 (20 CEN PCP cases)",
     ),
 )
 

@@ -1,0 +1,4 @@
+phase,iteration,scene,rhs,Reservoir:rsv1,Battery:bat1,Reservoir:rsv0
+1,3,1,-5000.5,0.25,-0,12
+2,3,1,1e+16,-1.0000000000000001e-05,3,0
+1,4,2,123456789.125,0,7.5,-2

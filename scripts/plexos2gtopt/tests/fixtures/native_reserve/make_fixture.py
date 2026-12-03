@@ -386,6 +386,10 @@ def to_xml(db: PlexosDb, path: Path) -> None:
             _add(root, "t_date_from", data_id=r.data_id, date=r.date_from.isoformat())
         if r.date_to is not None:
             _add(root, "t_date_to", data_id=r.data_id, date=r.date_to.isoformat())
+        for tag in db.tag_for_data.get(r.data_id, []):
+            _add(root, "t_tag", data_id=r.data_id, object_id=tag)
+        if r.band != 1:
+            _add(root, "t_band", data_id=r.data_id, band_id=r.band)
         if r.timeslice:
             _add(root, "t_text", data_id=r.data_id, class_id=76, value=r.timeslice)
         elif r.data_id in db.text_for_data:

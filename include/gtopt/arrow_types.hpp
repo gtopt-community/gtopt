@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cstdint>
+#include <utility>
+
 #include <arrow/api.h>
 #include <arrow/table.h>
 #include <arrow/type.h>
@@ -85,7 +88,7 @@ namespace detail
 
 /**
  * @brief Cast an Arrow array chunk to Int32Array, handling int8/int16/int64
- *        conversion
+ *        conversion (nullptr when an int64 value is outside int32)
  * @param chunk The Arrow array chunk to cast
  * @return A shared pointer to an Int32Array, or nullptr if the type is
  *         incompatible
@@ -104,8 +107,10 @@ inline auto widen_to_int32_array(const arrow::Array& chunk)
   for (int64_t i = 0; i < chunk.length(); ++i) {
     if (src.IsNull(i)) {
       builder.UnsafeAppendNull();
-    } else {
+    } else if (std::in_range<int32_t>(src.Value(i))) {
       builder.UnsafeAppend(static_cast<int32_t>(src.Value(i)));
+    } else {
+      return nullptr;  // an int64 outside int32: never truncate silently
     }
   }
   std::shared_ptr<arrow::Array> result;

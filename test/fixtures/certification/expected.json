@@ -1,0 +1,132 @@
+{
+  "now": "2026-12-01T00:00:00Z",
+  "trust_dir": "trust",
+  "vectors": {
+    "case_expired": {
+      "integrity_ok": false,
+      "kind": "case",
+      "trusted": false,
+      "what": "expires_at is before the verification time"
+    },
+    "case_extra_subject": {
+      "integrity_ok": false,
+      "kind": "case",
+      "trusted": false,
+      "what": "signed, but subject and digest disagree"
+    },
+    "case_revoked_key": {
+      "integrity_ok": true,
+      "kind": "case",
+      "trusted": false,
+      "what": "signed by a key in revoked.list"
+    },
+    "case_signed": {
+      "integrity_ok": true,
+      "kind": "case",
+      "trusted": true,
+      "what": "valid credential signed by a trusted key"
+    },
+    "case_tampered_credential": {
+      "integrity_ok": false,
+      "kind": "case",
+      "trusted": false,
+      "what": "the signed credential was edited"
+    },
+    "case_tampered_table": {
+      "integrity_ok": false,
+      "kind": "case",
+      "trusted": false,
+      "what": "an input table changed after signing"
+    },
+    "case_tampered_value": {
+      "integrity_ok": false,
+      "kind": "case",
+      "trusted": false,
+      "what": "a value in the planning JSON changed, same structure"
+    },
+    "case_unknown_key": {
+      "integrity_ok": true,
+      "kind": "case",
+      "trusted": false,
+      "what": "signed by a key not in the trust dir"
+    },
+    "case_unsigned": {
+      "integrity_ok": true,
+      "kind": "case",
+      "trusted": false,
+      "what": "valid but unsigned"
+    },
+    "install_signed": {
+      "integrity_ok": true,
+      "kind": "install",
+      "trusted": true,
+      "what": "install manifest signed by a release key"
+    },
+    "install_tampered_manifest": {
+      "integrity_ok": false,
+      "kind": "install",
+      "trusted": false,
+      "what": "the signed install manifest was edited"
+    },
+    "install_tampered_plugin": {
+      "integrity_ok": false,
+      "kind": "install",
+      "trusted": false,
+      "what": "a plugin was replaced after install"
+    },
+    "install_unsigned": {
+      "integrity_ok": true,
+      "kind": "install",
+      "trusted": false,
+      "what": "unsigned install manifest"
+    },
+    "output_credential_changed": {
+      "integrity_ok": false,
+      "kind": "output",
+      "trusted": false,
+      "what": "the input credential differs from the one the run used"
+    },
+    "output_options_mismatch": {
+      "integrity_ok": false,
+      "kind": "output",
+      "trusted": false,
+      "what": "run.options does not hash to run.options_sha256"
+    },
+    "output_run_key": {
+      "integrity_ok": true,
+      "kind": "output",
+      "trusted": false,
+      "what": "signed by the embedded ephemeral run key: integrity only"
+    },
+    "output_signed": {
+      "integrity_ok": true,
+      "kind": "output",
+      "trusted": true,
+      "what": "certificate signed by a trusted long-term key"
+    },
+    "output_tampered_cert": {
+      "integrity_ok": false,
+      "kind": "output",
+      "trusted": false,
+      "what": "the signed certificate was edited"
+    },
+    "output_tampered_output": {
+      "integrity_ok": false,
+      "kind": "output",
+      "trusted": false,
+      "what": "an output file changed after the run"
+    },
+    "output_unsigned": {
+      "integrity_ok": true,
+      "kind": "output",
+      "trusted": false,
+      "what": "unsigned certificate"
+    },
+    "output_wrong_embedded_key": {
+      "integrity_ok": true,
+      "kind": "output",
+      "trusted": false,
+      "what": "embedded key is not the signing key: signer unknown"
+    }
+  }
+}

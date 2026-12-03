@@ -125,6 +125,17 @@ def _split_top_level(args: str) -> list[str]:
     return out
 
 
+#: gtopt-defined member aliases and the daw kind they expand to
+#: (``json_tbstb_null`` = nullable variant, see json_field_sched.hpp).
+_ALIAS_KINDS = {"tbstb": "variant"}
+
+
+def _member_kind(kind: str) -> str:
+    """Daw member kind without the ``json_`` / ``_null`` / ``_raw`` decoration."""
+    base = re.sub(r"^json_|_null$|_raw$", "", kind).removesuffix("_raw")
+    return _ALIAS_KINDS.get(base, base)
+
+
 def _norm_type(name: str) -> str:
     return re.sub(r"\s+", "", name).removeprefix("gtopt::")
 
@@ -192,8 +203,7 @@ def parse_contract_headers(json_dir: Path) -> dict[str, dict[str, Any]]:
                 "fields": fields,
                 "required": required,
                 "kinds": {
-                    k: re.sub(r"^json_|_null$|_raw$", "", kind).removesuffix("_raw")
-                    for k, (kind, _args) in type_args.items()
+                    k: _member_kind(kind) for k, (kind, _args) in type_args.items()
                 },
                 "_type_args": type_args,
             }
@@ -350,7 +360,7 @@ def gtopt_json_schema(binary: str | None = None) -> dict[str, Any] | None:
     if exe is None:
         return None
     try:
-        proc = subprocess.run(
+        proc = subprocess.run(  # noqa: S603 - argument list, no shell
             [exe, "--json-schema"],
             capture_output=True,
             text=True,

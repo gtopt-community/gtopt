@@ -19,6 +19,7 @@
 #pragma once
 
 #include <chrono>
+#include <expected>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -29,6 +30,7 @@
 #include <vector>
 
 #include <gtopt/plugin_integrity.hpp>
+#include <gtopt/sealed_mode.hpp>
 #include <gtopt/solver_backend.hpp>
 #include <sys/types.h>
 
@@ -127,10 +129,28 @@ public:
 
   /** @brief Load a single plugin shared library.
    *
+   * Sealed (`sealed::active()`): only after verification against the
+   * signed install manifest (include/gtopt/sealed_loader.hpp).
+   *
    * @param path  Full path to the .so file
    * @return true if the plugin was loaded successfully
    */
   bool load_plugin(const std::filesystem::path& path);
+
+  /** @brief Register a solver backend linked into the executable.
+   *
+   * Used for the built-in backends of a sealed build (registered by the
+   * constructor from `builtin_solver_plugins()`); no file is loaded.
+   * Returns false (and records the reason in load_errors()) when the
+   * entry is invalid (`builtin_plugin_problem`), or when a plugin of the
+   * same name is already registered.
+   */
+  bool register_builtin_plugin(const BuiltinSolverPlugin& plugin);
+
+  /** @brief Remove a built-in backend registered by
+   * register_builtin_plugin() (never a dlopen'ed plugin).  Returns true
+   * when one was removed.  Used by the unit tests. */
+  bool unregister_builtin_plugin(std::string_view plugin_name);
 
   /** @brief Force all discovered plugins to be loaded.
    *
@@ -156,6 +176,16 @@ public:
    * or does not support integer variables (e.g. CLP).
    */
   [[nodiscard]] bool supports_mip(std::string_view name);
+
+  /** @brief Check whether the named solver enforces SOS2 natively.
+   *
+   * Queries `SolverBackend::supports_sos2()` (CPLEX, Gurobi, SCIP) on a
+   * probe backend.  An empty name resolves to `default_solver()`.  The
+   * answer is cached per name, so the LP build can ask once per line
+   * without instantiating a backend each time.  Returns false if the
+   * solver is not available.
+   */
+  [[nodiscard]] bool supports_sos2(std::string_view name);
 
   /** @brief True if at least one loaded backend can solve MIP problems.
    *
@@ -236,7 +266,9 @@ public:
   [[nodiscard]] static PluginIntegrityPolicy plugin_check_policy();
 
   /** @brief Effective mode and where it came from (CLI, environment or
-   * compiled-in default). */
+   * compiled-in default).  Under `--plugin-trust strict` the mode is
+   * always `error` (source `plugin_trust_strict`), whatever
+   * `--plugin-check` / `GTOPT_PLUGIN_CHECK` say. */
   [[nodiscard]] static std::pair<PluginCheckMode, PluginCheckSource>
   effective_plugin_check();
 
@@ -255,6 +287,15 @@ public:
 
   /** @brief Return diagnostic messages for plugins that failed to load. */
   [[nodiscard]] const std::vector<std::string>& load_errors() const;
+
+  /** @brief The hard error of `--plugin-trust strict`, or "".
+   *
+   * Under strict trust every plugin load / check / probe failure seen so
+   * far is fatal (`strict_trust_error`); `create()` and `default_solver()`
+   * throw it instead of falling back, and `--solvers` /
+   * `--check-solvers` exit with code 2.  Always "" in standard mode.
+   */
+  [[nodiscard]] std::string strict_trust_failure() const;
 
   /** @brief Re-establish a safe synchronous default logger after `fork()`.
    *
@@ -329,6 +370,16 @@ private:
   /// (libgtopt_solver_{name}.so) without exhaustively loading all plugins.
   bool ensure_solver_loaded(std::string_view solver_name,
                             bool filename_only = false);
+  bool ensure_solver_loaded_impl(std::string_view solver_name,
+                                 bool filename_only);
+
+  /// Under strict trust, move the load errors recorded from index
+  /// @p first_new on into the strict failures (caller holds m_mutex_).
+  void note_strict_failures(std::size_t first_new);
+
+  /// Throw `strict_trust_failure()` when it is not empty (caller holds
+  /// m_mutex_).
+  void throw_if_strict_failed_unlocked() const;
 
   struct PluginHandle
   {
@@ -366,16 +417,28 @@ private:
                             std::vector<std::string>& names,
                             PluginReport& report);
 
-  [[nodiscard]] static bool validate_solver_subprocess(
+  /// Probe @p solver_name of @p plugin in a fork child (retried once on a
+  /// possibly transient failure).  The error is the reason it failed.
+  [[nodiscard]] static std::expected<void, std::string>
+  validate_solver_subprocess(
       const PluginHandle& plugin,
       const std::string& solver_name,
       std::chrono::milliseconds timeout = default_validation_timeout);
+
+  /// `erase_if` predicate: probe @p name, record why it failed in
+  /// `m_load_errors_` and return `true` to drop it.
+  [[nodiscard]] bool drop_unvalidated_solver(const PluginHandle& plugin,
+                                             const std::string& name);
 
   std::vector<PluginHandle> m_plugins_;
   std::vector<std::filesystem::path> m_pending_paths_;
   std::vector<std::string> m_searched_dirs_;
   std::vector<std::string> m_load_errors_;
+  /// Load errors seen under `--plugin-trust strict` (each one fatal).
+  std::vector<std::string> m_strict_failures_;
   mutable std::recursive_mutex m_mutex_;
+  /// `supports_sos2` answers per solver name (guarded by `m_mutex_`).
+  std::vector<std::pair<std::string, bool>> m_sos2_cache_;
   bool m_all_loaded_ {false};
 };
 

@@ -36,7 +36,11 @@
  *     `PlanningLP` construction — the least-invasive fixing route, design
  *     §7.3 caveat 4).  Returns (i) the expected operational cost (the
  *     converged lower bound, used as the loop UB at `n*`) and (ii) the
- *     phase-0 capacity subgradients via `extract_capacity_cuts`.
+ *     per-scene capacity subgradient, the sum of every `capacity` row
+ *     dual of the candidate.  The rows are located through the element
+ *     wrappers and the duals read through the LP solution cache, so the
+ *     read works in every `low_memory_mode` (compress releases every
+ *     backend after the run).
  *
  *   - **Loop** — solve master → pin capacities → run SDDP → extract +
  *     project capacity cuts onto master `K` coordinates → add to master →

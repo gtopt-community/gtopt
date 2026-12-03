@@ -1,0 +1,13 @@
+{
+  "_doc": "LP fingerprint goldens.  level1: structural template per (scene, phase) of each case; level2: + value digests of the LP, checked nightly.  Regenerate: python tools/fingerprint_goldens.py update [CASE ...] [--level 1|2].",
+  "cases": {
+    "ieee_4b_ori": {"json": "cases/ieee_4b_ori/ieee_4b_ori.json"},
+    "ieee_9b": {"json": "cases/ieee_9b/ieee_9b.json"},
+    "ieee_14b": {"json": "cases/ieee_14b/ieee_14b.json"},
+    "c0": {"json": "cases/c0/system_c0.json"},
+    "bat_4b_24": {"json": "cases/bat_4b_24/bat_4b_24.json"},
+    "sddp_hydro_3phase": {"json": "cases/sddp_hydro_3phase/sddp_hydro_3phase.json"},
+    "uc_small": {"json": "cases/uc_small/uc_small.json", "args": ["--solver", "highs"]}
+  },
+  "level2": ["ieee_4b_ori", "ieee_14b", "sddp_hydro_3phase"]
+}

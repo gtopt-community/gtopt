@@ -3,6 +3,7 @@
 Handles parsing of all PLP input files into structured data.
 """
 
+import logging
 from pathlib import Path
 from typing import Any, Dict
 
@@ -39,6 +40,19 @@ from .gnl_parser import GnlParser
 from .laja_parser import LajaParser
 from .maule_parser import MauleParser
 from .compressed_open import find_compressed_path, resolve_compressed_path
+
+logger = logging.getLogger(__name__)
+
+# PLP input files that plp2gtopt knows about but does not convert:
+# (file name, what it holds, status note).  Each one present in the
+# input directory is reported with a WARNING, never ignored silently.
+UNSUPPORTED_PLP_FILES: tuple[tuple[str, str, str], ...] = (
+    (
+        "plpmanqeco.dat",
+        "ecological minimum flows (caudales ecologicos)",
+        "not modelled yet",
+    ),
+)
 
 
 class PLPParser:
@@ -134,6 +148,17 @@ class PLPParser:
                 p = parser_class(opt_path)
                 p.parse(self.parsed_data)
                 self.parsed_data[name] = p
+
+        for filename, content, issue in UNSUPPORTED_PLP_FILES:
+            found = _opt(filename)
+            if found is not None:
+                logger.warning(
+                    "%s (%s) is present but not supported by plp2gtopt;"
+                    " it is ignored (%s)",
+                    found,
+                    content,
+                    issue,
+                )
 
         # Optional: indhor.csv block-to-hour mapping
         indhor_path = _opt("indhor.csv")

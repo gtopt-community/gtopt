@@ -396,7 +396,7 @@ def select_tmy_months(
         per_year = {}
         for y in years:
             idx = h.month_hours(y, m)
-            assert idx is not None
+            assert idx is not None  # noqa: S101 - invariant / type narrowing
             per_year[y] = daily_indices(h, idx)
         lt = {k: np.concatenate([v[k] for v in per_year.values()]) for k in w}
         ws = {
@@ -426,7 +426,7 @@ def select_quantile_months(h: History, case: Case) -> list[MonthPick]:
         means = {}
         for y in years:
             idx = h.month_hours(y, m)
-            assert idx is not None
+            assert idx is not None  # noqa: S101 - invariant / type narrowing
             means[y] = float(h.line_mw[idx].mean())
         target = case.stat(np.array(list(means.values())))
         best = min((abs(means[y] - target), y) for y in years)[1]
@@ -822,7 +822,7 @@ def verify(ty: TypicalYear, h: History) -> dict[str, Any]:
     (share of historical hours of the same month × hour whose rating is ≥
     the typical one; 0.90 is the P90 target), the duration curve, and the
     analogue target error."""
-    assert ty.line_mw is not None
+    assert ty.line_mw is not None  # noqa: S101 - invariant / type narrowing
     tc = typical_calendar()
     bins = _bin_values(h)
     exceed = np.empty(HOURS_PER_YEAR)
@@ -966,7 +966,7 @@ def typical_frame(ty: TypicalYear, sources: bool = True) -> Any:
     for f in FIELDS:
         if f in ty.data:
             cols[f] = ty.data[f].reshape(-1)
-    assert ty.span_mw is not None and ty.line_mw is not None
+    assert ty.span_mw is not None and ty.line_mw is not None  # noqa: S101 - invariant / type narrowing
     cols["span_rating_mw"] = ty.span_mw.reshape(-1)
     cols["line_rating_mw"] = rep(ty.line_mw)
     cols["source_time"] = rep(np.array(ty.source_times, dtype="datetime64[s]"))
@@ -1598,7 +1598,7 @@ def plot_typical(
         label="history (all hours)",
     )
     for ty in years:
-        assert ty.line_mw is not None
+        assert ty.line_mw is not None  # noqa: S101 - invariant / type narrowing
         v = np.sort(ty.line_mw)[::-1]
         ax.plot(
             np.linspace(0, 100, v.size),
@@ -1628,7 +1628,7 @@ def plot_typical(
     )
     tc = typical_calendar()
     for ty in years:
-        assert ty.line_mw is not None
+        assert ty.line_mw is not None  # noqa: S101 - invariant / type narrowing
         ax.plot(
             months,
             [ty.line_mw[tc.month == m].mean() for m in months],

@@ -18,6 +18,7 @@
 
 #include <dlfcn.h>
 #include <gtopt/gpu_monitor.hpp>
+#include <gtopt/sealed_mode.hpp>
 #include <spdlog/spdlog.h>
 
 namespace gtopt
@@ -88,6 +89,9 @@ struct GpuMonitor::Nvml
 std::shared_ptr<GpuMonitor::Nvml> GpuMonitor::open_nvml(int& out_count)
 {
   out_count = 0;
+  if (sealed::active()) {
+    return nullptr;  // sealed: NVML is not a manifest-listed library
+  }
   void* handle = ::dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);
   if (handle == nullptr) {
     return nullptr;  // no driver / GPU-less host — behave as before

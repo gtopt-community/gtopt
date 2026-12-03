@@ -42,6 +42,7 @@ struct ElfIdentity
   std::string soname {};  ///< DT_SONAME, "" if none
   std::vector<std::string> runpath {};  ///< DT_RUNPATH (or DT_RPATH) entries
   bool runpath_is_rpath {false};  ///< true when only a legacy DT_RPATH exists
+  std::vector<std::string> needed {};  ///< DT_NEEDED entries, in order
 };
 
 /// Read build-id, soname and runpath from the ELF file @p path without
@@ -121,6 +122,11 @@ inline constexpr std::string_view k_plugin_check_env = "GTOPT_PLUGIN_CHECK";
 struct PluginIntegrityPolicy
 {
   PluginCheckMode mode {k_default_plugin_check_mode};
+  /// `--plugin-trust strict`: every failed check refuses the plugin; the
+  /// per-solver overrides (`GTOPT_<SOLVER>_ALLOW_UNPINNED`, the
+  /// `-DGTOPT_<SOLVER>_ALLOW_UNPINNED=ON` build flag) are ignored.  Set
+  /// together with `mode = error` (`SolverRegistry::plugin_check_policy`).
+  bool strict {false};
 
   /// Mode from `GTOPT_PLUGIN_CHECK` (unset → the compiled-in default
   /// `k_default_plugin_check_mode`; an unparsable value logs a warning and
@@ -138,6 +144,8 @@ enum class PluginCheckSource : int
   compiled_default = 0,  ///< `GTOPT_PLUGIN_CHECK_DEFAULT` (CMake)
   environment,  ///< `$GTOPT_PLUGIN_CHECK`
   command_line,  ///< `--plugin-check`
+  /// `--plugin-trust strict` forces `error` over every other source.
+  plugin_trust_strict,
 };
 
 [[nodiscard]] constexpr std::string_view to_string(PluginCheckSource s) noexcept
@@ -147,6 +155,8 @@ enum class PluginCheckSource : int
       return "from $GTOPT_PLUGIN_CHECK";
     case PluginCheckSource::command_line:
       return "from --plugin-check";
+    case PluginCheckSource::plugin_trust_strict:
+      return "forced by plugin trust 'strict'";
     case PluginCheckSource::compiled_default:
       break;
   }
@@ -301,6 +311,10 @@ struct LoadedLibraryIdentity
   std::string soname {};  ///< its DT_SONAME ("" if none / unreadable)
   std::string build_id {};  ///< from the in-memory note, "" if none
   std::string sha256 {};  ///< of the file, filled only when needed
+  /// The full-library SHA-256 was deliberately not computed
+  /// (security_checks=light, build-id available): the identity rests on
+  /// the build-id alone and is reported as such, never as sha256-verified.
+  bool sha256_skipped {false};
   std::string ld_library_path {};  ///< `$LD_LIBRARY_PATH` (for the message)
   std::string ld_preload {};  ///< `$LD_PRELOAD` (for the message)
 };
@@ -363,6 +377,97 @@ struct LoadedLibraryIdentity
     const std::vector<std::string>& runpath,
     const std::filesystem::path& origin);
 
+// ── Plugin trust (opt-in production mode) ──────────────────
+
+/// How far gtopt trusts the plugin search path and the plugin files.
+enum class PluginTrustMode : int
+{
+  /// Today's behaviour: `$GTOPT_PLUGIN_DIR` first, then the directories
+  /// relative to the executable and `/usr/local/lib/gtopt/plugins`.
+  standard = 0,
+  /// Production: plugins load only from the pinned directory
+  /// (`pinned_plugin_directory`; `$GTOPT_PLUGIN_DIR` is ignored), plugin
+  /// files and their directory must be owned by root or by the user gtopt
+  /// runs as and must not be group- or world-writable, and solver
+  /// parameter files lose the entries that name files or servers.
+  strict,
+};
+
+/// Parse "standard" (also "default") / "strict", case-insensitive.
+[[nodiscard]] std::optional<PluginTrustMode> parse_plugin_trust_mode(
+    std::string_view text);
+
+[[nodiscard]] constexpr std::string_view to_string(PluginTrustMode m) noexcept
+{
+  return m == PluginTrustMode::strict ? "strict" : "standard";
+}
+
+/// Compiled-in trust mode (CMake `GTOPT_PLUGIN_TRUST_DEFAULT`, `standard`
+/// unless configured otherwise).
+inline constexpr PluginTrustMode k_default_plugin_trust_mode =
+    k_plugin_trust_default_name == "strict" ? PluginTrustMode::strict
+                                            : PluginTrustMode::standard;
+static_assert(k_plugin_trust_default_name == "standard"
+                  || k_plugin_trust_default_name == "strict",
+              "GTOPT_PLUGIN_TRUST_DEFAULT must be 'standard' or 'strict'");
+
+/// Effective trust mode: `$GTOPT_PLUGIN_TRUST` (set by `--plugin-trust`),
+/// else the compiled default.  An unparsable value logs a warning and
+/// selects `strict` (fail closed).
+[[nodiscard]] PluginTrustMode plugin_trust_mode_from_env();
+
+/// Text every strict-trust hard error contains (exit code 2, see
+/// `classify_error_exit_code`).
+inline constexpr std::string_view k_strict_trust_error_marker =
+    "plugin trust 'strict' refused";
+
+/// Under `--plugin-trust strict` a failed plugin check (permissions,
+/// ownership, allow-list / hash, build-id, build tag, solver library,
+/// version pin, ABI, load error, failed solver probe) is a hard error, not
+/// a skipped plugin: the run stops instead of falling back to another
+/// solver.  Returns that error naming every failure in @p failures, or ""
+/// when @p failures is empty.
+[[nodiscard]] std::string strict_trust_error(
+    const std::vector<std::string>& failures);
+
+/// Environment variable naming a plugin allow-list file
+/// (`--plugin-allowlist`).
+inline constexpr std::string_view k_plugin_allowlist_env =
+    "GTOPT_PLUGIN_ALLOWLIST";
+
+/// The plugin directory `strict` mode loads from: CMake
+/// `GTOPT_PLUGIN_PINNED_DIR` when configured, else
+/// `<exe_dir>/../lib/gtopt/plugins` (the installed layout).
+[[nodiscard]] std::filesystem::path pinned_plugin_directory(
+    const std::filesystem::path& exe_dir);
+
+/// Why @p path (a plugin file) is not trusted in `strict` mode, or "" when
+/// it is: the file and its directory must be owned by root or @p euid and
+/// must not be group- or world-writable.
+[[nodiscard]] std::string plugin_ownership_problem(
+    const std::filesystem::path& path, unsigned euid);
+
+/// One allow-list entry: `sha256sum` format `<sha256>  <file name>`.
+struct PluginAllowEntry
+{
+  std::string sha256 {};  ///< lowercase hex
+  std::string file_name {};  ///< "" = any file with this hash
+};
+
+/// Parse an allow-list (`sha256sum` output; `#` comments, blank lines and
+/// a leading `*` binary marker accepted).  Error on a malformed line.
+[[nodiscard]] std::expected<std::vector<PluginAllowEntry>, std::string>
+parse_plugin_allowlist(std::string_view text);
+
+/// Is the plugin @p plugin_path with content hash @p sha256 listed?
+/// ok "allow-listed" when an entry has that hash and either no file name
+/// or the plugin's file name; refuse "NOT ALLOW-LISTED" otherwise (the
+/// allow-list is an explicit opt-in: refused in every check mode).
+[[nodiscard]] IntegrityDecision check_plugin_allowlist(
+    const std::filesystem::path& plugin_path,
+    std::string_view sha256,
+    const std::vector<PluginAllowEntry>& allowlist);
+
 // ── Report (for `gtopt --solvers` and the run log) ────────────────────────
 
 /// Solver-library identity of one solver provided by a plugin.
@@ -402,6 +507,9 @@ struct PluginReport
 {
   std::string plugin_name {};
   std::filesystem::path path {};
+  std::string sha256 {};  ///< of the plugin file, hashed before dlopen
+  /// `sha256` was not computed (security_checks=light, no allow-list).
+  bool sha256_skipped {false};
   std::string build_id {};
   IntegrityDecision build_id_check {};
   std::string build_tag {};

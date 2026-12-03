@@ -1,0 +1,19 @@
+Agreement files of a CEN monthly PLP run (test fixture)
+===================================================================
+
+Run       Programación Mensual (PLP), October 2026 (IPLP20261006_casomensual)
+Publisher Coordinador Eléctrico Nacional (CEN), https://www.coordinador.cl
+Archive   https://www.coordinador.cl/wp-content/uploads/2026/11/
+          PLP202610_mensual.zip  (sha256
+          9adf8f7f02db48550c091a8a3d3786c07f06bfb6c5633939b42ca320b91a6ebe)
+Retrieved 2026-11-29
+
+Files (unchanged, from IPLP.zip inside the archive; latin-1, CRLF):
+  plpmaulen.dat   Maule agreement, 2026-10 format (VDerElectAnuMin,
+                  3 Armerillo flags, 4th Economias field, 5 trailing
+                  blocks of the 2025-2035 savings agreement)
+  plplajam.dat    Laja agreement (2017 Acuerdo, permanent regime)
+
+Terms: public CEN data; the CEN keeps the rights on the original data.
+Attribution: "Source: Coordinador Eléctrico Nacional (CEN), Programación
+Mensual PLP, October 2026."

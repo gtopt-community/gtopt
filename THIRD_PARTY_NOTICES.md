@@ -20,7 +20,7 @@ most directly are credited first, in section 1.
 | [pandapower](https://github.com/e2nIEE/pandapower) | BSD-3-Clause | University of Kassel, Fraunhofer Institute for Energy Economics and Energy System Technology (IEE) Kassel, and individual contributors | Python runtime dependency. `pp2gtopt` converts pandapower networks to GTOpt and `gtopt2pp` converts back; `gtopt_compare`, `tools/generate_golden.py` and `tools/validate_network_reduction.py` cross-check GTOpt's DC OPF against pandapower's `rundcopp`; `plexos2gtopt --auto-lift-lines` runs a pandapower DC OPF to choose which line limits to lift; `gtopt_check_json` builds a pandapower network for its checks. The IEEE networks in `pandapower.networks` (MATPOWER conversions) are the source of several cases in `cases/`. pandapower's OPF code is partly derived from PYPOWER (BSD-3-Clause, Richard Lincoln and PSERC). |
 | [NetworkX](https://networkx.org) | BSD-3-Clause | NetworkX Developers | Graph algorithms (connected components, bridges, cycle bases) in `gtopt_check_topology`, `gtopt_diagram`, `gtopt_reduce_network` (`gtopt-net`), `gtopt_marginal_units` and the hydro helpers of `gtopt_shared` |
 | [SciPy](https://scipy.org) | BSD-3-Clause | SciPy Developers, Enthought | Sparse graph algorithms and hierarchical clustering in `gtopt_reduce_network` (`gtopt-net`) |
-| [MATPOWER](https://matpower.org) | BSD-3-Clause (code); case files have their own terms, see section 2 | Power Systems Engineering Research Center (PSERC) and contributors | Source of the `case5`, `case9`, `case14`, `case39` and `case3375wp` test systems and of reference values in several C++ tests |
+| [MATPOWER](https://matpower.org) | BSD-3-Clause (code); case files have their own terms, see section 2 | Power Systems Engineering Research Center (PSERC) and contributors | Source of the `case5`, `case9`, `case14`, `case39` and `case3375wp` test systems and of reference values in several C++ tests; `cases/ac_check_matpower/make_case.py` downloads `case_ACTIVSg2000` / `case_ACTIVSg10k` (synthetic, Birchfield et al. 2017) at run time for the AC-check benchmarks (not redistributed) |
 | [pglib-opf](https://github.com/power-grid-lib/pglib-opf) | Data: CC BY 4.0; software: MIT | A Library of IEEE PES Power Grid Benchmarks, and the holders named in each data file | Linear cost coefficients for `cases/ieee_118b` |
 | [SDDP.jl](https://github.com/odow/SDDP.jl) | MPL-2.0 | Oscar Dowson and SDDP.jl contributors | Hydro-thermal and hydro-valley examples adapted as cases and tests; reference values of the SDDP literature benchmarks |
 | [PSRClassesInterface.jl](https://github.com/psrenergy/PSRClassesInterface.jl) | MPL-2.0 | PSR | Sample PSR SDDP cases used to test `sddp2gtopt` |
@@ -31,7 +31,13 @@ most directly are credited first, in section 1.
 | [PyPSA](https://github.com/PyPSA/PyPSA) | MIT | PyPSA developers | Reference for the cycle-basis Kirchhoff formulation (Hörsch et al., 2018) and the CO2-constraint example restated in `test/source/test_emission_pypsa_port.cpp`. No PyPSA code is included. |
 | [GenX](https://github.com/GenXProject/GenX) | GPL-2.0 | GenX contributors | Its documented `1_three_zones` example was used only as a cross-check for `test/source/test_emission_three_zone_ngcc.cpp`, an independent test built from public factual parameters (EPA natural-gas CO2 factor, EIA / NREL ATB heat rates, O&M and fuel prices; cited in the file). No GenX code, data files or tables are included. |
 | [HiGHS](https://highs.dev) | MIT | HiGHS developers | LP/MIP solver plugin; the optional `highspy` Python package is used by `gtopt_check_lp` |
+| [Ipopt](https://github.com/coin-or/Ipopt) | EPL-2.0 | COIN-OR Foundation | Optional NLP plugin `libgtopt_nlp_ipopt.so` (AC-OPF `ac_opf_solver = ipopt`); linked only into the plugin, loaded at run time |
+| [MUMPS](https://mumps-solver.org) (via Ipopt) | CeCILL-C | MUMPS developers | Ipopt's default sparse linear solver |
+| [SPRAL](https://github.com/ralna/spral) (via Ipopt, optional) | BSD-3-Clause | STFC | Thread-safe sparse linear solver for Ipopt |
 | [COIN-OR](https://www.coin-or.org) CLP, CBC, Osi, CoinUtils | EPL-2.0 | COIN-OR Foundation and contributors | LP/MIP solver plugins (`plugins/osi`) |
+| [SuiteSparse KLU](https://github.com/DrTimothyAldenDavis/SuiteSparse) (with AMD, COLAMD, BTF) | LGPL-2.1-or-later | Timothy A. Davis, Ekanathan Palamadai Natarajan and contributors | Optional sparse LU backend of the AC power flow (`ac_check_linear_solver = klu`): the separately built plugin `libgtopt_sparse_lu_klu.so` (opt-in: `-DGTOPT_SPARSE_LU_KLU=ON`) links the system `libklu` dynamically; nothing is vendored |
+| [SuperLU](https://github.com/xiaoyeli/superlu) | BSD-3-Clause | The Regents of the University of California, through Lawrence Berkeley National Laboratory | Optional sparse LU backend (`ac_check_linear_solver = superlu`): plugin `libgtopt_sparse_lu_superlu.so` (opt-in: `-DGTOPT_SPARSE_LU_SUPERLU=ON`), dynamically linked |
+| [Eigen](https://eigen.tuxfamily.org) | MPL-2.0 | Eigen contributors | Optional sparse LU backend (`ac_check_linear_solver = eigen`): its SparseLU headers are compiled into `source/sparse_lu_eigen.cpp` when configured with `-DGTOPT_SPARSE_LU_EIGEN=ON` (opt-in); no Eigen file is vendored |
 | [SCIP Optimization Suite](https://scipopt.org) | Apache-2.0 (SCIP 9 and later) | Zuse Institute Berlin and contributors | Optional MIP solver plugin (`plugins/scip`) |
 | [NVIDIA cuOpt](https://github.com/NVIDIA/cuopt) | Apache-2.0 (cuOpt); the CUDA runtime is proprietary | NVIDIA Corporation | Optional GPU LP solver plugin (`plugins/cuopt`) |
 
@@ -76,7 +82,7 @@ their vendors; see [`LICENSE-EXCEPTION.md`](LICENSE-EXCEPTION.md).
 | `scripts/gtopt_shared/data/ipcc_emission_factors.json`, `share/gtopt/emissions/` | Default CO2 emission factors and net calorific values from the *2006 IPCC Guidelines for National Greenhouse Gas Inventories*, Vol. 2, Ch. 1 | Factual values, cited in the files; © IPCC |
 | `scripts/cen2gtopt/tests/data/`, `share/gtopt/cogen/`, `share/gtopt/emissions/cen_chile.json`, `scripts/plexos2gtopt/data/` | Small samples and lists taken from the public data of the Chilean system operator, [Coordinador Eléctrico Nacional](https://www.coordinador.cl) (CEN) | Public information of the CEN, cited in each file |
 
-The converters `scripts/rts_gmlc_to_gtopt`, `scripts/nrel118_to_gtopt`,
+The converters `scripts/rtsgmlc2gtopt`, `scripts/nrel2gtopt`,
 `scripts/sienna2gtopt`, `scripts/cucdata2gtopt`, `tools/ucjl2gtopt.py`, `scripts/cen2gtopt`
 and `scripts/plexos2gtopt` read third-party datasets that are **not**
 included in this repository (for example
@@ -113,6 +119,7 @@ build, GTOpt binaries and documentation:
 | [spdlog](https://github.com/gabime/spdlog) 1.15.0 (with its bundled {fmt}) | MIT |
 | [DAW JSON Link](https://github.com/beached/daw_json_link) 3.31.0, [header_libraries](https://github.com/beached/header_libraries) 2.136.0, [utf_range](https://github.com/beached/utf_range) 2.2.6 | Boost Software License 1.0 |
 | [strong_type](https://github.com/rollbear/strong_type) v15 | Boost Software License 1.0 |
+| [xxHash](https://github.com/Cyan4973/xxHash) 0.8.3 (header-only, XXH3-64 checksum of the in-memory LP snapshots) | BSD-2-Clause |
 | [doctest](https://github.com/doctest/doctest) 2.5.0 (tests only) | MIT |
 | [StableCoder cmake-scripts](https://github.com/StableCoder/cmake-scripts) (optional sanitizer/coverage tooling) | Apache-2.0 |
 | [m.css](https://github.com/mosra/m.css) (documentation build only) | MIT |

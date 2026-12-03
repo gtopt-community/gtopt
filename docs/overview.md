@@ -99,7 +99,7 @@ gtopt/
 │   ├── usage.md            #   CLI reference
 │   ├── input-data.md       #   JSON/Parquet format reference
 │   ├── formulation/        #   mathematical LP/MIP formulation
-│   └── methods/            #   sddp.md, cascade.md, monolithic.md
+│   └── methods/            #   sddp.md, cascade.md, monolithic.md, lp-numerics.md
 │
 ├── documentation/          # Doxygen + m.css API docs build
 └── integration_test/       # CMake helpers for end-to-end tests
@@ -135,7 +135,7 @@ Plain C++ structs that represent every element of a power system:
 | **Demand** | `Demand`, `DemandProfile` |
 | **Storage** | `Battery`, `Converter`, `Reservoir`, `Turbine` |
 | **Hydro cascade** | `Junction`, `Waterway`, `Flow`, `Filtration`, `VolumeRight`, `FlowRight` |
-| **Reserves** | `ReserveZone`, `ReserveProvision` |
+| **Reserves** | `ReserveZone`, `ReserveProvision`, `ReserveMarket` |
 | **Time** | `Phase`, `Scene`, `Stage`, `Block`, `Scenario` |
 | **Top-level** | `System` (all components), `Planning` (system + options + simulation) |
 
@@ -305,6 +305,7 @@ blocks, and phases group stages for the SDDP decomposition](diagrams/planning_st
 | `Converter` | Couples a `Battery` to a `Generator` (discharge) and `Demand` (charge) |
 | `ReserveZone` | Up/down spinning-reserve requirement |
 | `ReserveProvision` | Links a generator to a reserve zone |
+| `ReserveMarket` | Day-ahead reserve auction: offer book, caps, bidder priority, pay-as-bid settlement ([Reserve Market](reserve-market.md)) |
 | `Junction` | Hydraulic node in a cascaded hydro system |
 | `Waterway` | Water channel between junctions |
 | `Reservoir` | Storage lake; volume balance in hm³ across blocks |
@@ -424,6 +425,7 @@ Located in `.github/workflows/`:
 | Convert a PLP or pandapower case | [Scripts Guide](scripts-guide.md) |
 | SDDP decomposition | [SDDP Method](methods/sddp.md) |
 | Cascade multi-level method | [Cascade Method](methods/cascade.md) |
+| LP numerical stability (kappa, scaling) | [LP numerics](methods/lp-numerics.md) |
 | Write user-defined constraints | [User Constraints](user-constraints.md) |
 | Verify LP formulation integrity | [LP Fingerprint](lp-fingerprint.md) |
 | Contribute code | [CONTRIBUTING.md](../CONTRIBUTING.md) |

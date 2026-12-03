@@ -10,14 +10,15 @@
 #include <array>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include <fcntl.h>
 #include <gtopt/process_util.hpp>
 #include <spdlog/spdlog.h>
+#include <sys/stat.h>
 #include <unistd.h>  // access, environ
 
 namespace gtopt
@@ -107,34 +108,39 @@ char* const* spawn_environment() noexcept
 
 bool create_exclusive_file(const std::filesystem::path& path) noexcept
 {
-  try {
-    // std::ios::noreplace = exclusive create (O_EXCL): fails on any existing
-    // entry, a dangling symlink included.
-    const std::ofstream out(path, std::ios::out | std::ios::noreplace);
-    if (!out) {
-      return false;
-    }
-    std::error_code ec;
-    std::filesystem::permissions(path,
-                                 std::filesystem::perms::owner_read
-                                     | std::filesystem::perms::owner_write,
-                                 std::filesystem::perm_options::replace,
-                                 ec);
-    return !ec;
-  } catch (...) {
+  // One open(2): O_EXCL fails on any existing entry (a dangling symlink
+  // included, O_NOFOLLOW for good measure) and the file is born 0600, so
+  // there is no window in which it exists with the umask's mode (another
+  // user could open it then and keep the fd) and no chmod by path.
+  constexpr mode_t owner_rw = S_IRUSR | S_IWUSR;
+  // open(2) is variadic by POSIX (the mode argument).
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
+  const int fd = ::open(path.c_str(),
+                        O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                        owner_rw);
+  if (fd < 0) {
     return false;
   }
+  // The umask can only clear bits; make the mode exact anyway (on the fd,
+  // never by path).
+  const bool ok = ::fchmod(fd, owner_rw) == 0;
+  return ::close(fd) == 0 && ok;
 }
 
 std::vector<std::pair<std::string, std::string>> gtopt_environment(
     char* const* envp)
 {
   constexpr std::string_view prefix = "GTOPT_";
-  constexpr std::array<std::string_view, 4> secret_words {
+  // Substrings of a variable name whose value is never logged nor written
+  // to the manifest ("PASS" also covers PASSWD / PASSWORD / PASSPHRASE).
+  constexpr std::array<std::string_view, 7> secret_words {
       "TOKEN",
       "KEY",
       "SECRET",
-      "PASSWORD",
+      "PASS",
+      "CREDENTIAL",
+      "AUTH",
+      "PRIVATE",
   };
   std::vector<std::pair<std::string, std::string>> out;
   for (auto* const* p = envp; p != nullptr && *p != nullptr; ++p) {
@@ -161,9 +167,12 @@ void log_gtopt_environment()
 {
   for (const auto& [name, value] : gtopt_environment(spawn_environment())) {
     if (name.starts_with("GTOPT_TEST_")) {
-      spdlog::warn("environment: {}={} (test hook; not for production runs)",
+      spdlog::warn("environment: {}={} ({})",
                    name,
-                   value);
+                   value,
+                   test_hooks_enabled()
+                       ? "test hook; not for production runs"
+                       : "ignored: test hooks are compiled out of this build");
     } else {
       spdlog::info("environment: {}={}", name, value);
     }

@@ -11,6 +11,7 @@ from .mance_parser import ManceParser
 from .central_parser import CentralParser
 from .block_parser import BlockParser
 from .mance_split import maintenance_centrals_from_xlsm, split_mances
+from .pmin_policy import PminPolicy
 
 
 class GeneratorMaintenance(TypedDict):
@@ -182,13 +183,32 @@ class ManceWriter(BaseWriter):
 
         return [it for it in items if not is_battery(str(it.get("name", "")))]
 
+    def _centrals_by_column(self) -> Dict[str, Dict[str, Any]]:
+        """Parquet column name -> PLP central (for the pmin policy)."""
+        centrals = (
+            getattr(self.central_parser, "items", None)
+            or getattr(self.central_parser, "centrals", None)
+            or []
+        )
+        return {
+            self.pcol_name(str(c["name"]), c["number"]): c
+            for c in centrals
+            if "name" in c and "number" in c
+        }
+
     def to_parquet(
-        self, output_dir: Path, items: Optional[List[Dict[str, Any]]] = None
+        self,
+        output_dir: Path,
+        items: Optional[List[Dict[str, Any]]] = None,
+        pmin_policy: Optional[PminPolicy] = None,
     ) -> Dict[str, List[str]]:
         """Write maintenance data to Parquet/CSV files for pmin and pmax.
 
         With ``--mance-split auto|xlsm`` also writes ``outage_fraction``.
         Battery centrals are left out (see ``_without_battery_centrals``).
+        ``pmin_policy`` (``--thermal-pmin`` / ``--hydro-pmin``, see
+        :mod:`plp2gtopt.pmin_policy`) drops thermal floors and clamps
+        hydro floors to the per-block pmax before writing.
         """
         cols: Dict[str, List[str]] = {"pmin": [], "pmax": [], "outage_fraction": []}
         if items is None:
@@ -200,6 +220,10 @@ class ManceWriter(BaseWriter):
             self.write_dataframe(df_out, output_dir, "outage_fraction")
             cols["outage_fraction"] = df_out.columns.tolist()
         df_pmin, df_pmax = self.to_dataframe(items)
+        if pmin_policy is not None:
+            df_pmin = pmin_policy.frames(df_pmin, df_pmax, self._centrals_by_column())
+            if not [c for c in df_pmin.columns if c != "stage"]:
+                df_pmin = pd.DataFrame()
 
         cols["pmin"] = df_pmin.columns.tolist() if not df_pmin.empty else []
         cols["pmax"] = df_pmax.columns.tolist() if not df_pmax.empty else []

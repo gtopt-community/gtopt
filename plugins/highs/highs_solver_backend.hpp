@@ -174,6 +174,7 @@ public:
   [[nodiscard]] int get_threads() const override;
   [[nodiscard]] bool get_presolve() const override;
   [[nodiscard]] int get_log_level() const override;
+  [[nodiscard]] std::optional<double> get_mip_gap_abs() const override;
 
   // ---- diagnostics ----
   [[nodiscard]] std::optional<double> get_kappa() const override;
@@ -194,6 +195,12 @@ public:
   [[nodiscard]] std::unique_ptr<SolverBackend> clone() const override;
 
 private:
+  /// @p opts with `threads <= 0` resolved for the current model (every
+  /// physical core for a MIP, a small pool for an LP).
+  [[nodiscard]] SolverOptions resolved_options(const SolverOptions& opts) const;
+  /// Re-resolve an automatic thread count right before run().
+  void refresh_auto_threads();
+
   std::unique_ptr<Highs> m_highs_;
   HighsPrep m_prep_;
 

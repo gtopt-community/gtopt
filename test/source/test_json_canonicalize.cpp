@@ -187,8 +187,9 @@ TEST_CASE(
   // Input: a PLP-flavoured `VolMax` key under `--naming-dialect=gtopt`.
   // - naming_dialects.json maps VolMax → emax (reservoir, plp).
   // - unit_dialects.json has emax/gtopt=Mm3 and emax/plp=hm3.
-  // The canonicalize pass should rewrite the key to `emax` and, in
-  // the spdlog stream, emit the UNIT MISMATCH error for hm3 vs Mm3.
+  // The canonicalize pass should rewrite the key to `emax`.  Since the
+  // SI unit catalog the hm3 vs Mm3 pair is no UNIT MISMATCH
+  // (conversion factor 1): only the dialect warning remains.
   const auto out = canonicalize_json_keys(R"({"VolMax": 1500})",
                                           /*enforce_dialect=*/"gtopt");
   CHECK(out == R"({"emax": 1500})");

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import collections
 import csv
+import dataclasses
 import logging
 import lzma
 import re
@@ -31,6 +32,8 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
+from datetime import datetime
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from gtopt_shared import safe_archive
 
@@ -73,8 +76,8 @@ def load_block_layout_from_accdb(
         logger.warning("accdb not found: %s", accdb_path)
         return ()
     try:
-        result = subprocess.run(
-            ["mdb-export", str(accdb_path), "t_phase_3"],
+        result = subprocess.run(  # noqa: S603 - argument list, no shell
+            ["mdb-export", "--", str(accdb_path), "t_phase_3"],  # noqa: S607 - tool resolved on PATH
             capture_output=True,
             text=True,
             check=True,
@@ -339,9 +342,9 @@ def extract_accdb_from_res_zip(res_zip_path: Path) -> Path | None:
     if res_zip_path.suffix == ".xz":
         plain_zip = scratch / res_zip_path.with_suffix("").name
         try:
-            with lzma.open(res_zip_path, "rb") as src, plain_zip.open("wb") as dst:
-                dst.write(src.read())
-        except (lzma.LZMAError, OSError) as exc:
+            with lzma.open(res_zip_path, "rb") as src:
+                safe_archive.copy_file_limited(src, plain_zip, what=str(res_zip_path))
+        except (lzma.LZMAError, OSError, safe_archive.ArchiveLimitError) as exc:
             logger.warning("could not decompress %s: %s", res_zip_path, exc)
             return None
 
@@ -443,8 +446,8 @@ def cache_plexos_tables(
             # Cache is fresh; skip re-extraction.
             continue
         try:
-            result = subprocess.run(
-                ["mdb-export", str(accdb_path), table],
+            result = subprocess.run(  # noqa: S603 - argument list, no shell
+                ["mdb-export", "--", str(accdb_path), table],  # noqa: S607 - tool resolved on PATH
                 capture_output=True,
                 text=False,
                 check=True,
@@ -460,8 +463,8 @@ def cache_plexos_tables(
         # ``-19`` on the multi-hundred-MB ``t_data_0`` solution table took
         # >120 s and timed out into a half-written, undecompressable file.
         try:
-            proc = subprocess.run(
-                ["zstd", "-q", "-f", "-3", "-o", str(out_path)],
+            proc = subprocess.run(  # noqa: S603 - argument list, no shell
+                ["zstd", "-q", "-f", "-3", "-o", str(out_path)],  # noqa: S607 - tool resolved on PATH
                 input=result.stdout,
                 capture_output=True,
                 check=True,
@@ -488,8 +491,8 @@ def _read_cached_csv(cache_dir: Path, table: str) -> list[dict[str, str]] | None
     if not path.is_file():
         return None
     try:
-        proc = subprocess.run(
-            ["zstd", "-dc", str(path)],
+        proc = subprocess.run(  # noqa: S603 - argument list, no shell
+            ["zstd", "-dc", str(path)],  # noqa: S607 - tool resolved on PATH
             capture_output=True,
             text=True,
             check=True,
@@ -814,47 +817,170 @@ def extract_generator_commit_per_period(
     return out
 
 
-def extract_fuel_offtake_caps(
-    cache_dir: Path,
-) -> dict[str, tuple[float, float]] | None:
-    """Read PLEXOS ``FueMaxOff*`` Constraint RHS values from the cached
-    solution tables.
+@dataclasses.dataclass(frozen=True)
+class FuelOfftakeConstraint:
+    """One PLEXOS ``FueMaxOffDay_*`` / ``FueMaxOffWeek_*`` solution row set.
 
-    PLEXOS-CEN-PCP creates ``FueMaxOffWeek_<fuel>`` and
-    ``FueMaxOffDay_<fuel>`` Constraint objects ONLY in the solution
-    ``.accdb`` (the constraints are synthesised by PLEXOS at solve
-    time from contractual data that isn't in the input
-    ``DBSEN_PRGDIARIO.xml``).  These constraints cap the total fuel
-    offtake (Σ_g heat_rate(g) × generation(g)) over a week or a day
-    per fuel.
-
-    Reads:
-      - ``t_object`` to find ``FueMaxOff*`` Constraint objects.
-      - ``t_membership`` (collection 54: Fuel→Constraints) to map
-        each constraint to its specific Fuel.
-      - ``t_property``/``t_key``/``t_data_0`` to read the per-block
-        decomposed RHS (property id ``RHS``, typically 3073) and
-        sum it into the total weekly/daily cap.
-
-    Returns a mapping ``{fuel_name: (cap_value, scope_hours)}`` where
-    ``scope_hours`` is 168 for Week-scoped constraints, 24 for
-    Day-scoped, and ``cap_value`` is the SUM of the per-block RHS
-    over the horizon (in PLEXOS fuel units — typically GWh thermal
-    or TJ).  When ``cache_dir`` is missing or any table can't be
-    read, returns ``None``.
+    ``total`` is the horizon budget ``Σ_p dur_p · RHS_p`` [fuel units]:
+    the per-period RHS PLEXOS publishes is a RATE (fuel units per hour:
+    a weekly cap ``C`` ships as ``C / 168`` on every period), so each
+    period contributes its duration in hours times the rate.  On a
+    168 × 1 h layout this is the plain sum; on an aggregated layout
+    (hourly first day + multi-hour later periods) the plain sum
+    underestimates the cap.  ``day_totals[d]`` is the same weighted sum
+    restricted to calendar day ``d`` of the horizon (a period belongs to
+    the day its last interval falls in, the day-flush rule of gtopt's
+    ``daily_sum``).  ``unweighted_total`` keeps the legacy ``Σ_p RHS_p``.
     """
-    objects = _read_cached_csv(cache_dir, "t_object")
-    classes = _read_cached_csv(cache_dir, "t_class")
-    members = _read_cached_csv(cache_dir, "t_membership")
-    keys = _read_cached_csv(cache_dir, "t_key")
-    data0 = _read_cached_csv(cache_dir, "t_data_0")
-    props = _read_cached_csv(cache_dir, "t_property")
+
+    name: str
+    fuel: str
+    scope_hours: float
+    total: float
+    unweighted_total: float
+    day_totals: tuple[float, ...] = ()
+
+
+_TableGetter = Callable[[str], "list[dict[str, str]] | None"]
+
+
+def _solution_period_hours(
+    cache_dir: Path | _TableGetter,
+) -> tuple[dict[int, float], dict[int, int]]:
+    """``({period_id: hours}, {period_id: day_index})`` of the ST phase.
+
+    Reads ``t_phase_3`` (interval → period) and ``t_period_0`` (interval
+    datetimes, ``day_id``).  The interval length is the spacing of the
+    first two ``t_period_0`` datetimes (1 h when unreadable).  Periods
+    absent from ``t_phase_3`` (or a cache without it) are missing from
+    both maps; callers treat them as one interval long, on the day of
+    ``(period_id - 1) // 24``.
+    """
+    get = _cache_getter(cache_dir) if isinstance(cache_dir, Path) else cache_dir
+    phase = get("t_phase_3") or []
+    period0 = get("t_period_0") or []
+    interval_h = 1.0
+    stamps: list[datetime] = []
+    for row in period0[:2]:
+        raw = (row.get("datetime") or "").strip()
+        for fmt in ("%m/%d/%y %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%m/%d/%Y %H:%M:%S"):
+            try:
+                stamps.append(datetime.strptime(raw, fmt))
+                break
+            except ValueError:
+                continue
+    if len(stamps) == 2 and stamps[1] > stamps[0]:
+        interval_h = (stamps[1] - stamps[0]).total_seconds() / 3600.0
+    day_of_interval: dict[int, int] = {}
+    day_ids: list[int] = []
+    for row in period0:
+        try:
+            iv = int(row.get("interval_id", ""))
+            day = int(row.get("day_id", ""))
+        except ValueError:
+            continue
+        day_of_interval[iv] = day
+        day_ids.append(day)
+    first_day = min(day_ids) if day_ids else 1
+    hours: dict[int, float] = {}
+    last_iv: dict[int, int] = {}
+    for row in phase:
+        try:
+            iv = int(row.get("interval_id", ""))
+            per = int(row.get("period_id", ""))
+        except ValueError:
+            continue
+        hours[per] = hours.get(per, 0.0) + interval_h
+        last_iv[per] = max(last_iv.get(per, 0), iv)
+    per_day: dict[int, int] = {}
+    ivs_per_day = max(int(round(24.0 / interval_h)), 1) if interval_h > 0 else 24
+    for per, iv in last_iv.items():
+        if iv in day_of_interval:
+            per_day[per] = day_of_interval[iv] - first_day
+        else:
+            per_day[per] = (iv - 1) // ivs_per_day
+    return hours, per_day
+
+
+def _cache_getter(cache_dir: Path) -> _TableGetter:
+    """Table reader over a ``cache_plexos_tables`` directory."""
+    return lambda table: _read_cached_csv(cache_dir, table)
+
+
+def extract_fuel_offtake_constraints(
+    cache_dir: Path,
+) -> list[FuelOfftakeConstraint] | None:
+    """:func:`fuel_offtake_constraints_from` over a solution-table cache."""
+    get = _cache_getter(cache_dir)
+    return fuel_offtake_constraints_from(get, lambda _keys: get("t_data_0"))
+
+
+def read_fuel_offtake_constraints_from_accdb(
+    accdb_path: Path,
+) -> list[FuelOfftakeConstraint] | None:
+    """The ``FueMaxOff*`` caps straight from a solution ``.accdb``.
+
+    Reads ONLY what the caps need: the small dictionary tables and the
+    ``t_data_0`` rows of the caps' RHS keys (streamed from
+    ``mdb-export`` and filtered on the fly — the rest of the solution is
+    never stored).  ``None`` without ``mdb-export`` or on a read error.
+    """
+    if not _have_mdb_tools() or not Path(accdb_path).is_file():
+        return None
+    small: dict[str, list[dict[str, str]] | None] = {}
+
+    def get(table: str) -> list[dict[str, str]] | None:
+        if table not in small:
+            small[table] = _mdb_table(Path(accdb_path), table)
+        return small[table]
+
+    def data0(keys: set[str]) -> list[dict[str, str]] | None:
+        with subprocess.Popen(  # noqa: S603 - argument list, no shell
+            ["mdb-export", "--", str(accdb_path), "t_data_0"],  # noqa: S607 - tool resolved on PATH
+            stdout=subprocess.PIPE,
+            text=True,
+        ) as proc:
+            assert proc.stdout is not None  # noqa: S101 - PIPE requested
+            rows = [r for r in csv.DictReader(proc.stdout) if r.get("key_id") in keys]
+        if proc.returncode != 0:
+            logger.warning("mdb-export t_data_0 failed on %s", accdb_path)
+            return None
+        return rows
+
+    return fuel_offtake_constraints_from(get, data0)
+
+
+def fuel_offtake_constraints_from(  # noqa: C901 - one table walk
+    get: _TableGetter,
+    data0_for: Callable[[set[str]], "list[dict[str, str]] | None"],
+) -> list[FuelOfftakeConstraint] | None:
+    """Read every PLEXOS ``FueMaxOff*`` Constraint from the cached solution.
+
+    PLEXOS creates ``FueMaxOffWeek_<fuel>`` and ``FueMaxOffDay_<fuel>``
+    Constraint objects ONLY in the solution ``.accdb`` (synthesised at
+    solve time from the Fuel ``Max Offtake Week`` / ``Max Offtake Day``
+    properties).  They cap the fuel offtake ``Σ_g heat_rate_g · gen_g``
+    over a week or a calendar day.
+
+    Reads ``t_object`` / ``t_class`` / ``t_membership`` (Fuel →
+    Constraints) / ``t_property`` / ``t_key`` / ``t_data_0`` for the
+    per-period RHS (property ``RHS``), plus ``t_phase_3`` / ``t_period_0``
+    for the period durations and days (see :class:`FuelOfftakeConstraint`).
+
+    Returns one record per (constraint, fuel) with a positive budget,
+    sorted by name; ``[]`` when the solution has none; ``None`` when a
+    table can't be read.
+    """
+    objects = get("t_object")
+    classes = get("t_class")
+    members = get("t_membership")
+    keys = get("t_key")
+    props = get("t_property")
     if objects is None or classes is None or members is None:
         return None
-    if keys is None or data0 is None or props is None:
+    if keys is None or props is None:
         return None
 
-    # Locate the "Constraint" class id and the "RHS" property id.
     cls_id_constraint = next(
         (c["class_id"] for c in classes if c["name"] == "Constraint"), None
     )
@@ -864,7 +990,6 @@ def extract_fuel_offtake_caps(
 
     obj_name = {o["object_id"]: o["name"] for o in objects}
 
-    # Constraint objects whose name starts with ``FueMaxOff``.
     fue_constraints: dict[str, tuple[str, float]] = {}
     for o in objects:
         if o.get("class_id") != cls_id_constraint:
@@ -874,13 +999,10 @@ def extract_fuel_offtake_caps(
             continue
         scope_hours = 168.0 if name.startswith("FueMaxOffWeek_") else 24.0
         fue_constraints[o["object_id"]] = (name, scope_hours)
-
     if not fue_constraints:
-        return {}
+        return []
 
-    # Fuel→Constraint memberships (collection 54): parent=Fuel,
-    # child=Constraint.  Group by constraint oid to find the
-    # capped fuel.
+    # Fuel→Constraint memberships: parent=Fuel, child=Constraint.
     constraint_to_fuel: dict[str, str] = {}
     for m in members:
         if m.get("child_object_id") in fue_constraints:
@@ -888,10 +1010,8 @@ def extract_fuel_offtake_caps(
             if parent_name:
                 constraint_to_fuel[m["child_object_id"]] = parent_name
 
-    # Map (constraint_oid → set of key_ids with RHS property).
-    # Memberships involving the constraint span multiple collections
-    # (System→Constraints, Fuel→Constraints); we accept ANY membership
-    # whose either endpoint is the constraint's oid.
+    # Memberships involving the constraint span several collections
+    # (System→Constraints, Fuel→Constraints); accept either endpoint.
     constraint_mid: dict[str, set[str]] = {}
     for m in members:
         oid_p = m.get("parent_object_id", "")
@@ -911,54 +1031,128 @@ def extract_fuel_offtake_caps(
                     rhs_key_to_constraint[k["key_id"]] = cid
                     break
 
-    # Collect per-period RHS values per constraint (PLEXOS publishes a
-    # row per period).  We keep both the per-period profile and the
-    # rolled-up sum; the per-period values are the authoritative
-    # PLEXOS limits (they vary substantially across the horizon —
-    # e.g. ``FueMaxOffWeek_Gas_Yungay_GN_A`` ranges 0.488 → 14.51 per
-    # block), and the uniform decomposition currently used by
-    # ``_build_fuel_offtake_caps_ucs`` collides head-on with PLEXOS
-    # Fixed-Load forced dispatch when the gen's fuel coef × forced MW
-    # exceeds the uniform-average per-block RHS.
-    rhs_sum: dict[str, float] = {}
-    rhs_per_period: dict[str, dict[int, float]] = {}
+    data0 = data0_for(set(rhs_key_to_constraint))
+    if data0 is None:
+        return None
+    period_hours, period_day = _solution_period_hours(get)
+    total: dict[str, float] = {}
+    plain: dict[str, float] = {}
+    by_day: dict[str, dict[int, float]] = {}
     for d in data0:
         kid = d.get("key_id", "")
-        if kid in rhs_key_to_constraint:
-            try:
-                v = float(d.get("value", "0"))
-                p = int(d.get("period_id", "0"))
-            except ValueError:
-                continue
-            cid = rhs_key_to_constraint[kid]
-            rhs_sum[cid] = rhs_sum.get(cid, 0.0) + v
-            rhs_per_period.setdefault(cid, {})[p] = v
+        if kid not in rhs_key_to_constraint:
+            continue
+        try:
+            v = float(d.get("value", "0"))
+            p = int(d.get("period_id", "0"))
+        except ValueError:
+            continue
+        cid = rhs_key_to_constraint[kid]
+        dur = period_hours.get(p, 1.0)
+        day = period_day.get(p, (p - 1) // 24)
+        total[cid] = total.get(cid, 0.0) + dur * v
+        plain[cid] = plain.get(cid, 0.0) + v
+        per_day = by_day.setdefault(cid, {})
+        per_day[day] = per_day.get(day, 0.0) + dur * v
 
-    # Build the final {fuel_name: (cap, scope_hours, rhs_profile)}
-    # mapping.  When multiple constraints reference the same fuel
-    # (Day + Week), keep the TIGHTER cap (smaller per-hour rate);
-    # propagate the chosen constraint's per-period profile too.
-    result: dict[str, tuple[float, float]] = {}
-    chosen_per_period: dict[str, dict[int, float]] = {}
-    for cid, (_, scope_h) in fue_constraints.items():
+    out: list[FuelOfftakeConstraint] = []
+    for cid, (name, scope_h) in fue_constraints.items():
         fuel = constraint_to_fuel.get(cid)
-        cap = rhs_sum.get(cid)
+        cap = total.get(cid)
         if not fuel or cap is None or cap <= 0.0:
             continue
-        existing = result.get(fuel)
-        # Compare in per-hour terms (cap / scope) so Day vs Week are
-        # apples-to-apples.
-        if existing is None or (cap / scope_h) < (existing[0] / existing[1]):
-            result[fuel] = (cap, scope_h)
-            chosen_per_period[fuel] = rhs_per_period.get(cid, {})
-    # Stash the per-period profiles on the function object so
-    # ``_build_fuel_offtake_caps_ucs`` can fetch them by fuel name
-    # without changing the legacy ``(cap, scope_hours)`` return-type
-    # contract.  Read by callers as
-    # ``extract_fuel_offtake_caps.rhs_per_period.get(fuel)``.
-    extract_fuel_offtake_caps.rhs_per_period = chosen_per_period  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
+        days = by_day.get(cid, {})
+        n_days = max(days) + 1 if days else 0
+        out.append(
+            FuelOfftakeConstraint(
+                name=name,
+                fuel=fuel,
+                scope_hours=scope_h,
+                total=cap,
+                unweighted_total=plain.get(cid, 0.0),
+                day_totals=tuple(days.get(i, 0.0) for i in range(n_days)),
+            )
+        )
+    out.sort(key=lambda c: c.name)
+    return out
 
+
+def extract_fuel_offtake_caps(
+    cache_dir: Path,
+    *,
+    weighted: bool = True,
+) -> dict[str, tuple[float, float]] | None:
+    """``{fuel: (cap, scope_hours)}`` — the TIGHTER ``FueMaxOff*`` per fuel.
+
+    The single-budget view of :func:`extract_fuel_offtake_constraints`:
+    when a fuel has both a Day and a Week constraint, the one with the
+    smaller per-hour rate (``cap / scope_hours``) wins.  ``cap`` is the
+    duration-weighted horizon budget; ``weighted=False`` restores the
+    legacy plain ``Σ_p RHS_p`` (``--plexos-fuel-day-caps legacy``).
+    ``None`` when the cache can't be read.
+    """
+    records = extract_fuel_offtake_constraints(cache_dir)
+    if records is None:
+        return None
+    return tightest_fuel_offtake_caps(records, weighted=weighted)
+
+
+def tightest_fuel_offtake_caps(
+    records: Iterable[FuelOfftakeConstraint], *, weighted: bool = True
+) -> dict[str, tuple[float, float]]:
+    """``{fuel: (cap, scope_hours)}`` of the smallest per-hour rate."""
+    result: dict[str, tuple[float, float]] = {}
+    for rec in records:
+        cap = rec.total if weighted else rec.unweighted_total
+        if cap <= 0.0:
+            continue
+        existing = result.get(rec.fuel)
+        if existing is None or (cap / rec.scope_hours) < (existing[0] / existing[1]):
+            result[rec.fuel] = (cap, rec.scope_hours)
     return result
+
+
+def _mdb_table(accdb_path: Path, table: str) -> list[dict[str, str]] | None:
+    """One small table of a solution ``.accdb`` via ``mdb-export``."""
+    if not _have_mdb_tools() or not accdb_path.is_file():
+        return None
+    try:
+        proc = subprocess.run(  # noqa: S603 - argument list, no shell
+            ["mdb-export", "--", str(accdb_path), table],  # noqa: S607 - tool resolved on PATH
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        logger.warning("mdb-export %s failed on %s: %s", table, accdb_path, exc)
+        return None
+    return list(csv.DictReader(proc.stdout.splitlines()))
+
+
+def solution_constraint_names(
+    cache_dir: Path | None, accdb_path: Path | None = None
+) -> frozenset[str] | None:
+    """Names of the ``Constraint`` objects PLEXOS kept in its solution.
+
+    PLEXOS writes every constraint of the solved model to the solution
+    ``t_object``; one it dropped from the schedule is absent.  Read from
+    the solution-table cache, else straight from the ``.accdb`` (two small
+    tables).  ``None`` when neither is readable (no evidence either way).
+    """
+    objects: list[dict[str, str]] | None = None
+    classes: list[dict[str, str]] | None = None
+    if cache_dir is not None and Path(cache_dir).is_dir():
+        objects = _read_cached_csv(cache_dir, "t_object")
+        classes = _read_cached_csv(cache_dir, "t_class")
+    if (objects is None or classes is None) and accdb_path is not None:
+        objects = _mdb_table(Path(accdb_path), "t_object")
+        classes = _mdb_table(Path(accdb_path), "t_class")
+    if objects is None or classes is None:
+        return None
+    cls = next((c["class_id"] for c in classes if c.get("name") == "Constraint"), None)
+    if cls is None:
+        return None
+    return frozenset(o.get("name", "") for o in objects if o.get("class_id") == cls)
 
 
 def auto_discover_res_zip(input_bundle: Path) -> Path | None:
@@ -973,9 +1167,18 @@ def auto_discover_res_zip(input_bundle: Path) -> Path | None:
     * ``input_bundle`` is the **DATOS file** — replace the leading
       ``DATOS`` with ``RES`` and check the sibling next to it.
 
+    A symlinked DATOS file is looked up next to the link first, then next
+    to its target (a ``DATOS`` linked into a scratch dir beside a ``RES``
+    used to miss it, as only the target's directory was searched).
+
     Returns ``None`` when no matching ``RES`` archive is found.
     """
-    input_bundle = input_bundle.resolve()
+    given = Path(input_bundle)
+    if given.name.startswith("DATOS") and not given.is_dir():
+        sibling = given.parent / ("RES" + given.name[len("DATOS") :])
+        if sibling.exists():
+            return sibling
+    input_bundle = given.resolve()
     if input_bundle.is_dir():
         # CEN PCP bundle dirs ship ``DATOS<DATE>.zip[.xz]`` next to
         # ``RES<DATE>.zip[.xz]`` INSIDE the dir, so scan the dir itself

@@ -25,6 +25,8 @@ gtopt_usage [--hours-per-year H] [--pmin-band FRAC] usage RUN \
     [--per stage|year|horizon] [--params maint.json] [--csv DIR]
 gtopt_usage [--hours-per-year H] [--pmin-band FRAC] theta BASE SSCC \
     --params maint.json [--csv DIR] [--json PATH]
+gtopt_usage maintenance BASE SSCC --counters wear.json \
+    [--calendar CSV] [--start-date DATE] [--csv DIR] [--json PATH]
 ```
 
 | Option | Effect |
@@ -34,6 +36,12 @@ gtopt_usage [--hours-per-year H] [--pmin-band FRAC] theta BASE SSCC \
 | `--pmin-band FRAC` | Count hours with `p ≤ Pmin·u·(1+FRAC)` as "near pmin" (uses `Commitment/usage_pmin_sol`), instead of gtopt's at-floor indicator |
 | `--hours-per-year` | Length of an accounting year (default 8760) |
 | `--csv` / `--json` | Write the tables |
+| `--planning JSON` | Planning JSON of `usage` |
+| `--planning-a JSON` / `--planning-b JSON` | Planning JSON of run A / B (`theta`, `maintenance`) |
+| `--counters JSON` | Counter parameters of `maintenance` (below) |
+| `--calendar CSV`, `--start-date`, `--outage-type`, `--no-outage-calendar`, `--initial CSV`, `--discount-rate` | `maintenance` calendar and counters (below) |
+| `--width N` | Console table width |
+| `-v`, `--verbose` | Debug logging |
 
 Exit codes: 0 ok, 2 bad input (missing directory, bad parameter file).
 

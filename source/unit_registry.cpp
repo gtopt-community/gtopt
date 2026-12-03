@@ -4,6 +4,7 @@
  */
 
 #include <cstdlib>
+#include <format>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -17,6 +18,7 @@
 #include <gtopt/json/json_basic_types.hpp>
 #include <gtopt/json/json_parse_policy.hpp>
 #include <gtopt/unit_registry.hpp>
+#include <gtopt/units.hpp>
 #include <gtopt/units_builtin.hpp>
 #include <spdlog/spdlog.h>
 
@@ -94,7 +96,12 @@ void UnitRegistry::build_from_json(std::string_view json_content)
   using unit_registry_detail::UnitsFile;
   UnitsFile file;
   try {
-    file = daw::json::from_json<UnitsFile>(json_content, StrictParsePolicy);
+    // Own, NUL-backed copy: daw's number scanner may read one byte past
+    // the end of a view that is not (audit D-02); json_document() adds the
+    // comment sentinel (D-13) and keeps the bounded (runtime) scanner.
+    std::string text {json_content};
+    file =
+        daw::json::from_json<UnitsFile>(json_document(text), StrictParsePolicy);
   } catch (const std::exception& ex) {
     throw std::runtime_error(
         std::format("unit_registry: parse error: {}", ex.what()));
@@ -186,6 +193,39 @@ std::optional<std::string_view> UnitRegistry::class_agnostic_unit_for(
   return found;
 }
 
+std::optional<units::Unit> UnitRegistry::resolve(std::string_view class_name,
+                                                 std::string_view canonical,
+                                                 std::string_view dialect,
+                                                 units::UnitMode mode) const
+{
+  const auto unit = unit_for(class_name, canonical, dialect);
+  if (!unit.has_value()) {
+    return std::nullopt;
+  }
+  auto parsed = units::UnitCatalog::instance().parse(*unit, mode);
+  if (!parsed) {
+    return std::nullopt;
+  }
+  return std::move(*parsed);
+}
+
+std::vector<std::string> UnitRegistry::validate(
+    const units::UnitCatalog& catalog, units::UnitMode mode) const
+{
+  std::vector<std::string> errors;
+  for (const auto& [key, unit] : m_units_) {
+    const auto& [k_class, k_canonical, k_dialect] = key;
+    if (const auto parsed = catalog.parse(unit, mode); !parsed) {
+      errors.push_back(std::format("({}, {}, {}): {}",
+                                   k_class,
+                                   k_canonical,
+                                   k_dialect,
+                                   parsed.error().message));
+    }
+  }
+  return errors;
+}
+
 std::optional<std::filesystem::path> find_units_file()
 {
   namespace fs = std::filesystem;
@@ -220,6 +260,9 @@ UnitRegistry load_unit_registry()
   if (const auto path = find_units_file(); path.has_value()) {
     try {
       UnitRegistry r {*path};
+      for (const auto& err : r.validate(units::UnitCatalog::instance())) {
+        spdlog::warn("unit_registry: override '{}': {}", path->string(), err);
+      }
       spdlog::info(
           "unit_registry: loaded override '{}' ($GTOPT_UNIT_DIALECTS_FILE, "
           "{} entries)",

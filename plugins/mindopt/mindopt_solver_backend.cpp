@@ -194,13 +194,16 @@ void apply_options_to_env(MDOenv* env, const SolverOptions& opts)
   if (const auto beps = opts.barrier_eps; beps && *beps > 0) {
     MDOsetdblparam(env, MDO_DBL_PAR_IPM_GAP_TOLERANCE, *beps);
   }
-  // Target relative MIP optimality gap.  MindOpt uses
-  // `MDO_DBL_PAR_MIP_GAP_REL` (relative); the absolute counterpart
-  // `MDO_DBL_PAR_MIP_GAP_ABS` is intentionally not exposed — every
-  // other backend in gtopt uses the relative gap as the user-facing
-  // knob.  Ignored on continuous LPs.
+  // Target relative / absolute MIP optimality gaps
+  // (`MDO_DBL_PAR_MIP_GAP_REL` / `MDO_DBL_PAR_MIP_GAP_ABS`).  The
+  // absolute gap is already in raw (scaled) objective units —
+  // LinearInterface divides by `scale_objective`.  Ignored on
+  // continuous LPs.
   if (const auto gap = opts.mip_gap; gap && *gap > 0) {
     MDOsetdblparam(env, MDO_DBL_PAR_MIP_GAP_REL, *gap);
+  }
+  if (const auto gap_abs = opts.mip_gap_abs; gap_abs && *gap_abs > 0.0) {
+    MDOsetdblparam(env, MDO_DBL_PAR_MIP_GAP_ABS, *gap_abs);
   }
   if (const auto sols = opts.mip_solution_limit; sols && *sols > 0) {
     MDOsetintparam(env, MDO_INT_PAR_MIP_MAX_SOLS, *sols);
@@ -277,6 +280,9 @@ void apply_options_to_env(MDOenv* env, const SolverOptions& opts)
     if (const auto* warm =
             cached_sibling_param_file(opts.param_file, "mindopt_warmstart.prm"))
     {
+      // A pinned method overrides the typed algorithm: say so.
+      warn_warm_start_method_conflict_once(
+          "mindopt", *warm, opts.algorithm, "mindopt_warmstart.prm");
       for (const auto& [name, value] : *warm) {
         set_mindopt_param(env, name, value);
       }
@@ -1072,7 +1078,9 @@ bool MindOptSolverBackend::set_mip_start(
     return false;
   }
   if (effort == MipStartEffort::repair) {
-    MDOsetdblparam(m_env_, MDO_DBL_PAR_MIP_HEURISTICS, 0.5);
+    for_each_param_env_(
+        [](MDOenv* env)
+        { MDOsetdblparam(env, MDO_DBL_PAR_MIP_HEURISTICS, 0.5); });
   }
   MDOsetdblattrarray(m_model_,
                      MDO_DBL_ATTR_START,
@@ -1171,9 +1179,43 @@ void MindOptSolverBackend::capture_effort_()
   }
 }
 
+int MindOptSolverBackend::optimize_()
+{
+  // NumIntVars / NumBinVars, not IsInteger: IsInteger is not a model
+  // attribute in 2.3.0, and the failed query left an error that the next
+  // MDOoptimize returned (rc -2011).
+  auto* env = model_env_();
+  int method = -1;
+  int n_int = 0;
+  int n_bin = 0;
+  const bool guard = env != nullptr
+      && MDOgetintparam(env, MDO_INT_PAR_METHOD, &method) == MDO_OKAY
+      && method == 2
+      && MDOgetintattr(m_model_, MDO_INT_ATTR_NUM_INT_VARS, &n_int) == MDO_OKAY
+      && MDOgetintattr(m_model_, MDO_INT_ATTR_NUM_BIN_VARS, &n_bin) == MDO_OKAY
+      && (n_int + n_bin) > 0;
+  if (guard) {
+    static std::once_flag warned;
+    std::call_once(warned,
+                   []
+                   {
+                     spdlog::info(
+                         "mindopt: barrier (Method 2) is not used on a MIP "
+                         "model (MindOpt 2.3.0 crashes on it); the MIP "
+                         "solves with Method auto, LP solves keep barrier");
+                   });
+    MDOsetintparam(env, MDO_INT_PAR_METHOD, -1);
+  }
+  const int rc = MDOoptimize(m_model_);
+  if (guard) {
+    MDOsetintparam(env, MDO_INT_PAR_METHOD, method);
+  }
+  return rc;
+}
+
 void MindOptSolverBackend::initial_solve()
 {
-  const int rc = MDOoptimize(m_model_);
+  const int rc = optimize_();
   if (rc != MDO_OKAY && rc != MDO_NO_SOLN) {
     check_error(rc, "MDOoptimize");
   }
@@ -1182,7 +1224,7 @@ void MindOptSolverBackend::initial_solve()
 
 void MindOptSolverBackend::resolve()
 {
-  const int rc = MDOoptimize(m_model_);
+  const int rc = optimize_();
   if (rc != MDO_OKAY && rc != MDO_NO_SOLN) {
     check_error(rc, "MDOoptimize");
   }
@@ -1196,15 +1238,16 @@ SolveEffort MindOptSolverBackend::last_solve_effort() const
 
 void MindOptSolverBackend::engage_robust_solve()
 {
-  if (m_env_ == nullptr) {
+  auto* const env = model_env_();
+  if (env == nullptr) {
     return;
   }
 
   if (!m_saved_robust_state_.has_value()) {
     RobustState saved {};
-    MDOgetdblparam(m_env_, MDO_DBL_PAR_SPX_DUAL_TOLERANCE, &saved.dual_tol);
-    MDOgetdblparam(m_env_, MDO_DBL_PAR_SPX_PRIMAL_TOLERANCE, &saved.primal_tol);
-    MDOgetdblparam(m_env_, MDO_DBL_PAR_IPM_GAP_TOLERANCE, &saved.ipm_gap_tol);
+    MDOgetdblparam(env, MDO_DBL_PAR_SPX_DUAL_TOLERANCE, &saved.dual_tol);
+    MDOgetdblparam(env, MDO_DBL_PAR_SPX_PRIMAL_TOLERANCE, &saved.primal_tol);
+    MDOgetdblparam(env, MDO_DBL_PAR_IPM_GAP_TOLERANCE, &saved.ipm_gap_tol);
     saved.engage_count = 0;
     m_saved_robust_state_ = saved;
   }
@@ -1213,20 +1256,21 @@ void MindOptSolverBackend::engage_robust_solve()
   double cur_dual = 0.0;
   double cur_primal = 0.0;
   double cur_ipm = 0.0;
-  MDOgetdblparam(m_env_, MDO_DBL_PAR_SPX_DUAL_TOLERANCE, &cur_dual);
-  MDOgetdblparam(m_env_, MDO_DBL_PAR_SPX_PRIMAL_TOLERANCE, &cur_primal);
-  MDOgetdblparam(m_env_, MDO_DBL_PAR_IPM_GAP_TOLERANCE, &cur_ipm);
+  MDOgetdblparam(env, MDO_DBL_PAR_SPX_DUAL_TOLERANCE, &cur_dual);
+  MDOgetdblparam(env, MDO_DBL_PAR_SPX_PRIMAL_TOLERANCE, &cur_primal);
+  MDOgetdblparam(env, MDO_DBL_PAR_IPM_GAP_TOLERANCE, &cur_ipm);
 
   constexpr double k_max_tol = 1e-1;
-  MDOsetdblparam(m_env_,
-                 MDO_DBL_PAR_SPX_DUAL_TOLERANCE,
-                 std::min(cur_dual * 10.0, k_max_tol));
-  MDOsetdblparam(m_env_,
-                 MDO_DBL_PAR_SPX_PRIMAL_TOLERANCE,
-                 std::min(cur_primal * 10.0, k_max_tol));
-  MDOsetdblparam(m_env_,
-                 MDO_DBL_PAR_IPM_GAP_TOLERANCE,
-                 std::min(cur_ipm * 10.0, k_max_tol));
+  const double dual = std::min(cur_dual * 10.0, k_max_tol);
+  const double primal = std::min(cur_primal * 10.0, k_max_tol);
+  const double ipm = std::min(cur_ipm * 10.0, k_max_tol);
+  for_each_param_env_(
+      [&](MDOenv* e)
+      {
+        MDOsetdblparam(e, MDO_DBL_PAR_SPX_DUAL_TOLERANCE, dual);
+        MDOsetdblparam(e, MDO_DBL_PAR_SPX_PRIMAL_TOLERANCE, primal);
+        MDOsetdblparam(e, MDO_DBL_PAR_IPM_GAP_TOLERANCE, ipm);
+      });
 }
 
 void MindOptSolverBackend::disengage_robust_solve() noexcept
@@ -1234,15 +1278,14 @@ void MindOptSolverBackend::disengage_robust_solve() noexcept
   if (!m_saved_robust_state_.has_value()) {
     return;
   }
-  if (m_env_ == nullptr) {
-    m_saved_robust_state_.reset();
-    return;
-  }
-
   const auto& s = *m_saved_robust_state_;
-  MDOsetdblparam(m_env_, MDO_DBL_PAR_SPX_DUAL_TOLERANCE, s.dual_tol);
-  MDOsetdblparam(m_env_, MDO_DBL_PAR_SPX_PRIMAL_TOLERANCE, s.primal_tol);
-  MDOsetdblparam(m_env_, MDO_DBL_PAR_IPM_GAP_TOLERANCE, s.ipm_gap_tol);
+  for_each_param_env_(
+      [&](MDOenv* e)
+      {
+        MDOsetdblparam(e, MDO_DBL_PAR_SPX_DUAL_TOLERANCE, s.dual_tol);
+        MDOsetdblparam(e, MDO_DBL_PAR_SPX_PRIMAL_TOLERANCE, s.primal_tol);
+        MDOsetdblparam(e, MDO_DBL_PAR_IPM_GAP_TOLERANCE, s.ipm_gap_tol);
+      });
   m_saved_robust_state_.reset();
 }
 
@@ -1314,7 +1357,19 @@ void MindOptSolverBackend::apply_options(const SolverOptions& opts)
   m_presolve_ = opts.presolve;
   m_log_level_ = opts.log_level;
 
-  apply_options_to_env(m_env_, opts);
+  // On m_env_ AND the live model's env copy: options applied after the
+  // model exists (the usual order) used to stay on m_env_ only, so the
+  // solve ignored the algorithm, tolerances, presolve, threads and
+  // limits.
+  for_each_param_env_([&](MDOenv* env) { apply_options_to_env(env, opts); });
+}
+
+MDOenv* MindOptSolverBackend::model_env_() const noexcept
+{
+  if (m_model_ == nullptr) {
+    return m_env_;
+  }
+  return MDOgetenv(m_model_);
 }
 
 SolverOptions MindOptSolverBackend::optimal_options() const
@@ -1348,6 +1403,18 @@ int MindOptSolverBackend::get_log_level() const
   return m_log_level_;
 }
 
+std::optional<double> MindOptSolverBackend::get_mip_gap_abs() const
+{
+  double value = 0.0;
+  auto* const env = model_env_();
+  if (env == nullptr
+      || MDOgetdblparam(env, MDO_DBL_PAR_MIP_GAP_ABS, &value) != 0)
+  {
+    return std::nullopt;
+  }
+  return value;
+}
+
 // ── diagnostics ──────────────────────────────────────────────────────────
 
 std::optional<double> MindOptSolverBackend::get_kappa() const
@@ -1361,12 +1428,15 @@ std::optional<double> MindOptSolverBackend::get_kappa() const
 
 void MindOptSolverBackend::open_log(FILE* /*file*/, int level)
 {
-  MDOsetintparam(m_env_, MDO_INT_PAR_OUTPUT_FLAG, level > 0 ? 1 : 0);
+  for_each_param_env_(
+      [&](MDOenv* env)
+      { MDOsetintparam(env, MDO_INT_PAR_OUTPUT_FLAG, level > 0 ? 1 : 0); });
 }
 
 void MindOptSolverBackend::close_log()
 {
-  MDOsetintparam(m_env_, MDO_INT_PAR_OUTPUT_FLAG, 0);
+  for_each_param_env_([](MDOenv* env)
+                      { MDOsetintparam(env, MDO_INT_PAR_OUTPUT_FLAG, 0); });
 }
 
 void MindOptSolverBackend::set_log_filename(const std::string& filename,
@@ -1376,8 +1446,12 @@ void MindOptSolverBackend::set_log_filename(const std::string& filename,
   m_prep_.log_level = level;
   if (level > 0 && !filename.empty()) {
     const auto log_path = std::format("{}.log", filename);
-    MDOsetstrparam(m_env_, MDO_STR_PAR_LOG_FILE, log_path.c_str());
-    MDOsetintparam(m_env_, MDO_INT_PAR_OUTPUT_FLAG, 1);
+    for_each_param_env_(
+        [&](MDOenv* env)
+        {
+          MDOsetstrparam(env, MDO_STR_PAR_LOG_FILE, log_path.c_str());
+          MDOsetintparam(env, MDO_INT_PAR_OUTPUT_FLAG, 1);
+        });
   }
 }
 
@@ -1385,8 +1459,12 @@ void MindOptSolverBackend::clear_log_filename()
 {
   m_prep_.log_filename.clear();
   m_prep_.log_level = 0;
-  MDOsetstrparam(m_env_, MDO_STR_PAR_LOG_FILE, "");
-  MDOsetintparam(m_env_, MDO_INT_PAR_OUTPUT_FLAG, 0);
+  for_each_param_env_(
+      [](MDOenv* env)
+      {
+        MDOsetstrparam(env, MDO_STR_PAR_LOG_FILE, "");
+        MDOsetintparam(env, MDO_INT_PAR_OUTPUT_FLAG, 0);
+      });
 }
 
 // ── names & LP output ────────────────────────────────────────────────────
@@ -1452,11 +1530,16 @@ std::unique_ptr<SolverBackend> MindOptSolverBackend::clone() const
   // scalar so a later set_obj_offset/reload on the clone is consistent.
   cloned->m_obj_offset_ = m_obj_offset_;
 
-  if (cloned->m_prep_.options.has_value()) {
-    apply_options_to_env(cloned->m_env_, *cloned->m_prep_.options);
-  }
-  apply_log_filename_to_env(
-      cloned->m_env_, cloned->m_prep_.log_filename, cloned->m_prep_.log_level);
+  // MDOcopymodel gives the copy its own env: replay onto it too.
+  cloned->for_each_param_env_(
+      [&](MDOenv* env)
+      {
+        if (cloned->m_prep_.options.has_value()) {
+          apply_options_to_env(env, *cloned->m_prep_.options);
+        }
+        apply_log_filename_to_env(
+            env, cloned->m_prep_.log_filename, cloned->m_prep_.log_level);
+      });
   if (!cloned->m_prep_.prob_name.empty()) {
     MDOsetstrattr(cloned->m_model_,
                   MDO_STR_ATTR_MODEL_NAME,

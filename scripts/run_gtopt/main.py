@@ -11,8 +11,15 @@ import signal
 import sys
 import time
 from pathlib import Path
+from typing import Callable
 
 from gtopt_config import get_version
+from gtopt_shared.parallel import (
+    apply_cpu_quota,
+    detected_cores,
+    resolve_workers,
+    workers_arg,
+)
 from gtopt_shared.status import STATUS_FILE, read_status
 from gtopt_shared.gtopt_binary import (
     find_gtopt_binary,
@@ -28,6 +35,7 @@ from ._attach import (
 )
 from ._checks import (
     available_checks,
+    final_summary_lines,
     run_postflight_checks,
     run_preflight_checks,
 )
@@ -39,6 +47,7 @@ from ._detect import (
     plexos_stem,
 )
 from ._environment import detect_compression_codec, detect_cpu_count
+from ._export import EXPORT_PROVENANCE, export_provenance
 from ._outcome import NOT_CONVERGED, STOPPED, classify
 from ._paths import remove_stale_run_files, resolve_output_dir
 from ._runner import (
@@ -47,7 +56,8 @@ from ._runner import (
     run_plexos2gtopt,
     run_plp2gtopt,
 )
-from ._sanitize import sanitize_json
+from ._sanitize import certified_overrides, is_certified_case, sanitize_json
+from ._signing import RunSigner, verify_run
 from ._tui import UI_MODES, is_interactive, set_ui_mode
 
 __version__ = get_version()
@@ -61,7 +71,7 @@ Smart wrapper for the gtopt solver.
 Detects PLP and gtopt case directories, runs conversions when needed,
 and passes appropriate runtime options to the solver.
 
-Checks (see --list-checks; --no-check disables all of them):
+Checks (see --list-checks; --no-check skips all but check_output):
   json_syntax    JSON syntax validation               (pre, default on)
   input_files    input file existence and readability (pre, default on)
   output_dir     output directory writability         (pre, default on)
@@ -69,7 +79,9 @@ Checks (see --list-checks; --no-check disables all of them):
                                                       (pre, opt-in: slow;
                                     --enable-check check_json)
   check_lp       analyse error LP files with gtopt_check_lp  (post, on)
-  check_output   validate the solver output                  (post, on)
+  check_output   validate the solver output                  (post, ALWAYS:
+                 after every run, also a failed one with output; only
+                 --disable-check check_output or --skip-all-checks stop it)
 
 Examples:
   run_gtopt plp_case_2y            # PLP case: convert + solve
@@ -230,9 +242,19 @@ def make_parser() -> argparse.ArgumentParser:
         default=True,
         help=(
             "run the pre-/post-flight checks: JSON syntax, input files, "
-            "output directory, error-LP analysis, output validation "
-            "(default: enabled; the slow gtopt_check_json validation is "
-            "opt-in via --enable-check check_json)"
+            "output directory, error-LP analysis (default: enabled; the "
+            "slow gtopt_check_json validation is opt-in via --enable-check "
+            "check_json).  --no-check skips them all EXCEPT the output "
+            "validation (check_output), which runs after every gtopt run"
+        ),
+    )
+    parser.add_argument(
+        "--skip-all-checks",
+        action="store_true",
+        default=False,
+        help=(
+            "the old --no-check: skip every check, the output validation "
+            "(check_output, negative-dual report) included; logs a warning"
         ),
     )
     parser.add_argument(
@@ -240,6 +262,20 @@ def make_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help="abort on any warning during pre-flight checks",
+    )
+    parser.add_argument(
+        "--check-workers",
+        type=workers_arg,
+        default=None,
+        metavar="N",
+        help=(
+            "workers of the pre-/post-flight checks (independent checks run "
+            "concurrently; passed to check_output as --workers); 1 = the "
+            "serial path.  Default: auto = $GTOPT_CHECK_WORKERS, else the "
+            "cores given to gtopt (--threads, -- --threads / --set "
+            "solver_options.threads=N, -- --cpu-quota PCT, a -- --cpu-factor "
+            "below 1), else every core gtopt detects"
+        ),
     )
     all_checks = available_checks()
     all_names = sorted(set(all_checks["pre"]) | set(all_checks["post"]))
@@ -258,7 +294,11 @@ def make_parser() -> argparse.ArgumentParser:
         action="append",
         default=None,
         metavar="NAME",
-        help="disable a specific check (may repeat)",
+        help=(
+            "disable a specific check (may repeat); --disable-check "
+            "check_output is the only way, besides --skip-all-checks, to "
+            "turn the output validation off (logs a warning)"
+        ),
     )
     parser.add_argument(
         "--list-checks",
@@ -311,6 +351,18 @@ def make_parser() -> argparse.ArgumentParser:
             "write the sanitized planning JSON to FILE and keep it. "
             "The sanitized JSON includes all runtime fixes "
             "(compression codec, threads, directory overrides)."
+        ),
+    )
+    parser.add_argument(
+        "--export-provenance",
+        choices=EXPORT_PROVENANCE,
+        default="derived",
+        help=(
+            "for --export-json of a certified case: 'derived' (default) "
+            "writes FILE's .derived.json, which carries the case "
+            "certification when only run-environment members changed and "
+            "marks the copy uncertified otherwise (check it with "
+            "'gtopt-case verify FILE'); 'none' writes the plain copy only"
         ),
     )
     parser.add_argument(
@@ -382,6 +434,35 @@ def make_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--sign-run",
+        action="store_true",
+        help=(
+            "sign the run certificate gtopt_output.cert.json with a fresh "
+            "per-run key and verify it after the run (proves the outputs "
+            "are unchanged since the run; see docs/design/integrity.md "
+            "section 7)"
+        ),
+    )
+    parser.add_argument(
+        "--sign-key",
+        metavar="PATH",
+        default=None,
+        help=(
+            "sign the run certificate with this long-term minisign key "
+            "(`gtopt-case keygen`; mode 0600) instead of a per-run key"
+        ),
+    )
+    parser.add_argument(
+        "--verify-binary",
+        action="store_true",
+        help=(
+            "before the run, check the gtopt binary and its solver plugins "
+            "against the install manifest (<prefix>/share/gtopt/"
+            "install-manifest.json); a mismatch stops with exit 2.  Also on "
+            "with GTOPT_SECURITY_CHECKS=full"
+        ),
+    )
+    parser.add_argument(
         "--no-tui",
         "--plain",
         dest="ui",
@@ -421,8 +502,9 @@ def print_check_table() -> None:
         print(f"{name:<{width}}  {stage:<5}  {default:<7}  {desc}".rstrip())
     print(
         "\npre = before gtopt, post = after it.  --enable-check NAME runs "
-        "only the named checks;\n--disable-check NAME skips one; "
-        "--no-check skips all."
+        "only the named checks\n(check_output always runs too); "
+        "--disable-check NAME skips one; --no-check skips\nall but "
+        "check_output; --skip-all-checks skips every check."
     )
 
 
@@ -457,6 +539,101 @@ def convergence_exit_code(rc: int, output_dir: Path | None, since: float) -> int
     return rc
 
 
+def _verify_binary(args: argparse.Namespace, gtopt_bin: str) -> None:
+    """``--verify-binary``: the install manifest check; exits 2 on failure.
+
+    Also runs when ``GTOPT_SECURITY_CHECKS=full``; then a gtopt without a
+    manifest (a build tree) is only logged.
+    """
+    requested = bool(getattr(args, "verify_binary", False))
+    full = os.environ.get("GTOPT_SECURITY_CHECKS", "").strip().lower() == "full"
+    if not requested and not full:
+        return
+    # pylint: disable-next=import-outside-toplevel
+    from gtopt_check_fingerprint._case import CredentialError
+
+    # pylint: disable-next=import-outside-toplevel
+    from gtopt_check_fingerprint._install import (
+        install_verdict,
+        unresolved_libraries,
+        verify_install,
+    )
+
+    try:
+        report = verify_install(gtopt_bin, binary=gtopt_bin)
+    except CredentialError as exc:
+        if requested:
+            print(f"error: --verify-binary: {exc}", file=sys.stderr)
+            sys.exit(2)
+        log.info("install manifest check skipped: %s", exc)
+        return
+    if not report.integrity_ok:
+        print(
+            f"error: {gtopt_bin} does not match its install manifest {report.path}:",
+            file=sys.stderr,
+        )
+        for problem in report.problems:
+            print(f"  - {problem}", file=sys.stderr)
+        if report.sig.broken:
+            print(f"  - {report.sig.problem}", file=sys.stderr)
+        print("  reinstall gtopt (cmake --install) and retry", file=sys.stderr)
+        sys.exit(2)
+    # The shared libraries must resolve in the environment gtopt gets: a
+    # missing one aborts the loader before gtopt can say anything.
+    binary = report.prefix / report.binary
+    plugins = [report.prefix / n for n in report.subjects if n != report.binary]
+    missing = unresolved_libraries([binary, *plugins])
+    if str(binary) in missing:
+        print(
+            f"error: {binary} cannot start: shared libraries not found: "
+            + ", ".join(missing[str(binary)]),
+            file=sys.stderr,
+        )
+        print(
+            "  install them, or add their directory to LD_LIBRARY_PATH "
+            "(e.g. a user-level Arrow in ~/.local/lib)",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+    for plugin, libs in sorted(missing.items()):
+        log.warning(
+            "solver plugin %s will not load: shared libraries not found: %s",
+            plugin,
+            ", ".join(libs),
+        )
+    log.info("%s", install_verdict(report))
+
+
+def _signed_run(
+    args: argparse.Namespace,
+    output_dir: Path | None,
+    launch: Callable[[list[str]], int],
+) -> int:
+    """Run gtopt (``launch(extra_args)``), signed when asked.
+
+    ``--sign-run`` / ``--sign-key``: the certificate is turned on and signed,
+    the per-run key removed after the run, and the certificate verified;
+    a failed verification of a successful run exits 1.
+    """
+    signer = RunSigner(
+        sign_run=bool(getattr(args, "sign_run", False)),
+        sign_key=getattr(args, "sign_key", None),
+    )
+    if not signer.active:
+        return launch([])
+    try:
+        with signer:
+            rc = launch(signer.gtopt_args())
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if rc == 0 and output_dir is not None:
+        ok, _ = verify_run(output_dir)
+        if not ok:
+            return 1
+    return rc
+
+
 def _split_extra_args(raw: str | None) -> list[str]:
     """Split a quoted argument string into a list."""
     if not raw:
@@ -464,6 +641,140 @@ def _split_extra_args(raw: str | None) -> list[str]:
     import shlex  # noqa: PLC0415
 
     return shlex.split(raw)
+
+
+def output_check_set(args: argparse.Namespace, enabled: set[str]) -> set[str]:
+    """The post-flight checks to run.
+
+    ``--no-check`` keeps only ``check_output``; ``check_output`` is added
+    to any ``--enable-check`` set; only ``--disable-check check_output``
+    or ``--skip-all-checks`` drop it, with a warning.
+    """
+    if args.skip_all_checks:
+        log.warning(
+            "--skip-all-checks: check_output disabled -- negative duals and "
+            "other output issues will NOT be reported"
+        )
+        return set()
+    post = set(enabled) & set(available_checks()["post"]) if args.check else set()
+    if "check_output" in (args.disable_check or []):
+        log.warning(
+            "--disable-check check_output: the output validation is off -- "
+            "negative duals and other output issues will NOT be reported"
+        )
+        post.discard("check_output")
+    else:
+        post.add("check_output")
+    return post
+
+
+def decrypt_key_file_of(gtopt_extra: list[str]) -> str | None:
+    """The operator key FILE given to gtopt (``--decrypt-key-file F`` /
+    ``--decrypt-key-file=F`` after ``--``), else
+    ``$GTOPT_DECRYPT_KEY_FILE``; the path only, the file is never read
+    here.  A relative path is made absolute against the current
+    directory, as gtopt resolves it."""
+    value: str | None = None
+    for i, arg in enumerate(gtopt_extra):
+        if arg == "--decrypt-key-file" and i + 1 < len(gtopt_extra):
+            value = gtopt_extra[i + 1]
+        elif arg.startswith("--decrypt-key-file="):
+            value = arg.split("=", 1)[1]
+    if not value:
+        value = os.environ.get("GTOPT_DECRYPT_KEY_FILE", "").strip() or None
+    if value is None:
+        return None
+    return str(Path(value).expanduser().absolute())
+
+
+def _last_value(extra: list[str], flags: tuple[str, ...]) -> str | None:
+    """Value of the last ``FLAG V`` / ``FLAG=V`` of *flags* in *extra*."""
+    value: str | None = None
+    for i, arg in enumerate(extra):
+        for flag in flags:
+            if arg == flag and i + 1 < len(extra):
+                value = extra[i + 1]
+            elif arg.startswith(flag + "=") and flag.startswith("--"):
+                value = arg.split("=", 1)[1]
+    return value
+
+
+def gtopt_core_count(threads: int | None, gtopt_extra: list[str]) -> int | None:
+    """The cores the user gave gtopt, or ``None`` when none was given.
+
+    * a thread count -- run_gtopt ``--threads N``, or after ``--``
+      ``--threads N`` / ``-t N`` / ``--set solver_options.threads=N``
+      (N >= 1; the last one wins) -- is used as is;
+    * else gtopt's ``--cpu-quota PCT`` and a ``--cpu-factor F`` below 1
+      shrink the detected cores the way gtopt shrinks its work pool
+      (``ceil(cores x PCT/100)``, then ``round(F x cores)``); a factor
+      >= 1 is an over-commit of the same cores and changes nothing."""
+    count: int | None = threads if threads is not None and threads >= 1 else None
+    for i, arg in enumerate(gtopt_extra):
+        text = None
+        if arg in ("--threads", "-t") and i + 1 < len(gtopt_extra):
+            text = gtopt_extra[i + 1]
+        elif arg.startswith("--threads="):
+            text = arg.split("=", 1)[1]
+        elif arg.startswith("solver_options.threads=") and i > 0:
+            if gtopt_extra[i - 1] == "--set":
+                text = arg.split("=", 1)[1]
+        if text is not None and text.strip().isdigit() and int(text) >= 1:
+            count = int(text)
+    if count is not None:
+        return count
+    quota = _last_value(gtopt_extra, ("--cpu-quota",))
+    factor = _last_value(gtopt_extra, ("--cpu-factor",))
+    if quota is None and factor is None:
+        return None
+    cores = detected_cores()
+    try:
+        cores = apply_cpu_quota(cores, float(quota) if quota else None)
+        if factor is not None and 0.0 < float(factor) < 1.0:
+            cores = max(1, round(float(factor) * cores))
+    except ValueError:
+        return None
+    return cores
+
+
+def check_workers(args: argparse.Namespace, gtopt_extra: list[str]) -> int:
+    """Workers of the checks: ``--check-workers``, else
+    ``$GTOPT_CHECK_WORKERS``, else :func:`gtopt_core_count`, else every
+    core gtopt detects.  The checks run after gtopt has exited, so they
+    use the same cores gtopt did."""
+    return resolve_workers(
+        getattr(args, "check_workers", None),
+        default=gtopt_core_count(getattr(args, "threads", None), gtopt_extra),
+    )
+
+
+def run_post_checks(
+    results_dir: Path,
+    planning_json: Path,
+    rc: int,
+    enabled: set[str],
+    decrypt_key_file: str | None = None,
+    workers: int = 1,
+) -> None:
+    """Run the post-flight checks and print the final-validation block.
+
+    ``decrypt_key_file`` (the key FILE path given to gtopt) is forwarded
+    to check_output so it can read sealed outputs; it may be ``None``."""
+    if not enabled:
+        return
+    results = run_postflight_checks(
+        results_dir,
+        planning_json,
+        gtopt_rc=rc,
+        enabled=enabled,
+        decrypt_key_file=decrypt_key_file,
+        workers=workers,
+    )
+    lines = final_summary_lines(results or [])
+    if lines:
+        print("\n== run_gtopt final validation ==")
+        for line in lines:
+            print(f"  {line}")
 
 
 def run_summary(
@@ -650,6 +961,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.disable_check:
         for name in args.disable_check:
             enabled_checks.discard(name)
+    post_enabled = output_check_set(args, enabled_checks)
 
     # ── Environment detection ──
     threads = args.threads if args.threads is not None else detect_cpu_count()
@@ -756,19 +1068,36 @@ def main(argv: list[str] | None = None) -> None:
                 file=sys.stderr,
             )
             sys.exit(2)
+        _verify_binary(args, gtopt_bin)
         if args.dry_run:
             all_args = [str(case_path)] + gtopt_extra
             print(f"[dry-run] {gtopt_bin} {' '.join(all_args)}")
             return
         direct_output_dir = resolve_output_dir(case_path, gtopt_extra)
         direct_started_at = time.time()
-        rc = run_gtopt(
-            gtopt_bin,
-            case_path,
-            threads,
-            compression,
-            gtopt_extra,
-            output_dir=direct_output_dir,
+        direct_bin: str = gtopt_bin
+        rc = _signed_run(
+            args,
+            direct_output_dir,
+            lambda extra: run_gtopt(
+                direct_bin,
+                case_path,
+                threads,
+                compression,
+                gtopt_extra + extra,
+                output_dir=direct_output_dir,
+            ),
+        )
+        direct_planning = direct_output_dir / "planning.json"
+        if not direct_planning.is_file():
+            direct_planning = case_path
+        run_post_checks(
+            direct_output_dir,
+            direct_planning,
+            rc,
+            post_enabled,
+            decrypt_key_file=decrypt_key_file_of(gtopt_extra),
+            workers=check_workers(args, gtopt_extra),
         )
         if args.fail_on_not_converged:
             rc = convergence_exit_code(rc, direct_output_dir, direct_started_at)
@@ -778,15 +1107,41 @@ def main(argv: list[str] | None = None) -> None:
     json_file = gtopt_dir / (json_name or f"{gtopt_dir.name}.json")
 
     # ── Pre-flight checks ──
-    if args.check and json_file.is_file() and not args.dry_run:
-        ok = run_preflight_checks(json_file, strict=args.strict, enabled=enabled_checks)
+    if (
+        args.check
+        and not args.skip_all_checks
+        and json_file.is_file()
+        and not args.dry_run
+    ):
+        ok = run_preflight_checks(
+            json_file,
+            strict=args.strict,
+            enabled=enabled_checks,
+            workers=check_workers(args, gtopt_extra),
+        )
         if not ok:
             log.error("pre-flight checks failed, aborting")
             sys.exit(2)
 
     # ── Sanitize JSON (compression, threads, directories) ──
+    # A certified case (gtopt_case.cred.json) reaches gtopt byte for
+    # byte; the run-environment settings travel as --set overrides.
     sanitized_path: Path | None = None
-    if json_file.is_file() and not args.dry_run:
+    certified_sets: list[str] = []
+    if (
+        json_file.is_file()
+        and not args.dry_run
+        and not args.export_json
+        and is_certified_case(json_file)
+    ):
+        sets = certified_overrides(json_file, compression=compression, threads=threads)
+        if sets is None:
+            log.error("failed to process planning JSON")
+            sys.exit(2)
+        certified_sets = sets
+        sanitized_path = json_file
+        log.info("certified case: passing the certified planning JSON unchanged")
+    elif json_file.is_file() and not args.dry_run:
         sanitized_path = sanitize_json(
             json_file,
             compression=compression,
@@ -796,12 +1151,17 @@ def main(argv: list[str] | None = None) -> None:
         if sanitized_path is None:
             log.error("failed to process planning JSON")
             sys.exit(2)
+        if args.export_json and args.export_provenance == "derived":
+            export_provenance(
+                json_file, args.export_json, compression=compression, threads=threads
+            )
 
     # ── Find gtopt binary ──
     gtopt_bin = find_gtopt_binary()
     if not gtopt_bin:
         print("error: gtopt binary not found", file=sys.stderr)
         sys.exit(2)
+    _verify_binary(args, gtopt_bin)
 
     # ── Build the gtopt target ──
     # If we produced a sanitized JSON, pass it directly instead of the dir
@@ -842,14 +1202,18 @@ def main(argv: list[str] | None = None) -> None:
         ),
     )
     run_started_at = time.time()
-    rc = run_gtopt(
-        gtopt_bin,
-        gtopt_target,
-        threads,
-        compression,
-        gtopt_extra,
-        output_dir=output_dir,
-        case_name=json_file.stem if json_file.is_file() else gtopt_dir.name,
+    rc = _signed_run(
+        args,
+        output_dir,
+        lambda extra: run_gtopt(
+            gtopt_bin,
+            gtopt_target,
+            threads,
+            compression,
+            certified_sets + gtopt_extra + extra,
+            output_dir=output_dir,
+            case_name=json_file.stem if json_file.is_file() else gtopt_dir.name,
+        ),
     )
 
     # ── Clean up sanitized JSON (unless exported) ──
@@ -869,16 +1233,19 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     # ── Post-flight checks (error LPs, output analysis) ──
-    if args.check:
-        planning_json = results_dir / "planning.json"
-        if not planning_json.is_file():
-            planning_json = json_file
-        run_postflight_checks(
-            results_dir,
-            planning_json,
-            gtopt_rc=rc,
-            enabled=enabled_checks,
-        )
+    # check_output runs after EVERY run (monolithic, SDDP, cascade; also
+    # a failed one that wrote output), even with --no-check.
+    planning_json = results_dir / "planning.json"
+    if not planning_json.is_file():
+        planning_json = json_file
+    run_post_checks(
+        results_dir,
+        planning_json,
+        rc,
+        post_enabled,
+        decrypt_key_file=decrypt_key_file_of(gtopt_extra),
+        workers=check_workers(args, gtopt_extra),
+    )
 
     if args.fail_on_not_converged:
         rc = convergence_exit_code(rc, output_dir, run_started_at)

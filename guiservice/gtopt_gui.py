@@ -278,8 +278,8 @@ def open_browser(url, app_mode=False):
         if sys.platform == "darwin":  # macOS
             # Use open with --new --app for kiosk-like experience
             try:
-                subprocess.Popen(  # pylint: disable=consider-using-with
-                    [
+                subprocess.Popen(  # pylint: disable=consider-using-with  # noqa: S603 - argument list, no shell
+                    [  # noqa: S607 - tool resolved on PATH
                         "open",
                         "-n",
                         "-a",
@@ -297,7 +297,7 @@ def open_browser(url, app_mode=False):
             # Try Chrome/Chromium app mode on Linux
             for browser_cmd in ["google-chrome", "chromium-browser", "chromium"]:
                 try:
-                    subprocess.Popen(  # pylint: disable=consider-using-with
+                    subprocess.Popen(  # pylint: disable=consider-using-with  # noqa: S603 - argument list, no shell
                         [browser_cmd, f"--app={url}", "--disable-extensions", "--no-first-run"],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
@@ -414,7 +414,7 @@ def start_webservice(webservice_dir, port, gtopt_bin=None, data_dir=None, log_fi
         if log_file:
             log_handle = open(log_file, "a", encoding="utf-8")  # pylint: disable=consider-using-with
         stdout_target = log_handle if log_handle else subprocess.PIPE
-        process = subprocess.Popen(  # pylint: disable=consider-using-with
+        process = subprocess.Popen(  # pylint: disable=consider-using-with  # noqa: S603 - argument list, no shell
             cmd,
             cwd=str(webservice_dir),
             env=env,
@@ -474,7 +474,7 @@ def launch_ui_plus(port, guiservice_url, dev_mode, log_dir):
     node_modules = ui_dir / "node_modules"
     if not node_modules.exists():
         print(f"Installing GUI Plus dependencies in {ui_dir}...")
-        install = subprocess.run(  # pylint: disable=subprocess-run-check
+        install = subprocess.run(  # pylint: disable=subprocess-run-check  # noqa: S603 - argument list, no shell
             [npm, "install", "--no-audit", "--no-fund"],
             cwd=str(ui_dir),
         )
@@ -499,7 +499,7 @@ def launch_ui_plus(port, guiservice_url, dev_mode, log_dir):
 
     log_file = log_dir / "ui_plus.log"
     handle = open(log_file, "a", encoding="utf-8")  # pylint: disable=consider-using-with
-    proc = subprocess.Popen(  # pylint: disable=consider-using-with
+    proc = subprocess.Popen(  # pylint: disable=consider-using-with  # noqa: S603 - argument list, no shell
         cmd,
         cwd=str(ui_dir),
         env=env,
@@ -768,7 +768,7 @@ an external webservice.
     print(f"Using Python executable ({python_source}): {python_exe}")
 
     flask_log_handle = open(guiservice_log_file, "a", encoding="utf-8")  # pylint: disable=consider-using-with
-    flask_process = subprocess.Popen(  # pylint: disable=consider-using-with
+    flask_process = subprocess.Popen(  # pylint: disable=consider-using-with  # noqa: S603 - argument list, no shell
         [python_exe, "-u", "app.py"],
         cwd=str(guiservice_dir),
         env=env,

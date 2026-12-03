@@ -1,0 +1,105 @@
+{
+ "dc_base": {
+  "description": "no N-1",
+  "expect": "optimal",
+  "objective": 24000.0,
+  "rtol": 1e-06,
+  "atol": 0.0001,
+  "checks": [
+   {
+    "file": "Generator/generation_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 1200.0
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 0.0
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 580.645161
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 580.645161
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": 38.709677
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 4,
+    "stage": 1,
+    "value": 38.709677
+   }
+  ],
+  "binding": [],
+  "cross_checks": [
+   "copies_gap",
+   "lodf_err"
+  ]
+ },
+ "dc_n1_ste": {
+  "description": "N-1, STE: transfer = hand-computed ERST limit",
+  "expect": "optimal",
+  "objective": 40800.0,
+  "rtol": 1e-06,
+  "atol": 0.0001,
+  "checks": [
+   {
+    "file": "Generator/generation_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 960.0
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 240.0
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 464.516129
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 464.516129
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": 30.967742
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 4,
+    "stage": 1,
+    "value": 30.967742
+   }
+  ],
+  "binding": [
+   "ctg_c1_n_s|c2_n_s",
+   "ctg_c2_n_s|c1_n_s"
+  ],
+  "cross_checks": [
+   "copies_gap",
+   "lodf_err"
+  ]
+ }
+}

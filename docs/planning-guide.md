@@ -1244,7 +1244,7 @@ The generated HTML includes:
 | `bus` | `SingleId` | integer\|string | — | **Yes** | Bus ID where the generator is connected |
 | `pmin` | `OptTBRealFieldSched` | number\|array\|string | `MW` | No | Minimum active power output |
 | `pmax` | `OptTBRealFieldSched` | number\|array\|string | `MW` | No | Maximum active power output |
-| `gcost` | `OptTRealFieldSched` | number\|array\|string | `$/MWh` | No | Variable generation cost |
+| `gcost` | `OptTBSTBRealFieldSched` | number\|array\|string | `$/MWh` | No | Variable generation cost per (stage, block), optionally per scenario (`[scenario][stage][block]` array or a file with a `scenario` column) |
 | `capacity` | `OptTRealFieldSched` | number\|array\|string | `MW` | No | Installed generation capacity |
 | `expcap` | `OptTRealFieldSched` | number\|array\|string | `MW` | No | Capacity added per expansion module |
 | `expmod` | `OptTRealFieldSched` | number\|array\|string | — | No | Maximum number of expansion modules |
@@ -1362,8 +1362,8 @@ cat output/Bus/balance_dual.csv
 cat output/Demand/fail_sol.csv
 ```
 
-**What to expect**: generator g1 ($20/MWh, 300 MW) is cheaper than g2
-($35/MWh, 200 MW), so g1 dispatches most of the 250 MW total load.
+**What to expect**: generator g1 (\$20/MWh, 300 MW) is cheaper than g2
+(\$35/MWh, 200 MW), so g1 dispatches most of the 250 MW total load.
 The LMP at each bus reflects the marginal cost of serving one additional
 MW there, accounting for transmission constraints.
 

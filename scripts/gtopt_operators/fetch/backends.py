@@ -36,7 +36,7 @@ from gtopt_operators.fetch.cache import (
     write_manifest,
 )
 from gtopt_operators.registry import DatasetSpec, SourceRegistry, compile_pattern
-from gtopt_operators.tls import tls_verify
+from gtopt_operators.tls import TLS_HINT, tls_verify
 from gtopt_shared import safe_archive
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -115,6 +115,9 @@ def http_download(url: str, dest: Path, *, timeout: int = 600) -> Path:
                 for chunk in r.iter_content(chunk_size=1 << 20):
                     if chunk:
                         fh.write(chunk)
+    except requests.exceptions.SSLError as exc:
+        tmp.unlink(missing_ok=True)
+        raise FetchError(f"{redact(str(exc))}; {TLS_HINT}") from None
     except requests.RequestException as exc:
         tmp.unlink(missing_ok=True)
         raise FetchError(redact(str(exc))) from None

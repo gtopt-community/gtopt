@@ -509,13 +509,17 @@ TEST_CASE("gtopt_main - lp_file in MPS format")  // NOLINT
 TEST_CASE("gtopt_main - solver non-optimal for infeasible LP (pmin > pmax)")
 {
   // A generator with pmin > pmax creates an LP with contradictory variable
-  // bounds. The solver returns non-optimal, covering lines 350-375
-  // (the non-optimal logging block) and line 359 (spdlog::warn for
-  // SolverError).
+  // bounds.  The load-time bound check is off (it would reject the case
+  // before the LP build, see the next test); the solver returns non-optimal,
+  // covering lines 350-375 (the non-optimal logging block) and line 359
+  // (spdlog::warn for SolverError).
   constexpr auto infeasible_json = R"(
     {
       "options": {
         "output_compression": "uncompressed",
+        "sanity_options": {
+          "bound_check": "off"
+        },
         "model_options": {
           "demand_fail_cost": 1000
         }
@@ -583,6 +587,9 @@ TEST_CASE("gtopt_main - solver non-optimal with stats=true")
     {
       "options": {
         "output_compression": "uncompressed",
+        "sanity_options": {
+          "bound_check": "off"
+        },
         "model_options": {
           "demand_fail_cost": 1000
         }
@@ -638,6 +645,47 @@ TEST_CASE("gtopt_main - solver non-optimal with stats=true")
   });
   REQUIRE(result.has_value());
   CHECK(*result == 1);
+}
+
+TEST_CASE("gtopt_main - strict bound check rejects pmin > pmax before the LP")
+{
+  // The same inversion with the default sanity_options.bound_check =
+  // strict: an input error naming the fields, no LP is built.
+  constexpr auto strict_json = R"(
+    {
+      "options": {
+        "output_compression": "uncompressed"
+      },
+      "simulation": {
+        "block_array": [{"uid": 1, "duration": 1}],
+        "stage_array": [{"uid": 1, "first_block": 0, "count_block": 1}],
+        "scenario_array": [{"uid": 1}]
+      },
+      "system": {
+        "name": "bound_check_strict_test",
+        "bus_array": [{"uid": 1, "name": "b1"}],
+        "generator_array": [
+          {
+            "uid": 1,
+            "name": "g1",
+            "bus": 1,
+            "gcost": 10.0,
+            "pmin": 100.0,
+            "pmax": 50.0,
+            "capacity": 200.0
+          }
+        ]
+      }
+    }
+  )";
+  const auto stem = write_tmp_json("gtopt_main_bound_strict", strict_json);
+  auto result = gtopt_main(MainOptions {
+      .planning_files = {stem.string()},
+      .use_single_bus = true,
+  });
+  REQUIRE_FALSE(result.has_value());
+  CHECK(
+      result.error().contains("bound check failed with 1 bound inversion(s)"));
 }
 
 TEST_CASE("gtopt_main - demand with missing FileSched file throws exception")

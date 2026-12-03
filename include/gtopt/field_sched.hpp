@@ -73,8 +73,80 @@ using OptTBRealFieldSched = OptRealFieldSched2;
 using OptSTRealFieldSched = OptRealFieldSched2;
 using OptSTBRealFieldSched = OptRealFieldSched3;
 
+// ─── Scenario-optional per-(stage, block) schedule ────────────────────────
+//
+// A TB schedule that MAY also vary by scenario.  It keeps every TB input
+// form and adds the 3-D `[scenario][stage][block]` inline array:
+//
+//   * scalar  -> JSON `20`                         (broadcast everywhere)
+//   * TB      -> JSON `[[b0, b1, ...], ...]`        (per stage; same for all
+//                                                    scenarios)
+//   * file    -> JSON `"gcost"`                     (long table; a
+//                                                    `scenario` column is
+//                                                    optional, absent =
+//                                                    broadcast)
+//   * STB     -> JSON `[[[b0, ...], ...], ...]`     (per scenario)
+//
+// The 2-D and 3-D arrays are distinct alternatives so the parsed value
+// round-trips exactly (a TB array is never promoted to STB in the data
+// model).  Backs `Generator.gcost`; see `OptTBSTBRealSched`
+// (schedule.hpp) for the LP-side lookup.
+//
+// It is a `std::variant` (std::get / std::visit work as usual) that is
+// also implicitly constructible from a `TBRealFieldSched`, so C++ code
+// that builds a TB schedule keeps compiling unchanged.
+using TBSTBRealVariant =
+    std::variant<Real,
+                 std::vector<std::vector<Real>>,
+                 FileSched,
+                 std::vector<std::vector<std::vector<Real>>>>;
+
+struct TBSTBRealFieldSched : TBSTBRealVariant
+{
+  using TBSTBRealVariant::TBSTBRealVariant;
+  using TBSTBRealVariant::operator=;
+
+  TBSTBRealFieldSched() = default;
+
+  /// Widen a TB schedule (same alternative: scalar, 2-D array or file).
+  // NOLINTNEXTLINE(google-explicit-constructor,hicpp-explicit-conversions)
+  TBSTBRealFieldSched(TBRealFieldSched tb)
+      : TBSTBRealVariant(std::visit([](auto&& v) -> TBSTBRealVariant
+                                    { return std::move(v); },
+                                    std::move(tb)))
+  {
+  }
+};
+using OptTBSTBRealFieldSched = std::optional<TBSTBRealFieldSched>;
+
+/// Widen an optional TB schedule to the scenario-optional form.
+[[nodiscard]] inline auto to_tbstb_field_sched(OptTBRealFieldSched sched)
+    -> OptTBSTBRealFieldSched
+{
+  if (!sched.has_value()) {
+    return std::nullopt;
+  }
+  return TBSTBRealFieldSched {std::move(*sched)};
+}
+
+/// True when @p sched holds the 3-D `[scenario][stage][block]` array.
+[[nodiscard]] inline bool is_scenario_indexed(
+    const OptTBSTBRealFieldSched& sched) noexcept
+{
+  return sched.has_value()
+      && std::holds_alternative<std::vector<std::vector<std::vector<Real>>>>(
+             *sched);
+}
+
 using TBIntBoolFieldSched = IntBoolFieldSched2;
 using OptTBIntBoolFieldSched = OptIntBoolFieldSched2;
+
+// Three-level (scenario, stage, block) IntBool schedule.  Backs
+// `Line.scenario_in_service` (line open/closed per scenario and block).
+using IntBoolFieldSched3 = FieldSched3<IntBool>;
+using OptIntBoolFieldSched3 = std::optional<IntBoolFieldSched3>;
+using STBIntBoolFieldSched = IntBoolFieldSched3;
+using OptSTBIntBoolFieldSched = OptIntBoolFieldSched3;
 
 // ─── Uid-valued per-(stage, block) schedule ───────────────────────────────
 //
@@ -132,7 +204,9 @@ struct FileSchedRef
 
 /// Split @p fsched into (class directory, field stem, optional uid).
 /// @p owner_class is used when no `@` is present.  A `#` suffix that is
-/// not a plain integer is kept as part of the field stem (no override).
+/// not a plain non-negative integer is kept as part of the field stem (no
+/// override).  The parts are not validated here: `build_table_path`
+/// refuses an absolute or `..` class / field part (`unsafe_table_ref`).
 [[nodiscard]] constexpr auto parse_file_sched_ref(std::string_view owner_class,
                                                   std::string_view fsched)
     -> FileSchedRef
@@ -145,8 +219,11 @@ struct FileSchedRef
     const auto digits = fsched.substr(hash + 1);
     Uid uid {};
     const auto* const last = digits.data() + digits.size();
+    // Digits only: from_chars would also take a leading '-' (a negative
+    // uid override).
     if (const auto [ptr, ec] = std::from_chars(digits.data(), last, uid);
-        !digits.empty() && ec == std::errc {} && ptr == last)
+        !digits.empty() && digits.front() >= '0' && digits.front() <= '9'
+        && ec == std::errc {} && ptr == last)
     {
       ref.uid = uid;
       ref.field_name = fsched.substr(0, hash);
@@ -262,6 +339,44 @@ template<typename T, typename Vector>
     const std::optional<FieldSched<T, Vector>>& opt_fs) noexcept
 {
   return opt_fs.has_value() ? field_sched_dynamic_bytes(*opt_fs) : 0;
+}
+
+/// Footprint of a scenario-optional TB schedule: the TB alternatives are
+/// counted like `TBRealFieldSched`, the 3-D array like `STBRealFieldSched`.
+[[nodiscard]] inline std::size_t field_sched_dynamic_bytes(
+    const OptTBSTBRealFieldSched& opt_fs) noexcept
+{
+  if (!opt_fs.has_value()) {
+    return 0;
+  }
+  return std::visit(
+      []<typename U>(const U& v) -> std::size_t
+      {
+        const auto rows = [](const std::vector<std::vector<Real>>& m)
+        {
+          std::size_t bytes = m.capacity() * sizeof(std::vector<Real>);
+          for (const auto& inner : m) {
+            bytes += inner.capacity() * sizeof(Real);
+          }
+          return bytes;
+        };
+        if constexpr (std::is_same_v<U, Real>) {
+          return 0;
+        } else if constexpr (std::is_same_v<U,
+                                            std::vector<std::vector<Real>>>) {
+          return rows(v);
+        } else if constexpr (std::is_same_v<U, FileSched>) {
+          return v.capacity();
+        } else {
+          std::size_t bytes =
+              v.capacity() * sizeof(std::vector<std::vector<Real>>);
+          for (const auto& mid : v) {
+            bytes += rows(mid);
+          }
+          return bytes;
+        }
+      },
+      *opt_fs);
 }
 
 }  // namespace gtopt

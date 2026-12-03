@@ -99,7 +99,6 @@ _IGNORED_ARRAYS = (
     "volume_right_array",
     "emission_zone_array",
     "fuel_array",
-    "commitment_array",
     "reservoir_seepage_array",
     "lng_terminal_array",
     "inertia_zone_array",
@@ -213,6 +212,7 @@ class PlexosWriter:
         self._buses()
         self._demands()
         self._generators()
+        self._commitments()
         self._lines()
         self._batteries()
         self._hydro()
@@ -473,6 +473,34 @@ class PlexosWriter:
             ):
                 if gen.get(extra) not in (None, 0, 0.0):
                     self.warn(f"generator {name}: {extra} is not exported")
+
+    def _commitments(self) -> None:
+        """``Commitment.pmin`` -> PLEXOS ``Min Stable Level``.
+
+        The Min Stable Level is the when-committed floor, the PLEXOS twin
+        of ``Commitment.pmin`` (plexos2gtopt reads it back there); a
+        positive ``Generator.pmin`` (always-on floor) has no PLEXOS twin
+        and is warned in :meth:`_generators`.  The other commitment
+        fields are not exported.
+        """
+        c = self.case
+        gens = c.ref_index(c.elements("generator_array"))
+        lossy: set[str] = set()
+        for cm in c.elements("commitment_array"):
+            gen = gens.get(cm.get("generator"))
+            name = self._gen_node.get(str((gen or {}).get("name")))
+            if name is None:
+                self.warn(f"commitment {cm.get('name')}: generator not exported")
+                continue
+            lossy.update(k for k in cm if k not in ("uid", "name", "generator", "pmin"))
+            msl = np.nan_to_num(self._field("Commitment", cm, "pmin", 0.0))
+            if float(msl.max()) <= 0.0:
+                continue
+            if self._varies(msl):
+                self._long("Gen_MinStableLevel.csv", name, msl)
+            self.db.set_property("Generator", name, "Min Stable Level", float(msl[0]))
+        for key in sorted(lossy):
+            self.warn(f"commitment_array: {key} is not exported")
 
     def _batteries(self) -> None:
         c = self.case

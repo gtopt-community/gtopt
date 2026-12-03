@@ -7,12 +7,14 @@
     "co2_upstream": "tCO2 / GJ — LNG upstream is non-zero (median 10 kgCO2/GJ = 0.01); pipeline NG keeps IPCC default 0.",
     "ch4_combustion": "tCH4 / GJ (IPCC 2006 Vol 2 Ch 2 Table 2.2)",
     "n2o_combustion": "tN2O / GJ (IPCC 2006 Vol 2 Ch 2 Table 2.2)",
-    "heat_content": "GJ per fuel-unit (NCV / LHV)"
+    "heat_content": "GJ per fuel-unit (NCV / LHV)",
+    "fuel_unit": "physical unit of Fuel.price and Generator.heat_rate in the CEN sources (PLEXOS PCP Fuel_Price / Gen_HeatRate): tonne unless stated; natural gas and LNG are in dam3 (10^3 Sm3)"
   },
   "notes": [
     "ALL Chilean coal plants burn sub-bituminous coal (Andean + Colombian imports — NOT bituminous). The `coal` alias here points at sub-bituminous (0.0961 tCO2/GJ) rather than IPCC `coal_bituminous` default (0.0946) — ~1.5% upward correction.",
     "LNG carries a CEN-specific upstream chain: GNL Quintero + GNL Mejillones both source from international LNG via tanker. co2_upstream = 0.01 (= 10 kgCO2/GJ) is a market-median estimate.",
     "Pipeline natural gas (Gas_*_GN_*) keeps co2_upstream = 0 per IPCC default — domestic Argentine + Magallanes pipelines have minimal upstream beyond extraction.",
+    "Natural gas and LNG: CEN PLEXOS prices gas per dam3 (10^3 Sm3) and gives Gen_HeatRate in dam3/MWh, so heat_content is 35.0 GJ/dam3 (GCV 9300 kcal/Sm3 = 38.9 MJ/Sm3, times the IEA NCV/GCV ratio 0.9), NOT the IPCC 48 GJ/t. Check on the same CC train: NEHUENCO_1-TG+TV_GNL_A 0.1916 dam3/MWh x 35.0 = 6.71 GJ/MWh (53.7 % LHV), its diesel twin NEHUENCO_1-TG+TV_DIE 0.1556 t/MWh x 43.0 = 6.69 GJ/MWh (53.8 %). At 48 GJ/t the gas side read 9.20 GJ/MWh (39 %) and LNG CC (0.61 tCO2/MWh) came out dirtier than diesel (0.50). Diesel stays per tonne: per m3 (36.1 GJ/m3) the fleet would peak at 66 %.",
     "coal_sub_bituminous.heat_content = 25.8 GJ/t (Chilean operational reality) NOT 18.9 (IPCC sub-bit textbook). Colombian-import coal procurement specs run 24-26 GJ/t.",
     "Otros_Noracid -> sulfur_cogen (mineral-zero CO2): 26 MW cogen at Noracid's Mejillones sulfuric-acid plant, burning elemental sulfur (no carbon -> zero CO2 at burner tip). Other Otros_* fuels stay unmatched until each case is reviewed individually — the bare `otros` prefix is CEN's catch-all and would mis-route real CO2 emitters if blanket-aliased."
   ],
@@ -73,7 +75,8 @@
       "co2_upstream": 0.0,
       "ch4_combustion": 1e-06,
       "n2o_combustion": 1e-07,
-      "heat_content": 48.0,
+      "heat_content": 35.0,
+      "fuel_unit": "dam3",
       "ipcc_reference": "Table 1.4 — Natural Gas (56100 kg CO2/TJ); Table 2.2 — Natural Gas (1, 0.1). CEN override: distinguishes pipeline gas (this, upstream=0) from LNG (above, upstream=0.01). Combustion identical at burner tip."
     },
     {
@@ -90,7 +93,8 @@
       "co2_upstream": 0.01,
       "ch4_combustion": 1e-06,
       "n2o_combustion": 1e-07,
-      "heat_content": 48.0,
+      "heat_content": 35.0,
+      "fuel_unit": "dam3",
       "ipcc_reference": "Table 1.4 — Natural Gas at burner tip (56100 kg CO2/TJ); Table 2.2 — Natural Gas (1, 0.1). CEN override: co2_upstream = 0.01 tCO2/GJ = 10 kgCO2/GJ — market-median LNG chain (liquefaction + tanker + regas)."
     },
     {

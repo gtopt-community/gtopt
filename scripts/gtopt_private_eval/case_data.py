@@ -771,6 +771,22 @@ def _battery_units(
         sysd.units.append(unit)
 
 
+def battery_power_elem(bat: dict[str, Any], conv: dict[str, Any]) -> dict[str, Any]:
+    """The battery's power element: its converter plus the battery's
+    power-side fields (the converter's own values win).
+
+    ``power_fixed_om_cost`` [$/MW-yr] becomes ``fixed_om_cost``, as gtopt
+    forwards it to the converter it creates (``source/system.cpp``).
+    """
+    power_elem = dict(conv)
+    for fld in ("power_overnight_capcost", "power_annual_capcost", "wacc"):
+        if fld in bat:
+            power_elem.setdefault(fld, bat[fld])
+    if "power_fixed_om_cost" in bat:
+        power_elem.setdefault("fixed_om_cost", bat["power_fixed_om_cost"])
+    return power_elem
+
+
 def _battery(
     sysd: SystemData,
     reader: _Reader,
@@ -786,10 +802,7 @@ def _battery(
     gen = _by_name(gens, f"{name}_gen") or {}
     dem = _by_name(dems, f"{name}_dem") or {}
     conv = _by_name(convs, f"{name}_conv") or {}
-    power_elem = dict(conv)
-    for fld in ("power_overnight_capcost", "power_annual_capcost", "wacc"):
-        if fld in bat:
-            power_elem.setdefault(fld, bat[fld])
+    power_elem = battery_power_elem(bat, conv)
     if rec is not None:
         new_mw = rec.power_new if rec.power_new is not None else 0.0
         if rec.power_new is None:

@@ -32,10 +32,13 @@
 #pragma once
 
 #include <cstdlib>
+#include <expected>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include <spdlog/spdlog.h>
 
@@ -127,6 +130,43 @@ using IniData = std::map<std::string, std::map<std::string, std::string>>;
 
   return data;
 }
+
+/// One `key = value` line of a strictly parsed INI file.
+struct IniEntry
+{
+  std::string section {};
+  std::string key {};
+  std::string value {};
+  int line {0};  ///< 1-based line number in the file
+};
+
+/**
+ * @brief Parse an INI file strictly, keeping line numbers.
+ *
+ * Same dialect as parse_ini_file() (`[section]`, `key = value`, full-line
+ * `#` / `;` comments, CRLF tolerated), but every deviation is an error
+ * instead of being skipped: a file that cannot be opened, a line that is
+ * neither a comment, a section header nor `key = value`, an unterminated
+ * or empty section header, a key outside any section, an empty key, or a
+ * key repeated within one section (also across a re-opened section).
+ * Used for files whose every line matters, such as the installed
+ * defaults file (`share/gtopt/gtopt-defaults.conf`, see
+ * builtin_defaults.hpp).
+ *
+ * @return The entries in file order, or a message naming the path and line.
+ */
+[[nodiscard]] std::expected<std::vector<IniEntry>, std::string>
+parse_ini_file_strict(const std::filesystem::path& path);
+
+/**
+ * @brief parse_ini_file_strict() of text already in memory.
+ *
+ * @p where names the source in the messages (`<where>:<line>: ...`).  Use
+ * it to parse exactly the bytes that were hashed or verified (one read),
+ * never a second read of the file.
+ */
+[[nodiscard]] std::expected<std::vector<IniEntry>, std::string>
+parse_ini_text_strict(std::string_view text, std::string_view where);
 
 /**
  * @brief Find the `.gtopt.conf` file following the standard search order.

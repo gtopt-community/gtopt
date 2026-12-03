@@ -106,14 +106,12 @@ inline constexpr auto risk_measure_entries =
   return std::span {risk_measure_entries};
 }
 
-/// Default tail level α of `model_options.cvar_alpha`: CVaR averages the
-/// worst 1 − α = 5 % of the cost distribution.
-inline constexpr double default_cvar_alpha = 0.95;
-
-/// Default weight λ of `model_options.cvar_weight`.  0.5 rather than 1:
-/// with λ = 1 and few scenarios, the scenarios outside the tail get zero
-/// risk-adjusted probability, so their dispatch is no longer priced (any
-/// feasible dispatch is optimal and their reported duals are 0).
-inline constexpr double default_cvar_weight = 0.5;
+// The defaults of `model_options.cvar_alpha` (0.95: CVaR averages the
+// worst 5 % of the cost distribution) and `cvar_weight` (0.5 rather than
+// 1: with λ = 1 and few scenarios, the scenarios outside the tail get zero
+// risk-adjusted probability, so their dispatch is no longer priced) are
+// `[model] cvar-alpha` / `cvar-weight` of share/gtopt/gtopt-defaults.conf;
+// handles `default_cvar_alpha` / `default_cvar_weight` in
+// option_defaults.hpp.
 
 }  // namespace gtopt

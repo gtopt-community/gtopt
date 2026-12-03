@@ -17,8 +17,11 @@ gtopt optimised and report voltages, losses and flows:
 * Demand -> ``Load`` (model 1, constant PQ, wide ``vminpu``/``vmaxpu``
   so OpenDSS never switches the model); Generator -> ``Generator``
   (model 1, fixed kW/kvar); Battery net injection -> ``Generator``
-  (discharge) or ``Load`` (charge); Bus ``shunt_q`` ->
-  ``Capacitor`` (kvar at the bus base voltage).
+  (discharge) or ``Load`` (charge); Bus ``shunt_q`` and a
+  ``Capacitor`` element (its solved steps x ``q_step``) ->
+  ``Capacitor`` (kvar at the bus base voltage);
+* an unbuilt candidate line is left out, and a built alternative
+  (``replaces``) takes the place of the line it replaces.
 
 Without a results directory loads take ``lmax`` and generators ``pmax``
 at the chosen block (reactive from ``power_factor``); with one, the
@@ -48,6 +51,7 @@ class Dispatch:
     battery: dict[str, float] = field(default_factory=dict)  # net discharge
     tap: dict[str, float] = field(default_factory=dict)
     line_capacity: dict[str, float] = field(default_factory=dict)
+    cap_mvar: dict[str, float] = field(default_factory=dict)  # at 1 p.u.
 
 
 def _sched(value: Any, block: int) -> float | None:
@@ -118,9 +122,18 @@ def planning_to_dss(
         f"bus1={_dss_name(slack_name)} R1=0 X1=1e-9 R0=0 X0=1e-9",
         "",
     ]
-    for line in system.get("line_array", []):
-        if _unbuilt(line, d):
-            continue  # expansion candidate the solution did not build
+    all_lines = system.get("line_array", [])
+    # an alternative that was built (`replaces`) takes the place of its line
+    replaced = {
+        str(line["replaces"])
+        for line in all_lines
+        if line.get("replaces") is not None and not _unbuilt(line, d)
+    }
+    uid_name = {str(line.get("uid")): str(line["name"]) for line in all_lines}
+    replaced |= {uid_name[r] for r in replaced if r in uid_name}
+    for line in all_lines:
+        if _unbuilt(line, d) or str(line["name"]) in replaced:
+            continue  # unbuilt candidate, or replaced by its alternative
         a = _bus_key(line["bus_a"], by_uid)
         b = _bus_key(line["bus_b"], by_uid)
         out.append(_branch(line, a, b, kv, block, d))
@@ -176,6 +189,16 @@ def planning_to_dss(
                 f"New Capacitor.shunt_{_dss_name(bname)} bus1={_dss_name(bname)} "
                 f"phases=3 kV={kv[bname]:.9g} kvar={float(q) * 1000:.9g}"
             )
+    for cap in system.get("capacitor_array", []):
+        name = str(cap["name"])
+        bus = _bus_key(cap["bus"], by_uid)
+        got = d.cap_mvar.get(name)
+        q = float(_sched(cap.get("capacity"), block) or 0.0) if got is None else got
+        if q > 0.0:
+            out.append(
+                f"New Capacitor.{_dss_name(name)} bus1={_dss_name(bus)} "
+                f"phases=3 kV={kv[bus]:.9g} kvar={q * 1000:.9g}"
+            )
     bases = sorted(set(kv.values()))
     out += [
         "",
@@ -183,6 +206,9 @@ def planning_to_dss(
         "CalcVoltageBases",
         "Set ControlMode=OFF",
         "Set MaxIterations=100",
+        # OpenDSS's default 1e-4 p.u. stopping tolerance is too loose for
+        # a 1e-6 cross-check against gtopt's own AC power flow
+        "Set Tolerance=1e-10",
         "Solve",
         "",
     ]
@@ -220,14 +246,18 @@ def _branch(
         d.line_capacity.get(str(line["name"]), 0.0),
         1.0,
     )
-    zb = kv[b] * kv[b] / mva
+    # gtopt's line puts the tap at the from side and the series
+    # impedance at the to side (V_b = V_a/t - zI); OpenDSS's winding-2
+    # tap 1/t scales a per-unit impedance by (1/t)^2 as seen from b,
+    # so pre-scale it by t^2
+    zb = kv[b] * kv[b] / mva / (tap * tap)
     rpct = max(r / zb * 100.0, 1e-7)
     xpct = max(x / zb * 100.0, 1e-7)
     return (
         f"New Transformer.{name} phases=3 windings=2 "
         f"buses=[{_dss_name(a)} {_dss_name(b)}] conns=[wye wye] "
         f"kVs=[{kv[a]:.9g} {kv[b]:.9g}] kVAs=[{mva * 1000:.9g} {mva * 1000:.9g}] "
-        f"%Rs=[{rpct / 2:.9g} {rpct / 2:.9g}] XHL={xpct:.9g} %noloadloss=0 %imag=0 "
+        f"%Rs=[{rpct / 2:.9g} {rpct / 2:.9g}] XHL={xpct:.9g} %noloadloss=0 %imag=0 ppm_antifloat=0 "
         f"taps=[1 {1.0 / tap:.9g}] MinTap=0.5 MaxTap=1.5"
     )
 
@@ -264,7 +294,14 @@ def read_dispatch(
     gens = system.get("generator_array", [])
     pick("Demand", "load_sol", demands, d.load)
     pick("Generator", "generation_sol", gens, d.gen)
-    pick("Generator", "qgen_sol", gens, d.qgen)
+    # only units with a reactive column (qmin / qmax) are in qgen_sol; a
+    # power-factor unit's Q follows its P (read as 0 here before)
+    pick(
+        "Generator",
+        "qgen_sol",
+        [g for g in gens if "qmin" in g or "qmax" in g],
+        d.qgen,
+    )
     lines = system.get("line_array", [])
     if res.has("Line", "vsqtap_sol") and res.has("Bus", "vsq_sol"):
         # optimised taps: y = w_a/t² (Line.vsqtap) and w_a (Bus.vsq)
@@ -287,6 +324,21 @@ def read_dispatch(
         name = str(dem["name"])
         if name in d.load:
             d.qload[name] = d.load[name] * tan_phi(dem.get("power_factor"))
+    caps = system.get("capacitor_array", [])
+    if caps and res.has("Capacitor", "steps_sol"):
+        steps: dict[str, float] = {}
+        pick("Capacitor", "steps_sol", caps, steps)
+        for cap in caps:
+            name = str(cap["name"])
+            if name in steps:
+                q_step = cap.get("q_step")
+                if q_step is None and res.has("Capacitor", "capainst_sol"):
+                    q_step = res.stage_of("Capacitor", "capainst_sol", cap.get("uid"))[
+                        0, 0
+                    ]
+                if q_step is None:
+                    q_step = _sched(cap.get("capacity"), block) or 0.0
+                d.cap_mvar[name] = steps[name] * float(q_step)
     bats = system.get("battery_array", [])
     if bats and res.has("Battery", "finp_sol"):
         dis: dict[str, float] = {}

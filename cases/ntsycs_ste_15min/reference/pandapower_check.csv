@@ -1,0 +1,5 @@
+variant,max_abs_flow_diff_mw,within_1e-6
+ste15_base,5.7e-14,1
+ste15_n1_ste,1.6e-13,1
+ste15_n1_lte,1.1e-13,1
+ste15_n1_normal,4.3e-14,1

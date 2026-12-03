@@ -18,7 +18,7 @@ CPLEX Parameter File Version 22.1.1.0
 # typed `algorithm` of the pass (dual -> dual simplex, anything else ->
 # primal simplex, set in code by the CPLEX backend).  This file is applied
 # LAST, so pinning LPMethod here would silently override e.g. the
-# `forward_solver_options.algorithm = dual` that plp2gtopt writes for
+# `forward_solver_options.algorithm = dual` the converters write for
 # SDDP / cascade cases.
 # ---------------------------------------------------------------------
 CPXPARAM_Advance                                1

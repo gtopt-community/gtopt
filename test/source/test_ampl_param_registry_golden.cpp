@@ -402,7 +402,7 @@ TEST_CASE(  // NOLINT
         continue;
       }
       CAPTURE(name);
-      const auto value = fn(sc, Uid {1}, s1, b1);
+      const auto value = fn(sc, Uid {1}, make_uid<Scenario>(1), s1, b1);
       resolved.push_back(name);
 
       const GoldenParam* golden = nullptr;

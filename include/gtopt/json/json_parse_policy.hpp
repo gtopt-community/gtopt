@@ -23,6 +23,9 @@
 
 #pragma once
 
+#include <string>
+#include <string_view>
+
 #include <daw/json/daw_json_link.h>
 
 namespace gtopt
@@ -40,12 +43,67 @@ namespace gtopt
 /// The strtod fallback that handles over-long significands is compiled
 /// out unless this flag is set.  See
 /// https://github.com/beached/daw_json_link/issues/474 (daw 3.31.0).
+///
+/// ``ExecModeTypes::runtime`` is a safety setting, and it must be paired
+/// with a ``std::string_view`` document (never a ``std::string``, which
+/// daw treats as zero-terminated): see `json_document`.  A string member
+/// whose value daw cached while searching for another member (every
+/// out-of-order or absent member) is re-parsed from its "known bounds".
+/// If that value is not a string (``{"name": 8760}``), the compile-time
+/// scanner looks for a closing quote with the bounds check switched off
+/// and reads past the value and the buffer.  The runtime scanner stops at
+/// the value's end unless the input is zero-terminated.  Valid documents
+/// parse identically.  Found by fuzz/fuzz_planning_json under ASan; see
+/// https://github.com/beached/daw_json_link/issues/508 (daw 3.31.0 .. 3.38.1).
+///
+/// ``MustVerifyEndOfDataIsValid::yes``: without it daw stops after the
+/// top-level value and silently ignores whatever follows, so a file holding
+/// two concatenated objects (``{...} {...}``, e.g. a botched merge) or
+/// trailing garbage was accepted with the second half dropped.  Trailing
+/// whitespace and ``#`` comments stay accepted.  See
+/// the internal daw_json_link audit (2026-11-29, finding D-10).
 constexpr auto StrictParsePolicy = daw::json::options::parse_flags<
     daw::json::options::PolicyCommentTypes::hash,
     daw::json::options::CheckedParseMode::yes,
     daw::json::options::ExcludeSpecialEscapes::yes,
     daw::json::options::IEEE754Precise::yes,
-    daw::json::options::UseExactMappingsByDefault::yes>;
+    daw::json::options::UseExactMappingsByDefault::yes,
+    daw::json::options::ExecModeTypes::runtime,
+    daw::json::options::MustVerifyEndOfDataIsValid::yes>;
+
+/// daw's default rules (unknown members ignored) with the same bounded
+/// scanner and number / end-of-data rules as `StrictParsePolicy`, for
+/// inputs that are not strict (user-constraint JSON arrays).
+/// ``IEEE754Precise::yes`` matters here too: with daw's fast real parser a
+/// quoted number cached out of order (``{"rhs": "8760", "uid": 1}``) came
+/// back as ``1.2e-07`` instead of an error or ``8760`` (audit D-08).
+constexpr auto BoundedParsePolicy = daw::json::options::parse_flags<
+    daw::json::options::CheckedParseMode::yes,
+    daw::json::options::IEEE754Precise::yes,
+    daw::json::options::ExecModeTypes::runtime,
+    daw::json::options::MustVerifyEndOfDataIsValid::yes>;
+
+/// The view daw must parse (see `StrictParsePolicy`): a ``std::string``
+/// argument would select daw's zero-terminated input mode, whose scans
+/// ignore the end of the buffer.
+///
+/// Appends a ``'\n'`` to @p text when it does not end with one (trailing
+/// whitespace, so the document is unchanged).  daw skips a ``#`` comment
+/// that follows ``[`` (and other "unchecked" trims) with an unbounded
+/// search for the newline: a comment that runs to the end of the input
+/// (``[#x`` in a truncated file) read past the buffer in every exec mode
+/// (internal audit, finding D-13).  The sentinel newline
+/// keeps that search inside the document.  The string's own NUL still
+/// follows the view, which bounds daw's one-byte number look-ahead
+/// (audit D-02): never pass a view that does not come from a
+/// ``std::string``.
+[[nodiscard]] inline std::string_view json_document(std::string& text)
+{
+  if (text.empty() || text.back() != '\n') {
+    text.push_back('\n');
+  }
+  return std::string_view {text};
+}
 
 /// Per-member number options that allow ``Infinity`` / ``-Infinity``
 /// (and ``NaN``) to round-trip through JSON as quoted strings.

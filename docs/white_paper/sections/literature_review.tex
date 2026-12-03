@@ -43,7 +43,38 @@ of AC OPF.
 \gtopt{} adopts the $B$-$\theta$ formulation (susceptance-angle) for
 DC OPF, as recommended by Stott et al.~\cite{stott2009dc_opf}, with
 extensions for resistive losses via piecewise-linear approximations and
-phase-shifting transformers.
+phase-shifting transformers.  In transmission expansion, the Kirchhoff
+law of a candidate circuit holds only once it is built; the disjunctive
+big-M form of Binato et al.~\cite{binato2001benders} is the standard
+remedy, and \gtopt{} adopts it with a big-M derived from the shortest
+existing path.  Since a DC plan ignores voltages, reactive power and
+the exact losses, its AC feasibility must be checked: Eldridge et
+al.~\cite{eldridge2018losses} compare DC loss models with the AC
+optimal prices, Rider et al.~\cite{rider2007actep} formulate the AC
+transmission-planning problem on the Garver
+system~\cite{garver1970}, and Mhanna and
+Mancarella~\cite{mhanna2022slp} show that a sequential LP with a trust
+region solves the AC-OPF exactly.  \gtopt{} uses these ideas to validate
+and correct its linear plans rather than to replace them.
+
+\subsection{Distribution Expansion Planning}
+
+Distribution networks are planned against voltage and thermal limits
+on radial feeders.  The linearised DistFlow model of Baran and
+Wu~\cite{baran1989reconfiguration}, written in squared voltages, gives
+a linear model with reactive power and voltage drops, and its
+branch-flow generalization~\cite{farivar2013bfm} adds the angle
+conditions of meshed networks.  Reconfiguration and expansion are
+mixed-integer problems with radiality
+constraints~\cite{lavorato2012radiality}, and the loss-minimum
+configurations of the standard feeders are known to global
+optimality~\cite{jabr2012reconfiguration}.  Integrated planning of
+transmission and distribution couples a DC transmission model with
+linearised AC distribution models~\cite{munozdelgado2021itdep}.
+\gtopt{} provides LinDistFlow as an alternative network model of the
+same formulation, per zone, so that one LP or MIP co-optimizes both
+networks, and validates it against these references
+(Section~\ref{sec:dist_bench}).
 
 \subsection{Stochastic Dual Dynamic Programming}
 
@@ -174,6 +205,7 @@ excels at power flow analysis but does not support expansion planning.
     Unit commitment   & \checkmark & \checkmark & \checkmark & \checkmark & -- & -- \\
     Emission caps     & \checkmark & \checkmark & \checkmark & -- & -- & -- \\
     Gas network (pressure) & \checkmark & Transport & -- & -- & -- & -- \\
+    Distribution (voltage) & \checkmark & -- & -- & -- & -- & -- \\
     Cut-coupled scales& \checkmark & -- & -- & -- & -- & Partial \\
     Parquet I/O       & \checkmark & -- & -- & -- & -- & -- \\
     Web GUI           & \checkmark & -- & -- & -- & \checkmark & -- \\
@@ -195,8 +227,11 @@ excels at power flow analysis but does not support expansion planning.
     volume-dependent dynamic bounds;
   \item three solution methods, including SDDP and cascade
     decomposition;
+  \item linear transmission and distribution models validated by an
+    AC power flow of every block, with feedback to the plan;
   \item an auditable model: a published formulation, exportable LP
-    files and structural fingerprints;
+    files, structural fingerprints, run manifests, signed run policies
+    and certified cut files;
   \item native Apache Parquet I/O and converters from the commercial
     models used in the region.
 \end{enumerate}

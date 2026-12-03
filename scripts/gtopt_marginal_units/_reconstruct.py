@@ -16,8 +16,12 @@ Five steps:
 
 Per the lp-numerics P0 review: the all-pmax corner sets λ_z =
 demand_fail_cost (NOT cheapest pmax-pinned MC), the merit-order rule
-filters by ``merit_eligible`` (§4.11.2), and the final clamp pins λ_z
-∈ [0, demand_fail_cost].
+filters by ``merit_eligible`` (§4.11.2), and the final clamp caps λ_z
+at demand_fail_cost.  A negative λ_z is kept as it is by default:
+negative prices are real signals (KVL coupling, penalties in soft
+constraints), so they are monitored and never clipped unless the
+caller asks for the legacy floor at 0 (``clamp_negative_lmp=True``,
+CLI ``--clamp-negative-lmp``).
 """
 
 from __future__ import annotations
@@ -45,7 +49,7 @@ class ZoneR3Result:
     confidence: Confidence
     degenerate: bool
     reason: str
-    clamped: bool  # True if the final demand-fail-cost clamp fired
+    clamped: bool  # True if the final clamp (cap or opt-in floor) fired
 
 
 def reconstruct_zone_lambda(
@@ -58,6 +62,7 @@ def reconstruct_zone_lambda(
     demand_fail_cost: float,
     tol: Tolerances = Tolerances.default(),
     merit_eligible_by_uid: Optional[dict[int, bool]] = None,
+    clamp_negative_lmp: bool = False,
 ) -> ZoneR3Result:
     """Apply the master §4.7 R3 cascade to one zone.
 
@@ -68,8 +73,10 @@ def reconstruct_zone_lambda(
       4. Forced-pmin fallback (no interior; |zone_load − Σpmin| ≤ tol_load_mw).
       5. Unattributed.
 
-    The final clamp pins λ_z ∈ [0, demand_fail_cost]; values above the
-    cap are clamped with confidence=fallback.
+    The final clamp caps λ_z at demand_fail_cost; values above the cap
+    are clamped with confidence=fallback.  A negative λ_z passes
+    through unchanged unless ``clamp_negative_lmp`` is True, in which
+    case it is floored at 0 (legacy behaviour, confidence=fallback).
     """
     if merit_eligible_by_uid is None:
         merit_eligible_by_uid = {
@@ -97,6 +104,7 @@ def reconstruct_zone_lambda(
             ),
             demand_fail_cost,
             tol,
+            clamp_negative_lmp=clamp_negative_lmp,
         )
 
     # --- Step (2): all-pmax corner -------------------------------------------
@@ -124,6 +132,7 @@ def reconstruct_zone_lambda(
                 ),
                 demand_fail_cost,
                 tol,
+                clamp_negative_lmp=clamp_negative_lmp,
             )
 
     # --- Step (3): interior merit-order pick ---------------------------------
@@ -170,6 +179,7 @@ def reconstruct_zone_lambda(
                 ),
                 demand_fail_cost,
                 tol,
+                clamp_negative_lmp=clamp_negative_lmp,
             )
         if hydro_or_battery:
             # Pick the lowest-uid hydro/battery as the formula anchor;
@@ -190,6 +200,7 @@ def reconstruct_zone_lambda(
                 ),
                 demand_fail_cost,
                 tol,
+                clamp_negative_lmp=clamp_negative_lmp,
             )
 
     # --- Step (4): forced-pmin fallback --------------------------------------
@@ -222,6 +233,7 @@ def reconstruct_zone_lambda(
                 ),
                 demand_fail_cost,
                 tol,
+                clamp_negative_lmp=clamp_negative_lmp,
             )
 
     # --- Step (5): unattributed ----------------------------------------------
@@ -238,6 +250,7 @@ def reconstruct_zone_lambda(
         ),
         demand_fail_cost,
         tol,
+        clamp_negative_lmp=clamp_negative_lmp,
     )
 
 
@@ -245,8 +258,15 @@ def _maybe_clamp(
     result: ZoneR3Result,
     demand_fail_cost: float,
     tol: Tolerances,
+    *,
+    clamp_negative_lmp: bool = False,
 ) -> ZoneR3Result:
-    """Apply the final-clamp rule from master §4.7 R3 (last paragraph)."""
+    """Apply the final-clamp rule from master §4.7 R3 (last paragraph).
+
+    The cap at ``demand_fail_cost`` always applies.  The floor at 0 for
+    a negative λ_z applies only when ``clamp_negative_lmp`` is True;
+    by default a negative value is a real signal and is kept.
+    """
     if result.lambda_z > demand_fail_cost + tol.tol_price:
         return ZoneR3Result(
             zone_id=result.zone_id,
@@ -258,7 +278,7 @@ def _maybe_clamp(
             reason=result.reason + ";clamped_to_demand_fail_cost",
             clamped=True,
         )
-    if result.lambda_z < 0.0:
+    if clamp_negative_lmp and result.lambda_z < 0.0:
         return ZoneR3Result(
             zone_id=result.zone_id,
             lambda_z=0.0,
@@ -286,6 +306,7 @@ def reconstruct_all_zones(
     demand_fail_cost: float,
     tol: Tolerances = Tolerances.default(),
     merit_eligible_by_uid: Optional[dict[int, bool]] = None,
+    clamp_negative_lmp: bool = False,
 ) -> dict[int, ZoneR3Result]:
     """Apply R3 to every zone. Returns {zone_id: ZoneR3Result}."""
     # Group generators by zone.
@@ -315,5 +336,6 @@ def reconstruct_all_zones(
             demand_fail_cost=demand_fail_cost,
             tol=tol,
             merit_eligible_by_uid=merit_eligible_by_uid,
+            clamp_negative_lmp=clamp_negative_lmp,
         )
     return out

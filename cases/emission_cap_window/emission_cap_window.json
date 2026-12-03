@@ -1,0 +1,48 @@
+{
+  "options": {
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "model_options": {
+      "use_single_bus": true,
+      "demand_fail_cost": 1000,
+      "scale_objective": 1
+    }
+  },
+  "simulation": {
+    "annual_discount_rate": 0.0,
+    "block_array": [
+      {"uid": 1, "duration": 1},
+      {"uid": 2, "duration": 1},
+      {"uid": 3, "duration": 1},
+      {"uid": 4, "duration": 1}
+    ],
+    "stage_array": [
+      {"uid": 1, "first_block": 0, "count_block": 1},
+      {"uid": 2, "first_block": 1, "count_block": 1},
+      {"uid": 3, "first_block": 2, "count_block": 1},
+      {"uid": 4, "first_block": 3, "count_block": 1}
+    ],
+    "scenario_array": [{"uid": 1, "probability_factor": 1}]
+  },
+  "system": {
+    "name": "emission_cap_window",
+    "bus_array": [{"uid": 1, "name": "b1"}],
+    "demand_array": [
+      {"uid": 1, "name": "d1", "bus": "b1", "lmax": [[10], [50], [10], [50]]}
+    ],
+    "generator_array": [
+      {"uid": 1, "name": "dirty", "bus": "b1", "gcost": 10, "pmax": 100,
+       "capacity": 100},
+      {"uid": 2, "name": "clean", "bus": "b1", "gcost": 100, "pmax": 100,
+       "capacity": 100}
+    ],
+    "emission_array": [{"uid": 1, "name": "co2"}],
+    "emission_zone_array": [
+      {"uid": 1, "name": "z", "emission": "co2", "cap": 50, "cap_window": 2}
+    ],
+    "emission_source_array": [
+      {"uid": 1, "name": "dirty_co2", "generator": "dirty", "zone": "z",
+       "emission": "co2", "rate": 1.0}
+    ]
+  }
+}

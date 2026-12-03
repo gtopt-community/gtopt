@@ -21,8 +21,12 @@ Environment="GTOPT_GUI_HOST=127.0.0.1"
 Environment="GTOPT_GUI_AUTH=auto"
 #EnvironmentFile=-/etc/gtopt/guiservice.env
 Environment="FLASK_ENV=production"
-# Served by waitress (production WSGI server) when it is installed.
+# Served by waitress (production WSGI server) when it is installed;
+# GTOPT_GUI_SERVER=gunicorn for pre-fork workers (pip install gunicorn).
 Environment="GTOPT_GUI_SERVER=auto"
+# Per-job webservice keys and other state under the systemd state dir.
+StateDirectory=gtopt-guiservice
+Environment="GTOPT_GUI_JOB_KEYS_FILE=/var/lib/gtopt-guiservice/gui_job_keys.json"
 # Log file under the systemd-managed log directory (never /tmp).
 LogsDirectory=gtopt-guiservice
 Environment="GTOPT_GUI_LOG_FILE=/var/log/gtopt-guiservice/guiservice.log"

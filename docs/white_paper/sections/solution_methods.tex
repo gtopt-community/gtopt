@@ -165,18 +165,31 @@ identifies the violated limits, and adds a feasibility cut to the
 previous phase, so that the policy learns to respect the limit instead
 of paying a penalty.
 
-In the backward pass, an aperture LP that is infeasible at the trial
-state (or that fails to solve) is dropped, and the cut is averaged over
-the remaining apertures with their probabilities renormalized.  This is
-exact only under relatively complete recourse; otherwise, e.g.\ with a
-hard end-of-horizon storage target that a dry aperture cannot reach,
-the same aperture is dropped at every iteration and the lower bound
-describes a rescaled, typically wetter, distribution.  Such iterations
-are therefore never declared converged.  The drops are reported per
-iteration, a persistent drop of the same (scene, phase, aperture) is
-signalled once, and each run ends with aperture statistics (LPs solved,
-dropped as infeasible or failed, persistent cases and the most affected
-phases).  A soft terminal target restores relatively complete recourse.
+In the backward pass, an aperture LP may be infeasible at the trial
+state, e.g.\ with a hard end-of-horizon storage target that a dry
+aperture cannot reach.  Dropping it and averaging the cut over the
+remaining apertures with renormalized probabilities is exact only under
+relatively complete recourse; otherwise the same aperture is dropped at
+every iteration and the lower bound describes a rescaled, typically
+wetter, distribution.  By default an aperture proven infeasible
+therefore yields a Benders feasibility cut instead, once it has shown
+that it is persistently infeasible (by default at its third
+infeasibility, so that apertures infeasible only on the first
+trajectories are never cut).  An elastic copy of the aperture LP, with
+the incoming state pinned at the trial value by penalized slacks and
+the original objective removed, gives the duals $\pi$ of the fixing
+rows and the slack activations $\Delta$, and the row
+$\sum_i \pi_i x_i \geq \sum_i \pi_i (\hat{x}_i + \Delta_i)$ is
+installed on the previous phase.  The cuts are staged during the
+backward pass and committed at the iteration boundary, so the backward
+cut set stays deterministic under parallel solves, and a (scene, phase)
+that produced a feasibility cut installs no optimality cut in that
+iteration (the L-shaped rule), so that the lower bound never exceeds
+the value of the declared distribution.  An aperture that times out,
+or whose cut cannot be built, falls back to the drop with a warning;
+iterations with drops or cuts are never declared converged, and each
+run ends with aperture statistics (LPs solved, dropped, cut, fallbacks
+and the most affected phases).
 
 \paragraph{Convergence.}
 The upper bound is the mean cost of the forward-pass scenarios and the
@@ -222,12 +235,25 @@ Several features make SDDP practical on national-scale systems:
     solution.  Cuts built from interior duals have their intercept
     lowered by the relative barrier gap, so that the primal--dual gap
     cannot raise the lower bound above the upper bound.
-  \item \textbf{Cut management}: cuts are written as plain CSV after
-    every iteration, so runs can be stopped, resumed (hot start) or
-    extended; inactive cuts can be pruned and capped.
+  \item \textbf{Cut management}: cuts are written as plain CSV (or
+    Parquet) after every iteration, so runs can be stopped, resumed
+    (hot start) or extended; inactive cuts can be pruned and capped.
+    Cuts saved by a run are valid lower bounds of that run's cost-to-go
+    only: loaded into a system with added capacity they may
+    overestimate it, and the lower bound may then exceed the upper bound
+    without closing.  This is reported as expected, the convergence test
+    can be told to refuse such a stop, and studies that add a unit to a
+    solved base use a cold start, or a base solved with all candidates
+    present, whose cuts remain valid.
   \item \textbf{Boundary cuts}: an external future-cost function,
     e.g.\ the cuts of a longer study or of PLP, values the state at the
-    end of the horizon.
+    end of the horizon.  Cut files carry a signed manifest
+    (Section~\ref{sec:auditability}) that records their origin, units,
+    phases, discounting and state identities, so that cuts from a
+    longer or differently discounted run are adapted automatically
+    (present-value shift, closest-phase selection, scene re-weighting,
+    unit conversion and state matching by element name), with every
+    step logged in the run manifest.
 \end{itemize}
 
 \begin{figure}[t]
@@ -307,7 +333,17 @@ reduction tool that merges buses and aggregates lines while keeping
 every storage element.  Cuts are transferred between levels with a key
 per coefficient (element class, variable and identifier) instead of a
 column index, so they remain applicable when the LP is rebuilt with a
-different formulation or network.  A reduced level whose network is a
+different formulation or network.  Each coefficient is resolved by
+identifier, then by element name, and then through an explicit state
+map $x^{\text{prev}} = M x$ between the state spaces of the two levels
+(the cut becomes $\alpha \geq a + (M^\top b)^\top x$), which the
+network reduction tool writes for its aggregated corridors.  A cut with
+a coefficient that does not resolve is left out rather than truncated,
+which keeps the bound valid; every level reports how many cuts and
+coefficients were read, installed and lost, and escalates to an error
+above a loss threshold or when an inherited lower bound exceeds the
+upper bound of the new level.  The cut files passed between levels are
+sealed with a per-run key.  A reduced level whose network is a
 relaxation of the next one (merged buses, summed inter-zonal capacities,
 no Kirchhoff rows and no losses) has a cost-to-go no greater than that
 of the detailed network, so its cuts are valid lower bounds and can be
@@ -324,6 +360,126 @@ investment master in the style of OptGen chooses the investment
 modules, and SDDP evaluates the expected operating cost of each plan.
 Benders cuts on the investment variables return the marginal value of
 each module to the master.
+
+\subsection{AC Validation of Linear Plans}
+\label{sec:ac_validation}
+
+The DC and LinDistFlow models ignore, or linearise, voltages, reactive
+power and the exact losses, so a plan that is optimal for them is not
+necessarily AC-feasible.  \gtopt{} therefore checks its own dispatch
+with an in-process AC power flow, feeds the violations back to the
+linear model, and provides an AC optimal power flow (AC-OPF) as a
+reference.  All of it is optional; without it the LP and the outputs
+are unchanged.
+
+\paragraph{AC check of the DC dispatch.}
+After the solve of each (scene, phase), every (scenario, stage, block),
+or a representative subset of them, is rebuilt as an AC operating
+point from the same LP solution and solved by Newton--Raphson in polar
+form.  The active injections are read from the bus balance rows, so
+that every element that books energy at a bus is covered without a
+per-element list; the reactive loads follow the served share of each
+demand; the network holds the lines in service and built in that block,
+with their taps, phase shifters and charging; buses with a voltage set
+point are PV buses that switch to PQ at their reactive limits, and
+switched shunts follow their voltage bands.  The mismatch between the
+AC and DC losses is distributed over the dispatched units by headroom,
+and units pushed past their limits are flagged.  The Jacobian pattern
+and its sparse LU ordering are analysed once per stage and refactored
+for every block.  The factorization is a built-in sparse LU on a
+minimum-degree ordering, which needs no external library and is the
+default; KLU, SuperLU and Eigen backends are optional at build time,
+behind the same interface, and a singular factor or a tiny pivot falls
+back to a dense LU.  The report gives, per block, convergence, the
+voltage range and its breaches, MVA overloads, reactive-limit hits and
+the AC and DC losses.  The default subset checks, per scenario and
+stage, the blocks of peak net demand, solar peak and minimum net
+demand, picked once from the first dispatch, which is meant for
+iteration; the final validation checks every block.  The blocks run in
+parallel on the solver work pool in chunks whose Newton solves
+warm-start from one another.
+
+\paragraph{Derating loop.}
+In the derating mode the check closes the loop heuristically: in
+iteration $k$ the reactive flow of each line takes its share of the
+rating and the AC losses that the DC model misses are booked at the
+receiving bus,
+\begin{equation}
+\label{eq:ac_derate}
+|f_\ell| \leq \sqrt{S_\ell^2 - \bigl(Q^{\text{AC},k}_\ell\bigr)^2},
+\qquad
+d_{b_\ell} \mathrel{+}= L^{\text{AC},k}_\ell - L^{\text{DC},k}_\ell ,
+\end{equation}
+and the LP is re-solved with damped updates until the limits and the
+booked losses settle.  It is a sequential LP on the flow limits, not an
+AC-OPF.  With investment, derated limits re-route the expansion and the
+loop can oscillate; by default a line's derating can only grow, so the
+limits only tighten while the investment stays free.  The loss
+correction can also be applied as loss factors taken at the AC point,
+which move smoothly with the dispatch.  Optional voltage rows linearise
+$|V|$ around the AC point through $\partial|V|/\partial Q$, with priced
+slacks; a deficit that no reactive source can close creates a
+reactive investment column (a switched capacitor or reactor at the bus
+with the largest sensitivity, at an annual cost per MVAr) that persists
+into later stages, and the plan is re-optimized until every block is
+AC-feasible.  For AC-infeasible blocks, shunt support is also sized
+greedily at the weakest buses until Newton converges, and written as
+capacitor candidates for the next run.
+
+\paragraph{AC optimal power flow.}
+Each block can also be solved as an independent AC-OPF in polar form,
+with the investments and the inter-temporal state (storage and hydro)
+fixed at their LP values.  Three objectives are available: the economic
+AC-OPF (the reference optimum), the cheapest AC-feasible redispatch
+from the LP dispatch, and the minimum redispatch.  Every balance
+carries elastic slacks priced above every multiplier, so that a
+converged point with slack proves the block AC-infeasible for the plan
+(up to local optimality) and reports the missing active and reactive
+support per bus.  Two routes solve the same model: a sequential LP
+with a trust region and second-order corrections after Mhanna and
+Mancarella~\cite{mhanna2022slp}, on the LP plugins and their warm
+starts, whose duals at convergence are the AC multipliers that the
+derating loop prices; and an interior-point route through the Ipopt
+plugin, used as a cross-check.  The output splits the active price into
+energy, loss and congestion components and gives the reactive price
+per bus.  The AC-OPF is a validation tool rather than part of the
+planning core, and its systematic validation against published AC-OPF
+optima is in progress.
+
+\paragraph{LinDistFlow plans.}
+For distribution networks the AC check and the sequential LP of
+Section~\ref{sec:lindistflow} play the same role, and an exporter
+writes a solved case as an OpenDSS circuit, so that the dispatch can
+also be checked with an independent distribution solver, and the bus
+voltage limits tightened by the measured LinDistFlow-to-AC gap before a
+re-solve.
+
+\subsection{Distribution Expansion Studies}
+\label{sec:vad_methods}
+
+Distribution expansion studies, such as those behind a regulated
+distribution tariff, which size the network of an efficient model
+company, combine the LinDistFlow model with several drivers built on
+the methods above.  A peak-day study sizes reconductoring, transformer
+upgrades, regulators and capacitors on each feeder through an LP, a
+shortlist of candidates that keeps the MIP feasible, the MIP and an AC
+check with voltage tightening.  For metropolitan networks with
+thousands of low-voltage feeders, a decomposed study solves the feeders
+apart, each behind a head equivalent, and then the upstream medium- and
+high-voltage network with the feeder equivalents, coordinated by
+Benders cuts.  A two-stage stochastic study shares the investments
+across scenarios of upstream prices, taken from the nodal prices of a
+transmission run, and of weather, taken from the shared weather
+scenarios of Section~\ref{sec:formulation}.  A multi-year study has one
+phase per year, with installed capacity as the SDDP state variable, so
+that SDDP or the cascade solves the expansion year by year; a
+transport or lossless level is a valid relaxation of the LinDistFlow
+level, so its cuts can be inherited, whereas equivalent impedances of
+merged laterals are not.  Distributed energy resources (rooftop
+photovoltaics, electric vehicles with managed or uncontrolled charging,
+home and commercial batteries, gensets and temperature-driven demand)
+enter as prosumer buses behind import and export limits, with adoption
+scenarios per stage.
 
 \subsection{One Model Across Time Scales}
 \label{sec:multiscale}
@@ -409,7 +565,11 @@ HiGHS~\cite{huangfu2018highs}, SCIP, NVIDIA cuOpt (GPU), CPLEX, Gurobi
 and MindOpt, each declaring its capabilities (MIP, basis input and
 output) to the core (Section~\ref{sec:architecture}).  Without an
 explicit choice, the first available of CPLEX, HiGHS, MindOpt, CBC and
-CLP is used.  Each solve reports its status and
+CLP is used.  A separate nonlinear plugin interface
+(\texttt{libgtopt\_nlp\_*.so}) loads Ipopt~\cite{wachter2006ipopt}
+for the AC optimal power flow of Section~\ref{sec:ac_validation}, with
+the same identity checks as the LP plugins.  Each solve reports its
+status and
 an estimate of the condition number, and per-element variable scaling,
 objective scaling and row/column equilibration (Ruiz by default for
 multi-bus Kirchhoff networks, row-max otherwise) keep models with

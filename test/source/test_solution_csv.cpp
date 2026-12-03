@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
-#include <algorithm>
 #include <string>
-#include <string_view>
+#include <vector>
 
 #include <doctest/doctest.h>
 #include <gtopt/solution_csv.hpp>
@@ -10,19 +9,6 @@ using namespace gtopt;
 
 namespace
 {
-/// Count comma-separated fields in one CSV record, stripping a trailing
-/// newline first.  Empty record → 0 fields.
-std::size_t count_csv_fields(std::string_view line)
-{
-  if (!line.empty() && line.back() == '\n') {
-    line.remove_suffix(1);
-  }
-  if (line.empty()) {
-    return 0;
-  }
-  return static_cast<std::size_t>(std::ranges::count(line, ',')) + 1;
-}
-
 SolutionRow make_row(int status)
 {
   return SolutionRow {
@@ -43,17 +29,30 @@ SolutionRow make_row(int status)
       .gtopt_revision = "v1.1.0-23-gabc",
   };
 }
+
+/// The CSV text Arrow writes for @p rows.
+std::string solution_text(const std::vector<SolutionRow>& rows,
+                          bool with_kappa = true)
+{
+  const auto text = solution_csv_table(rows, with_kappa).to_csv();
+  REQUIRE(text.has_value());
+  return text.value_or("");
+}
 }  // namespace
 
 TEST_CASE("solution.csv header and row field counts stay in sync")  // NOLINT
 {
-  // This is the drift guard: adding a SolutionRow field without updating both
-  // the header and the format string would break this invariant.
-  const auto header_fields = count_csv_fields(solution_csv_header());
-  const auto row_fields = count_csv_fields(solution_csv_line(make_row(0)));
-
-  CHECK(header_fields == 16);
-  CHECK(row_fields == header_fields);
+  // This is the drift guard: adding a SolutionRow field without updating
+  // both the columns and the cells would break this invariant.
+  for (const bool with_kappa : {true, false}) {
+    CAPTURE(with_kappa);
+    const auto cols = solution_csv_columns(with_kappa);
+    CHECK(cols.size() == (with_kappa ? 16U : 14U));
+    CHECK(solution_csv_cells(make_row(0), with_kappa).size() == cols.size());
+    const auto table =
+        solution_csv_table(std::vector {make_row(0)}, with_kappa);
+    CHECK_FALSE(table.ragged());
+  }
 }
 
 TEST_CASE("solution_status_name maps CLP status codes")  // NOLINT
@@ -74,32 +73,65 @@ TEST_CASE("solution_status_name maps CLP status codes")  // NOLINT
   }
 }
 
-TEST_CASE(
-    "solution_csv_line emits the status name in the 4th column")  // NOLINT
+TEST_CASE("solution.csv bytes: plain header and plain rows")  // NOLINT
 {
-  const auto line = solution_csv_line(make_row(0));
-
-  // Columns: scene,phase,status,status_name,...
-  auto first = line.find(',');
-  auto second = line.find(',', first + 1);
-  auto third = line.find(',', second + 1);
-  auto fourth = line.find(',', third + 1);
-  const auto status_name_field = line.substr(third + 1, fourth - (third + 1));
-
-  CHECK(status_name_field == "optimal");
-  CHECK(line.back() == '\n');  // trailing newline preserved
-
-  SUBCASE("a never-solved cell renders status -1 as unknown")
-  {
-    const auto bad = solution_csv_line(make_row(-1));
-    CHECK(bad.find(",unknown,") != std::string::npos);
-  }
+  // Byte compatibility with the historical hand-formatted file: header
+  // unquoted, numbers in shortest round-trip form, no quotes anywhere.
+  const auto text = solution_text({make_row(0), make_row(-1)});
+  CHECK(text
+        == "scene,phase,status,status_name,obj_value,kappa,max_kappa,"
+           "gap,gap_change,solve_ticks,solve_time_s,solve_calls,"
+           "infeasible_count,scale_objective,gtopt_version,gtopt_revision\n"
+           "3,7,0,optimal,1234.5,2,9,0.01,0.5,100,0.25,4,0,1000,1.2.0-dev,"
+           "v1.1.0-23-gabc\n"
+           "3,7,-1,unknown,1234.5,2,9,0.01,0.5,100,0.25,4,0,1000,1.2.0-dev,"
+           "v1.1.0-23-gabc\n");
+  CHECK(text.starts_with(solution_csv_header()));
+  const auto no_kappa = solution_text({make_row(0)}, /*with_kappa=*/false);
+  CHECK(no_kappa.starts_with(solution_csv_header(/*with_kappa=*/false)));
+  CHECK_FALSE(solution_csv_header(/*with_kappa=*/false).contains("kappa"));
 }
 
-TEST_CASE("solution_csv_line ends with the gtopt build columns")  // NOLINT
+TEST_CASE("solution.csv ends with the gtopt build columns")  // NOLINT
 {
-  const auto header = std::string(solution_csv_header());
+  const auto header = solution_csv_header();
   CHECK(header.ends_with(",gtopt_version,gtopt_revision\n"));
-  const auto line = solution_csv_line(make_row(0));
-  CHECK(line.ends_with(",1000,1.2.0-dev,v1.1.0-23-gabc\n"));
+  const auto text = solution_text({make_row(0)});
+  CHECK(text.ends_with(",1000,1.2.0-dev,v1.1.0-23-gabc\n"));
+}
+
+TEST_CASE("solution.csv quotes a revision with a comma or quote")  // NOLINT
+{
+  auto row = make_row(0);
+  row.gtopt_version = "1.2.0,dirty";
+  row.gtopt_revision = R"(v1 "x")";
+  const auto text = solution_text({row});
+  const auto back = read_csv_strings(text);
+  REQUIRE(back.has_value());
+  REQUIRE(back->rows.size() == 1);
+  CHECK(back->rows[0].size() == back->header.size());
+  CHECK(back->at(0, "gtopt_version") == "1.2.0,dirty");
+  CHECK(back->at(0, "gtopt_revision") == R"(v1 "x")");
+  CHECK(back->at(0, "status_name") == "optimal");
+  CHECK(back->at(0, "obj_value") == "1234.5");
+}
+
+TEST_CASE("solution.csv omit_objective leaves obj_value empty")  // NOLINT
+{
+  // Confidential market mode: the objective holds the offer-cost term.
+  const auto cells = solution_csv_cells(
+      make_row(0), /*with_kappa=*/true, /*omit_objective=*/true);
+  CHECK(cells.at(4).empty());
+  const auto text = solution_csv_table(std::vector {make_row(0)},
+                                       /*with_kappa=*/true,
+                                       /*omit_objective=*/true)
+                        .to_csv();
+  REQUIRE(text.has_value());
+  CHECK_FALSE(text.value_or("").contains("1234.5"));
+  const auto back = read_csv_strings(text.value_or(""));
+  REQUIRE(back.has_value());
+  CHECK(back->at(0, "obj_value").empty());
+  CHECK(back->at(0, "status_name") == "optimal");
+  // Without the flag the value is there.
+  CHECK(solution_text({make_row(0)}).contains("1234.5"));
 }

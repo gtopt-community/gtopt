@@ -1697,7 +1697,7 @@ def _legacy_output(
     out["delta_lmp"] = out["lambda_pipe"] - out["lambda_cen"]
     out["abs_delta"] = out["delta_lmp"].abs()
     # FP_bus[q] ≈ λ_bus[q] / λ_ref[q] — empirical loss penalty factor
-    # (Lin & Tang 2024 ε_b = β_b · Φ(α)); ε_at_bus = ε × FP_bus.
+    # (He, Tsang & Chen 2024 ε_b = β_b · Φ(α)); ε_at_bus = ε × FP_bus.
     ref_per_q = (
         out.sort_values("bus_uid").groupby("quarter").first()["lambda_cen"]
     ).rename("lambda_ref")

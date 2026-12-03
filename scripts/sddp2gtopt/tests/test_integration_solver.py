@@ -13,11 +13,17 @@ from __future__ import annotations
 import csv
 import math
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from sddp2gtopt import convert_sddp_case
+
+
+def _plan_jsons(out_dir: Path) -> Iterator[Path]:
+    """Planning JSONs in *out_dir*, without the gtopt_case.cred.json sidecar."""
+    return (p for p in out_dir.glob("*.json") if not p.name.endswith(".cred.json"))
 
 
 # ---------------------------------------------------------------------------
@@ -148,7 +154,7 @@ def test_integration_case0_thermal_hydro_solves(
     assert rc == 0
 
     # convert_sddp_case writes <name>.json inside output_dir.
-    json_files = sorted(out_dir.glob("*.json"))
+    json_files = sorted(_plan_jsons(out_dir))
     assert len(json_files) == 1, f"expected one JSON, found {json_files}"
     json_file = json_files[0]
 
@@ -188,7 +194,7 @@ def test_integration_case_two_systems_solves(
     )
     assert rc == 0
 
-    json_files = sorted(out_dir.glob("*.json"))
+    json_files = sorted(_plan_jsons(out_dir))
     assert len(json_files) == 1
     json_file = json_files[0]
 
@@ -221,7 +227,7 @@ def test_integration_case_thermal_only_solves(
     )
     assert rc == 0
 
-    json_files = sorted(out_dir.glob("*.json"))
+    json_files = sorted(_plan_jsons(out_dir))
     assert len(json_files) == 1
     json_file = json_files[0]
 

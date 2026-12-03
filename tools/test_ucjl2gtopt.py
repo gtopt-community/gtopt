@@ -1539,15 +1539,17 @@ def test_real_base_with_storage_topology_counts(tmp_path: Path) -> None:
 
     # su1: scalar Maximum/Minimum level baseline (100 / 10) + last-
     # period overrides (80 / 20) → 2-D per-(stage, block) schedule
-    # with the last-block entry replaced.  ``Loss factor = 0.01``
-    # folds into both efficiencies via the symmetric ``√(1 − λ)``
-    # multiplier (η × √0.99 ≈ η × 0.994987).
+    # with the last-block entry replaced.  ``Loss factor = 0.01`` is
+    # UC.jl's per-step SoC decay, mapped exactly onto gtopt's
+    # ``annual_standing_loss = λ · 8760 / Δt`` (87.6 p.u./year at 1 h);
+    # the efficiencies are passed through unchanged.
     assert bats["su1"]["emax"] == [[100.0, 100.0, 100.0, 80.0]]
     assert bats["su1"]["emin"] == [[10.0, 10.0, 10.0, 20.0]]
     assert bats["su1"]["pmax_charge"] == 50.0
     assert bats["su1"]["pmax_discharge"] == 40.0
-    assert bats["su1"]["input_efficiency"] == pytest.approx(0.9 * 0.99**0.5, abs=1e-5)
-    assert bats["su1"]["output_efficiency"] == pytest.approx(0.95 * 0.99**0.5, abs=1e-5)
+    assert bats["su1"]["input_efficiency"] == pytest.approx(0.9)
+    assert bats["su1"]["output_efficiency"] == pytest.approx(0.95)
+    assert bats["su1"]["annual_standing_loss"] == pytest.approx(0.01 * 8760.0)
     assert bats["su1"]["eini"] == 50.0
     assert bats["su1"]["efin"] == 20.0
     assert bats["su1"]["discharge_cost"] == 1.5
@@ -1690,7 +1692,7 @@ def test_real_base_with_storage_solves_lprelax(tmp_path: Path) -> None:
 
     status, obj = _read_solution_status(tmp_path / "run" / "output")
     assert status == 0
-    # A true relaxation of the MIP below (143 846.38): UC.jl's
+    # A true relaxation of the MIP below (143 873.68): UC.jl's
     # when-charging / when-discharging rate floors relax to p >= 0.
     # When they were emitted as hard every-block floors this read
     # 143 400.38, ABOVE the MIP.  CLP, HiGHS and CPLEX agree to 1e-9.
@@ -1698,7 +1700,10 @@ def test_real_base_with_storage_solves_lprelax(tmp_path: Path) -> None:
     # free (gtopt ignored capainst on lossless lines until aa65c10df);
     # +63.47 is p2's build priced at UC.jl's lump 1000 × 0.1 = 100 $
     # instead of 36.53 $, the rest the fractional circuits of l21/l22.
-    assert obj == pytest.approx(143_294.99, rel=1e-6)
+    # Was 143 294.99 while su1's ``Loss factor`` was folded into its
+    # efficiencies (a throughput tax); UC.jl decays the whole SoC every
+    # hour, now mapped exactly via ``annual_standing_loss``.
+    assert obj == pytest.approx(143_323.96, rel=1e-6)
 
     # Battery output dir confirms the LP build instantiated the BESS
     # variables (efin / efmax / charge / discharge cols + balance rows).
@@ -1767,11 +1772,13 @@ def test_real_base_with_storage_mip_clean_binary(tmp_path: Path) -> None:
     # cost from CommitmentLP's u-gated segment cols to GeneratorLP's
     # heat-rate slack cols.  CommitmentLP retro-fits the u term onto
     # the kink rows so the LP is algebraically equivalent at integer
-    # ``u``, but the LP-relax basis and B&B search path differ — the MIP
-    # solver can pick equally-optimal integer corners that float slightly
-    # around the original-formulation incumbent.  See the matching comment
-    # on ``test_real_case14_flex_mip_full_network``.
-    assert obj == pytest.approx(143_846.38, rel=1e-4)
+    # ``u``, but the LP-relax basis and B&B search path differ — CPLEX
+    # picks equally-optimal integer corners that float within ~0.01 %
+    # of the original-formulation incumbent (≈ $31 on the
+    # base-with-storage ~$359 K objective).  See the matching comment
+    # on ``test_real_case14_flex_mip_full_network``.  Was 143 846.38
+    # before su1's ``Loss factor`` became an exact SoC decay.
+    assert obj == pytest.approx(143_873.68, rel=1e-4)
 
     # The TEP decisions behind that value: one l21 circuit and p2 built,
     # l22 not.  (Before the fix the MIP bought a whole 99 999 MW "module"
@@ -3516,6 +3523,95 @@ def test_ucjl_golden_case14_storage(tmp_path: Path) -> None:
         _VENDORED_CASE14_STORAGE,
         block_mw_tol=20.0,
     )
+
+
+@pytest.mark.skipif(_find_gtopt_binary() is None, reason="gtopt binary not found")
+def test_case14_storage_mip_matches_ucjl_storage(tmp_path: Path) -> None:
+    """case14-storage as a MIP is feasible and its storage
+    matches UC.jl's own solve.
+
+    History: the MIP was infeasible (LP relaxation solved) while gtopt
+    gated the battery charge demand with the DISCHARGE status, so su3's
+    when-charging / when-discharging floors (5.x / 4.x MW) had to hold
+    together, outside su3's power envelope from block 2 on — su3 could
+    never charge and could not reach its last-period level 21 from 20.
+    Fixed in gtopt by c3498a622 (own ``u_charge`` mode binary).
+
+    The converter then still differed from UC.jl on three storage
+    fields, worth ~5 k$ of free energy: ``Initial level`` (UC.jl
+    default 0) was left unset, so gtopt started su1 / su4 at the
+    cheapest level; ``Loss factor`` was folded into the efficiencies
+    instead of decaying the SoC; and ``Allow simultaneous charging and
+    discharging`` (UC.jl default true) was ignored.  With those mapped
+    the storage levels equal UC.jl's (HiGHS solve of the fixture).
+
+    Objective: gtopt's equals the UC.jl golden plus two constants of
+    the demand-failure substitution, neither touching the optimum:
+    +20 000 (ps1 served at 100 $/MW × 50 MW × 4 h) and −291.74
+    (each synthetic charge demand carries ``fcost = −charge_cost``, so
+    its baseline ``fcost · lmax`` is −Σ charge_cost · pmax_charge · Δt).
+    """
+    if not _VENDORED_CASE14_STORAGE.is_file():
+        pytest.skip(f"vendored UC.jl fixture missing: {_VENDORED_CASE14_STORAGE}")
+    golden = _load_ucjl_golden("case14_storage")
+    if golden is None:
+        pytest.skip("UC.jl golden for case14_storage not generated")
+    gtopt_bin = _find_gtopt_binary()
+    assert gtopt_bin is not None
+    mip_solver = _require_mip_solver(gtopt_bin)
+
+    ucjl = tmp_path / "src.json"
+    ucjl.write_bytes(gzip.decompress(_VENDORED_CASE14_STORAGE.read_bytes()))
+    out = tmp_path / "g.json"
+    proc = _run_converter(ucjl, out, "--mip")
+    assert proc.returncode == 0, proc.stderr
+
+    bats = {
+        b["name"]: b for b in json.loads(out.read_text())["system"]["battery_array"]
+    }
+    # Initial level always emitted (UC.jl default 0).
+    assert bats["su1"]["eini"] == 0.0
+    assert bats["su4"]["eini"] == 0.0
+    assert bats["su2"]["eini"] == 70.0
+    # Loss factor 0.01 per 1 h step → exact SoC decay; efficiencies kept.
+    assert bats["su2"]["annual_standing_loss"] == pytest.approx(87.6)
+    assert bats["su2"]["input_efficiency"] == pytest.approx(0.8)
+    assert bats["su2"]["output_efficiency"] == pytest.approx(0.85)
+    assert bats["su1"]["annual_standing_loss"] == 0.0
+    # Simultaneity: su2 forbids it, su3 allows it (UC.jl default), su4
+    # forbids it in hours 1-2 (→ binaries + exclusive in every hour).
+    assert bats["su2"]["exclusive_charge_discharge"] is True
+    assert bats["su3"]["exclusive_charge_discharge"] is False
+    assert bats["su4"]["commitment"] is True
+    assert bats["su4"]["exclusive_charge_discharge"] is True
+    assert "commitment" not in bats["su1"]
+
+    rc, log = _solve(gtopt_bin, out, tmp_path / "run", solver=mip_solver)
+    assert rc == 0, log
+    status, obj = _read_solution_status(tmp_path / "run" / "output")
+    assert status == 0, f"gtopt solve status = {status} (MIP infeasible?)"
+
+    # Storage levels of UC.jl's own solve (UnitCommitment.jl + HiGHS).
+    energy_csv = tmp_path / "run" / "output" / "Battery" / "energy_sol_s0_p0.csv"
+    ucjl_levels = {
+        2: [69.3, 68.607, 72.72727, 80.0],
+        3: [13.52376, 13.52376, 13.52376, 21.0],
+    }
+    for uid, levels in ucjl_levels.items():
+        assert _read_uid_column_csv(energy_csv, uid, 4) == pytest.approx(
+            levels, abs=1e-3
+        ), f"Battery uid={uid}"
+    # su1 never stores energy (no initial level, no incentive).
+    assert max(_read_uid_column_csv(energy_csv, 1, 4), default=0.0) <= 1e-6
+
+    charge_baseline = (
+        2.0 * 10.0 * 4  # su1
+        + 3.0 * 10.0 * 4  # su2
+        + (2.0 * 10.0 + 2.1 * 10.1 + 2.2 * 10.2 + 2.3 * 10.3)  # su3
+        + 0.11 * 10.0 * 4  # su4
+    )
+    expected = golden["objective"] + 20_000.0 - charge_baseline
+    assert obj == pytest.approx(expected, rel=1e-6)
 
 
 @pytest.mark.skipif(_find_gtopt_binary() is None, reason="gtopt binary not found")

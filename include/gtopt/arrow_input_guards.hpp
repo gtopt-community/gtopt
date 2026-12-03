@@ -30,17 +30,26 @@
  *     pass.  Integer columns are accepted (they implicitly convert to
  *     float downstream), as are Float32 / Float64 columns.  Any other
  *     column type triggers a hard fail with file / column context.
+ *   * :func:`gtopt::narrow_wide_int_columns`  — called once where an
+ *     input schedule / aperture table is loaded: INT64 / UINT32 / UINT64
+ *     columns (pandas and Arrow CSV default to int64) become the
+ *     canonical int32, range-checked, so the readers downstream only
+ *     ever see int32 (or double for an out-of-range value column).
  *
- * Both throw ``std::runtime_error`` on the first violation so the user
+ * All throw ``std::runtime_error`` on the first violation so the user
  * gets a precise diagnosis instead of an opaque solver failure later.
  */
 
 #pragma once
 
 #include <cmath>
+#include <cstdint>
 #include <format>
+#include <memory>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include <arrow/api.h>
 #include <arrow/type_traits.h>
@@ -150,6 +159,174 @@ inline void reject_non_numeric_columns(const arrow::Table& table,
         field.name(),
         type.ToString()));
   }
+}
+
+namespace detail
+{
+
+/// One INT64 / UINT32 / UINT64 column of a loaded input table, as int32
+/// (every value in range) or, for a value column (anything but the
+/// `uid` / `scenario` / `stage` / `block` index columns), as double
+/// (exact up to 2^53).  Throws naming the file, column, row and value.
+template<typename ArrayT>
+[[nodiscard]] inline auto narrow_wide_int_column(const arrow::ChunkedArray& col,
+                                                 std::string_view name,
+                                                 std::string_view path)
+    -> std::shared_ptr<arrow::ChunkedArray>
+{
+  // Downcasts are guarded by the caller's type_id() switch.
+  const auto typed = [](const std::shared_ptr<arrow::Array>& chunk)
+  { return std::static_pointer_cast<ArrayT>(chunk); };
+  const auto out_of_range = [&](int64_t row, auto v)
+  {
+    return std::runtime_error(std::format(
+        "input '{}' column '{}' row {}: integer {} is outside the int32 "
+        "range gtopt uses for uids, indices and integer schedules",
+        path,
+        name,
+        row,
+        v));
+  };
+
+  bool fits = true;
+  for (const auto& chunk : col.chunks()) {
+    const auto arr = typed(chunk);
+    for (int64_t i = 0; i < arr->length() && fits; ++i) {
+      fits = arr->IsNull(i) || std::in_range<std::int32_t>(arr->Value(i));
+    }
+  }
+
+  arrow::ArrayVector out;
+  out.reserve(static_cast<std::size_t>(col.num_chunks()));
+  int64_t row_base = 0;
+  if (fits) {
+    for (const auto& chunk : col.chunks()) {
+      const auto arr = typed(chunk);
+      arrow::Int32Builder b;
+      if (!b.Reserve(arr->length()).ok()) {
+        throw std::runtime_error(
+            std::format("input '{}': out of memory", path));
+      }
+      for (int64_t i = 0; i < arr->length(); ++i) {
+        if (arr->IsNull(i)) {
+          b.UnsafeAppendNull();
+        } else {
+          b.UnsafeAppend(static_cast<std::int32_t>(arr->Value(i)));
+        }
+      }
+      std::shared_ptr<arrow::Array> a;
+      if (!b.Finish(&a).ok()) {
+        throw std::runtime_error(
+            std::format("input '{}': out of memory", path));
+      }
+      out.push_back(std::move(a));
+    }
+    return std::make_shared<arrow::ChunkedArray>(std::move(out),
+                                                 arrow::int32());
+  }
+
+  // Index / uid columns must fit int32.  A value column (long `value`,
+  // wide `uid:N`) of a real schedule may hold large integral numbers
+  // (Arrow CSV infers "3000000000" as int64): read it as double, exactly;
+  // an integer schedule then rejects it when the column is read as int32.
+  constexpr std::int64_t max_exact = std::int64_t {1} << 53;
+  if (name == "uid" || name == "scenario" || name == "stage" || name == "block")
+  {
+    for (const auto& chunk : col.chunks()) {
+      const auto arr = typed(chunk);
+      for (int64_t i = 0; i < arr->length(); ++i) {
+        if (!arr->IsNull(i) && !std::in_range<std::int32_t>(arr->Value(i))) {
+          throw out_of_range(row_base + i, arr->Value(i));
+        }
+      }
+      row_base += arr->length();
+    }
+  }
+  for (const auto& chunk : col.chunks()) {
+    const auto arr = typed(chunk);
+    arrow::DoubleBuilder b;
+    if (!b.Reserve(arr->length()).ok()) {
+      throw std::runtime_error(std::format("input '{}': out of memory", path));
+    }
+    for (int64_t i = 0; i < arr->length(); ++i) {
+      if (arr->IsNull(i)) {
+        b.UnsafeAppendNull();
+        continue;
+      }
+      const auto v = arr->Value(i);
+      if (std::cmp_greater(v, max_exact) || std::cmp_less(v, -max_exact)) {
+        throw out_of_range(row_base + i, v);
+      }
+      b.UnsafeAppend(static_cast<double>(v));
+    }
+    std::shared_ptr<arrow::Array> a;
+    if (!b.Finish(&a).ok()) {
+      throw std::runtime_error(std::format("input '{}': out of memory", path));
+    }
+    row_base += arr->length();
+    out.push_back(std::move(a));
+  }
+  return std::make_shared<arrow::ChunkedArray>(std::move(out),
+                                               arrow::float64());
+}
+
+}  // namespace detail
+
+/// Normalise the wide integer columns of an input table once, at read
+/// time: every INT64 / UINT32 / UINT64 column becomes int32 when all its
+/// values fit, so the schedule and index readers downstream only handle
+/// int32 (a 64-bit 4294967297 can never silently truncate to 1).  A
+/// value outside int32 throws ``std::runtime_error`` naming @p path, the
+/// column, row and value for the `uid` / `scenario` / `stage` / `block`
+/// index columns; a value column (long `value`, wide `uid:N`) is read as
+/// double instead (a real schedule may hold 3e9; an integer schedule
+/// rejects it when the column is read as int32).  Narrower integer
+/// and floating columns are left unchanged.
+[[nodiscard]] inline auto narrow_wide_int_columns(
+    const std::shared_ptr<arrow::Table>& table, std::string_view path)
+    -> std::shared_ptr<arrow::Table>
+{
+  if (!table) {
+    return table;
+  }
+  const auto& schema = *table->schema();
+  bool changed = false;
+  arrow::FieldVector fields;
+  std::vector<std::shared_ptr<arrow::ChunkedArray>> cols;
+  for (int c = 0; c < table->num_columns(); ++c) {
+    const auto& field = schema.field(c);
+    const auto& col = *table->column(c);
+    std::shared_ptr<arrow::ChunkedArray> narrowed;
+    switch (field->type()->id()) {
+      case arrow::Type::INT64:
+        narrowed = detail::narrow_wide_int_column<arrow::Int64Array>(
+            col, field->name(), path);
+        break;
+      case arrow::Type::UINT32:
+        narrowed = detail::narrow_wide_int_column<arrow::UInt32Array>(
+            col, field->name(), path);
+        break;
+      case arrow::Type::UINT64:
+        narrowed = detail::narrow_wide_int_column<arrow::UInt64Array>(
+            col, field->name(), path);
+        break;
+      default:
+        break;
+    }
+    if (narrowed) {
+      changed = true;
+      fields.push_back(field->WithType(narrowed->type()));
+      cols.push_back(std::move(narrowed));
+    } else {
+      fields.push_back(field);
+      cols.push_back(table->column(c));
+    }
+  }
+  if (!changed) {
+    return table;
+  }
+  return arrow::Table::Make(
+      arrow::schema(std::move(fields)), std::move(cols), table->num_rows());
 }
 
 }  // namespace gtopt

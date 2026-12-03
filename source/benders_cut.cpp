@@ -324,7 +324,8 @@ auto build_feasibility_cut_physical(std::span<const StateVarLink> links,
                                     std::span<const RelaxedVarInfo> link_infos,
                                     LinearInterface& rc_source,
                                     double cut_coeff_eps,
-                                    int niter) -> SparseRow
+                                    int niter,
+                                    FeasibilityCutLinks link_rule) -> SparseRow
 {
   // Classical Benders feasibility cut (PLP convention): no α column,
   // pure state-coupling built from **row duals** of the fixing
@@ -398,9 +399,23 @@ auto build_feasibility_cut_physical(std::span<const StateVarLink> links,
         info.sdn_col != ColIndex {unknown_index} ? sol_raw[info.sdn_col] : 0.0;
     const double dx = sdn_val - sup_val;
 
-    // PLP parity (osicallsc.cpp:727-730): drop the link when the slack
-    // activation |dx| is below `(|trial| + 1e-8) × cut_coeff_eps`.
-    if ((std::abs(link.trial_value) + 1e-8) * cut_coeff_eps > std::abs(dx)) {
+    // Link selection.  `all` keeps every priced link: with
+    // π the (sign-flipped) fixing-row dual, −π is a subgradient of the
+    // convex Phase-1 value function w at v̂ and Σ πᵢ dxᵢ = w(v̂) by
+    // complementary slackness, so  w(x) ≥ w(v̂) − πᵀ(x − v̂)  and every
+    // feasible x (w(x) = 0) satisfies the full cut — the classical
+    // L-shaped feasibility cut (Van Slyke & Wets 1969; Birge & Louveaux
+    // 2011, §5.1).  `plp` (osicallsc.cpp:727-730) also drops the link when
+    // the slack activation |dx| is below `(|trial| + 1e-8) × cut_coeff_eps`.
+    // That is exact with one reservoir, but with several coupled ones a
+    // degenerate repair routes all of Δ through one link while the dual
+    // still prices the others; dropping their πⱼ(xⱼ − v̂ⱼ) terms turns
+    // the cut into `x₁ ≥ v̂₁ + Δ`, which removes feasible states where a
+    // larger xⱼ compensates a smaller x₁.  The aperture feasibility cut
+    // (`try_build_aperture_feasibility_cut`) uses the `all` rule.
+    if (link_rule == FeasibilityCutLinks::plp
+        && (std::abs(link.trial_value) + 1e-8) * cut_coeff_eps > std::abs(dx))
+    {
       continue;
     }
 
@@ -416,6 +431,17 @@ auto build_feasibility_cut_physical(std::span<const StateVarLink> links,
         (link.state_var != nullptr) ? link.state_var->col_sol_physical() : 0.0;
     const double dep_scale_phys = rc_source.get_col_scale(link.dependent_col);
     const double dep_clone_phys = v_hat_phys + (dx * dep_scale_phys);
+    // NaN primal values from the same degenerate re-solve (see
+    // build_multi_cuts): `abs(NaN)` passes the filter above.
+    if (!std::isfinite(dep_clone_phys)) {
+      spdlog::warn(
+          "build_feasibility_cut_physical: non-finite cut point (trial={}, "
+          "dx={}) at fixing row {} — link skipped",
+          v_hat_phys,
+          dx,
+          static_cast<int>(info.fixing_row));
+      continue;
+    }
 
     // Per-link defensive clamp — same role as the box-edge guard in
     // `build_multi_cuts`.  Without it, an aggregated cut whose RHS
@@ -430,8 +456,18 @@ auto build_feasibility_cut_physical(std::span<const StateVarLink> links,
 
     box_stats.tally(clamped, link);
 
-    row[link.source_col] = pi;
-    row.lowb += pi * clamped;
+    // Per-PHYSICAL-unit coefficient.  The fixing row is
+    // LP-raw (`dep + sup − sdn = v̂_LP`, see `relax_fixed_state_variable`),
+    // so π is ∂w/∂v̂_LP; per physical unit of the state it is
+    // π / col_scale(dep).  With one link the factor cancels (the row is
+    // homogeneous), but with several reservoirs on different energy
+    // scales (auto_scale_reservoirs / variable_scales) the raw π weights
+    // each link by its own scale, the aggregated row is no longer a
+    // subgradient of w, and it can remove feasible states.  Same
+    // convention as `build_farkas_recursive_cut` (σ_view / col_scale).
+    const double pi_phys = (dep_scale_phys > 0.0) ? pi / dep_scale_phys : pi;
+    row[link.source_col] = pi_phys;
+    row.lowb += pi_phys * clamped;
   }
 
   if (box_stats.all_upper_degenerate()) {
@@ -1719,7 +1755,10 @@ auto build_multi_cuts(ElasticSolveResult& elastic,
     const double slack_cost_sdn = slack_cost_phys(info.sdn_col);
     const double slack_cost_max = std::max(slack_cost_sup, slack_cost_sdn);
 
-    if (std::abs(pi) < cut_coeff_eps * slack_cost_max) {
+    // `pi == 0` must be dropped explicitly: with `cut_coeff_eps = 0` (or a
+    // zero slack cost) the magnitude filter is `0 < 0`, false, and the
+    // implied bound `rhs / pi` below is 0/0 = NaN — a NaN cut RHS.
+    if (pi == 0.0 || std::abs(pi) < cut_coeff_eps * slack_cost_max) {
       continue;
     }
 
@@ -1773,6 +1812,22 @@ auto build_multi_cuts(ElasticSolveResult& elastic,
     const double dep_scale_phys =
         elastic.clone.get_col_scale(link.dependent_col);
     const double dep_clone_phys = v_hat_phys + (dx * dep_scale_phys);
+
+    // Same degenerate re-solve can also leave NaN primal values (slack
+    // activations or the trial value), and the low-activation filter above
+    // does not exclude NaN either.  A NaN RHS would make the next solve of
+    // the previous phase refuse the LP (validation.non_finite_fatal) or
+    // wedge the solver, so skip the link like the non-finite `pi` above.
+    if (!std::isfinite(dep_clone_phys)) {
+      spdlog::warn(
+          "build_multi_cuts: non-finite cut point (trial={}, dx={}) at "
+          "fixing row {} — link {} skipped",
+          v_hat_phys,
+          dx,
+          static_cast<int>(info.fixing_row),
+          link_idx);
+      continue;
+    }
 
     // Cut: pi · source_col ≥ pi · dep_clone_phys + outward ε · |rhs|
     // (signed so the perturbation is always *outward* in the cut's

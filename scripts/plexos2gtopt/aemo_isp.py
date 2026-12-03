@@ -49,9 +49,12 @@ Run as ``python -m plexos2gtopt.aemo_isp --help``.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import math
+import subprocess
+import sys
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -1293,6 +1296,113 @@ def write_case(case: IspCase, out_dir: Path, name: str) -> Path:
     return path
 
 
+#: Registry entry (``gtopt_operators/aemo/sources.toml``) of the ISP model:
+#: the publication page and AEMO's copyright terms.  The model and its
+#: traces are not redistributable, so the provenance only cites them.
+_ISP_DATASET = ("aemo", "isp_model")
+
+
+def git_revision() -> str | None:
+    """Commit of the converter checkout (``None`` outside a git tree)."""
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "HEAD"],  # noqa: S607 - tool resolved on PATH
+            cwd=Path(__file__).resolve().parent,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() or None
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _isp_source_citation() -> dict[str, Any]:
+    """Publisher, page and terms of the ISP model, from the AEMO registry."""
+    # pylint: disable-next=import-outside-toplevel
+    from gtopt_operators.registry import load_registry
+
+    reg = load_registry(_ISP_DATASET[0])
+    ds = reg.dataset(_ISP_DATASET[1])
+    return {
+        "publisher": reg.operator.name,
+        "dataset": ds.description,
+        "page": ds.page,
+        "terms": ds.terms,
+        "redistributable": ds.redistributable,
+    }
+
+
+def _public_args(argv: Sequence[str]) -> list[str]:
+    """``argv`` with local paths reduced to their basenames."""
+    path_opts = {"-t", "--trace-root", "-o", "--output-dir", "--odp-augmentations"}
+    out: list[str] = []
+    take_path = False
+    for i, a in enumerate(argv):
+        if take_path or (i == 0 and not a.startswith("-")):
+            out.append(Path(a).name)
+        elif "=" in a and a.split("=", 1)[0] in path_opts:
+            opt, val = a.split("=", 1)
+            out.append(f"{opt}={Path(val).name}")
+        else:
+            out.append(a)
+        take_path = a in path_opts
+    return out
+
+
+def build_provenance(
+    case: IspCase, opts: IspCaseOptions, argv: Sequence[str] = ()
+) -> dict[str, Any]:
+    """The ``<name>.provenance.json`` sidecar of an ISP dispatch case.
+
+    Cites the source (AEMO page and copyright terms, the scenario XML name
+    and sha256, the trace files read) and records how the case was built
+    (converter revision, arguments, window).  No source data is copied:
+    the ISP model and traces are not redistributable.
+    """
+    xml = Path(opts.xml)
+    return {
+        "_comment": (
+            "plexos2gtopt.aemo_isp conversion provenance: the cited AEMO "
+            "source files and the conversion settings.  Companion to the "
+            "planning JSON; not consumed by gtopt."
+        ),
+        "source": {
+            **_isp_source_citation(),
+            "xml": xml.name,
+            "xml_sha256": _sha256(xml) if xml.is_file() else None,
+            "trace_files": list(case.stats.get("trace_files", [])),
+            "missing_traces": list(case.stats.get("missing_traces", [])),
+        },
+        "converter": {
+            "tool": "python -m plexos2gtopt.aemo_isp",
+            "gtopt_revision": git_revision(),
+            "args": _public_args(list(argv)),
+        },
+        "window": {
+            "start": opts.start.isoformat(),
+            "days": opts.days,
+            "blocks": case.stats.get("blocks"),
+        },
+    }
+
+
+def write_provenance(provenance: dict[str, Any], out_dir: Path, name: str) -> Path:
+    """Write ``<out_dir>/<name>.provenance.json``."""
+    path = out_dir / f"{name}.provenance.json"
+    path.write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="python -m plexos2gtopt.aemo_isp",
@@ -1453,6 +1563,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     case = build_dispatch_case(opts)
     path = write_case(case, args.output_dir, name)
+    write_provenance(
+        build_provenance(case, opts, sys.argv[1:] if argv is None else argv),
+        args.output_dir,
+        name,
+    )
     stats_path = args.output_dir / f"{name}.stats.json"
     stats_path.write_text(
         json.dumps(case.stats, indent=1, sort_keys=True, default=_json_default) + "\n"

@@ -118,7 +118,7 @@ def test_apply_state_skips_missing_dests_and_non_str_values():
         (ss.write_plexos2gtopt_readme, "plexos2gtopt"),
         (ss.write_plp2gtopt_readme, "plp2gtopt"),
         (ss.write_pp2gtopt_readme, "pp2gtopt"),
-        (ss.write_nrel118_to_gtopt_readme, "nrel118_to_gtopt"),
+        (ss.write_nrel2gtopt_readme, "nrel2gtopt"),
         (ss.write_gtopt_readme, "gtopt"),
     ],
 )

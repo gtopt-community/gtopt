@@ -45,7 +45,9 @@
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/lp_class_name.hpp>
 #include <gtopt/lp_context.hpp>
+#include <gtopt/option_defaults.hpp>
 #include <gtopt/phase.hpp>
+#include <gtopt/sddp_enums.hpp>
 #include <gtopt/solver_options.hpp>
 #include <gtopt/sparse_row.hpp>
 #include <gtopt/state_variable.hpp>
@@ -266,8 +268,12 @@ void propagate_trial_values(std::span<StateVarLink> links,
 /// @param objective_value_physical Target subproblem optimum in $,
 ///                               i.e. `target_li.get_obj_value()`.
 /// @param cut_coeff_eps          Drop state-var coefficients below this
-///                               absolute threshold (default 0 =
-///                               keep all).
+///                               absolute threshold.  The parameter
+///                               default 0 keeps all; the SDDP and
+///                               monolithic callers pass
+///                               `sddp_options.cut_coeff_eps`, whose
+///                               effective default is 1e-8
+///                               (`default_sddp_cut_coeff_eps`).
 ///
 /// Returns a SparseRow with:
 ///   * row[alpha_col] = 1.0
@@ -319,7 +325,9 @@ void propagate_trial_values(std::span<StateVarLink> links,
 ///                                `reduced_cost_physical()` can descale
 ///                                the LP reduced cost to $/phys_unit).
 /// @param cut_coeff_eps           Drop state-var coefficients below this
-///                                absolute threshold (default 0 = keep all).
+///                                absolute threshold (parameter default
+///                                0 = keep all; option default 1e-8, see
+///                                the overload above).
 [[nodiscard]] auto build_benders_cut_physical(
     ColIndex alpha_col,
     std::span<const StateVarLink> links,
@@ -436,12 +444,25 @@ struct StrengthenedCutResult
 /// @param niter                   Unused; retained for signature
 ///                                stability (the former niter-scaled
 ///                                RHS bump is disabled, PLP parity).
+/// @param link_rule               Which priced links enter the cut.
+///                                `all` (default) keeps
+///                                every link with |πᵢ| ≥ cut_coeff_eps:
+///                                the classical L-shaped feasibility cut
+///                                (Van Slyke & Wets 1969; Birge &
+///                                Louveaux 2011, §5.1), valid for any
+///                                number of coupled reservoirs.  `plp`
+///                                also drops links whose slack barely
+///                                moved (PLP `osicallsc.cpp`); exact with
+///                                one reservoir, but it can remove
+///                                feasible states when several are
+///                                coupled.  See `FeasibilityCutLinks`.
 [[nodiscard]] auto build_feasibility_cut_physical(
     std::span<const StateVarLink> links,
     std::span<const RelaxedVarInfo> link_infos,
     LinearInterface& rc_source,
     double cut_coeff_eps,
-    int niter) -> SparseRow;
+    int niter,
+    FeasibilityCutLinks link_rule = default_feasibility_cut_links) -> SparseRow;
 
 // ─── Elastic filter ─────────────────────────────────────────────────────────
 

@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import io
 import json
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from run_gtopt.tui.frame import render_frame
 from run_gtopt.tui.model import MODE_CONVERGENCE, MODE_GRID, RunState, layout_for
@@ -22,6 +25,20 @@ from run_gtopt.tui.parse import PlanSnapshot, SDDPGridTracker, SolverPhaseTracke
 #: and ``*.log`` are git-ignored, hence ``results/`` and ``.txt``).
 REPLAY_DIR = Path(__file__).parent / "data" / "tui_replay" / "sddp_hydro_3phase"
 FRAME_HEIGHT = 50
+
+#: Golden frames of the snapshot and replay tests.
+GOLDEN_DIR = Path(__file__).parent / "data" / "tui_frames"
+
+# The goldens hold Rich's exact output; another Rich major lays out
+# tables differently (e.g. rich 13 gives a grid's label column two more
+# cells than rich 15) without any change on our side.  Every test that
+# compares against GOLDEN_DIR uses this mark.
+RICH_MAJOR = version("rich").split(".", maxsplit=1)[0]
+GOLDEN_RICH_MAJOR = (GOLDEN_DIR / "rich_major.txt").read_text("utf-8").strip()
+requires_golden_rich = pytest.mark.skipif(
+    RICH_MAJOR != GOLDEN_RICH_MAJOR,
+    reason=f"goldens rendered with rich {GOLDEN_RICH_MAJOR}.x, have {RICH_MAJOR}.x",
+)
 
 
 class FakeClock:

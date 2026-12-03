@@ -24,6 +24,8 @@
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/validate_planning.hpp>
 
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -277,6 +279,39 @@ TEST_CASE(  // NOLINT
   // max_kappa is -1 when the backend doesn't support kappa (e.g. MindOpt)
   CHECK(summary.max_kappa >= -1.0);
 
+  std::filesystem::remove_all(lp_dir);
+}
+
+TEST_CASE(  // NOLINT
+    "MonolithicMethod - kappa_warning=diagnose saves the LP like save_lp")
+{
+  using namespace gtopt;
+
+  // The monolithic path saved the high-kappa LP only for
+  // `save_lp`; `diagnose` (whose cut analysis is SDDP-only) now saves it
+  // too.
+  auto planning =
+      make_monolithic_test_planning(KappaWarningMode::diagnose, 0.5);
+  planning.options.solver_options.kappa_mode = KappaMode::estimate;
+  PlanningLP planning_lp(std::move(planning));
+
+  const auto lp_dir = gtopt::test::unique_test_path("mono_kappa_diag").string();
+
+  MonolithicMethod solver;
+  solver.lp_debug_directory = lp_dir;
+  auto result = solver.solve(planning_lp, {});
+  REQUIRE(result.has_value());
+
+  const auto max_kappa = planning_lp.sddp_summary().max_kappa;
+  if (max_kappa > 0.5) {  // the backend reports kappa (not MindOpt etc.)
+    bool saved = false;
+    if (std::filesystem::exists(lp_dir)) {
+      for (const auto& e : std::filesystem::directory_iterator(lp_dir)) {
+        saved = saved || e.path().filename().string().starts_with("kappa");
+      }
+    }
+    CHECK(saved);
+  }
   std::filesystem::remove_all(lp_dir);
 }
 

@@ -144,8 +144,8 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--demand-fail-cost",
         type=float,
-        default=1000.0,
-        help="unserved-energy penalty [$/MWh] (default: 1000)",
+        default=None,
+        help="unserved-energy penalty [$/MWh]; unset: gtopt's default (1000)",
     )
     parser.add_argument(
         "--scale-objective",

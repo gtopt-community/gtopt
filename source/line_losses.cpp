@@ -93,19 +93,37 @@ LineLossesMode resolve_mode(const Line& line,
 {
   LineLossesMode mode {};
 
-  if (auto m = line.line_losses_mode_enum()) {
+  // an explicit `use_line_losses = false` wins over a loss mode of the
+  // same scope (the line, else the model options)
+  const auto& mo = options.model_options();
+  if (const auto gm = mo.line_losses_mode.value_or("none");
+      !mo.use_line_losses.value_or(true) && gm != "none")
+  {
+    static WarnOnceFlag warned;
+    warn_once(warned,
+              "model_options.use_line_losses = false: line_losses_mode "
+              "'{}' is ignored (no losses)",
+              gm);
+  }
+  if (!line.use_line_losses.value_or(true)) {
+    if (const auto lm = line.line_losses_mode.value_or("none"); lm != "none") {
+      static WarnOnceFlag warned;
+      warn_once(warned,
+                "line '{}': use_line_losses = false, its line_losses_mode "
+                "'{}' is ignored (no losses)",
+                line.name,
+                lm);
+    }
+    mode = LineLossesMode::none;
+  } else if (auto m = line.line_losses_mode_enum()) {
     mode = *m;
   } else if (line.use_line_losses.has_value()) {
-    if (!*line.use_line_losses) {
-      mode = LineLossesMode::none;
-    } else {
-      // Per-line enables losses: use global mode, but if global is also
-      // none fall back to the compiled default (adaptive).
-      const auto global = options.line_losses_mode();
-      mode = (global != LineLossesMode::none)
-          ? global
-          : PlanningOptionsLP::default_line_losses_mode;
-    }
+    // Per-line enables losses: use global mode, but if global is also
+    // none fall back to the compiled default (adaptive).
+    const auto global = options.line_losses_mode();
+    mode = (global != LineLossesMode::none)
+        ? global
+        : PlanningOptionsLP::default_line_losses_mode;
   } else {
     mode = options.line_losses_mode();
   }
@@ -1904,6 +1922,110 @@ BlockResult add_bidirectional(const LossConfig& config,
   };
 }
 
+/// Secant lower bound of ``tangent_signed_flow``
+/// (``line_losses_pwl = secant``).
+///
+/// One row per piece ``[lo, hi]`` of ``|f|``: the inner pieces between
+/// consecutive ``nodes`` (``x_j = j·F/m``) and, past a decoupled
+/// envelope, the overflow pieces ``[F, b_1], …, [b_{M−1}, b_M]``:
+///
+///     ℓ ≥ c·(lo + hi)·X − c·lo·hi
+///
+/// i.e. the line through ``(lo, c·lo²)`` and ``(hi, c·hi²)``.  Under
+/// ``centered`` (``shift = 1/8``) every row is lowered by
+/// ``shift·c·(hi − lo)²``, the piece's own width, so unequal pieces (the
+/// overflow ladder, the L > 1 rounding) each get their minimax shift.  Their
+/// max is the convex secant PWL of ``c·|f|²``: exact at every node (0 and
+/// ``F`` included), above the curve in between by at most
+/// ``c·(hi − lo)²/4`` (``c·F²/(4m²)`` on the inner pieces).  ``X`` is
+///   * ``Σ abs_cols`` (the |f| proxy ``v ≥ |f|``) when the segment-form
+///     chord exists — one row per piece;
+///   * ``s·f`` on a one-way line without |f| columns — one row per piece;
+///   * ``±f`` otherwise (λ-form chord) — a row pair per piece.
+/// The rows take the tangent rows' context indices (``1..``, skipping the
+/// chord's ``K + 1``) and the same per-row slope dropout.
+void add_tsf_secant_rows(LinearProblem& lp,
+                         const LossConfig& config,
+                         const ScenarioLP& scenario,
+                         const StageLP& stage,
+                         const BlockLP& block,
+                         Uid uid,
+                         int nseg,
+                         double k_loss,
+                         std::span<const double> nodes,
+                         std::span<const double> overflow_bp,
+                         std::span<const ColIndex> abs_cols,
+                         ColIndex flow_col,
+                         ColIndex loss_col,
+                         double one_way_sign,
+                         double shift)
+{
+  std::vector<std::pair<double, double>> pieces;
+  pieces.reserve(nodes.size() + overflow_bp.size());
+  for (std::size_t j = 1; j < nodes.size(); ++j) {
+    pieces.emplace_back(nodes[j - 1], nodes[j]);
+  }
+  double lo_over = nodes.empty() ? 0.0 : nodes.back();
+  for (const double b : overflow_bp) {
+    pieces.emplace_back(lo_over, b);
+    lo_over = b;
+  }
+
+  const double scale = config.loss_row_scale;
+  int k = 0;
+  auto emit = [&](double slope, double intercept, auto&& stamp_x)
+  {
+    ++k;
+    const int ctx_k = (k <= nseg) ? k : k + 1;
+    auto row =
+        SparseRow {
+            .class_name = Line::class_name.full_name(),
+            .constraint_name = loss_link_constraint_name,
+            .variable_uid = uid,
+            .context = make_block_context(
+                scenario.uid(), stage.uid(), block.uid(), ctx_k),
+        }
+            .greater_equal(-intercept * scale);
+    row.reserve(abs_cols.size() + 1);
+    row[loss_col] = +scale;
+    stamp_x(row, -slope * scale);
+    [[maybe_unused]] auto idx = lp.add_row(std::move(row));
+  };
+
+  for (const auto& [lo, hi] : pieces) {
+    const double slope = k_loss * (lo + hi);
+    const double width = hi - lo;
+    const double intercept = k_loss * ((lo * hi) + (shift * width * width));
+    if (std::abs(slope) < kLossCoeffTolerance
+        || std::abs(slope * scale) < kLossLpRowTolerance)
+    {
+      continue;
+    }
+    if (!abs_cols.empty()) {
+      emit(slope,
+           intercept,
+           [&](SparseRow& row, double coef)
+           {
+             for (const auto& vc : abs_cols) {
+               row[vc] = coef;
+             }
+           });
+    } else if (one_way_sign != 0.0) {
+      emit(slope,
+           intercept,
+           [&](SparseRow& row, double coef)
+           { row[flow_col] = coef * one_way_sign; });
+    } else {
+      emit(slope,
+           intercept,
+           [&](SparseRow& row, double coef) { row[flow_col] = -coef; });
+      emit(slope,
+           intercept,
+           [&](SparseRow& row, double coef) { row[flow_col] = coef; });
+    }
+  }
+}
+
 /// Coffrin-style outer approximation on a SINGLE signed flow column.
 ///
 /// Per (line, block) this creates:
@@ -1922,6 +2044,12 @@ BlockResult add_bidirectional(const LossConfig& config,
 ///     quadratic at `f_k`; the K-fold maximum is a piecewise-affine
 ///     LOWER envelope, exact at every tangent point and within
 ///     `(fmax/K)² · R/V²` at the partition boundaries.
+///     ``config.tangent_points`` moves them (``rating``: ``±j·F/m``,
+///     ``minimax``: ``±j·F/(m + ½)``, m = ⌈K/2⌉; see
+///     ``tsf_tangent_points``), and ``config.pwl = secant``
+///     replaces them by ⌈K/2⌉ secants per direction on the |f| proxy
+///     (``add_tsf_secant_rows``: exact at 0 and F, an overestimate of
+///     at most ``c·F²/(4m²)``).
 ///
 /// Bus balance: `sender = −f`, `receiver = +f` (with loss allocated
 /// per the standard `apply_loss_allocation` rule on `loss_col`).  KVL
@@ -2116,7 +2244,47 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
   // optimum and all duals are unchanged (CPLEX value identical).  When
   // ``k_loss == 0`` (lossless line) the bound is 0, pinning the vestigial
   // column at ℓ = 0, which the zero-slope chord already implies.
-  const double loss_uppb = k_loss * fmax_phys * fmax_phys;
+  //
+  // Secant lower bound (``pwl = secant``): the secant PWL lies
+  // ABOVE ``c·f²``, so with a decoupled envelope beyond the flow cap
+  // (``fmax_phys < envelope``) its value at ``|f| = fmax_phys`` exceeds
+  // ``k_loss·fmax_phys²``; the bound is raised to exactly that value
+  // (the minimum that keeps every ``|f| ≤ fmax_phys`` feasible).
+  //
+  // ``centered`` lowers every secant row by ``c·w²/8`` (``w`` its own
+  // piece width); the bound at the cap uses the shifted value.
+  const bool secant_lower = tsf_uses_secant_rows(config.pwl);
+  const double secant_shift = tsf_secant_shift(config.pwl);
+  const int m_secant = secant_lower
+      ? tsf_pieces_per_direction(nseg, config.pwl, config.nseg_secant)
+      : 0;
+  if (secant_lower && m_secant != (nseg + 1) / 2) {
+    static WarnOnceFlag warned_secant_l;
+    warn_once(warned_secant_l,
+              "tangent_signed_flow: line_losses_pwl = {} with "
+              "loss_secant_segments = {} raises the secant pieces per "
+              "direction from {} to {} (a multiple of the chord pieces, so "
+              "the secant rows never exceed the chord).",
+              enum_name(config.pwl),
+              config.nseg_secant,
+              (nseg + 1) / 2,
+              m_secant);
+  }
+  const std::vector<double> secant_nodes = secant_lower
+      ? tsf_secant_nodes(effective_fmax, m_secant)
+      : std::vector<double> {};
+  double loss_uppb = k_loss * fmax_phys * fmax_phys;
+  if (secant_lower && fmax_phys < effective_fmax) {
+    for (std::size_t j = 1; j < secant_nodes.size(); ++j) {
+      const double lo = secant_nodes[j - 1];
+      const double hi = secant_nodes[j];
+      const double w = hi - lo;
+      loss_uppb = std::max(
+          loss_uppb,
+          k_loss
+              * (((lo + hi) * fmax_phys) - (lo * hi) - (secant_shift * w * w)));
+    }
+  }
 
   const auto loss_col = lp.add_col({
       .lowb = 0.0,
@@ -2253,6 +2421,12 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
       ? overflow_breakpoints(effective_fmax, fmax_phys)
       : std::vector<double> {};
   const auto n_over = static_cast<int>(overflow_bp.size());
+
+  // |f| proxy columns of the segment form (regimes A/B: the inner
+  // ``v_l`` plus the overflow ``u_j``); empty under the λ-form (C) and
+  // the one-way single-secant substitution.  The secant lower bound
+  // stamps its rows on ``Σ`` of them when present.
+  std::vector<ColIndex> abs_cols;
 
   // Regime dispatch — see the doc block above for (A)/(B)/(C):
   //   * L = 1                  → segment-form, single secant (regime A)
@@ -2400,11 +2574,75 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
       [[maybe_unused]] auto idx = lp.add_row(std::move(ubrow));
     }
 
-    // SOS2 on the full lambda ladder.  Backends without SOS2
-    // (CBC/OSI default-throw) raise a structured error from
-    // ``SolverBackend::add_sos2`` at ``load_flat`` time.
-    lp.add_sos2(
-        std::span<const ColIndex> {lambda_cols.data(), lambda_cols.size()});
+    if (config.sos2_binary) {
+      // Binary SOS2 encoding (``sos2_fallback = binary`` on a backend
+      // without native SOS2, or ``binary_always``).  Segment selectors
+      // ``z_s ∈ {0,1}`` for ``s = 0..n−2`` (segment ``[b_s, b_{s+1}]``):
+      //   select    :  Σ z_s = 1
+      //   adjacency :  λ_l − z_{l−1} − z_l ≤ 0     (z_{−1} = z_{n−1} = 0)
+      // With convexity this is exactly the SOS2 feasible set: only the
+      // two endpoints of the selected segment may carry weight
+      // (Vielma 2015 §3).  ``n−1`` binaries + ``n+1`` rows per
+      // (line, block); no ``add_sos2`` call, so any MIP backend works.
+      const int seg_count = lambda_count - 1;
+      std::vector<ColIndex> seg_cols;
+      seg_cols.reserve(static_cast<std::size_t>(seg_count));
+      for (int sg = 0; sg < seg_count; ++sg) {
+        seg_cols.push_back(lp.add_col({
+            .lowb = 0.0,
+            .uppb = 1.0,
+            .is_integer = true,
+            .pin_scale = true,
+            .class_name = Line::class_name.full_name(),
+            .variable_name = LineLP::FlowLambdaSegName,
+            .variable_uid = uid,
+            .context = make_block_context(
+                scenario.uid(), stage.uid(), block.uid(), sg),
+        }));
+      }
+      {
+        auto srow =
+            SparseRow {
+                .class_name = Line::class_name.full_name(),
+                .constraint_name = loss_lambda_select_constraint_name,
+                .variable_uid = uid,
+                .context = make_block_context(
+                    scenario.uid(), stage.uid(), block.uid(), 0),
+            }
+                .equal(1.0);
+        srow.reserve(static_cast<std::size_t>(seg_count));
+        for (const auto& zc : seg_cols) {
+          srow[zc] = +1.0;
+        }
+        [[maybe_unused]] auto idx = lp.add_row(std::move(srow));
+      }
+      for (int l = 0; l < lambda_count; ++l) {
+        auto arow =
+            SparseRow {
+                .class_name = Line::class_name.full_name(),
+                .constraint_name = loss_lambda_adj_constraint_name,
+                .variable_uid = uid,
+                .context = make_block_context(
+                    scenario.uid(), stage.uid(), block.uid(), l),
+            }
+                .less_equal(0.0);
+        arow[lambda_cols[static_cast<std::size_t>(l)]] = +1.0;
+        if (l > 0) {
+          arow[seg_cols[static_cast<std::size_t>(l - 1)]] = -1.0;
+        }
+        if (l < seg_count) {
+          arow[seg_cols[static_cast<std::size_t>(l)]] = -1.0;
+        }
+        [[maybe_unused]] auto idx = lp.add_row(std::move(arow));
+      }
+    } else {
+      // SOS2 on the full lambda ladder.  Backends without SOS2 (HiGHS,
+      // CBC, MindOpt) raise a structured error from
+      // ``SolverBackend::add_sos2`` at ``load_flat`` time — never a
+      // silent drop (``sos2_fallback = error``).
+      lp.add_sos2(
+          std::span<const ColIndex> {lambda_cols.data(), lambda_cols.size()});
+    }
   } else {
     // ── Regimes (A) and (B): Segment-form L-secant ───────────────────
     //
@@ -2581,6 +2819,7 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
         emit_abs_row(1, -1.0);  // Σ v_l ≥ +f
         emit_abs_row(2, +1.0);  // Σ v_l ≥ −f
       }
+      abs_cols = v_cols;
 
       // Chord row: ℓ ≤ Σ chord_slope_l · v_l ⇔ Σ chord_slope_l · v_l − ℓ ≥ 0.
       // L = 1 reduces to the legacy ``ℓ ≤ (R·fmax/V²) · v`` chord
@@ -2641,17 +2880,46 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
   // the chord row's ``K + 1``.  They keep ``ℓ`` on the quadratic past
   // the envelope instead of extrapolating the outermost inner tangent
   // linearly.
-  std::vector<double> tangent_points;
-  tangent_points.reserve(static_cast<std::size_t>(nseg)
-                         + (2 * static_cast<std::size_t>(n_over + 1)));
-  for (const auto k : iota_range(1, nseg + 1)) {
-    tangent_points.push_back(effective_fmax
-                             * static_cast<double>((2 * k) - nseg - 1)
-                             / static_cast<double>(nseg));
+  //
+  // ``tangent_points`` (``LineLossTangentPoints``) moves the inner
+  // points: ``midpoint`` is the historical list above, ``rating`` /
+  // ``minimax`` put ``m = ⌈K/2⌉`` points per direction at ``j·F/m`` /
+  // ``j·F/(m + ½)`` (``ℓ ≥ 0`` is the free tangent at 0).  Under
+  // ``rating`` the inner list already holds ``±envelope``, so the
+  // overflow tier does not repeat them.
+  //
+  // ``pwl = secant`` replaces the whole tangent family, overflow
+  // tangents included, by the secant rows of ``add_tsf_secant_rows``
+  // (``tangent_points`` then stays empty).
+  if (secant_lower) {
+    add_tsf_secant_rows(lp,
+                        config,
+                        scenario,
+                        stage,
+                        block,
+                        uid,
+                        nseg,
+                        k_loss,
+                        secant_nodes,
+                        overflow_bp,
+                        abs_cols,
+                        flow_col,
+                        loss_col,
+                        one_sided ? s_dir : 0.0,
+                        secant_shift);
   }
-  if (n_over > 0) {
-    tangent_points.push_back(-effective_fmax);
-    tangent_points.push_back(+effective_fmax);
+  std::vector<double> tangent_points;
+  if (!secant_lower) {
+    tangent_points =
+        tsf_tangent_points(effective_fmax, nseg, config.tangent_points);
+  }
+  tangent_points.reserve(tangent_points.size()
+                         + (2 * static_cast<std::size_t>(n_over + 1)));
+  if (!secant_lower && n_over > 0) {
+    if (config.tangent_points != LineLossTangentPoints::rating) {
+      tangent_points.push_back(-effective_fmax);
+      tangent_points.push_back(+effective_fmax);
+    }
     for (const double b : overflow_bp) {
       tangent_points.push_back(-b);
       tangent_points.push_back(+b);
@@ -3044,6 +3312,72 @@ TangentGeom loss_tangent_geometry(double envelope,
       .slope_coef = 2.0 * t_k,
       .intercept_coef = -t_k * t_k,
   };
+}
+
+// ─── tangent_signed_flow lower-bound geometry ──────────────────────
+
+int tsf_pieces_per_direction(int nseg,
+                             LineLossPwl pwl,
+                             int nseg_secant) noexcept
+{
+  if (nseg < 1) {
+    return 0;
+  }
+  const int m = (nseg + 1) / 2;
+  const int L = std::max(1, nseg_secant);
+  if (!tsf_uses_secant_rows(pwl) || L <= 1 || m % L == 0) {
+    return m;
+  }
+  return ((m + L - 1) / L) * L;
+}
+
+std::vector<double> tsf_tangent_points(double envelope,
+                                       int nseg,
+                                       LineLossTangentPoints placement)
+{
+  std::vector<double> pts;
+  if (nseg < 1 || !(envelope > 0.0)) {
+    return pts;
+  }
+  if (placement == LineLossTangentPoints::midpoint) {
+    pts.reserve(static_cast<std::size_t>(nseg));
+    for (const auto k : iota_range(1, nseg + 1)) {
+      pts.push_back(envelope * static_cast<double>((2 * k) - nseg - 1)
+                    / static_cast<double>(nseg));
+    }
+    return pts;
+  }
+  const int m = (nseg + 1) / 2;
+  const double step = (placement == LineLossTangentPoints::rating)
+      ? envelope / static_cast<double>(m)
+      : envelope / (static_cast<double>(m) + 0.5);
+  pts.reserve(2 * static_cast<std::size_t>(m));
+  for (int j = m; j >= 1; --j) {
+    pts.push_back(-static_cast<double>(j) * step);
+  }
+  for (int j = 1; j <= m; ++j) {
+    pts.push_back(static_cast<double>(j) * step);
+  }
+  // ``rating``: pin the outermost points to ``±envelope`` exactly.
+  if (placement == LineLossTangentPoints::rating) {
+    pts.front() = -envelope;
+    pts.back() = +envelope;
+  }
+  return pts;
+}
+
+std::vector<double> tsf_secant_nodes(double envelope, int m)
+{
+  std::vector<double> nodes;
+  if (m < 1 || !(envelope > 0.0)) {
+    return nodes;
+  }
+  nodes.reserve(static_cast<std::size_t>(m) + 1);
+  for (int j = 0; j < m; ++j) {
+    nodes.push_back(envelope * static_cast<double>(j) / static_cast<double>(m));
+  }
+  nodes.push_back(envelope);  // exact last node
+  return nodes;
 }
 
 // ─── Adaptive per-line K allocation (cube-root rule) ───────────────

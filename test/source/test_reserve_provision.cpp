@@ -17,7 +17,8 @@ TEST_CASE("ReserveProvision construction and default values")
   CHECK_FALSE(reserve_provision.active.has_value());
 
   // Check default values for references
-  CHECK(reserve_provision.generator == SingleId {unknown_uid});
+  CHECK_FALSE(reserve_provision.generator.has_value());
+  CHECK(reserve_provision.generator_id() == SingleId {unknown_uid});
   CHECK(reserve_provision.reserve_zones.empty());
 
   // Check default values for provision limits
@@ -78,7 +79,7 @@ TEST_CASE("ReserveProvision attribute assignment")
   CHECK(std::get<IntBool>(reserve_provision.active.value()) == 1);
 
   // Check references
-  CHECK(std::get<Uid>(reserve_provision.generator) == Uid {1001});
+  CHECK(std::get<Uid>(reserve_provision.generator_id()) == Uid {1001});
   REQUIRE(reserve_provision.reserve_zones.size() == 2);
   CHECK(std::get<Uid>(reserve_provision.reserve_zones[0]) == Uid {2001});
   CHECK(std::get<Uid>(reserve_provision.reserve_zones[1]) == Uid {2002});

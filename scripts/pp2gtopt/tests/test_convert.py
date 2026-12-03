@@ -354,7 +354,7 @@ class TestConvertStructure:
         assert model["use_kirchhoff"] is True
         assert model["use_single_bus"] is False
         assert model["scale_objective"] == 1000
-        assert model["demand_fail_cost"] == 1000
+        assert "demand_fail_cost" not in model  # gtopt's default
 
     def test_simulation_arrays(self, ieee30b_json):
         sim = ieee30b_json["simulation"]
@@ -500,6 +500,12 @@ class TestConvertSolverType:
             "transport",
             "full_network",
         ]
+
+    def test_full_network_reenables_losses(self, ieee30b_json):
+        """The transport level's explicit false is inherited: L3 undoes it."""
+        levels = ieee30b_json["options"]["cascade_options"]["level_array"]
+        assert levels[1]["model_options"]["use_line_losses"] is False
+        assert levels[2]["model_options"]["use_line_losses"] is True
 
     def test_cascade_levels_inherit_cuts(self, ieee30b_json):
         """Transitions on level 2 and 3 inherit Benders cuts."""

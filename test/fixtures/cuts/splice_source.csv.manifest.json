@@ -1,0 +1,160 @@
+{
+  "format": "gtopt-cuts-manifest",
+  "format_version": 1,
+  "origin": "gtopt",
+  "status": "uncertified",
+  "payload": {
+    "file": "splice_source.csv",
+    "canonicalization": "gtopt-cuts-payload/1",
+    "canonical_sha256": "f8af1be247862edbbf32e9f4f4d190aec2cb12d4ad657d5e1f0009a0879a7034",
+    "file_sha256": "aac5972622dc9d2da0b36bc7040f264158b4166439f882e6b37fec4d8090d045",
+    "num_cuts": 4
+  },
+  "producer": {
+    "tool": "gtopt_cuts",
+    "version": "",
+    "git_sha": "",
+    "run_id": "",
+    "created_at": "2026-11-29T00:00:00Z",
+    "method": ""
+  },
+  "case": {
+    "name": "",
+    "case_hash": "",
+    "planning_sha256": "",
+    "options_sha256": ""
+  },
+  "horizon": {
+    "time_origin": "t = 0 h at the simulation start",
+    "start_date": "",
+    "hours": 43800.0,
+    "years": 5.0,
+    "num_stages": 5,
+    "num_phases": 3,
+    "phases": [
+      {
+        "uid": 1,
+        "start_hours": 0.0,
+        "end_hours": 8760.0,
+        "num_stages": 1,
+        "discount_factor_end": 1.0
+      },
+      {
+        "uid": 2,
+        "start_hours": 8760.0,
+        "end_hours": 17520.0,
+        "num_stages": 1,
+        "discount_factor_end": 1.0
+      },
+      {
+        "uid": 3,
+        "start_hours": 17520.0,
+        "end_hours": 43800.0,
+        "num_stages": 3,
+        "discount_factor_end": 1.0
+      }
+    ]
+  },
+  "representative": {
+    "phase_uid": null,
+    "hours": 43800.0,
+    "cost_to_go_to_source_end": true
+  },
+  "discount": {
+    "annual_discount_rate": 0.1,
+    "convention": "stage_start_annual_compound",
+    "pv_reference": "simulation_start",
+    "stage_discount_overrides": false,
+    "probability_folded": true
+  },
+  "units": {
+    "currency": "kUSD",
+    "rhs": {
+      "unit": "kUSD",
+      "scale": 1.0
+    },
+    "scale_objective": 1.0,
+    "coefficients": "physical",
+    "objective": "physical currency units (scale_objective undone)",
+    "cut_form": "alpha >= rhs + sum(coef * state)"
+  },
+  "states": [
+    {
+      "header": "Reservoir:rsv1",
+      "class": "Reservoir",
+      "name": "rsv1",
+      "uid": 1,
+      "attribute": "efin",
+      "state": {
+        "unit": "hm3",
+        "scale": 1.0
+      },
+      "coefficient": {
+        "unit": "USD/hm3",
+        "scale": 1.0
+      },
+      "meaning": "coefficient = d(alpha)/d(stored volume of Reservoir 'rsv1' at the end of the phase) [USD/hm3]: the cut reads alpha >= rhs + coef * state, so -coef is the marginal value of the state (physical = stored x scale)",
+      "source_variable": "",
+      "phases": []
+    },
+    {
+      "header": "Reservoir:old_name",
+      "class": "Reservoir",
+      "name": "old_name",
+      "uid": 7,
+      "attribute": "efin",
+      "state": {
+        "unit": "dam3",
+        "scale": 1.0
+      },
+      "coefficient": {
+        "unit": "kUSD/dam3",
+        "scale": 1.0
+      },
+      "meaning": "coefficient = d(alpha)/d(stored volume of Reservoir 'old_name' at the end of the phase) [kUSD/dam3]: the cut reads alpha >= rhs + coef * state, so -coef is the marginal value of the state (physical = stored x scale)",
+      "source_variable": "",
+      "phases": []
+    },
+    {
+      "header": "Battery:bat1",
+      "class": "Battery",
+      "name": "bat1",
+      "uid": 3,
+      "attribute": "efin",
+      "state": {
+        "unit": "MWh",
+        "scale": 1.0
+      },
+      "coefficient": {
+        "unit": "kUSD/MWh",
+        "scale": 1.0
+      },
+      "meaning": "coefficient = d(alpha)/d(stored energy of Battery 'bat1' at the end of the phase) [kUSD/MWh]: the cut reads alpha >= rhs + coef * state, so -coef is the marginal value of the state (physical = stored x scale)",
+      "source_variable": "",
+      "phases": []
+    }
+  ],
+  "scenarios": {
+    "cut_sharing": "",
+    "layout": "per_scene",
+    "scenes": [
+      {
+        "uid": 1,
+        "probability": 0.5
+      },
+      {
+        "uid": 2,
+        "probability": 0.5
+      }
+    ]
+  },
+  "lineage": [],
+  "transform": {
+    "parent_manifest_sha256": "",
+    "operations": []
+  },
+  "certification": {
+    "level": "",
+    "key_id": ""
+  }
+}

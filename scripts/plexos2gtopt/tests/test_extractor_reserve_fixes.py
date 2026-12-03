@@ -124,7 +124,8 @@ def test_uc_path_reserve_rows(tmp_path: Path) -> None:
 
 def test_native_path_sense_zero_is_equality(tmp_path: Path) -> None:
     """Native mode writes PLEXOS Sense 0 / unset rows as equalities."""
-    _, out_dir = _convert(tmp_path)
+    # keep: CSF_RS_Def is a reserve row, dropped by the default auto.
+    _, out_dir = _convert(tmp_path, plexos_reserve_ucs="keep")
     text = _pampl(out_dir)
     csf_def = _block(text, "CSF_RS_Def")
     assert re.search(r"[^<>]= 0;$", csf_def), csf_def

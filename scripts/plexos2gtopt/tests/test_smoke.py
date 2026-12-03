@@ -156,6 +156,35 @@ def test_install_solver_param_files_bundled_dir_is_populated(
     assert {"cplex.prm", "highs_warmstart.opts"} <= names
 
 
+def test_install_solver_param_files_warmstart_pins_no_algorithm(
+    tmp_path: Path,
+) -> None:
+    """The ``<solver>_warmstart`` siblings pin no simplex method.
+
+    They are applied LAST on every warm (advanced-basis) solve, so a pinned
+    ``CPXPARAM_LPMethod`` / ``Method`` / ``simplex_strategy`` would override
+    the warm method the backends derive from the typed ``algorithm``.  Same
+    contract as the plp2gtopt copies.
+    """
+    from plexos2gtopt import gtopt_writer as gw
+
+    gw.install_solver_param_files(tmp_path)
+    solvers = tmp_path / "solvers"
+
+    def directives(name: str) -> list[str]:
+        lines = (solvers / name).read_text(encoding="utf-8").splitlines()
+        return [ln.split()[0] for ln in lines if ln.strip() and ln[0] != "#"]
+
+    cplex = directives("cplex_warmstart.prm")
+    assert "CPXPARAM_LPMethod" not in cplex
+    assert "CPXPARAM_Advance" in cplex  # the basis is still reused
+    assert "Method" not in directives("gurobi_warmstart.prm")
+    assert "Method" not in directives("mindopt_warmstart.prm")
+    highs = directives("highs_warmstart.opts")
+    assert "simplex_strategy" not in highs
+    assert {"solver", "presolve", "run_crossover"} <= set(highs)
+
+
 def test_write_planning_invokes_solver_install(tmp_path: Path) -> None:
     """write_planning installs solvers/ alongside the JSON output."""
     from plexos2gtopt import gtopt_writer as gw

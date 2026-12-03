@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from gtopt_shared.status import STATUS_FILE, load_status
 from gtopt_shared.solution_csv import (
@@ -42,8 +42,8 @@ log = logging.getLogger(__name__)
 def _extract_runpath(so_path: Path) -> list[str]:
     """Extract RUNPATH/RPATH entries from a shared library via readelf."""
     try:
-        result = subprocess.run(
-            ["readelf", "-d", str(so_path)],
+        result = subprocess.run(  # noqa: S603 - argument list, no shell
+            ["readelf", "-d", str(so_path)],  # noqa: S607 - tool resolved on PATH
             capture_output=True,
             text=True,
             check=False,
@@ -114,7 +114,7 @@ def run_plp2gtopt(
         cmd.extend(extra_args)
 
     log.info("running: %s", " ".join(cmd))
-    result = subprocess.run(cmd, check=False)
+    result = subprocess.run(cmd, check=False)  # noqa: S603 - argument list, no shell
     if result.returncode != 0:
         log.error("plp2gtopt failed with exit code %d", result.returncode)
     return result.returncode
@@ -137,7 +137,7 @@ def run_plexos2gtopt(
         cmd.extend(extra_args)
 
     log.info("running: %s", " ".join(cmd))
-    result = subprocess.run(cmd, check=False)
+    result = subprocess.run(cmd, check=False)  # noqa: S603 - argument list, no shell
     if result.returncode != 0:
         log.error("plexos2gtopt failed with exit code %d", result.returncode)
     return result.returncode
@@ -765,11 +765,12 @@ def find_error_lp_files(log_dir: Path) -> list[Path]:
     return candidates
 
 
-def run_check_lp(lp_files: list[Path]) -> None:
+def run_check_lp(lp_files: list[Path], file: TextIO | None = None) -> None:
     """Run gtopt_check_lp on the first (oldest) error LP file.
 
     Analyses the first error LP to give the user immediate feedback,
-    then prints instructions for checking the remaining files manually.
+    then prints instructions for checking the remaining files manually
+    (to *file*, default ``sys.stdout``).
     """
 
     if not lp_files:
@@ -778,44 +779,51 @@ def run_check_lp(lp_files: list[Path]) -> None:
     log_dir = lp_files[0].parent
     total = len(lp_files)
 
-    print()
-    print("=" * 60)
-    print("  run_gtopt — Error LP Diagnostics")
-    print("=" * 60)
-    print(f"  Found {total} error LP file(s) in {log_dir}")
-    print()
+    print(file=file)
+    print("=" * 60, file=file)
+    print("  run_gtopt — Error LP Diagnostics", file=file)
+    print("=" * 60, file=file)
+    print(f"  Found {total} error LP file(s) in {log_dir}", file=file)
+    print(file=file)
 
     check_bin = shutil.which("gtopt_check_lp")
     if not check_bin:
-        print("  gtopt_check_lp not installed — cannot analyse automatically.")
-        print("  Install: pip install -e ./scripts")
-        print()
+        print(
+            "  gtopt_check_lp not installed — cannot analyse automatically.", file=file
+        )
+        print("  Install: pip install -e ./scripts", file=file)
+        print(file=file)
     else:
         # Analyse the first (oldest) error LP file
         first_lp = lp_files[0]
-        print(f"  Analysing first error LP: {first_lp.name}")
-        print()
+        print(f"  Analysing first error LP: {first_lp.name}", file=file)
+        print(file=file)
         # Automatic diagnostic stays local: no AI provider, no NEOS upload.
         cmd = [check_bin, str(first_lp), "--quiet", "--no-ai", "--no-neos"]
         log.info("running: %s", " ".join(cmd))
-        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        result = subprocess.run(  # noqa: S603 - argument list, no shell
+            cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
         output = result.stdout + result.stderr
         for line in output.splitlines():
-            print(f"  {line}")
-        print()
+            print(f"  {line}", file=file)
+        print(file=file)
 
     # User instructions
-    print("  To analyse error LP files manually:")
-    print(f"    gtopt_check_lp {lp_files[0]}")
+    print("  To analyse error LP files manually:", file=file)
+    print(f"    gtopt_check_lp {lp_files[0]}", file=file)
     if total > 1:
-        print(f"    gtopt_check_lp {lp_files[1]}   # (and {total - 1} more)")
-    print()
-    print("  For deeper analysis (IIS, multiple solvers):")
-    print(f"    gtopt_check_lp {lp_files[0]} --solver all")
-    print()
-    print(f"  All error LP files are in: {log_dir}")
-    print("=" * 60)
-    print()
+        print(f"    gtopt_check_lp {lp_files[1]}   # (and {total - 1} more)", file=file)
+    print(file=file)
+    print("  For deeper analysis (IIS, multiple solvers):", file=file)
+    print(f"    gtopt_check_lp {lp_files[0]} --solver all", file=file)
+    print(file=file)
+    print(f"  All error LP files are in: {log_dir}", file=file)
+    print("=" * 60, file=file)
+    print(file=file)
 
 
 # ---------------------------------------------------------------------------

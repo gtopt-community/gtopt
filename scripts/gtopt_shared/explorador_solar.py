@@ -97,8 +97,10 @@ AGGREGATE_PATTERN = (
     '"lon":...}}'
 )
 LICENCE = (
-    "Explorador Solar, Ministerio de Energia de Chile; no licence stated: "
-    "cite, fetch by script, do not redistribute"
+    "Explorador Solar, Ministerio de Energia de Chile / DGF Universidad de "
+    "Chile: public open-access, open-use tool (no licence text); cite "
+    "Molina, Falvey & Rondanelli (2017), Sci. Rep. 7:14823, "
+    "doi:10.1038/s41598-017-13761-x; removed on the owner's request"
 )
 
 

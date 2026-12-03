@@ -46,6 +46,7 @@
 #include <vector>
 
 #include <gtopt/hardware_info.hpp>
+#include <gtopt/path_sandbox.hpp>
 #include <gtopt/sddp_pool.hpp>
 #include <gtopt/work_pool.hpp>
 
@@ -332,9 +333,9 @@ public:
     const auto tmp = path + ".tmp";
     try {
       namespace fs = std::filesystem;
-      fs::create_directories(fs::path(path).parent_path());
+      sandbox_create_directories_or_throw(fs::path(path).parent_path());
       {
-        std::ofstream out(tmp);
+        auto out = sandbox_ofstream(tmp);
         out << content;
       }
       fs::rename(tmp, path);

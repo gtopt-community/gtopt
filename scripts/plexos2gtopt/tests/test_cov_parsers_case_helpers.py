@@ -110,14 +110,22 @@ def test_native_fuel_offtake_caps(
     cache.mkdir()
     b = bundle(tmp_path, accdb_cache_dir=cache)
     fuels = (FuelSpec(object_id=1, name="Gas_A"), FuelSpec(object_id=2, name="Gas_B"))
-    monkeypatch.setattr(layout, "extract_fuel_offtake_caps", lambda _d: None)
+
+    def _recs(cap: float) -> list[layout.FuelOfftakeConstraint]:
+        return [
+            layout.FuelOfftakeConstraint(
+                "FueMaxOffWeek_Gas_A", "Gas_A", 168.0, cap, cap, (cap,)
+            )
+        ]
+
+    monkeypatch.setattr(layout, "extract_fuel_offtake_constraints", lambda _d: None)
     assert P._apply_native_fuel_offtake_caps(b, fuels) is fuels
     monkeypatch.setattr(
-        layout, "extract_fuel_offtake_caps", lambda _d: {"Gas_A": (1e16, 168.0)}
+        layout, "extract_fuel_offtake_constraints", lambda _d: _recs(1e16)
     )
     assert P._apply_native_fuel_offtake_caps(b, fuels) is fuels
     monkeypatch.setattr(
-        layout, "extract_fuel_offtake_caps", lambda _d: {"Gas_A": (500.0, 168.0)}
+        layout, "extract_fuel_offtake_constraints", lambda _d: _recs(500.0)
     )
     out = P._apply_native_fuel_offtake_caps(b, fuels)
     assert out[0].max_offtake == pytest.approx(500.0)

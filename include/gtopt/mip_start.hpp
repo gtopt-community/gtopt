@@ -83,6 +83,32 @@ struct MipStartReport
   /// candidate (−1 = not checked: no retained flat LP).
   int violated_int_rows_rounded {-1};
   int violated_int_rows_dive {-1};
+  /// Unserved-energy guard outcome: unset = the guard did not run (off,
+  /// no served-load columns, file replay); true = the injected start sheds no
+  /// more load than the LP relaxation; false = no such start was found (the
+  /// unguarded start was injected, or nothing under `drop_on_fail`).
+  std::optional<bool> unserved_guard_ok {};
+  /// LP-relaxation values (raw) of the served-load columns handed to
+  /// `apply_mip_start`, in the same order; empty when no relaxation was
+  /// solved.  The post-MIP unserved check (`check_unserved_after_mip`) uses
+  /// them as the reference of avoidable shedding.
+  std::vector<double> relax_served_load {};
+};
+
+/// Outcome of the post-MIP unserved-energy check.
+struct UnservedCheckReport
+{
+  bool ran {false};  ///< the check measured a MIP result
+  /// The reference was the LP relaxation (else: the load upper bounds).
+  bool relaxation_reference {false};
+  double initial_unserved_mwh {0.0};  ///< excess unserved energy, first MIP
+  double initial_cost {0.0};  ///< its objective cost (physical units)
+  double final_unserved_mwh {0.0};  ///< excess unserved energy, final MIP
+  double final_cost {0.0};  ///< its objective cost (physical units)
+  int rounds {0};  ///< tightened re-solves run
+  std::optional<double> final_mip_gap {};  ///< last relative gap applied
+  /// The final result still sheds load the gap could hide (reported).
+  bool accepted_with_unserved {false};
 };
 
 /// Context handed to a generator.  Precondition: `li` holds an OPTIMAL
@@ -106,6 +132,16 @@ struct MipStartContext
   /// produced start maps 1:1 onto the dense start vector.  `nullptr` for
   /// generators that operate purely on `li` (the round+rules / file paths).
   const FlatLinearProblem* flat_lp {nullptr};
+  /// RAW indices of the penalised served-load columns (demand `load` /
+  /// failure-curve tranche columns; failure = upper bound − value) the
+  /// unserved-energy guard floors at their relaxation value.  Empty ⇒ the
+  /// guard is a no-op.  Filled by the `SystemLP::resolve` hook.
+  std::span<const int> served_load_cols {};
+  /// Snapshot of the LP-relaxation primal (raw).  When non-empty the
+  /// generators read the relaxation from here instead of `li`, so bound edits
+  /// made before they run (the unserved-energy guard's floors) cannot
+  /// invalidate it.  Empty ⇒ read `li.get_col_sol_raw()`.
+  std::span<const double> relax_sol {};
 };
 
 /// Pluggable strategy that turns the solved LP relaxation into a dense
@@ -156,13 +192,37 @@ public:
 /// `flat_lp` (optional) is the flattened LP that the active backend was loaded
 /// from — required only by `scip_repair`, which builds a second backend from
 /// it; `nullptr` for every other method.
+/// `served_load_cols` (optional) are the penalised served-load columns the
+/// unserved-energy guard (`opts.unserved_guard`) floors at their
+/// relaxation value while the start is built; empty disables the guard.
 [[nodiscard]] std::expected<MipStartReport, Error> apply_mip_start(
     LinearInterface& li,
     const SolverOptions& base_opts,
     const MipStartOptions& opts,
     std::span<const CommitmentRunInfo> commitments = {},
     std::span<const PeakInjectionInfo> injections = {},
-    const FlatLinearProblem* flat_lp = nullptr);
+    const FlatLinearProblem* flat_lp = nullptr,
+    std::span<const int> served_load_cols = {});
+
+/// Post-MIP unserved-energy check (`opts.unserved_check`).
+///
+/// Precondition: `li` holds an optimal (within-gap) MIP solution solved with
+/// `mip_opts`.  `served_load_cols` are the penalised served-load columns
+/// (failure = upper bound − value), `durations` their block durations (h),
+/// `relax_ref` their LP-relaxation values (raw; empty = use the upper
+/// bounds).  Measures the shedding below the reference and, while its cost
+/// could hide inside the gap, re-solves the MIP with the gap tightened (see
+/// `MipUnservedCheck`).  The previous incumbent is injected before each
+/// re-solve; when a re-solve fails it is re-solved once more under
+/// `mip_opts` from that incumbent.  @return the report, or the error of a
+/// failed re-solve that could not be restored.
+[[nodiscard]] std::expected<UnservedCheckReport, Error>
+check_unserved_after_mip(LinearInterface& li,
+                         const SolverOptions& mip_opts,
+                         const MipUnservedCheck& opts,
+                         std::span<const int> served_load_cols,
+                         std::span<const double> durations,
+                         std::span<const double> relax_ref = {});
 
 /// Dump the live MIP solution's COMPLETE RAW column values to `path` — one
 /// `<index> <value>` line per column, integer AND continuous — preceded by

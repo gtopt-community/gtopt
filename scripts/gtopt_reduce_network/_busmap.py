@@ -4,6 +4,8 @@
 * ``busmap.csv`` — original_bus_uid → cluster_bus_uid
 * ``linemap.csv`` — original_line_uid → equivalent_line_uid (+ rule)
 * ``aggregator_table.csv`` — per-component bus rewrite with share
+* ``state_map.csv`` — the cascade state map of the reduction (a reduced
+  level's cuts onto the full network; see :func:`linemap_state_map_rows`)
 
 Plus a ``reducer_config.json`` writer for reproducibility.
 """
@@ -105,6 +107,72 @@ def save_linemap(rows: Iterable[LinemapRow], path: str | Path) -> None:
 
 def load_linemap(path: str | Path) -> list[LinemapRow]:
     return _read_csv(Path(path), LinemapRow)
+
+
+# --- state map (cascade cut transfer) ----------------------------------------
+
+#: Linemap rules whose equivalent line's capacity is the SUM of its members'.
+SUM_RULES = frozenset({"inter-cluster", "parallel-merge"})
+
+STATE_MAP_FIELDS = [
+    "from_class",
+    "from_var",
+    "from_uid",
+    "to_class",
+    "to_var",
+    "to_uid",
+    "coeff",
+]
+
+
+def linemap_state_map_rows(rows: Iterable[LinemapRow]) -> list[dict[str, Any]]:
+    """State-map rows for ``CascadeTransition.inherit_cuts_state_map_file``.
+
+    A cut learnt on the reduced network names the equivalent line's state
+    (``Line:capainst:<equivalent uid>``, ...).  In the full network that
+    corridor is the sum of its member lines, so each member gets a row
+    ``x_reduced[equivalent] = Σ 1.0 · x_full[member]`` for every state
+    variable of the line (``*``).  The cut is then installed on the members
+    with the same coefficient, which is exact when the reduced corridor is
+    a relaxation of its members (summed capacity, transport flow).
+
+    Only sum rules (inter-cluster corridors, parallel merges) are emitted: a
+    series merge's capacity is the members' minimum, not their sum, so its
+    coefficients stay unmapped (``skip_cut``).  Intra-cluster lines have no
+    equivalent and no state in the reduced level; identity rows are not
+    needed (same uid resolves directly).
+    """
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        eq = row.equivalent_line_uid
+        if eq is None or row.rule not in SUM_RULES:
+            continue
+        if eq == row.original_line_uid:
+            continue
+        out.append(
+            {
+                "from_class": "Line",
+                "from_var": "*",
+                "from_uid": eq,
+                "to_class": "Line",
+                "to_var": "*",
+                "to_uid": row.original_line_uid,
+                "coeff": 1.0,
+            }
+        )
+    out.sort(key=lambda r: (r["from_uid"], r["to_uid"]))
+    return out
+
+
+def save_state_map(rows: Iterable[LinemapRow], path: str | Path) -> None:
+    """Write :func:`linemap_state_map_rows` of *rows* as a state-map CSV."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with p.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=STATE_MAP_FIELDS)
+        writer.writeheader()
+        for row in linemap_state_map_rows(rows):
+            writer.writerow(row)
 
 
 # --- aggregator_table ------------------------------------------------------

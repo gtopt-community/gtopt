@@ -39,6 +39,25 @@ struct HourBlockEntry
 };
 
 /**
+ * @brief Where a planning file came from: the run that wrote it.
+ *
+ * Written into the post-solve `planning.json` sidecar when the run
+ * manifest is on (`integrity_options.manifest`), so a file reloaded by a
+ * later run is traceable to the manifest that produced it.  The solver
+ * never reads these values; a reloaded provenance is dropped before the
+ * model input hash and recorded as the new manifest's
+ * `parent_manifest_id`.  Declared in the schema so `StrictParsePolicy`
+ * accepts the sidecar.
+ */
+struct Provenance
+{
+  OptName manifest_id {};
+  OptName model_input_hash {};
+  OptName gtopt_version {};
+  OptName created_at {};
+};
+
+/**
  * @brief Represents a complete power planning model
  */
 struct Planning
@@ -51,6 +70,8 @@ struct Planning
   /// schema so strict-parse cases from `ts2gtopt` pass.  See
   /// `scripts/ts2gtopt/ts2gtopt.py::build_hour_block_map`.
   std::optional<Array<HourBlockEntry>> hour_block_map {};
+  /// Run that produced this file (see `Provenance`); informational.
+  std::optional<Provenance> provenance {};
 
   /**
    * @brief Merges another planning object into this one
@@ -71,6 +92,9 @@ struct Planning
     system.merge(std::move(plan.system));
     if (plan.hour_block_map.has_value()) {
       hour_block_map = std::move(plan.hour_block_map);
+    }
+    if (plan.provenance.has_value()) {
+      provenance = std::move(plan.provenance);
     }
 
     auto _ = std::move(plan);

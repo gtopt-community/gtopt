@@ -1,0 +1,180 @@
+{
+ "erst_base": {
+  "description": "no N-1",
+  "expect": "optimal",
+  "objective": 19288.235294,
+  "rtol": 1e-06,
+  "atol": 0.0001,
+  "checks": [
+   {
+    "file": "Generator/generation_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 681.176471
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 0.0
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": 18.823529
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 310.588235
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 310.588235
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": 60.0
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 4,
+    "stage": 1,
+    "value": 21.176471
+   }
+  ],
+  "binding": [],
+  "cross_checks": [
+   "copies_gap",
+   "lodf_err"
+  ]
+ },
+ "erst_list": {
+  "description": "explicit list (default contingency_auto = none): t1_a_d, t2_a_d",
+  "expect": "optimal",
+  "objective": 27231.25,
+  "rtol": 1e-06,
+  "atol": 0.0001,
+  "checks": [
+   {
+    "file": "Generator/generation_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 520.0
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 163.75
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": 16.25
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 231.818182
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 231.818182
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": 56.363636
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 4,
+    "stage": 1,
+    "value": 27.386364
+   }
+  ],
+  "binding": [
+   "ctg_t1_a_d|t2_a_d",
+   "ctg_t1_a_d|tie66_a_e",
+   "ctg_t2_a_d|t1_a_d",
+   "ctg_t2_a_d|tie66_a_e"
+  ],
+  "cross_checks": [
+   "copies_gap",
+   "lodf_err"
+  ]
+ },
+ "erst_auto_lines": {
+  "description": "contingency_auto = lines: every branch, incl. the 66 kV ties",
+  "expect": "optimal",
+  "objective": 28193.75,
+  "rtol": 1e-06,
+  "atol": 0.0001,
+  "checks": [
+   {
+    "file": "Generator/generation_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 513.125
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 156.875
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": 30.0
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 231.818182
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 231.818182
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": 49.488636
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 4,
+    "stage": 1,
+    "value": 20.511364
+   }
+  ],
+  "binding": [
+   "ctg_t1_a_d|t2_a_d",
+   "ctg_t2_a_d|t1_a_d",
+   "ctg_tie66_a_e|tie66_d_e",
+   "ctg_tie66_d_e|tie66_a_e"
+  ],
+  "cross_checks": [
+   "copies_gap",
+   "lodf_err"
+  ]
+ }
+}

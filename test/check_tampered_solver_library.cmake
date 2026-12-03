@@ -73,6 +73,7 @@ execute_process(
           --unset=GTOPT_PLUGIN_CHECK --unset=GTOPT_HIGHS_ALLOW_UNPINNED
           --unset=GTOPT_SOLVER_FALLBACK_ON_REFUSED --unset=LD_LIBRARY_PATH
           --unset=LD_PRELOAD "GTOPT_PLUGIN_DIR=${WORK}/plugins"
+          GTOPT_SECURITY_CHECKS=full
           "${GTOPT}" --solver highs "${_case_name}"
   WORKING_DIRECTORY "${WORK}"
   RESULT_VARIABLE _rc

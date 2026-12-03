@@ -19,6 +19,7 @@
 #include <gtopt/json_canonicalize.hpp>
 #include <gtopt/names_registry.hpp>
 #include <gtopt/unit_registry.hpp>
+#include <gtopt/units.hpp>
 #include <spdlog/spdlog.h>
 
 namespace gtopt
@@ -163,7 +164,9 @@ std::string canonicalize_json_keys(std::string_view json_text,
   std::unordered_set<std::string> warned_aliases;
 
   std::string out;
-  out.reserve(json_text.size());
+  // +1: room for the newline json_document() appends (no reallocation of a
+  // multi-MB planning buffer).
+  out.reserve(json_text.size() + 1);
 
   // Track whether the next quoted string is a key (object-key
   // position) or a value.
@@ -265,21 +268,33 @@ std::string canonicalize_json_keys(std::string_view json_text,
                         *canonical, *alias_dialect);
                     const auto tgt_unit = units.class_agnostic_unit_for(
                         *canonical, enforce_dialect);
+                    // Units are compared through the SI catalog:
+                    // `hm3` vs `Mm3` (factor 1) is no
+                    // mismatch; otherwise report the factor or the
+                    // dimension clash.
+                    const auto factor = (src_unit && tgt_unit)
+                        ? units::UnitCatalog::instance().conversion_factor(
+                              *src_unit, *tgt_unit)
+                        : std::expected<double, units::UnitError> {1.0};
                     if (src_unit.has_value() && tgt_unit.has_value()
-                        && *src_unit != *tgt_unit)
+                        && *src_unit != *tgt_unit
+                        && (!factor || *factor != 1.0))
                     {
                       spdlog::error(
                           "naming-dialect: UNIT MISMATCH on input alias "
                           "'{}' (dialect '{}', unit '{}') vs "
                           "--naming-dialect '{}' (unit '{}') for canonical "
-                          "'{}' — the value will be parsed as-is; manual "
-                          "conversion required",
+                          "'{}' — the value will be parsed as-is; {}",
                           content,
                           *alias_dialect,
                           *src_unit,
                           enforce_dialect,
                           *tgt_unit,
-                          *canonical);
+                          *canonical,
+                          factor ? std::format("multiply by {} to convert",
+                                               *factor)
+                                 : std::format("no conversion exists ({})",
+                                               factor.error().message));
                     } else {
                       spdlog::warn(
                           "naming-dialect: input alias '{}' belongs to dialect "

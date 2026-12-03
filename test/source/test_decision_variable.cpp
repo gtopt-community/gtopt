@@ -116,13 +116,13 @@ TEST_CASE("DecisionVariable — designated initializer")  // NOLINT
 {
   const DecisionVariable dv {
       .uid = Uid {7},
-      .name = "bess_angamos_lw",
+      .name = "bess_1_lw",
       .lower_bound = -1000.0,
       .upper_bound = 1000.0,
       .cost = 0.0,
   };
   CHECK(dv.uid == Uid {7});
-  CHECK(dv.name == "bess_angamos_lw");
+  CHECK(dv.name == "bess_1_lw");
   CHECK(dv.lower_bound.value_or(-9999.0) == doctest::Approx(-1000.0));
   CHECK(dv.upper_bound.value_or(-9999.0) == doctest::Approx(1000.0));
   CHECK(dv.cost.value_or(-9999.0) == doctest::Approx(0.0));
@@ -148,7 +148,7 @@ TEST_CASE("DecisionVariable — JSON round-trip preserves all fields")  // NOLIN
   // canonical token presence so this stays a stable contract test.
   constexpr std::string_view input = R"({
     "uid": 1,
-    "name": "bess_angamos_lw",
+    "name": "bess_1_lw",
     "lower_bound": -1000,
     "upper_bound": 1000,
     "cost": 0
@@ -156,7 +156,7 @@ TEST_CASE("DecisionVariable — JSON round-trip preserves all fields")  // NOLIN
   const auto dv =
       daw::json::from_json<DecisionVariable>(input, StrictParsePolicy);
   CHECK(dv.uid == Uid {1});
-  CHECK(dv.name == "bess_angamos_lw");
+  CHECK(dv.name == "bess_1_lw");
   CHECK(dv.lower_bound.value_or(0.0) == doctest::Approx(-1000.0));
   CHECK(dv.upper_bound.value_or(0.0) == doctest::Approx(1000.0));
   CHECK(dv.cost.value_or(99.0) == doctest::Approx(0.0));

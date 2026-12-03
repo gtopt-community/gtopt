@@ -6,14 +6,15 @@
 \label{sec:validation}
 
 \gtopt{} is validated on IEEE benchmark networks and derived cases,
-on published SDDP, unit-commitment, reserve and gas-network benchmarks,
+on published SDDP, unit-commitment, reserve, gas-network,
+transmission-expansion and distribution-network benchmarks,
 and against independent models of the same problems.  All IEEE test
 cases converge to optimal solutions (status~0) with zero optimality
 gap; Table~\ref{tab:benchmarks} summarizes them.
 
 \begin{table*}[t]
   \centering
-  \caption{IEEE Benchmark Results (scale\_objective = 1000, CLP solver)}
+  \caption{IEEE Benchmark Results (scale\_objective = 1000, HiGHS)}
   \label{tab:benchmarks}
   \begin{tabular}{@{}llcccccrc@{}}
     \toprule
@@ -23,22 +24,22 @@ gap; Table~\ref{tab:benchmarks} summarizes them.
     \midrule
     \multicolumn{9}{@{}l}{\textit{Standard IEEE DC OPF (single snapshot)}} \\
     \texttt{ieee\_4b\_ori}   & DC OPF     & 4  & 2 & 2  & 5  & -- & 5.000    & 1  \\
-    \texttt{ieee\_9b\_ori}   & DC OPF     & 9  & 3 & 3  & 9  & -- & 55.184   & 1  \\
-    \texttt{ieee\_14b\_ori}  & DC OPF     & 14 & 5 & 11 & 20 & -- & 8.334    & 1  \\
+    \texttt{ieee\_9b\_ori}   & DC OPF     & 9  & 3 & 3  & 9  & -- & 7.000    & 1  \\
+    \texttt{ieee\_14b\_ori}  & DC OPF     & 14 & 5 & 11 & 20 & -- & 5.601    & 1  \\
     \texttt{ieee30b}          & DC OPF     & 30 & 6 & 21 & 41 & -- & 5.668    & 1  \\
     \texttt{ieee\_57b}       & DC OPF     & 57 & 7 & 42 & 80 & -- & 25.016   & 1  \\
     \midrule
     \multicolumn{9}{@{}l}{\textit{24-hour dispatch with solar profiles}} \\
-    \texttt{ieee\_9b}        & Solar+OPF  & 9  & 3 & 3  & 9  & -- & 5400.007 & 24 \\
-    \texttt{ieee\_14b}       & Solar+OPF  & 14 & 5 & 11 & 20 & -- & 1492.283 & 24 \\
+    \texttt{ieee\_9b}        & Solar+OPF  & 9  & 3 & 3  & 9  & -- & 794.196  & 24 \\
+    \texttt{ieee\_14b}       & Solar+OPF  & 14 & 5 & 11 & 20 & -- & 201.124  & 24 \\
     \midrule
     \multicolumn{9}{@{}l}{\textit{Battery energy storage}} \\
-    \texttt{bat\_4b}         & BESS+OPF   & 4  & 3 & 2  & 5  & 1  & 14.160   & 4  \\
-    \texttt{bat\_4b\_24}     & BESS+OPF   & 4  & 3 & 2  & 5  & 1  & 44.862   & 24 \\
+    \texttt{bat\_4b}         & BESS+OPF   & 4  & 3 & 2  & 5  & 1  & 10.330   & 4  \\
+    \texttt{bat\_4b\_24}     & BESS+OPF   & 4  & 3 & 2  & 5  & 1  & 42.054   & 24 \\
     \midrule
     \multicolumn{9}{@{}l}{\textit{Capacity expansion}} \\
-    \texttt{exp\_gen\_4b}    & Gen. exp.  & 4  & 2 & 2  & 5  & -- & 5.029    & 4  \\
-    \texttt{exp\_bat\_4b}    & Bat. exp.  & 4  & 3 & 2  & 5  & 1  & 12.437   & 4  \\
+    \texttt{exp\_gen\_4b}    & Gen. exp.  & 4  & 2 & 2  & 5  & -- & 5.027    & 1  \\
+    \texttt{exp\_bat\_4b}    & Bat. exp.  & 4  & 3 & 2  & 5  & 1  & 10.359   & 4  \\
     \texttt{c0}              & Dem. exp.  & 1  & 1 & 1  & 0  & -- & 23.163   & 5 stages \\
     \bottomrule
   \end{tabular}
@@ -273,13 +274,13 @@ multipliers of the binding Kirchhoff constraints) are computed correctly.
 The 30-bus~\cite{ieee30bus} and 57-bus~\cite{ieee57bus} systems test
 scalability.  The 30-bus case has 6 generators, 21 demands, and 41 lines;
 the 57-bus case has 7 generators, 42 demands, and 80 lines.  Both
-converge to optimal solutions in under one second with the CLP solver.
+converge to optimal solutions in under one second with HiGHS.
 
 \subsection{Battery Storage Cases}
 \label{sec:bat_cases}
 
 The \texttt{bat\_4b} case augments the 4-bus network with a 200~MWh
-battery at bus~3 (60~MW charge/discharge, 95\% round-trip efficiency) and
+battery at bus~3 (60~MW charge/discharge, 95\% charge and discharge efficiencies) and
 a solar generator with a 4-period capacity profile.  The battery charges
 during solar peak and discharges during evening demand, reducing total
 system cost compared to the no-storage baseline.
@@ -382,8 +383,8 @@ implementations and against published values:
     modified IEEE 39-bus and 118-bus systems of Morales-Espa\~na and
     Tejada-Arango, built from the published data~\cite{cucdata} as
     individual-unit commitment problems.  An independent transcription
-    of the published model reaches the same incumbents as \gtopt{} to
-    the cent.  The objectives reported in the paper are higher by
+    of the published model, solved with CPLEX~22.1 (academic licence),
+    reaches the same incumbents as \gtopt{} to the cent.  The objectives reported in the paper are higher by
     $0.8\%$ to $2.6\%$ over its four cases, by an amount that grows
     with the reserve requirement and, for the 39-bus system, vanishes
     when extrapolated to zero reserve; this points to a different
@@ -502,20 +503,168 @@ convergence of the SLP on loops, under flow reversal and on degenerate
 splits, and the replay of the re-linearised rows when LP snapshots are
 compressed.
 
-\paragraph{Stylised Chilean studies.}
-The gas elements were also applied to stylised studies of the central
-Chilean network, in which LNG is regasified at the coast, piped to the
-capital region and delivered to combined-cycle plants whose turbines
-need a minimum fuel-gas pressure.  These studies explore the interaction
-between the minimum plant pressure, a compressor station on the trunk,
-an on-site fuel-gas booster, pressure derating and multi-day line pack,
-and they cross-check the native elements against an earlier formulation
-of the same LP built from generic user-defined variables and
-constraints.  The data are plausible values chosen for the study, not
-the parameters of the actual pipelines or plants.  Pipelines that cross
-the Andes, as in the north of the country, motivated the elevation
-term, which changes the attainable delivery pressure substantially on
-such routes.
+\paragraph{Application to the Chilean system.}
+The gas model is being applied to stylised cases of the Chilean
+system, in which LNG reaches gas-fired plants through a pipeline
+network.  These applications will be reported when that work is
+complete.
+
+\subsection{Transmission Expansion and AC Validation}
+\label{sec:ac_bench}
+
+\paragraph{Candidate-line Kirchhoff law.}
+On the IEEE RTS 24-bus network with seven new corridors of the
+transmission-planning literature (loads and ratings scaled so that the
+network binds, whole 150~MW modules), the plain Kirchhoff row of the
+unbuilt candidates ties the angles of their end buses: the MIP builds
+six corridors only to undo those ties, at a cost of 18\,565.92.  With
+the disjunctive form~\eqref{eq:kvl_candidate} it builds two corridors
+at a cost of 16\,514.02, against 19\,095.79 without candidates; the
+angle and cycle-basis forms give the same values (HiGHS).
+
+\paragraph{AC power flow.}
+The AC check of Section~\ref{sec:ac_validation} was compared with
+pandapower~\cite{thurner2018pandapower} on the MATPOWER 14-, 57- and
+118-bus cases, rebuilt as one-block DC cases with pandapower's
+dispatch: voltage magnitudes and angles agree to $10^{-14}$, the slack
+powers are identical to the printed digits, and the reactive-limit
+switching of the 118-bus case reproduces pandapower's solution.
+
+\paragraph{Reactive investment.}
+On the Garver 6-bus system~\cite{garver1970} with the AC data of the
+AC transmission-planning literature~\cite{rider2007actep} (continuous
+circuits, two stages of three blocks, no reactive device besides the
+generators), the DC plan checked without feedback has an AC-infeasible
+block and voltages down to 0.88~p.u.  With the derating loop and soft
+voltage rows but no reactive investment, the plan pays voltage deficits
+and its objective rises from 303.6 to 1\,231.0~M\$.  With reactive
+investment, switched capacitors are built at three buses (95.8, 69.6
+and 69.2~MVAr by the second stage) and all six blocks end within
+0.95--1.05~p.u., at 279.1~M\$, below the unchecked plan because the
+loss correction replaces the DC losses of this case, about three times
+the AC ones, by the AC losses (HiGHS).
+
+\paragraph{Line losses and prices against the AC-OPF.}
+Table~\ref{tab:loss_acopf} compares the loss models of
+Section~\ref{sec:losses} with a polar AC-OPF (PowerModels with Ipopt)
+on the MATPOWER 118- and 300-bus cases, in the setting of Eldridge et
+al.~\cite{eldridge2018losses} (one snapshot, piecewise-linear costs,
+ratings that make a few lines bind).  With three pieces per direction,
+the minimax tangent placement nearly halves the price error of the
+default midpoints at no cost, and with four pieces per direction the
+secants match four piecewise segments in losses and prices with 1.7
+instead of 9.3 added columns per line and block.  The centered shape
+books the DC quadratic $c_\ell f^2$ within 1--3\% at its own dispatch,
+with the price error of the secants.  Every entry of the table is a
+HiGHS optimum, and the secant and centered rows are checked in the
+integration tests.  In the uncongested
+300-bus case of the same paper, the lossless DC prices have a mean
+absolute percentage error (MAPE) of 3.9\% against the AC-OPF prices
+(3.8\% in~\cite{eldridge2018losses}) and twelve loss tangents reduce it
+to 1.1\% (1.5\% for the quadratic-loss model of the paper), also
+with HiGHS.
+
+\begin{table}[t]
+  \centering
+  \caption{Booked loss (\% of load) and LMP error (MAPE, \%) against the
+    AC-OPF, HiGHS; $m$ pieces per direction.}
+  \label{tab:loss_acopf}
+  \small
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{@{}lcrrrr@{}}
+    \toprule
+    & & \multicolumn{2}{c}{IEEE 118} & \multicolumn{2}{c}{IEEE 300} \\
+    \textbf{Model} & $m$ & loss & MAPE & loss & MAPE \\
+    \midrule
+    AC-OPF reference & & 1.80 & -- & 1.26 & -- \\
+    piecewise (4 segments) & 4 & 2.10 & 0.42 & 1.37 & 1.11 \\
+    tangents, midpoint & 3 & 1.73 & 0.73 & 1.18 & 1.39 \\
+    tangents, minimax & 3 & 1.77 & 0.40 & 1.23 & 1.07 \\
+    tangents, midpoint & 4 & 1.87 & 0.37 & 1.24 & 1.06 \\
+    secants & 4 & 2.07 & 0.38 & 1.35 & 1.10 \\
+    centered & 4 & 1.97 & 0.38 & 1.29 & 1.07 \\
+    tangents, midpoint & 8 & 1.84 & 0.34 & 1.27 & 1.06 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Optimal power shutoff.}
+The optimal power shutoff of Rhodes et al.~\cite{rhodes2021psps} is
+mapped onto line and unit statuses with energised-hour prices and
+integer bus variables, and the published optima of its reference
+implementation (total risk, served load and branch statuses) are
+reproduced on its test networks in the slow test suite.
+
+\paragraph{Emission budgets.}
+A four-stage case with a CO\textsubscript{2} budget per window of two
+stages checks~\eqref{eq:emission_window}: the budget binds at the end
+of each window with a dual equal to the cost difference between the
+clean and the emitting unit, the stage-wise cap of the same total is
+more expensive (5\,700 against 3\,000), and the monolithic and SDDP
+solutions coincide and match an equivalent allowance pool.
+
+\subsection{Distribution Networks}
+\label{sec:dist_bench}
+
+\paragraph{Reconfiguration.}
+On the 33-bus feeder of Baran and Wu~\cite{baran1989reconfiguration},
+with every branch switchable and the radiality
+rows~\eqref{eq:ldf_radiality}, the LinDistFlow MIP opens branches 7,
+9, 14, 32 and 37, the published loss-minimum configuration, whose
+exact AC losses of 139.55~kW are the global optimum reported by Jabr
+et al.~\cite{jabr2012reconfiguration}; the LinDistFlow estimate in the
+objective is 136.63~kW, a few per cent lower because the drop is
+divided by the nominal rather than the actual voltage (HiGHS; the
+golden solution is checked in continuous integration).  On the 136-bus
+MATPOWER feeder, with the spanning-tree radiality form and 64 loss
+segments, HiGHS opens 21 branches, 19 of them those of the published
+configuration (280.19~kW); their exact AC losses are 280.94~kW, 0.3\%
+above the best known 280.14~kW, because near-equivalent
+configurations are ranked by the LinDistFlow loss estimate rather than
+by the exact losses.  Solved with CPLEX (academic licence), the same
+model reaches the published configuration of 21 branches, with
+280.19~kW of exact AC losses.
+
+\paragraph{Voltages and AC consistency.}
+On the IEEE 13-, 34- and 123-bus feeders~\cite{kersting1991feeders},
+converted from OpenDSS with a mean voltage error of 0.2--0.5\% on the
+unbalanced feeders (0.01\% on the balanced 4-bus feeder), the largest
+difference between the LinDistFlow and the AC voltages of the same
+dispatch is $2.8\times10^{-3}$, $1.2\times10^{-2}$ and
+$1.2\times10^{-3}$~p.u.; the sequential LP of
+Section~\ref{sec:lindistflow} reduces it to $4\times10^{-7}$,
+$4\times10^{-5}$ and $4\times10^{-8}$~p.u. in 8, 29 and 4 LP solves
+(the longest feeder needs damping and a trust region; HiGHS).  On the
+33-bus feeder with three distributed generators placed as in the
+literature, the minimum voltage of \gtopt{} is within 0.001~p.u. of an
+AC power flow of the same injections in every configuration, and of
+the published value wherever the published values are consistent with
+their own AC flow; the photovoltaic hosting capacity limited by
+1.05~p.u. is 18.9~MW, and an AC flow of that injection gives
+1.049~p.u.  The losses are not validated in that comparison: without
+the optional reactive-loss segments, the active-power loss model books
+only part of the series loss of a feeder with a high reactive share.
+
+\paragraph{Integrated transmission and distribution expansion.}
+The 36-node system of Mu\~noz-Delgado et
+al.~\cite{munozdelgado2021itdep}, a Garver-based DC transmission system
+with two 15-node distribution systems, three demand-growth scenarios and
+420 operating conditions, was built from the open data of the same
+group~\cite{chowdhury2025itdepdata} and solved with the mixed
+DC/LinDistFlow model, the disjunctive candidate-line rows on the
+transmission side, replaceable and new feeders, radiality and an
+investment budget.  A reduced instance, with the longest operating
+condition of each season for the three scenarios (12 of the 420
+conditions, 28 binary investment decisions), is solved in continuous
+integration; HiGHS proves its optimum, 101.255~M\$, at a relative gap
+of $10^{-9}$; it keeps only part of the operating conditions, so its
+optimum is not the published one.  The full case, solved with CPLEX
+(academic licence), costs 103.256~M\$ against the published
+103.258~M\$ without distributed generation and 95.534~M\$ in both with
+it, and the plans match the published ones (circuits 1--5, 2--3, 2--6,
+3--5 and 4--6 and 188.5~MVA of wind without distributed generation;
+circuits 2--6, 3--5 and 4--6, 85.1~MVA of wind and the published
+distributed generation sizes with it).
 
 \subsection{Real Systems}
 \label{sec:real_systems}
@@ -534,5 +683,5 @@ Single Electricity Market~\cite{sem2025plexos}; and the Polish
 property of their publishers; source files are redistributed only where
 their terms allow, and otherwise fetched from the publisher.  These
 cases exercise the converters from PLEXOS, PLP, PSR SDDP and PSS/E at
-national scale; the comparison of Section~\ref{sec:cases} uses the
-Chilean daily schedules.
+national scale; Section~\ref{sec:cases} refers to the Chilean daily
+operation programme.

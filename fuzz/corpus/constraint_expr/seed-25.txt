@@ -1,0 +1,1 @@
+reserve_provision('rp').up + inertia_zone('iz').h >= 0

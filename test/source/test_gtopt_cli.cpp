@@ -21,14 +21,18 @@
 
 #include <doctest/doctest.h>
 #include <gtopt/build_info.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/gtopt_cli.hpp>
 #include <gtopt/json_schema.hpp>
 #include <gtopt/kappa_mode.hpp>
 #include <gtopt/names_registry.hpp>
+#include <gtopt/path_sandbox.hpp>
 #include <gtopt/plugin_integrity.hpp>
+#include <gtopt/security_checks.hpp>
 #include <gtopt/solver_registry.hpp>
 #include <spdlog/spdlog.h>
 
+#include "config_test_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
@@ -137,15 +141,71 @@ TEST_CASE("gtopt_cli_main - informational commands")  // NOLINT
 
   SUBCASE("--version: build version, then the plugin check mode")
   {
-    // NOLINTNEXTLINE(concurrency-mt-unsafe)
-    ::unsetenv("GTOPT_PLUGIN_CHECK");
+    const test::config::ScopedEnv no_check {"GTOPT_PLUGIN_CHECK", std::nullopt};
+    const test::config::ScopedEnv no_sec {"GTOPT_SECURITY_CHECKS",
+                                          std::nullopt};
     const auto r = run_cli({"--version"});
     CHECK(r.code == 0);
     CHECK(r.out
           == build_info().version_string() + "\n"
               + std::format("plugin check: {} (compiled default)\n",
                             k_plugin_check_default_name)
-              + describe_kappa_mode() + "\n");
+              + effective_security_checks().describe() + "\n"
+              + describe_kappa_mode() + "\n"
+              + std::format(
+                  "defaults file: {} (schema {}, sha256 {}, verified)\n",
+                  builtin_defaults().path().string(),
+                  builtin_defaults().schema_version(),
+                  builtin_defaults().sha256()));
+  }
+
+  SUBCASE("--version / --solvers show the security-check mode")
+  {
+    const test::config::ScopedEnv no_sec {"GTOPT_SECURITY_CHECKS",
+                                          std::nullopt};
+    // gtoptTests runs from the build tree: auto resolves to light.
+    auto r = run_cli({"--version"});
+    CHECK(r.code == 0);
+    CHECK(contains(r.out,
+                   "\nsecurity checks: light (auto: no install marker; "
+                   "--security-checks full to force)\n"));
+    // No install-marker path in --version (it lands in bug reports).
+    CHECK_FALSE(contains(r.out, "gtopt-installed"));
+
+    r = run_cli({"--security-checks", "full", "--version"});
+    CHECK(r.code == 0);
+    CHECK(
+        contains(r.out, "\nsecurity checks: full (from --security-checks)\n"));
+    set_security_checks_cli(std::nullopt);
+
+    r = run_cli({"--security-checks", "paranoid", "--version"});
+    CHECK(r.code == 1);
+    CHECK(contains(r.out + r.err, "--security-checks must be"));
+  }
+
+  SUBCASE("--show-defaults prints the file identity and every default")
+  {
+    const auto r = run_cli({"--show-defaults"});
+    CHECK(r.code == 0);
+    CHECK(r.err.empty());
+    const auto& d = builtin_defaults();
+    CHECK(contains(r.out, "# file:           " + d.path().string() + "\n"));
+    CHECK(contains(r.out, "# sha256:         " + d.sha256() + "\n"));
+    CHECK(contains(r.out, "# hash verified:  yes\n"));
+    CHECK(contains(r.out, "\n[model]\n"));
+    CHECK(contains(r.out, "\n[sddp]\n"));
+    CHECK(contains(r.out, "\n[cascade]\n"));
+    CHECK(contains(r.out, "\ndemand-fail-cost = 1000.0\n"));
+    CHECK(contains(r.out, "[$/MWh] (real)\n"));
+    // One "key = value" line per spec (comment lines start with '#').
+    std::size_t pairs = 0;
+    std::istringstream lines {r.out};
+    for (std::string line; std::getline(lines, line);) {
+      if (!line.starts_with('#') && line.contains(" = ")) {
+        ++pairs;
+      }
+    }
+    CHECK(pairs == d.size());
   }
 
   SUBCASE("--plugin-check on the command line shows as its source")
@@ -399,7 +459,7 @@ TEST_CASE("gtopt_cli_main - run exit codes")  // NOLINT
     });
     CHECK(r.code == 0);
     CHECK(std::filesystem::exists(merged));
-    CHECK(std::filesystem::exists(out_dir / "solution.csv"));
+    CHECK(std::filesystem::exists(out_dir / "gtopt_state.json"));
     // Generator output written as CSV (output_format from the JSON).
     CHECK(std::filesystem::exists(out_dir / "Generator"));
   }
@@ -419,5 +479,87 @@ TEST_CASE("gtopt_cli_main - run exit codes")  // NOLINT
               {json.string(), "--lp-only", "--verbose"}, out, err, true)
           == 0);
     CHECK(spdlog::get_level() == spdlog::level::trace);
+  }
+}
+
+TEST_CASE("gtopt_cli_main - --sandbox-root confines the run")  // NOLINT
+{
+  struct SandboxGuard
+  {
+    SandboxGuard() = default;
+    SandboxGuard(const SandboxGuard&) = delete;
+    SandboxGuard& operator=(const SandboxGuard&) = delete;
+    SandboxGuard(SandboxGuard&&) = delete;
+    SandboxGuard& operator=(SandboxGuard&&) = delete;
+    ~SandboxGuard() { clear_path_sandbox(); }
+  };
+  const SandboxGuard guard;
+  const auto base = scratch_dir("sandbox");
+  const auto root = base / "case";
+  std::filesystem::create_directories(root);
+  const auto json = write_tiny_case(root);
+
+  SUBCASE("everything inside the root solves")
+  {
+    const auto out_dir = root / "out";
+    const auto r = run_cli({
+        json.string(),
+        "--quiet",
+        "--sandbox-root",
+        root.string(),
+        "--output-directory",
+        out_dir.string(),
+    });
+    CHECK(r.code == 0);
+    CHECK(std::filesystem::exists(out_dir / "gtopt_state.json"));
+  }
+
+  SUBCASE("an output directory outside the root is an input error")
+  {
+    const auto out_dir = base / "elsewhere";
+    const auto r = run_cli({
+        json.string(),
+        "--quiet",
+        "--sandbox-root",
+        root.string(),
+        "--output-directory",
+        out_dir.string(),
+    });
+    CHECK(r.code == 2);
+    CHECK_FALSE(std::filesystem::exists(out_dir / "gtopt_state.json"));
+  }
+
+  SUBCASE("a planning file outside the root is refused")
+  {
+    const auto other = base / "other";
+    std::filesystem::create_directories(other);
+    const auto outside_json = write_tiny_case(other);
+    const auto r = run_cli({
+        outside_json.string(),
+        "--quiet",
+        "--sandbox-root",
+        root.string(),
+        "--output-directory",
+        (root / "out2").string(),
+    });
+    CHECK(r.code == 2);
+  }
+
+  SUBCASE("a missing sandbox root is a usage error")
+  {
+    const auto r = run_cli({
+        json.string(),
+        "--quiet",
+        "--sandbox-root",
+        (base / "missing").string(),
+    });
+    CHECK(r.code == 1);
+    CHECK(contains(r.err, "path sandbox"));
+  }
+
+  SUBCASE("--sandbox-no-symlinks needs a root")
+  {
+    const auto r = run_cli({json.string(), "--quiet", "--sandbox-no-symlinks"});
+    CHECK(r.code == 1);
   }
 }

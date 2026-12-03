@@ -28,6 +28,7 @@
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/json/json_parse_policy.hpp>
 #include <gtopt/json/json_planning.hpp>
+#include <gtopt/json/json_strict.hpp>
 #include <gtopt/json_canonicalize.hpp>
 #include <gtopt/solver_options.hpp>
 #include <gtopt/utils.hpp>
@@ -467,8 +468,20 @@ bool apply_set_options(Planning& planning,
       }
     };
 
+    // A value the strict JSON check rejects (e.g. an out-of-range
+    // integer, a number where a string is expected) is handled like a
+    // daw parse failure: retried as a string, else reported.
+    const auto strict_ok = [](std::string_view text)
+    { return !validate_json_input(text, JsonStrictRoot::planning); };
+
     try {
-      auto overlay = daw::json::from_json<Planning>(json, StrictParsePolicy);
+      if (!strict_ok(json)) {
+        throw daw::json::json_exception {
+            daw::json::ErrorReason::InvalidNumber,
+        };
+      }
+      auto overlay = daw::json::from_json<Planning>(json_document(json),
+                                                    StrictParsePolicy);
       pad_level_array_overlay(overlay);
       planning.merge(std::move(overlay));
       spdlog::info("--set {}={} applied", key, value);
@@ -479,8 +492,13 @@ bool apply_set_options(Planning& planning,
         auto str_json = canonicalize_json_keys(
             build_set_option_json(key, "\"" + value + "\""));
         try {
-          auto overlay =
-              daw::json::from_json<Planning>(str_json, StrictParsePolicy);
+          if (!strict_ok(str_json)) {
+            throw daw::json::json_exception {
+                daw::json::ErrorReason::InvalidString,
+            };
+          }
+          auto overlay = daw::json::from_json<Planning>(json_document(str_json),
+                                                        StrictParsePolicy);
           pad_level_array_overlay(overlay);
           planning.merge(std::move(overlay));
           spdlog::info("--set {}={} applied (as string)", key, value);

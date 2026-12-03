@@ -294,9 +294,9 @@ TEST_CASE(  // NOLINT
   auto res = plp.resolve();
   REQUIRE(res.has_value());
   plp.write_out();
-  auto tbl = csv_read_table(dir / "Bus" / "balance_dual");
+  auto tbl = read_csv_output_table(dir / "Bus" / "balance_dual");
   if (!tbl.has_value()) {
-    tbl = csv_read_table(dir / "Bus" / "balance_dual_s0_p0");
+    tbl = read_csv_output_table(dir / "Bus" / "balance_dual_s0_p0");
   }
   REQUIRE(tbl.has_value());
   const auto& table = *tbl;

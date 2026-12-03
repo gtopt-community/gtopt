@@ -269,3 +269,157 @@ TEST_CASE(  // NOLINT
 
   std::filesystem::remove_all(dir);
 }
+
+TEST_CASE(  // NOLINT
+    "warm-start param file: method pin per solver dialect")
+{
+  using P = SolverCfgPairs;
+  SUBCASE("cplex LPMethod, both spellings, last occurrence wins")
+  {
+    const auto pin = warm_start_method_pin(
+        "cplex", P {{"CPXPARAM_Advance", "1"}, {"CPXPARAM_LPMethod", "1"}});
+    REQUIRE(pin.has_value());
+    CHECK(pin.value_or(WarmStartMethodPin {}).method == LPAlgo::primal);
+    CHECK(pin.value_or(WarmStartMethodPin {}).key == "CPXPARAM_LPMethod");
+    CHECK(warm_start_method_pin("cplex", P {{"cpx_param_lpmethod", "2"}})
+              .value_or(WarmStartMethodPin {})
+              .method
+          == LPAlgo::dual);
+    CHECK(
+        warm_start_method_pin(
+            "cplex", P {{"CPXPARAM_LPMethod", "2"}, {"CPXPARAM_LPMethod", "1"}})
+            .value_or(WarmStartMethodPin {})
+            .method
+        == LPAlgo::primal);
+    // Barrier (4) is pinned, but is not a simplex method.
+    const auto barrier =
+        warm_start_method_pin("cplex", P {{"CPXPARAM_LPMethod", "4"}});
+    REQUIRE(barrier.has_value());
+    CHECK(barrier.value_or(WarmStartMethodPin {.method = LPAlgo::dual}).method
+          == LPAlgo::default_algo);
+  }
+  SUBCASE("gurobi / mindopt Method, highs simplex_strategy")
+  {
+    CHECK(warm_start_method_pin("gurobi", P {{"Method", "0"}})
+              .value_or(WarmStartMethodPin {})
+              .method
+          == LPAlgo::primal);
+    CHECK(warm_start_method_pin("mindopt", P {{"method", "1"}})
+              .value_or(WarmStartMethodPin {})
+              .method
+          == LPAlgo::dual);
+    CHECK(warm_start_method_pin("highs", P {{"simplex_strategy", "4"}})
+              .value_or(WarmStartMethodPin {})
+              .method
+          == LPAlgo::primal);
+    CHECK(warm_start_method_pin("highs", P {{"simplex_strategy", "3"}})
+              .value_or(WarmStartMethodPin {})
+              .method
+          == LPAlgo::dual);
+  }
+  SUBCASE("no pin: other keys, other solvers")
+  {
+    CHECK_FALSE(
+        warm_start_method_pin(
+            "cplex", P {{"CPXPARAM_Advance", "1"}, {"CPXPARAM_Threads", "4"}})
+            .has_value());
+    CHECK_FALSE(
+        warm_start_method_pin("gurobi", P {{"Presolve", "0"}}).has_value());
+    CHECK_FALSE(
+        warm_start_method_pin("highs", P {{"solver", "simplex"}}).has_value());
+    CHECK_FALSE(
+        warm_start_method_pin("cuopt", P {{"Method", "1"}}).has_value());
+    // The CPLEX key means nothing to Gurobi and vice versa.
+    CHECK_FALSE(warm_start_method_pin("gurobi", P {{"CPXPARAM_LPMethod", "1"}})
+                    .has_value());
+    CHECK_FALSE(
+        warm_start_method_pin("cplex", P {{"Method", "1"}}).has_value());
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "warm-start param file: conflict with the typed algorithm")
+{
+  using P = SolverCfgPairs;
+  const P primal_pin {{"CPXPARAM_LPMethod", "1"}, {"CPXPARAM_Advance", "1"}};
+
+  SUBCASE("primal pin vs typed dual: the reported case")
+  {
+    const auto msg = warm_start_method_conflict(
+        "cplex", primal_pin, LPAlgo::dual, "solvers/cplex_warmstart.prm");
+    REQUIRE(msg.has_value());
+    const auto text = msg.value_or("");
+    CHECK(text.contains("solvers/cplex_warmstart.prm"));
+    CHECK(text.contains("CPXPARAM_LPMethod = 1"));
+    CHECK(text.contains("primal simplex"));
+    CHECK(text.contains("algorithm = dual"));
+  }
+  SUBCASE("agreeing pin is fine")
+  {
+    CHECK_FALSE(
+        warm_start_method_conflict("cplex", primal_pin, LPAlgo::primal, "f")
+            .has_value());
+    CHECK_FALSE(warm_start_method_conflict(
+                    "highs", P {{"simplex_strategy", "1"}}, LPAlgo::dual, "f")
+                    .has_value());
+  }
+  SUBCASE("default / barrier: the file's method is the user's choice")
+  {
+    for (const auto algo : {LPAlgo::default_algo, LPAlgo::barrier}) {
+      CHECK_FALSE(warm_start_method_conflict("cplex", primal_pin, algo, "f")
+                      .has_value());
+    }
+  }
+  SUBCASE("a non-simplex pin conflicts with a typed simplex method")
+  {
+    const auto msg = warm_start_method_conflict(
+        "gurobi", P {{"Method", "2"}}, LPAlgo::primal, "gurobi_warmstart.prm");
+    REQUIRE(msg.has_value());
+    CHECK(msg.value_or("").contains("non-simplex"));
+  }
+  SUBCASE("no pin, no conflict")
+  {
+    CHECK_FALSE(warm_start_method_conflict(
+                    "cplex", P {{"CPXPARAM_Advance", "1"}}, LPAlgo::dual, "f")
+                    .has_value());
+  }
+  SUBCASE("the once-logger tolerates repeats and non-conflicts")
+  {
+    warn_warm_start_method_conflict_once(
+        "cplex", primal_pin, LPAlgo::dual, "once.prm");
+    warn_warm_start_method_conflict_once(
+        "cplex", primal_pin, LPAlgo::dual, "once.prm");
+    warn_warm_start_method_conflict_once(
+        "cplex", primal_pin, LPAlgo::default_algo, "once.prm");
+    CHECK(true);
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "warm-start param file: the converters' bundled siblings pin no method")
+{
+  // The files plp2gtopt / plexos2gtopt ship next to every case.
+  const auto parse = [](std::string_view text)
+  {
+    const auto dir = make_scratch_dir(
+        std::format("bundled_{}", static_cast<int>(::getpid())));
+    const auto path = dir / "w.prm";
+    write_file(path, std::string {text});
+    auto pairs = parse_solver_param_file(path).value_or(SolverCfgPairs {});
+    std::filesystem::remove_all(dir);
+    return pairs;
+  };
+  const auto cplex = parse(
+      "CPLEX Parameter File Version 22.1.1.0\n"
+      "# comment\n"
+      "CPXPARAM_Advance                                1\n");
+  for (const auto algo : {LPAlgo::primal, LPAlgo::dual}) {
+    CHECK_FALSE(
+        warm_start_method_conflict("cplex", cplex, algo, "c").has_value());
+  }
+  const auto highs =
+      parse("solver = simplex\npresolve = off\nrun_crossover = off\n");
+  CHECK_FALSE(warm_start_method_pin("highs", highs).has_value());
+  CHECK_FALSE(
+      warm_start_method_pin("gurobi", parse("Presolve 0\n")).has_value());
+}

@@ -20,7 +20,6 @@ namespace gtopt
 
 std::optional<KappaMode> kappa_mode_from_env()
 {
-  // NOLINTNEXTLINE(concurrency-mt-unsafe) -- read-only, no setenv here
   const char* raw = std::getenv(std::string {k_kappa_mode_env}.c_str());
   if (raw == nullptr || *raw == '\0') {
     return std::nullopt;

@@ -2,6 +2,11 @@
 # Regenerate (or check) the hash-pinned Python lock files.
 #
 #   scripts/requirements-lock.txt     <- scripts/pyproject.toml (+ dev extra)
+#   scripts/requirements-sealed-lock.txt
+#                                     <- scripts/pyproject.toml runtime deps
+#                                        only, at the versions of
+#                                        requirements-lock.txt (the sealed
+#                                        install, docs/security/sealed-install.md)
 #   guiservice/requirements-lock.txt  <- guiservice/requirements.txt
 #
 # The pyproject.toml / requirements.txt files stay the authoritative,
@@ -74,6 +79,15 @@ compile() {
 rc=0
 compile "$ROOT/scripts/requirements-lock.txt" scripts/pyproject.toml \
   --extra dev || rc=1
+# Sealed runtime lock: no dev tools, every pin taken from the main lock
+# (constraints = its name==version lines, hashes stripped).  A fixed
+# path inside the tree keeps the lock's "-c" annotations reproducible.
+pins="$ROOT/scripts/.sealed-lock-constraints.txt"
+grep -E '^[A-Za-z0-9_.-]+==' "$ROOT/scripts/requirements-lock.txt" \
+  | sed -E 's/[[:space:]]*\\$//; s/[[:space:]]*;.*$//' >"$pins"
+compile "$ROOT/scripts/requirements-sealed-lock.txt" scripts/pyproject.toml \
+  --constraints scripts/.sealed-lock-constraints.txt || rc=1
+rm -f "$pins"
 compile "$ROOT/guiservice/requirements-lock.txt" guiservice/requirements.txt \
   || rc=1
 exit $rc

@@ -150,6 +150,14 @@ and log redaction.
   `GTOPT_GUI_ALLOWED_HOSTS` are rejected (DNS-rebinding guard).
 - Every non-GET/HEAD/OPTIONS request must send the `X-GTOpt-GUI` header
   (the bundled UIs do; add `-H "X-GTOpt-GUI: 1"` to scripted calls).
+  `GTOPT_GUI_CSRF=off` drops the check on a loopback-only service; a
+  non-loopback bind refuses to start with authentication or CSRF off
+  unless `GTOPT_GUI_ALLOW_INSECURE=1`.
+- Production server: waitress by default (`GTOPT_GUI_SERVER=auto`),
+  `gunicorn` (`--server gunicorn`) for pre-fork workers, `werkzeug` for the
+  development server.
+- Per-job webservice keys (job-key mode of the webservice) are kept server
+  side in `GTOPT_GUI_JOB_KEYS_FILE` and never reach the browser.
 - `POST /api/shutdown` requires a direct loopback client sending the
   `X-GTOpt-GUI` header (as the bundled UI does), or the secret configured in
   `GTOPT_GUI_SHUTDOWN_TOKEN`.

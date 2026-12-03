@@ -690,7 +690,7 @@ def _run_pumped_storage(args: argparse.Namespace) -> Path:
             fh.write("\n")
         last_output = output_path
 
-    assert last_output is not None  # argparse required=True guarantees ≥1 input
+    assert last_output is not None  # noqa: S101 - argparse required=True guarantees ≥1 input
     return last_output
 
 

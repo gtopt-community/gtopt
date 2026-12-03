@@ -105,6 +105,49 @@ def test_convert_irrigation_agreements(
     assert data["system"]["flow_right_array"]
 
 
+def test_convert_maule_agreements_2025(tmp_path: Path) -> None:
+    """``--maule-agreements`` in-process: Colbún data injected, rows emitted."""
+    src = _copy_case("plp_min_irrigation", tmp_path / "plp", ("plplajam.dat",))
+    agr = tmp_path / "agreements.json"
+    agr.write_text(
+        json.dumps(
+            {
+                "first_stage_year": 2025,
+                "savings_2025": {
+                    "enabled": True,
+                    "seasons": {"default": {"volume": 250, "return_pct": 0.1}},
+                    "deficit_caps": {"stages": "auto"},
+                },
+                "doh_enel_upper_portion": {
+                    "enabled": True,
+                    "seasons": [{"mixed_use": {"2026-02": 15}}],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    out = tmp_path / "case"
+    _main_mod.main(
+        [
+            str(src),
+            "-o",
+            str(out),
+            "--expand-water-rights",
+            "--maule-agreements",
+            str(agr),
+        ]
+    )
+    pampl = (out / "maule.pampl").read_text(encoding="utf-8")
+    # Colbún emax (1550) - min(50, 250) of room, from the case's reservoir.
+    assert "energy <= 1500.0" in pampl
+    assert "reservoir('COLBUN').drain" in pampl  # Colbún has a spill column
+    assert "maule_ahorro_tope_deficit_" in pampl
+    assert "maule_doh_enel_uso_mixto_s11" in pampl
+    rights = json.loads((out / "maule_water_rights.json").read_text("utf-8"))
+    names = {v["name"] for v in rights["system"]["volume_right_array"]}
+    assert {"maule_vol_ahorro", "maule_vol_lmaule_1sep"} <= names
+
+
 _RICH_HYDRO_FILES = {
     "plpfilemb.dat": (
         "# Numero Embalses con filtraciones\n1\n# Nombre de embalse\n'LakeA'\n"
@@ -160,3 +203,93 @@ def test_convert_rich_hydro_variants(tmp_path: Path, extra: dict[str, Any]) -> N
     system = data["system"]
     _uids_unique(system)
     assert any(r["name"] == "LakeA" for r in system["reservoir_array"])
+
+
+class TestPlpSavingsDefaults:
+    """CEN 2026-10 plpmaulen.dat savings blocks -> agreement defaults."""
+
+    @staticmethod
+    def _cfg(**sav: Any) -> dict[str, Any]:
+        from plp2gtopt.maule_parser import (  # pylint: disable=import-outside-toplevel
+            MauleParser,
+        )
+
+        fixture = Path(__file__).parent / "fixtures" / "plp_2026-10" / "plpmaulen.dat"
+        parser = MauleParser(fixture)
+        parser.parse()
+        cfg = dict(parser.config)
+        cfg["agreements"] = {"savings_2025": {"enabled": True, **sav}}
+        return cfg
+
+    def test_mapped_fields(self, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level("INFO")
+        from plp2gtopt._writer_hydro import (  # pylint: disable=import-outside-toplevel
+            HydroMixin,
+        )
+
+        cfg = self._cfg()
+        HydroMixin._plp_savings_defaults(cfg)  # pylint: disable=protected-access
+        sav = cfg["agreements"]["savings_2025"]
+        assert sav["initial_balance"] == pytest.approx(0.0)
+        assert "v_ahorro_colbun_ini" in sav["initial_balance_source"]
+        assert sav["deficit_caps"]["trigger_volume"] == pytest.approx(800.0)
+        assert sav["seasons"]["default"]["return_months"] == [
+            "dec",
+            "jan",
+            "feb",
+            "mar",
+            "apr",  # A25: usable to 30 Apr; PLP stops in March
+        ]
+        assert "extended to 30 Apr" in caplog.text
+        assert "factor_devolucion_max=1.2 is not applied" in caplog.text
+        assert "pct_riego_bajo_umbral is not applied" in caplog.text
+
+    def test_file_values_win(self) -> None:
+        from plp2gtopt._writer_hydro import (  # pylint: disable=import-outside-toplevel
+            HydroMixin,
+        )
+
+        cfg = self._cfg(
+            initial_balance=5.0,
+            deficit_caps={"trigger_volume": 700.0},
+            seasons={"default": {"return_months": ["jan"]}},
+        )
+        HydroMixin._plp_savings_defaults(cfg)  # pylint: disable=protected-access
+        sav = cfg["agreements"]["savings_2025"]
+        assert sav["initial_balance"] == 5.0
+        assert sav["deficit_caps"]["trigger_volume"] == 700.0
+        assert sav["seasons"]["default"]["return_months"] == ["jan"]
+
+    def test_disabled_untouched(self) -> None:
+        from plp2gtopt._writer_hydro import (  # pylint: disable=import-outside-toplevel
+            HydroMixin,
+        )
+
+        cfg = self._cfg()
+        cfg["agreements"]["savings_2025"]["enabled"] = False
+        HydroMixin._plp_savings_defaults(cfg)  # pylint: disable=protected-access
+        assert cfg["agreements"]["savings_2025"] == {"enabled": False}
+
+
+def test_initial_balance_from_2026_10_base(tmp_path: Path) -> None:
+    """A CEN 2026-10 base with 35 000 x 10^3 m3 saved -> eini 35 hm3."""
+    from plp2gtopt._writer_hydro import (  # pylint: disable=import-outside-toplevel
+        HydroMixin,
+    )
+    from plp2gtopt.maule_parser import (  # pylint: disable=import-outside-toplevel
+        MauleParser,
+    )
+
+    src = Path(__file__).parent / "fixtures" / "plp_2026-10" / "plpmaulen.dat"
+    text = src.read_bytes().replace(b"\n0   550    1.2", b"\n35000   550    1.2")
+    dst = tmp_path / "plpmaulen.dat"
+    dst.write_bytes(text)
+    parser = MauleParser(dst)
+    parser.parse()
+    cfg = dict(parser.config)
+    assert cfg["v_ahorro_colbun_ini"] == pytest.approx(35.0)
+    cfg["agreements"] = {"savings_2025": {"enabled": True}}
+    HydroMixin._plp_savings_defaults(cfg)  # pylint: disable=protected-access
+    sav = cfg["agreements"]["savings_2025"]
+    assert sav["initial_balance"] == pytest.approx(35.0)
+    assert "reported" in sav["initial_balance_source"]

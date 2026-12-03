@@ -61,7 +61,7 @@ class TestConfigFile:
         """When the file does not exist, defaults are returned."""
         cfg = _load_config(tmp_path / "nonexistent.ini")
         assert cfg["solver"] == "auto"
-        assert cfg["timeout"] == "5"
+        assert cfg["timeout"] == "7200"
         assert cfg["email"] == ""
 
     def test_save_and_reload_config(self, tmp_path):
@@ -104,7 +104,7 @@ class TestConfigFile:
         cfg = _load_config(path)
         assert cfg["email"] == "x@y.com"
         assert cfg["solver"] == "auto"  # default
-        assert cfg["timeout"] == "5"  # default
+        assert cfg["timeout"] == "7200"  # default
 
     def test_read_git_email_returns_string(self):
         """_read_git_email always returns a string (empty when git absent/unconfigured)."""
@@ -205,7 +205,7 @@ class TestCLIParser:
     """Tests for the argparse CLI."""
 
     def test_default_timeout_is_none(self):
-        """CLI --timeout defaults to None; the effective default (5 s) comes from config."""
+        """CLI --timeout defaults to None; the effective default (7200 s) comes from config."""
         parser = _build_parser()
         args = parser.parse_args(["dummy.lp"])
         assert args.timeout is None

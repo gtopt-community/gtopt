@@ -32,7 +32,7 @@ def run_module(
     env["PYTHONPATH"] = scripts + (
         os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
     )
-    return subprocess.run(
+    return subprocess.run(  # noqa: S603 - argument list, no shell
         [sys.executable, "-m", module, *map(str, args)],
         cwd=cwd,
         env=env,
@@ -64,7 +64,7 @@ def solve_cost(
         method = (planning.get("options") or {}).get("method") or "monolithic"
         if method == "cascade":
             method = "sddp"
-    proc = subprocess.run(
+    proc = subprocess.run(  # noqa: S603 - argument list, no shell
         [
             gtopt,
             str(case_json),

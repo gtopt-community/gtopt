@@ -31,6 +31,7 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
+from typing import Any
 from gtopt_shared import safe_archive
 
 from .plexos_csv import densify_dated_csv
@@ -92,12 +93,22 @@ class PlexosBundle:
     # zstd-compressed CSV mirrors of the .accdb tables directly,
     # avoiding repeat ``mdb-export`` calls.
     accdb_cache_dir: Path | None = None
+    #: ``FueMaxOff*`` fuel-cap records read by the driver from the RES
+    #: ``.accdb`` (only those caps; ``--[no-]plexos-fuel-caps-from-res``,
+    #: default on).  ``None`` = not read (no RES, or switched off).
+    fuel_offtake_records: list[Any] | None = None
     #: Name of the PLEXOS Model materialised into this bundle by
     #: :func:`plexos2gtopt.plexos_model.materialise_model` (``None`` for
     #: CEN PCP bundles and plain XML inputs).  Extractors use it to
     #: honour per-hour schedules that CEN bundles never vary
     #: (e.g. ``Gen_HeatRate.csv``).
     materialised_model: str | None = None
+    #: ``{class: {object: [data file names]}}`` read by the materialised
+    #: Model (:attr:`MaterialiseReport.object_data_files`); names the real
+    #: source files in descriptions and provenance.
+    model_object_data_files: dict[str, dict[str, list[str]]] = field(
+        default_factory=dict
+    )
     _extra_cleanup: list[tempfile.TemporaryDirectory[str]] = field(default_factory=list)
     #: ``{basename -> path}`` CSVs served instead of the bundle's own
     #: (see :meth:`normalize_dated_csvs`).

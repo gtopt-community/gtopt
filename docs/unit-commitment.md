@@ -1132,14 +1132,31 @@ baseload units, system stability requirements, or contractual obligations.
 ### 10.1 Commitment Object
 
 The `commitment_array` lives inside the `system` section. Each entry links
-to exactly one generator via a foreign key.
+to exactly one target via a foreign key: a generator (`generator`), a
+dispatchable demand (`demand`) or one operating mode of a battery
+(`battery` + `mode`).  The fields below mean the same for
+every target; on a demand / battery-charge target they act on the served
+load, and the generator-only fields (`noload_fuel`, power-based UC,
+trajectories) are rejected.
+
+| Battery input | Default `battery_commitment_model = "converter"` | `"commitment"` |
+|---------------|--------------------------------------------------|----------------|
+| `Battery.commitment: true` | binary `uc_<bat>_gen` + Converter `u_charge` (legacy) | binary `uc_<bat>_gen` + binary `uc_<bat>_dem` |
+| `{"battery": "b", "mode": "discharge", ...}` | replaces `uc_<b>_gen`, all options apply | same |
+| `{"battery": "b", "mode": "charge", ...}` | charge status = this Commitment, all options apply | same |
+
+Either way `Battery.exclusive_charge_discharge` (default `true`) adds
+`u_charge + u_discharge <= 1` on the two mode statuses.
 
 | Field | Type | Required | Default | Unit | Description |
 |-------|------|----------|---------|------|-------------|
 | `uid` | integer | yes | — | — | Unique identifier |
 | `name` | string | no | `""` | — | Human-readable name |
 | `active` | boolean | no | `true` | — | Whether this commitment is active |
-| `generator` | integer/string | **yes** | — | — | Foreign key to Generator (uid or name) |
+| `generator` | integer/string | one target | — | — | Foreign key to Generator (uid or name) |
+| `demand` | integer/string | one target | — | — | Foreign key to a dispatchable Demand (served load gated by u) |
+| `battery` | integer/string | one target | — | — | Foreign key to a Battery (one operating mode, see `mode`) |
+| `mode` | string | no | `"discharge"` | — | Battery mode: `"discharge"` or `"charge"` (with `battery` only) |
 | `startup_cost` | real / array | no | 0 | $/start | Cost per startup event (stage-schedulable) |
 | `shutdown_cost` | real / array | no | 0 | $/stop | Cost per shutdown event (stage-schedulable) |
 | `noload_cost` | real | no | 0 | $/hr | Fixed hourly cost when committed; charged per block (`noload_cost · u · duration`) on chronological and non-chronological stages |
@@ -1602,8 +1619,8 @@ Same system as Example 4, with the zone `price` replaced by a `cap`
 With coal (`rate = 1.0 tCO₂/MWh`) and demand = 80 MW over a one-hour stage:
 - Cap = 30 tCO₂ → coal can produce at most 30 MWh (30 / 1.0 / 1 h)
 - gas (clean) must produce the remaining 50 MW
-- `EmissionZone/cap_dual` = −20 $/tCO₂: the gas − coal cost gap
-  ($30 − $10) divided by the coal emission rate, i.e. the carbon price
+- `EmissionZone/cap_dual` = −20 \$/tCO₂: the gas − coal cost gap
+  (\$30 − \$10) divided by the coal emission rate, i.e. the carbon price
   that would give the same dispatch.  Add `"cap_cost"` to make the cap
   soft.
 

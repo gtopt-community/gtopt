@@ -204,19 +204,26 @@ auto detect_islands_and_fix_references(Array<Bus>& buses,
   if (num_islands <= 1) {
     // Single island: fall back to the simple logic — set first
     // Kirchhoff-eligible bus as reference if none is already set
-    const bool has_reference = std::ranges::any_of(
-        buses, [](const auto& b) { return b.reference_theta.has_value(); });
+    // Only a bus with angle columns (needs_kirchhoff) pins the angles:
+    // a low-voltage or LinDistFlow-zone bus has none.
+    const bool has_reference =
+        std::ranges::any_of(buses,
+                            [kirchhoff_threshold](const auto& b)
+                            {
+                              return b.reference_theta.has_value()
+                                  && b.needs_kirchhoff(kirchhoff_threshold);
+                            });
 
     if (!has_reference) {
-      const bool any_kirchhoff = std::ranges::any_of(
+      const auto first = std::ranges::find_if(
           buses,
           [kirchhoff_threshold](const auto& b)
           { return b.needs_kirchhoff(kirchhoff_threshold); });
 
-      if (any_kirchhoff) {
-        buses.front().reference_theta = 0.0;
+      if (first != buses.end()) {
+        first->reference_theta = 0.0;
         spdlog::trace("Island 0: setting bus '{}' as reference (theta=0)",
-                      buses.front().name);
+                      first->name);
       }
     }
     return num_islands;
@@ -294,7 +301,9 @@ auto detect_islands_and_fix_references(Array<Bus>& buses,
       if (dsu.find(i) != root) {
         continue;
       }
-      if (buses[i].reference_theta.has_value()) {
+      if (buses[i].reference_theta.has_value()
+          && buses[i].needs_kirchhoff(kirchhoff_threshold))
+      {
         has_reference = true;
         break;
       }

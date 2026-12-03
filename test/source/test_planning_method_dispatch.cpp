@@ -73,6 +73,8 @@ auto build_expected_sddp_opts(const PlanningOptionsLP& options) -> SDDPOptions
   sddp_opts.stationary_window = options.sddp_stationary_window();
   sddp_opts.convergence_confidence = options.sddp_convergence_confidence();
   sddp_opts.stationary_gap_ceiling = options.sddp_stationary_gap_ceiling();
+  sddp_opts.stationary_gap_floor = options.sddp_stationary_gap_floor();
+  sddp_opts.stationary_bound = options.sddp_stationary_bound();
   sddp_opts.terminal_failure_threshold =
       options.sddp_terminal_failure_threshold();
 

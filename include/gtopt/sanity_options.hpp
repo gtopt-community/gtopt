@@ -12,6 +12,8 @@
  * certainly wrong (rewards above the deficit cost, profiles outside
  * [0, 1], committed units with zero capacity, implausible line
  * impedances, agreement reserve levels without a reservoir floor).
+ * It also selects the mode of the bound-consistency check
+ * (`bound_check`), which CAN reject a case.
  * This struct holds the tunable thresholds.  Every field is optional;
  * the `effective_*()` accessors supply the defaults.
  *
@@ -21,6 +23,10 @@
 #pragma once
 
 #include <gtopt/basic_types.hpp>
+#include <gtopt/bound_check_enums.hpp>
+#include <gtopt/builtin_defaults.hpp>
+#include <gtopt/pampl_limits.hpp>
+#include <gtopt/seepage_check_enums.hpp>
 #include <gtopt/utils.hpp>
 
 namespace gtopt
@@ -62,6 +68,34 @@ struct SanityOptions
   /// Number of top offenders named in each summary line.  Default 5.
   OptInt max_offenders {};
 
+  /// Reservoir seepage-line check: `off`, `warn` (default)
+  /// or `strict`.  Independent of `enable`: it can raise input errors (a
+  /// line that leaves no feasible volume), which `enable = false` must
+  /// not hide.  See `reservoir_seepage_check.hpp`.
+  std::optional<SeepageCheckMode> seepage_check {};
+
+  /// Slack of the seepage-line check: volume comparisons [hm³] and the
+  /// continuity of the piecewise line at its break-points [m³/s].
+  /// Default 1e-3.
+  OptReal seepage_tolerance {};
+
+  /// Load-time bound-consistency check: `off`, `warn` or
+  /// `strict` (default).  Scans the effective per-(stage, block) bounds,
+  /// inline and file-backed alike (pmin <= pmax, lmin <= lmax,
+  /// emin <= emax, commitment floor vs pmax, initial_power, ...).  Under
+  /// `strict` an inversion is an input error raised before any LP is
+  /// built.  Independent of `enable`.  See `bound_check_enums.hpp`.
+  std::optional<BoundCheckMode> bound_check {};
+
+  /// Offenders listed one per line by the bound check before the rest
+  /// is summarised as a count.  Default 20.
+  OptInt bound_check_max_lines {};
+
+  /// Input limits and validation switches of the PAMPL and user
+  /// constraint parsers (untrusted input).  Independent of `enable`:
+  /// the limits default ON.  See `pampl_limits.hpp`.
+  PamplLimits pampl_limits {};
+
   constexpr void merge(const SanityOptions& other) noexcept
   {
     merge_opt(enable, other.enable);
@@ -72,6 +106,11 @@ struct SanityOptions
     merge_opt(line_x_pu_max, other.line_x_pu_max);
     merge_opt(line_xr_max, other.line_xr_max);
     merge_opt(max_offenders, other.max_offenders);
+    merge_opt(seepage_check, other.seepage_check);
+    merge_opt(seepage_tolerance, other.seepage_tolerance);
+    merge_opt(bound_check, other.bound_check);
+    merge_opt(bound_check_max_lines, other.bound_check_max_lines);
+    pampl_limits.merge(other.pampl_limits);
   }
 
   static constexpr Real default_reward_fail_cost_ratio = 1.0;
@@ -113,6 +152,36 @@ struct SanityOptions
   [[nodiscard]] constexpr Int effective_max_offenders() const noexcept
   {
     return max_offenders.value_or(default_max_offenders);
+  }
+  [[nodiscard]] constexpr SeepageCheckMode effective_seepage_check()
+      const noexcept
+  {
+    return seepage_check.value_or(default_seepage_check_mode);
+  }
+  [[nodiscard]] constexpr Real effective_seepage_tolerance() const noexcept
+  {
+    return seepage_tolerance.value_or(default_seepage_tolerance);
+  }
+  /// Default of ``bound_check``: ``[sanity] bound-check`` (``strict``).
+  static constexpr DefaultRef<BoundCheckMode> default_bound_check_mode {
+      "sanity",
+      "bound-check",
+  };
+  /// Default of ``bound_check_max_lines``: ``[sanity]
+  /// bound-check-max-lines`` (20).
+  static constexpr DefaultRef<Int> default_bound_check_max_lines {
+      "sanity",
+      "bound-check-max-lines",
+  };
+
+  [[nodiscard]] BoundCheckMode effective_bound_check() const noexcept
+  {
+    return bound_check.value_or(default_bound_check_mode.value());
+  }
+  [[nodiscard]] Int effective_bound_check_max_lines() const noexcept
+  {
+    return bound_check_max_lines.value_or(
+        default_bound_check_max_lines.value());
   }
 };
 

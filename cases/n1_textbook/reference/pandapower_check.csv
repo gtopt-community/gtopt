@@ -1,0 +1,5 @@
+variant,max_abs_flow_diff_mw,within_1e-6
+tri3_base,2.8e-14,1
+tri3_n1,5.7e-14,1
+pjm5_base,3.6e-14,1
+pjm5_n1,1.1e-13,1

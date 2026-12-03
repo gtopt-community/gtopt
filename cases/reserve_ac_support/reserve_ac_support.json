@@ -1,0 +1,80 @@
+{
+  "options": {
+    "annual_discount_rate": 0.0,
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "input_directory": ".",
+    "input_format": "csv",
+    "model_options": {
+      "use_single_bus": false,
+      "use_kirchhoff": true,
+      "use_line_losses": false,
+      "scale_objective": 1,
+      "demand_fail_cost": 1000
+    }
+  },
+  "simulation": {
+    "block_array": [
+      {"uid": 1, "duration": 4},
+      {"uid": 2, "duration": 20}
+    ],
+    "stage_array": [{"uid": 1, "first_block": 0, "count_block": 2}],
+    "scenario_array": [{"uid": 1, "probability_factor": 1}]
+  },
+  "system": {
+    "name": "reserve_ac_support",
+    "bus_array": [
+      {"uid": 1, "name": "b1", "reference_theta": 0},
+      {"uid": 2, "name": "b2", "vmin_pu": 0.95},
+      {"uid": 3, "name": "b3", "vmin_pu": 0.95}
+    ],
+    "generator_array": [
+      {"uid": 1, "name": "g1", "bus": "b1", "gcost": 40, "capacity": 120,
+       "qmax": 40, "qmin": -20, "smax": 130},
+      {"uid": 2, "name": "pv", "bus": "b2", "gcost": 0, "capacity": 80,
+       "pmax": [[20, 80]]},
+      {"uid": 3, "name": "sc", "bus": "b3", "gcost": 0, "pmax": 0,
+       "capacity": 0, "expcap": 1, "expmod": 100, "capmax": 100,
+       "annual_capcost": 30000}
+    ],
+    "battery_array": [
+      {"uid": 1, "name": "bess", "bus": "b3", "input_efficiency": 0.95,
+       "output_efficiency": 0.95, "emin": 0, "emax": 100, "eini": 50,
+       "capacity": 100, "pmax_charge": 50, "pmax_discharge": 50,
+       "discharge_cost": 1}
+    ],
+    "capacitor_array": [
+      {"uid": 1, "name": "cap", "bus": "b2", "capacity": 0, "expcap": 1,
+       "expmod": 100, "capmax": 100, "annual_capcost": 2000}
+    ],
+    "demand_array": [
+      {"uid": 1, "name": "d2", "bus": "b2", "lmax": [[90, 60]]},
+      {"uid": 2, "name": "d3", "bus": "b3", "lmax": [[40, 30]]}
+    ],
+    "line_array": [
+      {"uid": 1, "name": "l12", "bus_a": "b1", "bus_b": "b2",
+       "reactance": 0.05, "tmax_ab": 200, "tmax_ba": 200},
+      {"uid": 2, "name": "l23", "bus_a": "b2", "bus_b": "b3",
+       "reactance": 0.05, "tmax_ab": 200, "tmax_ba": 200},
+      {"uid": 3, "name": "l13", "bus_a": "b1", "bus_b": "b3",
+       "reactance": 0.08, "tmax_ab": 200, "tmax_ba": 200}
+    ],
+    "reserve_zone_array": [
+      {"uid": 1, "name": "north", "urreq": 20, "urcost": 500,
+       "reactive_req": "reactive_req", "reactive_cost": 2000,
+       "fault_level_req": 560, "scr_min": 3, "ibr_generators": ["pv"],
+       "fault_level_cost": 5000}
+    ],
+    "reserve_provision_array": [
+      {"uid": 1, "name": "g1_res", "generator": "g1",
+       "reserve_zones": ["north"], "urmax": 30, "xdpp": 0.25},
+      {"uid": 2, "name": "cap_res", "capacitor": "cap",
+       "reserve_zones": ["north"]},
+      {"uid": 3, "name": "sc_res", "generator": "sc",
+       "reserve_zones": ["north"]},
+      {"uid": 4, "name": "bess_res", "battery": "bess",
+       "reserve_zones": ["north"], "urmax": 20, "reactive_max": 10,
+       "fault_level_max": 50, "fault_level_cost": 0.5}
+    ]
+  }
+}

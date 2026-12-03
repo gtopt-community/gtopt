@@ -1,0 +1,105 @@
+{#- Maule 2025 agreements — user constraints (opt-in).  Included at the
+    end of maule.tampl when the Maule config carries an enabled
+    `agreements` block; rendered with the same context (the plain
+    Jinja env, no JSON finalize).  Design:
+    docs/irrigation/analysis/maule_savings_2025_design.md -#}
+{%- set ms = maule_savings %}
+{%- set sv = ms.savings %}
+{%- set QA = "flow_right('maule_resolucion_105').flow" %}
+{%- set SV = "volume_right('maule_vol_ahorro')" %}
+
+# =============================================================================
+# Maule 2025 agreements (alongside the 1947 Convenio + Res. 105)
+# =============================================================================
+{%- if sv %}
+
+# --- Acuerdo Ahorro y Devolución Colbún-Pehuenche-JVRM 2025-2035, §4.a ---
+# The Res. 105 Armerillo row above carries `+ s` on the left and
+# (accounting release) `+ r` (and `- q_lm`) on the right; a physical
+# release leaves Colbún directly and only joins the curve cap below.
+{%- for g in sv.dep_curve_groups %}
+constraint maule_ahorro_deposito_curva_{{ loop.index }} "Saving: qa105 + s <= Res. 105 curve ({{ g.value }} m3/s)":
+  {{ QA }} + flow_right('maule_ahorro_deposito').flow <= {{ g.value }}, {{ g.domain }};
+{%- endfor %}
+{%- for g in sv.ret_curve_groups %}
+constraint maule_ahorro_devolucion_curva_{{ loop.index }} "Return: total delivery {{ 'qa105 + r' if sv.release == 'physical' else 'qa105' }} <= Res. 105 curve ({{ g.value }} m3/s)":
+  {{ QA }}{% if sv.release == 'physical' %} + flow_right('maule_ahorro_devolucion').flow{% endif %} <= {{ g.value }}, {{ g.domain }};
+{%- endfor %}
+{%- for g in sv.lam_groups %}
+constraint maule_ahorro_saldo_deposito_{{ loop.index }} "Savings account: deposit = {{ g.value }} x s (x0.98, rainy days excluded)":
+  {{ SV }}.saving = {{ g.value }} * flow_right('maule_ahorro_deposito').flow, {{ g.domain }};
+{%- endfor %}
+constraint maule_ahorro_saldo_retiro "Savings account: drawn by the return{{ ' and the Colbun spill deduction' if sv.spill }}{{ ' and its seepage share' if sv.seepage }}":
+  {{ SV }}.extraction = flow_right('maule_ahorro_devolucion').flow{% if sv.spill %} + flow_right('maule_ahorro_descuento_vertimiento').flow{% endif %}{% if sv.seepage %} + flow_right('maule_ahorro_filtracion').flow{% endif %};
+{%- if sv.seepage %}
+{%- for g in sv.seepage.groups %}
+constraint maule_ahorro_filtracion_{{ loop.index }} "Savings seepage share: debit = {{ g.value }} x Colbun seepage (stage-start S / V_ref {{ sv.seepage.reference_volume }} hm3)":
+  flow_right('maule_ahorro_filtracion').flow + flow_right('maule_ahorro_filtracion_no_debitada').flow = {{ g.value }} * seepage('{{ sv.seepage.ref }}').flow, {{ g.domain }};
+{%- endfor %}
+{%- endif %}
+{%- if sv.spill %}
+constraint maule_ahorro_descuento "Colbun spills are deducted from the savings (slack priced when the account is empty)":
+  flow_right('maule_ahorro_descuento_vertimiento').flow + flow_right('maule_ahorro_vertimiento_no_descontado').flow = reservoir('{{ ms.res_colbun }}').drain, {{ sv.saving_domain }};
+{%- endif %}
+{%- for g in sv.room_groups %}
+constraint maule_ahorro_cupo_colbun_{{ loop.index }} "Colbun keeps room for the savings: V_colbun - V_ahorro <= {{ g.value }}":
+  reservoir('{{ ms.res_colbun }}').volume - {{ SV }}.energy <= {{ g.value }}, {{ g.domain }};
+{%- endfor %}
+{%- for p in sv.plan %}
+constraint maule_ahorro_plan_s{{ p.stage }} "Planned saving (agreed before 31 Aug): balance >= {{ p.volume }} hm3 at the end of the saving window" penalty {{ sv.plan_penalty }} scope stage:
+  {{ SV }}.efin >= {{ p.volume }}, for(stage in { {{- p.stage -}} });
+{%- endfor %}
+{%- if sv.deficit %}
+
+# --- §4.b deficit caps when Laguna del Maule < trigger on 1 Sep ---
+{%- for g in sv.deficit.groups %}
+constraint maule_ahorro_tope_deficit_{{ loop.index }} "Deficit consigna cap {{ g.cap }} m3/s{{ ' (immediate right incl. the saving)' if g.saving }} unless Laguna del Maule >= {{ sv.deficit.trigger }} hm3 on 1 Sep":
+  {{ QA }}{% if g.saving %} + flow_right('maule_ahorro_deposito').flow{% endif %} <= {{ g.cap }} + {{ g.slope }} * volume_right('maule_vol_lmaule_1sep').energy, {{ g.domain }};
+{%- endfor %}
+{%- endif %}
+{%- if sv.level and sv.level.domain %}
+
+# --- §6 Colbun >= 422.3 m.s.n.m. on 1 Oct, net of the savings ---
+constraint maule_ahorro_cota_colbun_1oct "Colbun volume without the savings >= V(422.3 m) at the end of September" penalty {{ sv.level.penalty }} scope stage:
+  reservoir('{{ ms.res_colbun }}').efin - {{ SV }}.efin >= {{ sv.level.volume }}, {{ sv.level.domain }};
+{%- endif %}
+{%- set ph = sv.pehuenche %}
+{%- if ph %}
+
+# --- §4.c Volumen Pehuenche (Canal Melado + CMNA, share {{ ph.share }}) ---
+{%- set PV = "volume_right('maule_vol_ahorro_pehuenche')" %}
+{%- for g in ph.dep_groups %}
+constraint maule_ahorro_peh_deposito_{{ loop.index }} "Volumen Pehuenche: deposit = {{ g.value }} x s":
+  {{ PV }}.saving = {{ g.value }} * flow_right('maule_ahorro_deposito').flow, {{ g.domain }};
+{%- endfor %}
+{%- for g in ph.ret_groups %}
+constraint maule_ahorro_peh_retiro_{{ loop.index }} "Volumen Pehuenche: compensations x seasonal factor":
+  {{ PV }}.extraction = {% if not g.low %}{{ g.f_norm }} * flow_right('maule_ahorro_peh_compensacion').flow{% else %}{{ g.f_high }} * flow_right('maule_ahorro_peh_compensacion_cota_alta').flow + {{ g.f_low }} * flow_right('maule_ahorro_peh_compensacion_cota_baja').flow{% endif %}, {{ g.domain }};
+{%- endfor %}
+{%- if ph.idle_domain %}
+constraint maule_ahorro_peh_sin_retiro "Volumen Pehuenche: no compensation outside the return months":
+  {{ PV }}.extraction = 0, {{ ph.idle_domain }};
+{%- endif %}
+{%- if sv.return_domain %}
+constraint maule_ahorro_peh_reparto "Melado + CMNA share of the return = Pehuenche compensation{{ ' + Laguna del Maule complement' if ph.complement }}":
+  flow_right('maule_ahorro_peh_compensacion').flow{% if ph.has_low %} + flow_right('maule_ahorro_peh_compensacion_cota_alta').flow + flow_right('maule_ahorro_peh_compensacion_cota_baja').flow{% endif %}{% if ph.complement %} + flow_right('maule_ahorro_peh_complemento_lmaule').flow{% endif %} = {{ ph.share }} * flow_right('maule_ahorro_devolucion').flow, {{ sv.return_domain }};
+{%- if ph.complement %}
+constraint maule_ahorro_peh_complemento "Laguna del Maule complement is Laguna del Maule irrigation water (1947 rights)":
+  flow_right('maule_ahorro_peh_complemento_lmaule').flow <= flow_right('maule_gasto_normal_riego').flow + flow_right('maule_gasto_ordinario_riego').flow, {{ sv.return_domain }};
+{%- endif %}
+{%- endif %}
+{%- endif %}
+{%- endif %}
+{%- set doh = ms.doh %}
+{%- if doh %}
+
+# --- Acuerdo de Operación Porción Superior Laguna del Maule (DOH-Enel) ---
+{%- if doh.ledger %}
+constraint maule_doh_enel_gen_ordinaria_cargo "DOH-Enel: ordinary generation from Laguna del Maule charged to the season volume":
+  volume_right('maule_doh_enel_gen_ordinaria').extraction = {% for r in doh.charged %}{% if not loop.first %} + {% endif %}flow_right('{{ r }}').flow{% endfor %}, {{ doh.gen_domain }};
+{%- endif %}
+{%- for m in doh.mixed %}
+constraint maule_doh_enel_uso_mixto_s{{ m.stage }} "DOH-Enel mixed-use volume from La Invernada ({{ m.label }}): turbined release >= {{ m.volume }} hm3" penalty {{ doh.penalty }} scope stage:
+  sum{b in stage} dur[b] * 0.0036 * {{ doh.mixed_flow }} >= {{ m.volume }}, for(stage in { {{- m.stage -}} });
+{%- endfor %}
+{%- endif %}

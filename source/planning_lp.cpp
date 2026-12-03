@@ -27,13 +27,20 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include <gtopt/ac_check.hpp>
+#include <gtopt/ac_opf_system.hpp>
 #include <gtopt/as_label.hpp>
 #include <gtopt/battery.hpp>
 #include <gtopt/build_info.hpp>
 #include <gtopt/bus.hpp>
+#include <gtopt/confidential_mode.hpp>
 #include <gtopt/constraint_names.hpp>
+#include <gtopt/contingency_check.hpp>
+#include <gtopt/csv_table_writer.hpp>
 #include <gtopt/gas_slp.hpp>
 #include <gtopt/generator.hpp>
+#include <gtopt/kirchhoff_cycle_basis.hpp>
+#include <gtopt/lindistflow_ac.hpp>
 #include <gtopt/line.hpp>
 #include <gtopt/lng_terminal.hpp>
 #include <gtopt/lp_debug_writer.hpp>
@@ -41,9 +48,11 @@
 #include <gtopt/lp_scales.hpp>
 #include <gtopt/memory_compress.hpp>
 #include <gtopt/memory_monitor.hpp>
+#include <gtopt/path_sandbox.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/planning_method.hpp>
 #include <gtopt/pricing_mode.hpp>
+#include <gtopt/reserve_market_lp.hpp>
 #include <gtopt/reservoir.hpp>
 #include <gtopt/risk_measure_lp.hpp>
 #include <gtopt/solution_csv.hpp>
@@ -789,6 +798,256 @@ void PlanningLP::validate_line_transmission(Planning& planning)
 
 // ── Adaptive scale_theta computation ──────────────────────────────────────
 
+void PlanningLP::resolve_candidate_kirchhoff_mode(Planning& planning)
+{
+  auto& mo = planning.options.model_options;
+  const PlanningOptionsLP opts {planning.options};
+  const auto& sys = planning.system;
+  const bool with_candidates = opts.candidate_line_kvl_disjunctive();
+  if (!opts.use_kirchhoff() || opts.use_single_bus()
+      || (!with_candidates && sys.line_commitment_array.empty()))
+  {
+    return;
+  }
+
+  std::unordered_map<Uid, std::size_t> bus_by_uid;
+  std::unordered_map<std::string, std::size_t> bus_by_name;
+  for (std::size_t i = 0; i < sys.bus_array.size(); ++i) {
+    bus_by_uid.emplace(sys.bus_array[i].uid, i);
+    bus_by_name.emplace(sys.bus_array[i].name, i);
+  }
+  const auto bus_index = [&](const SingleId& id) -> std::optional<std::size_t>
+  {
+    if (const auto* uid = std::get_if<Uid>(&id)) {
+      if (const auto it = bus_by_uid.find(*uid); it != bus_by_uid.end()) {
+        return it->second;
+      }
+    } else if (const auto it = bus_by_name.find(std::get<Name>(id));
+               it != bus_by_name.end())
+    {
+      return it->second;
+    }
+    return std::nullopt;
+  };
+
+  // Installed capacity > 0 in every stage (a schedule read from a file
+  // is unknown here: not firm).
+  const auto firm_capacity = [](const OptTRealFieldSched& cap)
+  {
+    if (!cap.has_value()) {
+      return false;
+    }
+    if (const auto* v = std::get_if<double>(&*cap)) {
+      return *v > 0.0;
+    }
+    if (const auto* vec = std::get_if<std::vector<double>>(&*cap)) {
+      return !vec->empty()
+          && std::ranges::all_of(*vec, [](double c) { return c > 0.0; });
+    }
+    return false;
+  };
+  const auto always_active = [](const OptActive& active)
+  {
+    if (!active.has_value()) {
+      return true;
+    }
+    const auto* v = std::get_if<IntBool>(&*active);
+    return v != nullptr && *v != 0;
+  };
+
+  std::unordered_set<std::size_t> switched;
+  for (const auto& lc : sys.line_commitment_array) {
+    for (std::size_t li = 0; li < sys.line_array.size(); ++li) {
+      const auto& l = sys.line_array[li];
+      const bool match = std::visit(
+          [&](const auto& id)
+          {
+            if constexpr (std::is_same_v<std::decay_t<decltype(id)>, Uid>) {
+              return l.uid == id;
+            } else {
+              return l.name == id;
+            }
+          },
+          lc.line);
+      if (match) {
+        switched.insert(li);
+      }
+    }
+  }
+
+  std::vector<std::size_t> root(sys.bus_array.size());
+  for (std::size_t i = 0; i < root.size(); ++i) {
+    root[i] = i;
+  }
+  const auto find = [&root](std::size_t b)
+  {
+    while (root[b] != b) {
+      root[b] = root[root[b]];
+      b = root[b];
+    }
+    return b;
+  };
+
+  struct Ends
+  {
+    std::size_t li;
+    std::size_t a;
+    std::size_t b;
+  };
+  std::vector<Ends> candidates;
+  std::vector<Ends> others;  // every non-candidate line with a voltage law
+  for (std::size_t li = 0; li < sys.line_array.size(); ++li) {
+    const auto& l = sys.line_array[li];
+    if (!l.reactance.has_value()) {
+      continue;  // DC link: no voltage law
+    }
+    const auto a = bus_index(l.bus_a);
+    const auto b = bus_index(l.bus_b);
+    if (!a || !b || *a == *b) {
+      continue;
+    }
+    if (with_candidates && l.expcap.has_value() && !firm_capacity(l.capacity)) {
+      candidates.push_back({.li = li, .a = *a, .b = *b});
+      continue;
+    }
+    others.push_back({.li = li, .a = *a, .b = *b});
+    if (always_active(l.active) && !l.in_service.has_value()
+        && !switched.contains(li))
+    {
+      root[find(*a)] = find(*b);
+    }
+  }
+
+  // Continuous candidates with the `fraction` indicator: a partly built
+  // line relaxes its voltage law in proportion to the unbuilt fraction.
+  // That matters only for a candidate inside a loop (its ends joined by
+  // other lines, existing or candidate): warn once, naming them.
+  if (with_candidates
+      && opts.candidate_line_kvl_indicator() == CandidateKvlIndicator::fraction)
+  {
+    std::string loose;
+    std::size_t n_loose = 0;
+    std::vector<std::size_t> r2(sys.bus_array.size());
+    for (const auto& c : candidates) {
+      if (sys.line_array[c.li].integer_expmod.value_or(false)) {
+        continue;
+      }
+      for (std::size_t i = 0; i < r2.size(); ++i) {
+        r2[i] = i;
+      }
+      const auto f2 = [&r2](std::size_t b)
+      {
+        while (r2[b] != b) {
+          r2[b] = r2[r2[b]];
+          b = r2[b];
+        }
+        return b;
+      };
+      for (const auto& e : others) {
+        r2[f2(e.a)] = f2(e.b);
+      }
+      for (const auto& e : candidates) {
+        if (e.li != c.li) {
+          r2[f2(e.a)] = f2(e.b);
+        }
+      }
+      if (f2(c.a) == f2(c.b)) {
+        if (n_loose < 5) {
+          loose += std::format(
+              "{}'{}'", loose.empty() ? "" : ", ", sys.line_array[c.li].name);
+        }
+        ++n_loose;
+      }
+    }
+    if (n_loose > 0) {
+      spdlog::warn(
+          "  candidate_line_kvl_disjunctive: {} continuous candidate line(s) "
+          "in a loop ({}{}): with candidate_line_kvl_indicator=fraction a "
+          "partly built line relaxes its voltage law (LP lower bound) — use "
+          "integer_expmod or candidate_line_kvl_indicator=binary for an "
+          "exact law",
+          n_loose,
+          loose,
+          n_loose > 5 ? ", ..." : "");
+    }
+  }
+
+  if (opts.kirchhoff_mode() != KirchhoffMode::cycle_basis) {
+    return;
+  }
+
+  std::string names;
+  std::size_t n_cut = 0;
+  const auto add_name = [&](std::size_t li)
+  {
+    if (n_cut < 5) {
+      names += std::format(
+          "{}'{}'", names.empty() ? "" : ", ", sys.line_array[li].name);
+    }
+    ++n_cut;
+  };
+  for (const auto& c : candidates) {
+    if (find(c.a) != find(c.b)) {
+      add_name(c.li);
+    }
+  }
+
+  // Switchable lines: the cycle row of an open line is relaxed, which is
+  // exact only when the line lies in at most one fundamental cycle (then
+  // the other cycles still span the loops of the network without it).
+  // Build the static basis the way `add_kvl_rows` does — firm lines
+  // first, switchable / candidate / scheduled lines last — and count.
+  if (!switched.empty()) {
+    std::vector<kirchhoff::cycle_basis::Edge> edges;
+    std::vector<bool> deferred;
+    for (std::size_t li = 0; li < sys.line_array.size(); ++li) {
+      const auto& l = sys.line_array[li];
+      if (!l.reactance.has_value()) {
+        continue;
+      }
+      const auto a = bus_index(l.bus_a);
+      const auto b = bus_index(l.bus_b);
+      if (!a || !b || *a == *b) {
+        continue;
+      }
+      edges.push_back({.line_index = li, .bus_a = *a, .bus_b = *b});
+      deferred.push_back(switched.contains(li)
+                         || (l.expcap.has_value() && !firm_capacity(l.capacity))
+                         || !always_active(l.active)
+                         || l.in_service.has_value());
+    }
+    std::unordered_map<std::size_t, std::size_t> n_cycles;
+    for (const auto& cycle : kirchhoff::cycle_basis::build_fundamental_cycles(
+             sys.bus_array.size(), edges, deferred))
+    {
+      for (const auto& ce : cycle) {
+        if (switched.contains(ce.line_index)) {
+          ++n_cycles[ce.line_index];
+        }
+      }
+    }
+    for (const auto li : switched) {
+      if (const auto it = n_cycles.find(li);
+          it != n_cycles.end() && it->second > 1)
+      {
+        add_name(li);
+      }
+    }
+  }
+  if (n_cut == 0) {
+    return;
+  }
+  spdlog::warn(
+      "  {} candidate or switchable line(s) ({}{}) lie in more than one "
+      "loop (no firm existing path closes one around them); "
+      "kirchhoff_mode=cycle_basis cannot keep their loops exact — using "
+      "kirchhoff_mode=node_angle",
+      n_cut,
+      names,
+      n_cut > 5 ? ", ..." : "");
+  mo.kirchhoff_mode = OptName {std::string {"node_angle"}};
+}
+
 void PlanningLP::auto_scale_theta(Planning& planning)
 {
   // `scale_theta` ENLARGES the angle: θ_LP = scale_theta · θ (rad), so
@@ -808,7 +1067,9 @@ void PlanningLP::auto_scale_theta(Planning& planning)
   {
     const auto& mo0 = opts.model_options;
     const bool kirchhoff_on =
-        mo0.use_kirchhoff.value_or(true) && !mo0.use_single_bus.value_or(false);
+        mo0.use_kirchhoff.value_or(PlanningOptionsLP::default_use_kirchhoff)
+        && !mo0.use_single_bus.value_or(
+            PlanningOptionsLP::default_use_single_bus);
     if (kirchhoff_on && mo0.scale_theta.has_value() && *mo0.scale_theta < 1.0) {
       spdlog::warn(
           "  model_options.scale_theta = {:.6g} < 1 shrinks the bus angle "
@@ -822,15 +1083,21 @@ void PlanningLP::auto_scale_theta(Planning& planning)
   }
   // Global `auto_scale = false` kill switch (`--no-scale`): skip every
   // auto-scale heuristic so LP coefficients stay in raw physical units.
-  if (!opts.model_options.auto_scale.value_or(true)) {
-    return;
-  }
+  // The angle bound `theta_max` is not a scale but a feasibility bound:
+  // it is still derived (unless set), so node_angle never caps a line
+  // flow below tmax with the ±2π default.
+  const bool no_auto_scale = !opts.model_options.auto_scale.value_or(
+      PlanningOptionsLP::default_auto_scale);
   // Post-§11 (2026-05-17): the legacy top-level mirrors on
   // `PlanningOptions` were removed.  Single source is
   // `opts.model_options.*`.
   const auto& mo = opts.model_options;
-  const bool auto_scale_theta_value = !mo.scale_theta.has_value();
+  const bool auto_scale_theta_value =
+      !no_auto_scale && !mo.scale_theta.has_value();
   const bool auto_theta_max = !mo.theta_max.has_value();
+  if (no_auto_scale && !auto_theta_max) {
+    return;
+  }
 
   // Don't auto-scale when Kirchhoff is disabled or single-bus mode.
   if (mo.use_kirchhoff.has_value() && !*mo.use_kirchhoff) {
@@ -1015,7 +1282,7 @@ void PlanningLP::auto_scale_theta(Planning& planning)
     const double median_x_tau = (n % 2 == 0)
         ? (x_taus[(n / 2) - 1] + x_taus[n / 2]) / 2.0
         : x_taus[n / 2];
-    if (opts.lp_matrix_options.kvl_row_scale.value_or(false)
+    if (!no_auto_scale && opts.lp_matrix_options.kvl_row_scale.value_or(false)
         && !opts.lp_matrix_options.kvl_x_ref.has_value())
     {
       opts.lp_matrix_options.kvl_x_ref = median_x_tau;
@@ -1069,9 +1336,10 @@ void PlanningLP::auto_scale_theta(Planning& planning)
     // ill-conditioned.  Real fixtures fall comfortably inside the
     // band (case14_base auto theta_max ≈ 2007 rad).
     constexpr double kThetaMaxCeiling = 1e5;
-    const double theta_max = std::clamp(theta_max_accum,
-                                        PlanningOptionsLP::default_theta_max,
-                                        kThetaMaxCeiling);
+    const double theta_max =
+        std::clamp(theta_max_accum,
+                   PlanningOptionsLP::default_theta_max.value(),
+                   kThetaMaxCeiling);
     opts.model_options.theta_max = theta_max;
     if (theta_max_accum > kThetaMaxCeiling) {
       spdlog::info(
@@ -1085,6 +1353,9 @@ void PlanningLP::auto_scale_theta(Planning& planning)
                    theta_max,
                    theta_max_accum);
     }
+  }
+  if (no_auto_scale) {
+    return;
   }
 
   // P0-3 — unit-consistency validation.
@@ -1228,7 +1499,9 @@ void PlanningLP::auto_scale_loss_link(Planning& planning)
   auto& opts = planning.options;
 
   // Global kill switch: respect `auto_scale = false` (`--no-scale`).
-  if (!opts.model_options.auto_scale.value_or(true)) {
+  if (!opts.model_options.auto_scale.value_or(
+          PlanningOptionsLP::default_auto_scale))
+  {
     return;
   }
   // Honour any explicit setting (model_options or top-level not exposed
@@ -1239,7 +1512,9 @@ void PlanningLP::auto_scale_loss_link(Planning& planning)
 
   // Skip when single-bus mode.  Post-§11: legacy top-level mirror
   // removed; single source is model_options.
-  if (opts.model_options.use_single_bus.value_or(false)) {
+  if (opts.model_options.use_single_bus.value_or(
+          PlanningOptionsLP::default_use_single_bus))
+  {
     return;
   }
 
@@ -1330,214 +1605,8 @@ void PlanningLP::auto_scale_loss_link(Planning& planning)
       median_rv2 * scale);
 }
 
-// ── Adaptive reservoir energy scaling ────────────────────────────────────
-
-void PlanningLP::auto_scale_reservoirs(Planning& planning,
-                                       double solver_infinity)
-{
-  auto& opts = planning.options;
-  auto& sys = planning.system;
-
-  // Global `auto_scale = false` kill switch (`--no-scale`): skip every
-  // auto-scale heuristic so LP coefficients stay in raw physical units.
-  if (!opts.model_options.auto_scale.value_or(true)) {
-    return;
-  }
-
-  // Build a set of UIDs already covered by explicit variable_scales entries.
-  auto has_entry = [&](Uid uid) -> bool
-  {
-    return std::ranges::any_of(opts.variable_scales,
-                               [uid](const VariableScale& vs)
-                               {
-                                 return vs.class_name == Reservoir::class_name
-                                     && vs.variable == "energy"
-                                     && vs.uid == uid;
-                               });
-  };
-
-  // Helper: extract a representative scalar from a FieldSched optional.
-  // Handles per-stage 1-D (``OptTRealFieldSched``) and per-(stage, block)
-  // 2-D (``OptTBRealFieldSched``) shapes uniformly.  The 2-D shape
-  // collapses to the maximum across all (stage, block) cells, mirroring
-  // the per-stage helper that takes ``max`` across the per-stage vector.
-  auto scalar_of = []<typename OptFS>(const OptFS& fs) -> std::optional<double>
-  {
-    if (!fs.has_value()) {
-      return std::nullopt;
-    }
-    if (std::holds_alternative<double>(*fs)) {
-      return std::get<double>(*fs);
-    }
-    if constexpr (std::is_same_v<OptFS, OptTRealFieldSched>) {
-      if (std::holds_alternative<std::vector<Real>>(*fs)) {
-        const auto& vec = std::get<std::vector<Real>>(*fs);
-        if (!vec.empty()) {
-          return *std::ranges::max_element(vec);
-        }
-      }
-    } else if constexpr (std::is_same_v<OptFS, OptTBRealFieldSched>) {
-      using Mat = std::vector<std::vector<Real>>;
-      if (std::holds_alternative<Mat>(*fs)) {
-        const auto& mat = std::get<Mat>(*fs);
-        std::optional<double> mx;
-        for (const auto& row : mat) {
-          for (const auto v : row) {
-            mx = mx ? std::max(*mx, v) : v;
-          }
-        }
-        return mx;
-      }
-    }
-    return std::nullopt;  // FileSched — can't resolve statically
-  };
-
-  // Round v UP to the next power of 10 (clamped so v ≤ 1 yields 1.0).
-  // `physical = LP × scale` means LP = physical / scale; rounding up
-  // to the next decade puts LP in (0.1, 1.0] for well-conditioned
-  // simplex.
-  //
-  // `is_infinity(v, solver_infinity)` rejects sentinel "no-bound"
-  // values (e.g. legacy `Reservoir.emax = 1e30` if it ever appears)
-  // so they are NOT folded into `col_scale`.  The threshold comes
-  // from the active solver's `infinity()` (CPLEX: 1e20, HiGHS / OSI
-  // / Gurobi: 1e30) so the same code is correct under every
-  // supported backend.
-  auto scale_for = [solver_infinity](double v) -> double
-  {
-    if (!std::isfinite(v) || v <= 1.0 || is_infinity(v, solver_infinity)) {
-      return 1.0;
-    }
-    return std::pow(10.0, std::ceil(std::log10(v)));
-  };
-
-  // ENERGY-ONLY auto-scaling.  Flow scales were intentionally REMOVED
-  // 2026-04-30: `Reservoir.fmax` is typically a sentinel "no bound"
-  // value (1e30) rather than a real physical magnitude, so deriving
-  // `flow_scale = scale_for(fmax)` produced absurd `col_scale = 1e30`
-  // entries that broke Benders cut numerics
-  // (the large hydrothermal case regression).  Energy scales are still derived
-  // from `emax / 1000` because emax is a real reservoir capacity
-  // (hm³) for which a power-of-ten LP rescale is meaningful.  Users
-  // who genuinely want a non-unit flow scale must declare it
-  // explicitly via `PlanningOptions::variable_scales`.
-  size_t energy_count = 0;
-  for (const auto& rsv : sys.reservoir_array) {
-    if (has_entry(rsv.uid)) {
-      continue;
-    }
-    const auto emax = scalar_of(rsv.emax);
-    if (!emax.has_value()) {
-      continue;
-    }
-    // /1000 divisor keeps energy_scale in the band where Benders cut
-    // state-var coefficients `rc * energy_scale / scale_obj` stay
-    // O(1e-2)..O(1) for water values rc ~ O(1-100) $/hm³.  Without
-    // it, energy_scale = 10^ceil(log10(1453)) = 10^4 drives cut rows
-    // to κ ~ 10^10 once the cut pool accumulates.
-    const double energy_scale = scale_for(*emax / 1000.0);
-    if (energy_scale > 1.0) {
-      opts.variable_scales.push_back(VariableScale {
-          .class_name {Reservoir::class_name.full_name()},
-          .variable {"energy"},
-          .uid = rsv.uid,
-          .scale = energy_scale,
-          .name {rsv.name},
-      });
-      ++energy_count;
-    }
-  }
-
-  if (energy_count > 0) {
-    spdlog::info(
-        "  Auto scale_reservoir: {} energy per-element scale(s) computed",
-        energy_count);
-  }
-}
-
-void PlanningLP::auto_scale_lng_terminals(Planning& planning,
-                                          double solver_infinity)
-{
-  auto& opts = planning.options;
-  auto& sys = planning.system;
-
-  // Global `auto_scale = false` kill switch (`--no-scale`): skip every
-  // auto-scale heuristic so LP coefficients stay in raw physical units.
-  if (!opts.model_options.auto_scale.value_or(true)) {
-    return;
-  }
-
-  auto has_entry = [&](Uid uid) -> bool
-  {
-    return std::ranges::any_of(opts.variable_scales,
-                               [uid](const VariableScale& vs)
-                               {
-                                 return vs.class_name == LngTerminal::class_name
-                                     && vs.variable == "energy"
-                                     && vs.uid == uid;
-                               });
-  };
-
-  // ``LngTerminal.emax`` is ``OptTBRealFieldSched`` (per-(stage, block))
-  // since the 2026-05-18 storage-bound widening.  Extract a representative
-  // maximum across all alternatives so the auto-scaling threshold check
-  // (``emax > 1000``, ``emax < solver_infinity`` sentinel) keeps working.
-  auto scalar_of = [](const OptTBRealFieldSched& fs) -> std::optional<double>
-  {
-    if (!fs.has_value()) {
-      return std::nullopt;
-    }
-    if (std::holds_alternative<double>(*fs)) {
-      return std::get<double>(*fs);
-    }
-    if (std::holds_alternative<std::vector<std::vector<Real>>>(*fs)) {
-      const auto& mat = std::get<std::vector<std::vector<Real>>>(*fs);
-      std::optional<double> best;
-      for (const auto& row : mat) {
-        for (const auto v : row) {
-          best = best.has_value() ? std::max(*best, v) : v;
-        }
-      }
-      return best;
-    }
-    return std::nullopt;
-  };
-
-  size_t count = 0;
-  for (const auto& lng : sys.lng_terminal_array) {
-    if (has_entry(lng.uid)) {
-      continue;
-    }
-    const auto emax = scalar_of(lng.emax);
-    if (!emax.has_value() || *emax <= 1000.0
-        || is_infinity(*emax, solver_infinity))
-    {
-      // Skip unset, sub-threshold, AND sentinel-infinity values.  Same
-      // rationale as `auto_scale_reservoirs::scale_for` — folding a
-      // sentinel into col_scale propagates 1e30+ multipliers into LP
-      // coefs and corrupts Benders cut numerics.
-      continue;
-    }
-    const double raw = *emax / 1000.0;
-    const double energy_scale = std::pow(10.0, std::ceil(std::log10(raw)));
-
-    opts.variable_scales.push_back(VariableScale {
-        .class_name {LngTerminal::class_name.full_name()},
-        .variable {"energy"},
-        .uid = lng.uid,
-        .scale = energy_scale,
-        .name {lng.name},
-    });
-    ++count;
-  }
-
-  if (count > 0) {
-    spdlog::info(
-        "  Auto scale_lng_terminal: computed energy scales for {} LNG "
-        "terminals",
-        count);
-  }
-}
+// Storage energy auto-scaling (auto_scale_reservoirs, _lng_terminals,
+// _storage) lives in planning_lp_storage_scale.cpp.
 
 void PlanningLP::tighten_scene_phase_links(phase_systems_t& phase_systems,
                                            SimulationLP& simulation)
@@ -1641,6 +1710,7 @@ void PlanningLP::build_aperture_systems(const LpMatrixOptions& flat_opts)
     resolved_opts.low_memory_mode = m_options_.sddp_low_memory();
     resolved_opts.memory_codec = m_options_.sddp_memory_codec();
   }
+  resolved_opts.memory_checksum = m_options_.sddp_memory_checksum();
   // Aperture cells spill their label metadata to the same run-lifetime store
   // (keyed per (kind, scene, phase) — the SystemKind discriminator keeps them
   // distinct from their forward siblings).
@@ -1664,7 +1734,8 @@ void PlanningLP::build_aperture_systems(const LpMatrixOptions& flat_opts)
     // milestone swaps the System network only; the model_options override
     // (single-bus / no-Kirchhoff backward model) is a documented follow-up.
     System sys = std::move(loaded.system);
-    sys.expand_batteries();
+    sys.expand_batteries(m_options_.battery_commitment_uniform(),
+                         m_options_.model_options().battery_flow_mode);
     sys.expand_reservoir_constraints();
     sys.fold_legacy_fuel_emission_factors();
     sys.expand_fuel_emission_sources();
@@ -1673,6 +1744,7 @@ void PlanningLP::build_aperture_systems(const LpMatrixOptions& flat_opts)
     sys.fold_legacy_profiles();
     sys.fold_legacy_simple_commitments();
     sys.setup_reference_bus(m_options_);
+    sys.expand_ac_reserve(m_options_);
     return m_aperture_owned_systems_.emplace(key, std::move(sys)).first->second;
   };
 
@@ -1751,7 +1823,8 @@ auto PlanningLP::create_systems(System& system,
                                 LpNameSpillStore* name_store)
     -> scene_phase_systems_t
 {
-  system.expand_batteries();
+  system.expand_batteries(options.battery_commitment_uniform(),
+                          options.model_options().battery_flow_mode);
   system.expand_reservoir_constraints();
   system.fold_legacy_fuel_emission_factors();
   system.expand_fuel_emission_sources();
@@ -1760,6 +1833,7 @@ auto PlanningLP::create_systems(System& system,
   system.fold_legacy_profiles();
   system.fold_legacy_simple_commitments();
   system.setup_reference_bus(options);
+  system.expand_ac_reserve(options);
 
   // Enable per-cell AMPL variable registration when user constraints
   // exist (or any future consumer that calls find_ampl_col).  Without
@@ -1830,6 +1904,7 @@ auto PlanningLP::create_systems(System& system,
       resolved_opts.low_memory_mode = options.sddp_low_memory();
       resolved_opts.memory_codec = options.sddp_memory_codec();
     }
+    resolved_opts.memory_checksum = options.sddp_memory_checksum();
     // SDDP / cascade under `off`: drop the disposable collections after
     // each cell's build and rebuild them for write_out, as compress does.
     if (resolved_opts.low_memory_mode == LowMemoryMode::off
@@ -1893,9 +1968,10 @@ auto PlanningLP::create_systems(System& system,
   }
   if (resolved_opts.low_memory_mode != LowMemoryMode::off) {
     const auto effective_codec = select_codec(resolved_opts.memory_codec);
-    SPDLOG_INFO("  low_memory={} (memory codec: {})",
+    SPDLOG_INFO("  low_memory={} (memory codec: {}, checksum: {})",
                 enum_name(resolved_opts.low_memory_mode),
-                codec_name(effective_codec));
+                codec_name(effective_codec),
+                resolved_opts.memory_checksum ? "xxh3" : "off");
   }
 
   const auto build_start = std::chrono::steady_clock::now();
@@ -2707,10 +2783,10 @@ void PlanningLP::write_out()
   // order.  This avoids any concurrent file access and guarantees a
   // deterministic, sorted output regardless of task completion order.
 
-  // SolutionRow + solution_csv_header()/solution_csv_line() live in
+  // SolutionRow + solution_csv_columns()/solution_csv_cells() live in
   // <gtopt/solution_csv.hpp> so the column layout is defined once (header and
-  // per-row field lists cannot drift) and can be unit-tested without a full
-  // PlanningLP — see test/source/test_solution_csv.cpp.
+  // per-row cells cannot drift) and can be unit-tested without a full
+  // PlanningLP — see test/source/test_solution_csv.cpp.  Arrow writes it.
   std::vector<SolutionRow> rows;
   rows.reserve(static_cast<std::size_t>(num_scenes)
                * static_cast<std::size_t>(num_phases));
@@ -2775,26 +2851,35 @@ void PlanningLP::write_out()
   const auto out_dir = std::filesystem::path(m_options_.output_directory());
   const auto sol_path = out_dir / "solution.csv";
 
-  std::ofstream sol_file(sol_path.string(), std::ios::out);
-  if (!sol_file) [[unlikely]] {
-    SPDLOG_CRITICAL("Cannot open solution file '{}' for writing",
-                    sol_path.string());
+  const bool with_kappa = options().kappa_enabled();
+  // Confidential market mode: the objective holds the offer-cost term, so
+  // the public solution.csv leaves obj_value empty and the full file goes
+  // to the sealed `solution_full.csv.gtseal` (docs/security/
+  // encrypted-inputs.md, output audit).
+  const bool confidential = confidential_mode_active();
+  if (auto written =
+          solution_csv_table(rows, with_kappa, /*omit_objective=*/confidential)
+              .write(sol_path);
+      !written) [[unlikely]]
+  {
+    SPDLOG_CRITICAL("Cannot write solution file '{}': {}",
+                    sol_path.string(),
+                    written.error());
     return;
   }
-
-  const bool with_kappa = options().kappa_enabled();
-  sol_file << solution_csv_header(with_kappa);
-  for (const auto& row : rows) {
-    sol_file << solution_csv_line(row, with_kappa);
-    SPDLOG_DEBUG(
-        "  solution.csv: scene={} phase={} status={} obj_value={} "
-        "gap={} gap_change={}",
-        row.scene_uid,
-        row.phase_uid,
-        row.status,
-        row.obj_value,
-        row.gap,
-        row.gap_change);
+  if (confidential && ConfidentialMode::instance().audit_sealed()) {
+    if (auto full =
+            solution_csv_table(rows, with_kappa, /*omit_objective=*/false)
+                .to_csv();
+        !full)
+    {
+      spdlog::warn("Cannot format solution_full.csv: {}", full.error());
+    } else if (auto w = ConfidentialMode::instance().write_sealed(
+                   out_dir / "solution_full.csv", *full);
+               !w)
+    {
+      spdlog::warn("Cannot seal solution_full.csv: {}", w.error());
+    }
   }
 
   // ── risk_measure.csv: mean-CVaR values (risk_measure = cvar) ──────────
@@ -2802,7 +2887,7 @@ void PlanningLP::write_out()
   // dual μ_s and the risk-adjusted probability π_s = (1 − λ) p_s + μ_s.
   // `gtopt_cost_recovery` reweights the scenarios with ζ_s = π_s / p_s.
   {
-    std::string risk_lines;
+    CsvTable risk_table {risk_measure_csv_columns()};
     std::vector<const SystemLP*> risk_cells;
     for (const auto& phase_systems : m_systems_) {
       for (const auto& system : phase_systems) {
@@ -2828,21 +2913,18 @@ void PlanningLP::write_out()
       const CvarSolution& solution = *sol;
       const CvarLayout& cvar_layout = *layout;
       for (const auto& r : solution.scenarios) {
-        risk_lines += risk_measure_csv_line(system->scene().uid().value(),
-                                            system->phase().uid().value(),
-                                            solution.eta,
-                                            cvar_layout,
-                                            r);
+        risk_table.add_row(risk_measure_csv_cells(system->scene().uid().value(),
+                                                  system->phase().uid().value(),
+                                                  solution.eta,
+                                                  cvar_layout,
+                                                  r));
       }
     }
     if (!risk_cells.empty()) {
-      const auto risk_path = out_dir / "risk_measure.csv";
-      std::ofstream risk_file(risk_path.string(), std::ios::out);
-      if (!risk_file) [[unlikely]] {
-        SPDLOG_ERROR("Cannot open risk measure file '{}' for writing",
-                     risk_path.string());
-      } else {
-        risk_file << risk_measure_csv_header() << risk_lines;
+      if (auto written = risk_table.write(out_dir / "risk_measure.csv");
+          !written) [[unlikely]]
+      {
+        SPDLOG_ERROR("Cannot write risk measure file: {}", written.error());
       }
     }
   }
@@ -2879,16 +2961,15 @@ void PlanningLP::write_out()
                         }
                         return a.phase_uid < b.phase_uid;
                       });
-    const auto pricing_path = out_dir / "pricing.csv";
-    std::ofstream pricing_file(pricing_path.string(), std::ios::out);
-    if (!pricing_file) [[unlikely]] {
-      SPDLOG_ERROR("Cannot open pricing file '{}' for writing",
-                   pricing_path.string());
-      return;
-    }
-    pricing_file << pricing_csv_header();
+    CsvTable pricing_table {pricing_csv_columns()};
     for (const auto& r : pricing_rows) {
-      pricing_file << pricing_csv_line(r.scene_uid, r.phase_uid, r.outcome);
+      pricing_table.add_row(pricing_csv_cells(
+          r.scene_uid, r.phase_uid, r.outcome, confidential_mode_active()));
+    }
+    if (auto written = pricing_table.write(out_dir / "pricing.csv"); !written)
+        [[unlikely]]
+    {
+      SPDLOG_ERROR("Cannot write pricing file: {}", written.error());
     }
   }
 }
@@ -2914,7 +2995,7 @@ std::expected<void, Error> PlanningLP::resolve_scene_phases(
 
     if (log_mode == SolverLogMode::detailed && !log_dir.empty()) {
       std::error_code dir_ec;  // a solver log is best effort
-      std::filesystem::create_directories(log_dir, dir_ec);
+      sandbox_create_directories(log_dir, dir_ec);
       auto& li = system_sp.linear_interface();
       li.set_log_file(
           (std::filesystem::path(log_dir)
@@ -2943,7 +3024,7 @@ std::expected<void, Error> PlanningLP::resolve_scene_phases(
       if (m_options_.lp_error() || m_options_.lp_debug()) {
         const auto log_dir = m_options_.log_directory();
         std::error_code dir_ec;  // failure → write_lp warning below
-        std::filesystem::create_directories(log_dir, dir_ec);
+        sandbox_create_directories(log_dir, dir_ec);
         const auto filename = (std::filesystem::path(log_dir)
                                / as_label("error", scene_index, phase_index))
                                   .string();
@@ -2974,6 +3055,55 @@ std::expected<void, Error> PlanningLP::resolve_scene_phases(
       auto error = std::move(slp.error());
       error.message += std::format(
           ", gas SLP at scene {} phase {}", scene_index, phase_index);
+      return std::unexpected(std::move(error));
+    }
+
+    // Reserve market stage-2 pay-as-bid settlement on a clone of the
+    // solved LP (default on; `reserve_market_options.settlement = false`
+    // turns it off).
+    if (auto rm = reserve_market_settle(system_sp, lp_opts); !rm) {
+      auto error = std::move(rm.error());
+      error.message +=
+          std::format(", reserve market settlement at scene {} phase {}",
+                      scene_index,
+                      phase_index);
+      return std::unexpected(std::move(error));
+    }
+
+    // LinDistFlow AC check / SLP (`model_options.ldf_ac_check`; no-op
+    // when off or when the network model is not lindistflow).
+    if (auto ac = ldf_ac_refine(system_sp, lp_opts); !ac) {
+      auto error = std::move(ac.error());
+      error.message +=
+          std::format(", LinDistFlow AC check at scene {} phase {}",
+                      scene_index,
+                      phase_index);
+      return std::unexpected(std::move(error));
+    }
+
+    // Preventive N-1 / N-k screening (`model_options.contingency_mode`;
+    // no-op when off).  Before the AC check, so it sees the secure
+    // dispatch.
+    if (auto ctg = contingency_refine(system_sp, lp_opts); !ctg) {
+      auto error = std::move(ctg.error());
+      error.message += std::format(
+          ", contingency check at scene {} phase {}", scene_index, phase_index);
+      return std::unexpected(std::move(error));
+    }
+
+    // Transmission AC check (`model_options.ac_check`; no-op when off).
+    if (auto ac = ac_check_refine(system_sp, lp_opts); !ac) {
+      auto error = std::move(ac.error());
+      error.message += std::format(
+          ", AC check at scene {} phase {}", scene_index, phase_index);
+      return std::unexpected(std::move(error));
+    }
+
+    // AC optimal power flow (`model_options.ac_opf_mode`; no-op when off).
+    if (auto opf = ac_opf_refine(system_sp, lp_opts); !opf) {
+      auto error = std::move(opf.error());
+      error.message += std::format(
+          ", AC-OPF at scene {} phase {}", scene_index, phase_index);
       return std::unexpected(std::move(error));
     }
 
@@ -3008,6 +3138,10 @@ std::expected<void, Error> PlanningLP::resolve_scene_phases(
 auto PlanningLP::resolve(const SolverOptions& lp_opts)
     -> std::expected<int, Error>
 {
+  // A run starts with empty AC-OPF warm-start caches: the process-wide
+  // cache is keyed by uids only, so an earlier run in this process (another
+  // case, another test) must not seed this one.
+  AcOpfWarmCache::clear_all();
   const auto num_phases = simulation().phases().size();
   auto solver = make_planning_method(m_options_, num_phases);
   return solver->solve(*this, lp_opts);

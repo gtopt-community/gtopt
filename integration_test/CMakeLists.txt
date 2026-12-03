@@ -174,6 +174,15 @@ include(${CMAKE_SCRIPTS_DIR}/add_pandapower_comparison.cmake)
 
 # ---- Options ----
 option(GTOPT_SLOW_TESTS "Register slow integration tests (case_2y)" OFF)
+# N-1 transmission expansion cases (tep_n1_*): off until N-1 in expansion
+# exists (roadmap Phase 3); also gates their --lp-only case tests.  The
+# N-1 MVP rejects expansion candidates with contingency_mode, so with ON
+# the 12 tests of the *_n1 variants (e2e_n1_{garver_fixed_n1,
+# garver_redisp_n1,garver_redisp_n1_corrective,sc_n1}_{solve,check} and
+# case_lp_only_tep_n1_*_{garver_fixed_n1,garver_redisp_n1,
+# garver_redisp_n1_corrective,sc_n1}) fail by design until Phase 3.
+option(GTOPT_N1_TEP_TESTS
+  "Register the N-1 transmission-expansion cases (tep_n1_*). They need N-1 in expansion (roadmap Phase 3): until it lands the binary rejects expansion candidates with contingency_mode and the 12 *_n1 tests (e2e_n1_*_solve/check, case_lp_only_tep_n1_*) fail by design. Leave OFF" OFF)
 
 # ---- Committed cases still build with the current gtopt ----
 # One `gtopt --lp-only` test per planning JSON under cases/ and
@@ -184,6 +193,33 @@ include(${CMAKE_SCRIPTS_DIR}/add_case_lp_only.cmake)
 add_case_lp_only_tests(case_lp_only "${CASES_DIR}")
 add_case_lp_only_tests(script_case_lp_only
   "${CMAKE_CURRENT_LIST_DIR}/../scripts/cases")
+
+# ---- LP fingerprint goldens (level 1) ----
+# One `fingerprint_golden_<case>` test per case of
+# integration_test/fingerprints/cases.json: `gtopt --lp-only` and the
+# structural fingerprint of every (scene, phase) against the committed
+# golden.  Regenerate after an intended formulation change with
+#   python tools/fingerprint_goldens.py update [CASE ...]
+# The level-2 (value digest) check runs nightly (tools/nightly_full.sh).
+set(_fp_root "${CMAKE_CURRENT_LIST_DIR}/fingerprints")
+file(READ "${_fp_root}/cases.json" _fp_spec)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+             "${_fp_root}/cases.json")
+string(JSON _fp_cases GET "${_fp_spec}" cases)
+string(JSON _fp_n LENGTH "${_fp_cases}")
+math(EXPR _fp_last "${_fp_n} - 1")
+foreach(_i RANGE ${_fp_last})
+  string(JSON _fp_name MEMBER "${_fp_cases}" ${_i})
+  add_test(
+    NAME fingerprint_golden_${_fp_name}
+    COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_LIST_DIR}/../tools/fingerprint_goldens.py"
+            check ${_fp_name} --level 1 --gtopt "${GTOPT_EXECUTABLE_FILE}")
+  set_tests_properties(fingerprint_golden_${_fp_name} PROPERTIES
+    LABELS "fingerprint;integration" TIMEOUT 600)
+  set_property(TEST fingerprint_golden_${_fp_name} APPEND PROPERTY
+    ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_LIST_DIR}/../scripts")
+endforeach()
 
 # Large study cases (gtopt_case_2y*, cen_long_term_1y, the CEN PLP/PCP
 # sources, ...) are not shipped with gtopt; they live in the case
@@ -220,15 +256,20 @@ endfunction()
 # "1.2.0-dev (v1.1.0-23-g0123456789ab)".  The formatting rules themselves
 # are unit-tested in test/source/test_build_info.cpp.  A second line gives
 # the effective solver-plugin check mode and its source, e.g.
-# "plugin check: error (compiled default)", and a third the default
-# kappa mode, e.g. "kappa mode: exact (from $GTOPT_KAPPA_MODE; compiled
-# default: auto=off)".
+# "plugin check: error (compiled default)", a third the effective
+# security-check profile (full | light; never the install-marker path),
+# e.g. "security checks: light (auto: no install marker;
+# --security-checks full to force)", a fourth the default kappa mode,
+# e.g. "kappa mode: exact (from $GTOPT_KAPPA_MODE; compiled default:
+# auto=off)", and a fifth the built-in defaults file, e.g.
+# "defaults file: <prefix>/share/gtopt/gtopt-defaults.conf (schema 1,
+# sha256 <hex>, verified)".
 add_test(NAME cli_version COMMAND ${GTOPT_EXECUTABLE_FILE} --version)
 set_tests_properties(
   cli_version
   PROPERTIES
     PASS_REGULAR_EXPRESSION
-    "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?( \\([^)]+\\))?\nplugin check: (error|warning) \\([^)]+\\)\nkappa mode: (off|estimate|exact) \\([^)]+\\)\n$"
+    "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?( \\([^)]+\\))?\nplugin check: (error|warning) \\([^)]+\\)\nsecurity checks: (full|light) \\([^)\n]+\\)\nkappa mode: (off|estimate|exact) \\([^)]+\\)\ndefaults file: [^\n]+ \\(schema [0-9]+, sha256 [0-9a-f]+, (verified|NOT verified)\\)\n$"
     FAIL_REGULAR_EXPRESSION "unknown"
 )
 
@@ -242,12 +283,13 @@ set(RUN_CLI_CASE "${CMAKE_SCRIPTS_DIR}/run_cli_case.cmake")
 
 function(add_cli_test name)
   cmake_parse_arguments(A "" "EXIT;STDOUT;STDERR;NOT_STDOUT;INPUT_NAME;INPUT_CONTENT"
-                        "ARGS;FILES" ${ARGN})
+                        "ARGS;FILES;NO_FILES" ${ARGN})
   if(NOT DEFINED A_EXIT)
     set(A_EXIT 0)
   endif()
   list(JOIN A_ARGS "|" _args)
   list(JOIN A_FILES "|" _files)
+  list(JOIN A_NO_FILES "|" _no_files)
   set(_defs
     "-DGTOPT_BINARY=${GTOPT_EXECUTABLE_FILE}"
     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cli_output/${name}"
@@ -255,6 +297,9 @@ function(add_cli_test name)
     "-DEXPECT_EXIT=${A_EXIT}")
   if(_files)
     list(APPEND _defs "-DEXPECT_FILES=${_files}")
+  endif()
+  if(_no_files)
+    list(APPEND _defs "-DEXPECT_NO_FILES=${_no_files}")
   endif()
   foreach(_kv STDOUT:STDOUT_REGEX STDERR:STDERR_REGEX
               NOT_STDOUT:NOT_STDOUT_REGEX INPUT_NAME:INPUT_NAME
@@ -321,6 +366,59 @@ add_cli_test(ieee4_log_file
              NOT_STDOUT "starting gtopt"
              FILES out/logs/gtopt_*.log trace*.log out/solution.csv)
 
+# ---- Load-time bound-consistency check ----
+# bound_check_4b carries an out-of-service unit with a PLP-style pmin
+# schedule (g_thermal_1) and a must-run unit whose pmin exceeds its
+# capacity (uc_g_thermal_2).  Strict (default): both named, exit 2,
+# no LP built.  Warn: reported, the LP is built (--lp-only).
+set(_bc4b "${CMAKE_CURRENT_LIST_DIR}/cases/bound_check_4b/bound_check_4b.json")
+# Errors go to stderr; the pre-solve snapshot (gtopt_state.json, written
+# right before the LP build) must not exist after a strict rejection.
+add_cli_test(bound_check_4b_strict
+             ARGS "${_bc4b}" --lp-only --output-directory out
+             EXIT 2
+             STDERR "Bound check: Generator 'g_thermal_1' [(]uid 3[)]: Generator.pmin > Generator.pmax.*Bound check: Commitment 'uc_g_thermal_2' [(]uid 2[)]: Commitment.pmin > effective Generator pmax.*bound check failed with"
+             NO_FILES out/gtopt_state.json)
+add_cli_test(bound_check_4b_warn
+             ARGS "${_bc4b}" --lp-only --output-directory out
+                  --set sanity_options.bound_check=warn
+             FILES out/gtopt_state.json)
+add_cli_test(bound_check_4b_off
+             ARGS "${_bc4b}" --lp-only --output-directory out
+                  --set sanity_options.bound_check=off
+             FILES out/gtopt_state.json)
+
+# ---- Unchargeable battery close ----
+# BAT starts with eini 50 MWh, a standing loss and pmax_charge = 0 in
+# stage 1: the default efin == eini close is infeasible.  Strict bound
+# check: named, exit 2, no LP.  auto_relax_unchargeable_close or an
+# explicit Battery.cycle_close = le: solves.
+set(_cc1b "${CMAKE_CURRENT_LIST_DIR}/cases/cycle_close_1b")
+add_cli_test(cycle_close_1b_strict
+             ARGS "${_cc1b}/cycle_close_1b.json" --output-directory out
+             EXIT 2
+             STDERR "Bound check: Battery 'BAT' [(]uid 1[)]: storage_close efin == eini infeasible at stage 1.*Battery.eini 50"
+             NO_FILES out/gtopt_state.json)
+add_cli_test(cycle_close_1b_auto
+             ARGS "${_cc1b}/cycle_close_1b.json" --output-directory out
+                  --set model_options.auto_relax_unchargeable_close=true
+             FILES out/solution.csv)
+add_cli_test(cycle_close_1b_le
+             ARGS "${_cc1b}/cycle_close_1b_le.json" --output-directory out
+             FILES out/solution.csv)
+
+# One inversion injected into an existing case (ieee_9b, g2 pmin above
+# its pmax): rejected at load time; the clean case passes.
+add_test(NAME bound_check_inject_ieee_9b
+         COMMAND ${CMAKE_COMMAND}
+                 -DGTOPT_BINARY=${GTOPT_EXECUTABLE_FILE}
+                 -DCASE_JSON=${CASES_DIR}/ieee_9b/ieee_9b.json
+                 -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/bound_check_inject_ieee_9b
+                 -DGEN_INDEX=1 -DPMIN=350 -DEXPECT_NAME=g2
+                 -P ${CMAKE_SCRIPTS_DIR}/run_bound_check_inject.cmake)
+set_tests_properties(bound_check_inject_ieee_9b
+                     PROPERTIES LABELS "integration;e2e" TIMEOUT 300)
+
 # ---- Register e2e test cases ----
 # To add a new case, place it under cases/<name>/ with a system JSON file and
 # an output/ directory containing the expected CSV results, then add a line:
@@ -341,6 +439,46 @@ add_e2e_case(bat_4b bat_4b.json)
 add_e2e_case(ieee30b ieee30b.json)
 add_e2e_case(ieee_57b ieee_57b.json)
 add_e2e_case(bat_4b_24 bat_4b_24.json)
+# bat_4b_24 with the opt-in battery throughput cost battery_cost_eps =
+# 0.1 $/MWh on charge and discharge (default 0, off).
+add_e2e_case(bat_4b_24_eps bat_4b_24_eps.json)
+# bat_4b_24 with model_options.battery_flow_mode = single: same objective
+# and LMPs as the split model (non-negative prices, exact relaxation).
+add_e2e_case(bat_4b_24_single bat_4b_24_single.json
+  CASE_DIR "${CASES_DIR}/bat_4b_24/single")
+# Single-flow battery (battery_flow_mode, Al Taha & Bitar 2024): both modes
+# at positive prices (same optimum) and with three negative-price blocks
+# (single spills 9 MWh/block, split burns via simultaneity).  See
+# cases/bat_single_flow/README.md.
+add_e2e_case(bat_single_flow bat_single_flow.json)
+add_e2e_case(bat_single_flow_split bat_single_flow_split.json
+  CASE_DIR "${CASES_DIR}/bat_single_flow/split")
+add_e2e_case(bat_single_flow_neg bat_single_flow_neg.json
+  CASE_DIR "${CASES_DIR}/bat_single_flow/negative")
+add_e2e_case(bat_single_flow_neg_split bat_single_flow_neg_split.json
+  CASE_DIR "${CASES_DIR}/bat_single_flow/negative_split")
+# battery_spill_check = error turns the negative-price spill into a failed
+# run whose message names the battery and the option.
+add_cli_test(bat_single_flow_spill_error
+             ARGS "${CASES_DIR}/bat_single_flow/negative/bat_single_flow_neg.json"
+                  --output-directory out
+                  --set model_options.battery_spill_check=error
+             EXIT 3
+             STDERR "Battery 'bess' [(]uid 1[)]: single-flow relaxation spills energy in 3 block[(]s[)].*battery_spill_check = error")
+# Large tier: IEEE 118 + 10 BESS over 168 h (cases/bat_single_flow_118,
+# generated by make_case.py).  split and single must reach the same
+# objective (positive prices) with no spill; the LP size reduction is
+# printed.
+add_test(NAME e2e_bat_single_flow_118_split_vs_single
+  COMMAND ${CMAKE_COMMAND}
+    -DGTOPT_BINARY=${GTOPT_EXECUTABLE_FILE}
+    -DINPUT_FILE=${CASES_DIR}/bat_single_flow_118/bat_single_flow_118.json
+    -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_output/bat_single_flow_118
+    -DREL_TOL=1e-7
+    -DPYTHON=${Python3_EXECUTABLE}
+    -P ${CMAKE_SCRIPTS_DIR}/compare_battery_flow_modes.cmake)
+set_tests_properties(e2e_bat_single_flow_118_split_vs_single PROPERTIES
+  LABELS "battery;integration;slow" TIMEOUT 1800)
 add_e2e_case(exp_gen_4b exp_gen_4b.json)
 add_e2e_case(exp_bat_4b exp_bat_4b.json)
 add_e2e_case(exp_bat_4b_24 exp_bat_4b_24.json)
@@ -349,6 +487,43 @@ add_e2e_case(exp_bat_4b_24 exp_bat_4b_24.json)
 add_e2e_case(invest_wacc_2c invest_wacc_2c.json)
 # LinDistFlow distribution feeder (squared voltages, reactive flows).
 add_e2e_case(ldf_tiny ldf_tiny.json)
+# LinDistFlow Phase 3: reconfiguration, replacement alternatives, capacitors.
+add_e2e_case(ldf_vad3 ldf_vad3.json)
+# Baran & Wu 33-bus loss-minimum reconfiguration (MATPOWER case33bw,
+# BSD-3-Clause): the MIP opens the published switches 7, 9, 14, 32, 37.
+# See cases/ldf_recon33bw/README.md.
+add_e2e_case(ldf_recon33bw ldf_recon33bw.json)
+# LinDistFlow brought to the AC point by the in-process SLP
+# (ldf_ac_check = slp).  See cases/ldf_ac_slp/README.md.
+add_e2e_case(ldf_ac_slp ldf_ac_slp.json)
+# Integrated T&D expansion, 36-node system of Munoz-Delgado et al. (IEEE
+# TSG 2021), reduced to 12 operating conditions: mixed DC/LinDistFlow,
+# disjunctive candidate KVL, feeder replacements, radiality, budget.
+# See cases/itdep36_c1/README.md.
+add_e2e_case(itdep36_c1 itdep36_c1.json)
+# DC Kirchhoff expansion (Garver 6-bus, two stages) checked by an AC power
+# flow on every block (model_options.ac_check = report).  See
+# cases/ac_check_garver/README.md.
+add_e2e_case(ac_check_garver ac_check_garver.json)
+# The same network with fixed lines rated by smax (MVA): overloads are
+# against ratings, and one block has no AC solution (reported
+# AC-infeasible).  See cases/ac_check_garver_smax/README.md.
+add_e2e_case(ac_check_garver_smax ac_check_garver_smax.json)
+# The same plan derated with soft voltage rows: deficits invest in
+# switched reactive support (ac_check_reactive_invest) and every block
+# ends in the 0.95-1.05 band.  See cases/ac_check_garver_qinv/README.md.
+add_e2e_case(ac_check_garver_qinv ac_check_garver_qinv.json)
+# One reserve zone with active, reactive and fault-level (SCR) requirements
+# served by a generator, a capacitor bank, a condenser candidate and a
+# grid-forming battery (no AC check).  See cases/reserve_ac_support/README.md.
+add_e2e_case(reserve_ac_support reserve_ac_support.json)
+# Reactive requirement calibrated from the AC check (ac_check_calibrate =
+# voltage): Garver with switched banks and a condenser candidate, the
+# Rahmani & Rashidinejad 2009 Test-2 plan, and a stressed IEEE 118 with
+# zonal requirements.  See each case's README.md.
+add_e2e_case(ac_check_garver_calibrate ac_check_garver_calibrate.json)
+add_e2e_case(ac_reactive_garver_rr2009 ac_reactive_garver_rr2009.json)
+add_e2e_case(ac_check_ieee118_calibrate ac_check_ieee118_calibrate.json)
 # Fixed O&M of an expansion candidate charged with its annuity: the
 # price pays annuity + fixed O&M.  See cases/invest_fom_1c/README.md.
 add_e2e_case(invest_fom_1c invest_fom_1c.json)
@@ -372,6 +547,16 @@ add_e2e_case(lng_heat_curve_2u lng_heat_curve_2u.json)
 add_e2e_case(invest_cvar_1b invest_cvar_lp.json)
 add_e2e_case(invest_cvar_1b_mip invest_cvar_mip.json
   CASE_DIR "${CASES_DIR}/invest_cvar_1b/mip")
+# Battery at a negative price, store shorter than the block (Prat et al.
+# 2025, Corollary 2): the LP charges and discharges at once (flagged by
+# battery_simultaneity_check -> Battery/simultaneous*_sol), the energy
+# envelope and the MIP commitment reach the exclusive optimum.  Closed
+# forms in cases/bat_negative_price/README.md.
+add_e2e_case(bat_negative_price bat_negative_price.json)
+add_e2e_case(bat_negative_price_env bat_negative_price_env.json
+  CASE_DIR "${CASES_DIR}/bat_negative_price/energy_envelope")
+add_e2e_case(bat_negative_price_mip bat_negative_price_mip.json
+  CASE_DIR "${CASES_DIR}/bat_negative_price/mip")
 
 # Decoupled ``Line.loss_envelope`` (rating 100 MW, tmax 1000 MW) with
 # demand forcing flow to 0.5x / 3x / 8x the envelope on a
@@ -397,6 +582,28 @@ add_e2e_case(line_loss_overflow_sink line_loss_overflow_sink.json)
 foreach(_mode flow sending full)
   add_e2e_case(ieee9b_line_limit_${_mode} ieee9b_line_limit.json
     CASE_DIR "${CASES_DIR}/ieee9b_line_limit/${_mode}")
+endforeach()
+
+# tangent_signed_flow lower-bound rows on the same case9 network (line
+# 5-6 congested, K = 8): tangent placements midpoint / rating / minimax
+# and the secant / centered PWLs (line_losses_pwl).  See
+# cases/ieee9b_tsf_lower_bound/README.md.
+foreach(_variant midpoint rating minimax secant centered)
+  add_e2e_case(ieee9b_tsf_lower_bound_${_variant} ieee9b_tsf_lower_bound.json
+    CASE_DIR "${CASES_DIR}/ieee9b_tsf_lower_bound/${_variant}")
+endforeach()
+
+# Large tier of line_losses_pwl: loss level and LMP accuracy of the
+# secant / centered PWLs (K = 8) on the rated MATPOWER IEEE 118 / 300
+# against an AC-OPF reference (public literature data, see
+# cases/line_loss_accuracy_ieee/README.md).  Two LPs per case, seconds.
+foreach(_case case118 case300)
+  add_test(NAME line_loss_accuracy_${_case}
+    COMMAND ${Python3_EXECUTABLE}
+      "${CMAKE_CURRENT_SOURCE_DIR}/cases/line_loss_accuracy_ieee/check_loss_accuracy.py"
+      --gtopt "${GTOPT_EXECUTABLE_FILE}" --case ${_case})
+  set_tests_properties(line_loss_accuracy_${_case} PROPERTIES
+    LABELS "integration;line_losses;slow" TIMEOUT 1800)
 endforeach()
 
 # Two-bus congested lossy line: the line limit dual, the LMP split into
@@ -433,6 +640,71 @@ add_e2e_case(reserve_sscc_multiday reserve_sscc_multiday.json)
 # The same case with the Commitment operation wear adders
 # (startup_wear_cost, wear_hour_cost, wear_load_cost < 0 on coal).
 add_e2e_case(reserve_sscc_wear reserve_sscc_wear.json)
+# Reserve market (ReserveMarket): a synthetic 4-bus day with a BESS and
+# an offer book, cleared under both bidder-priority rules, each with and
+# without the stage-2 pay-as-bid settlement (cases/rm_4b_hard/README.md).
+add_e2e_case(rm_4b_hard rm_4b_hard.json LABELS "reserve_market")
+add_e2e_case(rm_4b_hard_nosettle rm_4b_hard_nosettle.json
+             LABELS "reserve_market")
+add_e2e_case(rm_4b_cap rm_4b_cap.json LABELS "reserve_market")
+add_e2e_case(rm_4b_cap_nosettle rm_4b_cap_nosettle.json
+             LABELS "reserve_market")
+# The same four cases with the book, its offers and an operator delta
+# sealed (encrypted) to a throw-away operator key: public outputs equal
+# the goldens, sentinel prices appear in no plaintext file or log, the
+# sealed audit decrypts (docs/security/encrypted-inputs.md).
+foreach(_rm rm_4b_hard rm_4b_hard_nosettle rm_4b_cap rm_4b_cap_nosettle)
+  add_test(NAME e2e_${_rm}_sealed
+    COMMAND ${Python3_EXECUTABLE}
+      "${CMAKE_CURRENT_LIST_DIR}/../tools/check_sealed_reserve_market.py"
+      --gtopt "${GTOPT_EXECUTABLE_FILE}"
+      --case-json "${CMAKE_CURRENT_LIST_DIR}/../cases/${_rm}/${_rm}.json"
+      --work-dir "${CMAKE_CURRENT_BINARY_DIR}/test_output/sealed")
+  set_tests_properties(e2e_${_rm}_sealed PROPERTIES
+    LABELS "reserve_market;sealed" TIMEOUT 600 SKIP_RETURN_CODE 77)
+endforeach()
+# Large tier: a synthetic reserve-market day on IEEE 118 (24 h, CEN rule
+# profile, both clearing rules, settlement on).  MIP: CPLEX only; the
+# script skips (77) without the CPLEX plugin.
+add_test(NAME slow_reserve_market_ieee118
+  COMMAND ${Python3_EXECUTABLE}
+    "${CMAKE_CURRENT_LIST_DIR}/../tools/check_reserve_market_ieee118.py"
+    --gtopt "${GTOPT_EXECUTABLE_FILE}"
+    --work-dir "${CMAKE_CURRENT_BINARY_DIR}/test_output/reserve_market_ieee118")
+set_tests_properties(slow_reserve_market_ieee118 PROPERTIES
+  LABELS "slow;reserve_market" TIMEOUT 3600 SKIP_RETURN_CODE 77)
+# The same on three days with a different (day-scoped) book per day.
+add_test(NAME slow_reserve_market_ieee118_days
+  COMMAND ${Python3_EXECUTABLE}
+    "${CMAKE_CURRENT_LIST_DIR}/../tools/check_reserve_market_ieee118.py"
+    --gtopt "${GTOPT_EXECUTABLE_FILE}" --days 3
+    --work-dir "${CMAKE_CURRENT_BINARY_DIR}/test_output/reserve_market_ieee118_days")
+set_tests_properties(slow_reserve_market_ieee118_days PROPERTIES
+  LABELS "slow;reserve_market" TIMEOUT 3600 SKIP_RETURN_CODE 77)
+
+# The same market day with the book sealed (encrypted) to an operator key.
+add_test(NAME slow_reserve_market_ieee118_sealed
+  COMMAND ${Python3_EXECUTABLE}
+    "${CMAKE_CURRENT_LIST_DIR}/../tools/check_sealed_reserve_market.py"
+    --gtopt "${GTOPT_EXECUTABLE_FILE}" --ieee118
+    --work-dir "${CMAKE_CURRENT_BINARY_DIR}/test_output/reserve_market_ieee118_sealed")
+set_tests_properties(slow_reserve_market_ieee118_sealed PROPERTIES
+  LABELS "slow;reserve_market;sealed" TIMEOUT 3600 SKIP_RETURN_CODE 77)
+# The same checks on a PCP day of the case repository that carries a
+# ReserveMarket book (registered only when it exists).
+gtopt_find_external_case(_pcp_rmkt
+  "chile/daily_scheduling/pcp_reserve_market_day")
+if(_pcp_rmkt)
+  add_test(NAME slow_reserve_market_pcp_day
+    COMMAND ${Python3_EXECUTABLE}
+      "${CMAKE_CURRENT_LIST_DIR}/../tools/check_reserve_market_ieee118.py"
+      --gtopt "${GTOPT_EXECUTABLE_FILE}"
+      --case-dir "${_pcp_rmkt}/case"
+      --work-dir "${CMAKE_CURRENT_BINARY_DIR}/test_output/reserve_market_pcp")
+  set_tests_properties(slow_reserve_market_pcp_day PROPERTIES
+    LABELS "slow;reserve_market" TIMEOUT 3600 RUN_SERIAL TRUE
+    SKIP_RETURN_CODE 77)
+endif()
 # The extended reserve model under SDDP (3 phases; reservoir + BESS SoC
 # states) and a 2-level cascade with per-level reserve_shortage_cost.
 # Goldens pin the converged objective / bounds and the reserve prices.
@@ -486,6 +758,47 @@ foreach(_pm case5_asym_dc case5_asym_dcpll_sending)
     CASE_DIR pm_case5_asym LABELS "line_losses")
 endforeach()
 
+# N-1 security-constrained dispatch (docs/analysis/
+# security_constrained_dispatch.md §10): literature cases and synthetic
+# cases of the Chilean NTSyCS, checked against the independent reference
+# of tools/n1_reference.py (numpy PTDF / angle copies + HiGHS; goldens
+# written by tools/n1_cases.py).  Skipped (exit 77, tools/n1_gate.py)
+# until the binary has model_options.contingency_mode.  n1_rts24 and
+# tep_n1_binato register only after `python tools/n1_cases.py --fetch`
+# wrote their JSON (source data not redistributed).
+include(${CMAKE_SCRIPTS_DIR}/add_n1_cases.cmake)
+foreach(_n1 n1_textbook n1_ieee14 n1_rts24 ntsycs_ste_15min
+            ntsycs_erst_list ntsycs_double_circuit ntsycs_radial_island
+            ntsycs_sd_replacement ntsycs_hard_soft)
+  add_n1_case(${_n1})
+endforeach()
+# The skipped islanding contingency of radial_listed_skip is warned in
+# the run log (contingency_islanding = skip).
+if(TEST e2e_n1_radial_listed_skip_solve)
+  add_test(
+    NAME e2e_n1_radial_listed_skip_island_warning
+    COMMAND ${Python3_EXECUTABLE}
+      "${CMAKE_CURRENT_LIST_DIR}/../tools/n1_gate.py"
+      --gtopt "${GTOPT_EXECUTABLE_FILE}" --
+      ${CMAKE_COMMAND}
+      -DGTOPT_BINARY=${GTOPT_EXECUTABLE_FILE}
+      -DINPUT_FILE=${CASES_DIR}/ntsycs_radial_island/radial_listed_skip.json
+      -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_output/n1_radial_listed_skip_log
+      "-DPATTERN=splits an island"
+      -P ${CMAKE_SCRIPTS_DIR}/check_log_contains.cmake
+  )
+  set_tests_properties(e2e_n1_radial_listed_skip_island_warning PROPERTIES
+    SKIP_RETURN_CODE 77
+    TIMEOUT 300
+    LABELS "n1")
+endif()
+# N-1 transmission expansion (Phase 3 of the roadmap): GTOPT_N1_TEP_TESTS.
+if(GTOPT_N1_TEP_TESTS)
+  foreach(_n1 tep_n1_garver tep_n1_second_circuit tep_n1_binato)
+    add_n1_case(${_n1} LABELS "expansion")
+  endforeach()
+endif()
+
 # PSR SDDP multi-system fixtures, converted to gtopt JSON by
 # `scripts/sddp2gtopt/` (multi-system support landed 2026-05-16).
 # Each case dir holds the converter's output as a vendored
@@ -518,6 +831,18 @@ add_e2e_case(periodic_typical_days periodic_typical_days.json)
 add_e2e_case(uc_pricing_fixed uc_pricing_fixed.json)
 add_e2e_case(uc_pricing_relaxed uc_pricing_relaxed.json)
 add_e2e_case(uc_pricing_fast_start uc_pricing_fast_start.json)
+
+# EmissionZone.cap_window: a 50 t CO2 budget per window of two
+# stages, carried by the cumulative-emissions state (EmissionZone/cumulative)
+# and bound at each window's last stage; objective 3000 $.  See
+# cases/emission_cap_window/README.md.
+add_e2e_case(emission_cap_window emission_cap_window.json)
+
+# objective_mode = "emissions" with a priced reference zone and unserved
+# demand in tCO2-eq: objective 2 tCO2-eq, the water
+# value is the carbon value of water.  See
+# cases/emission_objective_hydro/README.md.
+add_e2e_case(emission_objective_hydro emission_objective_hydro.json)
 
 # Pricing modes on published non-convex pricing examples (parameters typed
 # in from the papers; see cases/uc_pricing_lit_*/README.md and
@@ -553,6 +878,10 @@ add_e2e_case(uc_power_based_philipsen2019 uc_power_based_philipsen2019.json)
 # Chebyshev typical week from Wednesday 12:00; see
 # cases/uc_daily_breaks/README.md.
 add_e2e_case(uc_daily_breaks uc_daily_breaks.json)
+# Per-mode battery commitment: explicit charge / discharge Commitments
+# (`battery` + `mode`) with their own start costs and minimum up times;
+# see cases/uc_battery_modes/README.md.
+add_e2e_case(uc_battery_modes uc_battery_modes.json)
 
 # IEEE 24-bus Reliability Test System converted from pandapower's
 # `case24_ieee_rts` via `pp2gtopt`.  Exercises gtopt's demand-fail
@@ -655,6 +984,37 @@ if(_gas_pytest_rc EQUAL 0)
       WORKING_DIRECTORY "${_gas_scripts}")
     set_tests_properties(gas_integration_peru_kp43 PROPERTIES
       LABELS "gas;integration;slow" TIMEOUT 3600)
+  endif()
+
+  # ---- Sealed deployment (docs/security/sealed-install.md) ----
+  # A sealed static build drives its gtopt from a real sealed Python
+  # install (uv, hash lock, signed manifest; the locked wheels are
+  # downloaded unless GTOPT_SEALED_WHEELHOUSE names an offline directory):
+  # plp2gtopt + run_gtopt on IEEE 9-bus, tamper -> refusal; the IEEE
+  # 118-bus run is the slow tier.
+  if(GTOPT_STATIC_BUILD)
+    set(GTOPT_SEALED_E2E_PYTHON "${Python3_EXECUTABLE}" CACHE FILEPATH
+        "Interpreter of the sealed Python install in the sealed e2e tests")
+    set(_sealed_e2e_env
+        "GTOPT_BIN=${GTOPT_EXECUTABLE_FILE}" "GTOPT_SEALED_E2E=1"
+        "GTOPT_SEALED_E2E_PYTHON=${GTOPT_SEALED_E2E_PYTHON}")
+    add_test(NAME sealed_python_e2e
+      COMMAND ${CMAKE_COMMAND} -E env ${_sealed_e2e_env}
+        ${Python3_EXECUTABLE} -m pytest -q -p no:cacheprovider -n 0
+        -m wheel -k "not ieee_118b" gtopt_sealed/tests/test_e2e_sealed.py
+      WORKING_DIRECTORY "${_gas_scripts}")
+    set_tests_properties(sealed_python_e2e PROPERTIES
+      LABELS "sealed;integration" TIMEOUT 1800)
+    if(GTOPT_SLOW_TESTS)
+      add_test(NAME sealed_python_e2e_ieee118
+        COMMAND ${CMAKE_COMMAND} -E env ${_sealed_e2e_env}
+          "GTOPT_SEALED_E2E_LARGE=1"
+          ${Python3_EXECUTABLE} -m pytest -q -p no:cacheprovider -n 0
+          -m wheel gtopt_sealed/tests/test_e2e_sealed.py
+        WORKING_DIRECTORY "${_gas_scripts}")
+      set_tests_properties(sealed_python_e2e_ieee118 PROPERTIES
+        LABELS "sealed;integration;slow" TIMEOUT 3600)
+    endif()
   endif()
 endif()
 
@@ -839,7 +1199,7 @@ if(GTOPT_SLOW_TESTS)
                    "GTOPT_CASES_DIR='${GTOPT_CASES_DIR}' -- not registered")
   endif()
   # RTS-GMLC day 200 (public, downloaded on first run into
-  # ~/.cache/gtopt/rts_gmlc): rts_gmlc_to_gtopt --timeseries --reserves
+  # ~/.cache/gtopt/rts_gmlc): rtsgmlc2gtopt --timeseries --reserves
   # --inertia, then every reserve product and the 20 000 MWs inertia
   # requirement must be covered in every hour.
   add_test(NAME slow_rts_gmlc_reserves_inertia
@@ -849,6 +1209,19 @@ if(GTOPT_SLOW_TESTS)
       --work-dir "${CMAKE_CURRENT_BINARY_DIR}/test_output/rts_gmlc_reserves")
   set_tests_properties(slow_rts_gmlc_reserves_inertia PROPERTIES
     LABELS slow TIMEOUT 1800 RUN_SERIAL TRUE)
+  # Muñoz-Delgado et al. 2021 integrated T&D expansion, full 36-node
+  # case (420 operating conditions; public data downloaded on first run
+  # into the user cache): without and with DG, the objective must be
+  # within 0.01 % of Table II and the plan must match Fig. 1.  CPLEX when
+  # available (gap 0 in ~2 + ~5 min on 4 threads), else HiGHS.  The small
+  # tier is the e2e case itdep36_c1.
+  add_test(NAME slow_itdep36_td_expansion
+    COMMAND ${Python3_EXECUTABLE}
+      "${CMAKE_CURRENT_LIST_DIR}/../tools/check_itdep36.py"
+      --gtopt "${GTOPT_EXECUTABLE_FILE}"
+      --work-dir "${CMAKE_CURRENT_BINARY_DIR}/test_output/itdep36_td_expansion")
+  set_tests_properties(slow_itdep36_td_expansion PROPERTIES
+    LABELS slow TIMEOUT 7200 RUN_SERIAL TRUE)
   # LRC-SCUC (Tuo & Li, TPWRS 2023; rpglab/LRC_SCUC, CC BY 4.0, data
   # downloaded at a pinned commit into ~/.cache/gtopt/lrc_scuc): the
   # T-SCUC (N-1 reserve) and ERC-SCUC (+ RoCoF user constraints) MIPs
@@ -863,6 +1236,32 @@ if(GTOPT_SLOW_TESTS)
     set_tests_properties(slow_lrc_scuc_${_lrc_variant} PROPERTIES
       LABELS slow TIMEOUT 3600 RUN_SERIAL TRUE)
   endforeach()
+  # Optimal power shutoff (Rhodes, Ntaimo, Roald, TPWRS 2021): the
+  # PowerModelsWildfire.jl test networks (MIT-style / PGLib CC BY 4.0,
+  # downloaded at a pinned commit into ~/.cache/gtopt/psps_ops) solved
+  # with LineCommitment.status_cost must reproduce the reference
+  # implementation's published OPS optima (risk, served load, shutoffs).
+  add_test(NAME slow_psps_ops
+    COMMAND ${Python3_EXECUTABLE}
+      "${CMAKE_CURRENT_LIST_DIR}/../tools/psps_ops_benchmark.py"
+      --case all
+      --gtopt "${GTOPT_EXECUTABLE_FILE}"
+      --work-dir "${CMAKE_CURRENT_BINARY_DIR}/test_output/psps_ops")
+  set_tests_properties(slow_psps_ops PROPERTIES
+    LABELS slow TIMEOUT 1800 RUN_SERIAL TRUE)
+  # Line.scenario_in_service equivalence: per-scenario outages must equal
+  # the deterministic runs without the lines (Garver, IEEE 24, RTS-GMLC
+  # in both Kirchhoff modes; ldf_tiny under LinDistFlow), a fixed
+  # stochastic expansion must recover the stochastic objective, and a
+  # zero rating must differ from the opening.
+  add_test(NAME slow_outage_equivalence
+    COMMAND ${Python3_EXECUTABLE}
+      "${CMAKE_CURRENT_LIST_DIR}/../tools/outage_equivalence.py"
+      --case all
+      --gtopt "${GTOPT_EXECUTABLE_FILE}"
+      --work-dir "${CMAKE_CURRENT_BINARY_DIR}/test_output/outage_equivalence")
+  set_tests_properties(slow_outage_equivalence PROPERTIES
+    LABELS slow TIMEOUT 1800 RUN_SERIAL TRUE)
 endif()
 
 # ---- LP-scaling invariance smoke (tools/check_equilibration_invariance.sh) --
@@ -1095,3 +1494,26 @@ get_property(_gtopt_it_tests DIRECTORY PROPERTY TESTS)
 foreach(_t IN LISTS _gtopt_it_tests)
   set_property(TEST "${_t}" APPEND PROPERTY ENVIRONMENT "GTOPT_KAPPA_MODE=exact")
 endforeach()
+
+# Single-flow batteries on the 2-year SEN case (external, gated on
+# GTOPT_CASES_DIR only): global battery_flow_mode = single with a
+# per-battery split override on the batteries that use split-only
+# features (source_generator, ...); one SDDP iteration.  Gate: the
+# phase-1 forward opex of each scene (same state, no cuts) within 1e-6,
+# and no priced spill (zero-price spills are degenerate).  The totals of
+# a 1-iteration SDDP follow path-dependent trajectories (alternative
+# optima at zero prices) and are only printed.
+# tools/check_battery_single_flow.py.
+gtopt_find_external_case(_bat_sf_2y "chile/medium_long_term/gtopt_case_2y")
+if(_bat_sf_2y)
+  add_test(NAME ext_battery_single_flow_case_2y
+    COMMAND ${Python3_EXECUTABLE}
+      "${CMAKE_CURRENT_LIST_DIR}/../tools/check_battery_single_flow.py"
+      --gtopt "${GTOPT_EXECUTABLE_FILE}"
+      --case-json "${_bat_sf_2y}/gtopt_case_2y.json"
+      --work-dir "${CMAKE_CURRENT_BINARY_DIR}/test_output/battery_single_flow_2y"
+      --compare first-phase --rel-tol 1e-6
+      --extra=--set --extra=sddp_options.max_iterations=1)
+  set_tests_properties(ext_battery_single_flow_case_2y PROPERTIES
+    LABELS "battery;slow" TIMEOUT 7200 RUN_SERIAL TRUE)
+endif()

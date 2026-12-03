@@ -17,6 +17,7 @@ from gtopt_shared.results_writer import (
     report_import,
     results_output_dir,
 )
+from gtopt_shared.social_costs import social_cost_options
 from gtopt_shared.sanity_report import add_sanity_report_argument
 from gtopt_shared.source_versions import (
     add_source_version_argument,
@@ -31,6 +32,11 @@ from gtopt_shared.state_snapshot import (
     write_state_snapshot,
 )
 
+from .line_repair import (
+    DEFAULT_TRAFO_XPU_MIN,
+    DEFAULT_TRAFO_XPU_TARGET,
+    parse_line_overrides,
+)
 from ._fast_path import FAST_PATH_METHODS, apply_iterative_fast_path
 from ._parsers import PLP_LEGACY_PROFILES
 from .plp2gtopt import (
@@ -40,7 +46,7 @@ from .plp2gtopt import (
     validate_plp_case,
 )
 from ._parsers import DEFAULT_METHOD
-from .line_writer import DEFAULT_LOSS_TANGENTS
+from .line_writer import DEFAULT_LOSS_TANGENTS, DEFAULT_SINGLE_TRAMO_SEGMENTS
 from .info_display import display_plp_info
 from .source_version import SOURCE_FORMAT, detect_version
 
@@ -325,13 +331,11 @@ _SECTION_DEFAULTS: dict[str, str] = {
     # ``_parsers.py``'s ``--method`` default for the rationale.
     "method": DEFAULT_METHOD,
     "state_fail_cost": "1000.0",
-    # Default 1.0 (was 1000): with the production-default `cascade` method,
-    # scale_objective=1 keeps the LP basis well-conditioned (it is the dominant
-    # kappa contributor once Benders cuts accumulate) and matches the
-    # method-aware C++ default for sddp/cascade.  The writer still remaps a
-    # legacy explicit 1000 to 1.0 for sddp/cascade and preserves 1000 for
-    # explicit monolithic requests.
-    "scale_objective": "1.0",
+    # 1000 for every method, matching the C++ default and PLP's
+    # ``ScaleObj = 1000`` (2026-11-29; from 2026-05 to then it
+    # was 1.0 for sddp/cascade).  ``--scale-objective 1`` stays available
+    # and is written verbatim.
+    "scale_objective": "1000.0",
     "discount_rate": "0.0",
     "reservoir_scale_mode": "auto",
 }
@@ -392,6 +396,8 @@ def _apply_plp_legacy_bundle(args: argparse.Namespace) -> None:
       | use_line_losses     | unset (→gtopt true)    | true (explicit)    |
       | pasada_mode         | auto                   | flow-turbine       |
       | soft_storage_bounds | false                  | false (=)          |
+      | seepage_fix         | adjust                 | raw                |
+      | seepage_mode        | unset (→max_of_lines)  | segment_at_start   |
       | plp_legacy (writer) | false                  | true               |
 
     ``use_kirchhoff`` / ``discount_rate`` already match PLP;
@@ -532,6 +538,7 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
         # the PLP-derived planning.  Resolved by _plexos_overlay.
         "plexos_overlay": getattr(args, "plexos_overlay", None),
         "plexos_overlay_report": getattr(args, "plexos_overlay_report", None),
+        "plexos_overlay_mode": getattr(args, "plexos_overlay_mode", "full"),
         # IPCC defaults fill-in for missing CO2 emission factors on Fuel
         # elements (after the PLEXOS overlay).  Master switch +
         # optional file / report overrides.  Resolved by
@@ -544,10 +551,14 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
         # on the planning JSON so gtopt runs the pure-emissions LP.
         "only_emissions": getattr(args, "only_emissions", False),
         "carbon_price": getattr(args, "carbon_price", None),
+        "ghg_weights": getattr(args, "ghg_weights", "gwp100") or "gwp100",
+        # Social prices of emissions.
+        **social_cost_options(args),
         # Synthetic emissions ray (#520) — used by gtopt_writer when
         # --only-emissions is set to build the boundary_cuts.csv.
         "emissions_discount_rate": getattr(args, "emissions_discount_rate", 0.05),
         "emissions_horizon_years": getattr(args, "emissions_horizon_years", None),
+        "emissions_ray_mode": getattr(args, "emissions_ray_mode", "volume"),
     }
     # Model-specific options nested under model_options.
     model_opts: dict[str, Any] = {
@@ -579,6 +590,8 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
         # legacy `reserve_fail_cost` JSON key still accepted via the
         # naming-dialects registry.  CLI arg keeps the legacy spelling.
         model_opts["reserve_shortage_cost"] = args.reserve_fail_cost
+    if getattr(args, "seepage_mode", None):
+        model_opts["seepage_mode"] = args.seepage_mode
     if args.use_line_losses is not None:
         model_opts["use_line_losses"] = args.use_line_losses
     if args.line_losses_mode is not None:
@@ -587,6 +600,12 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
         model_opts["loss_cost_eps"] = args.loss_cost_eps
     if getattr(args, "loss_secant_segments", None) is not None:
         model_opts["loss_secant_segments"] = args.loss_secant_segments
+    # The loss-row PWL shape only matters under tangent_signed_flow.
+    if (
+        getattr(args, "line_losses_pwl", None)
+        and model_opts.get("line_losses_mode") == "tangent_signed_flow"
+    ):
+        model_opts["line_losses_pwl"] = args.line_losses_pwl
     opts["model_options"] = model_opts
 
     if getattr(args, "aperture_chunk_mode", None) is not None:
@@ -631,8 +650,18 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
         opts.setdefault("cut_sharing_mode", "multicut")
     # Per-line tangent count policy for tangent_signed_flow (LineWriter).
     opts["loss_tangents"] = getattr(args, "loss_tangents", DEFAULT_LOSS_TANGENTS)
+    opts["single_tramo_segments"] = getattr(
+        args, "single_tramo_segments", DEFAULT_SINGLE_TRAMO_SEGMENTS
+    )
     if getattr(args, "lift_line_caps", None):
         opts["lift_line_caps"] = _parse_lift_line_caps(args.lift_line_caps)
+    if getattr(args, "line_override", None):
+        opts["line_overrides"] = parse_line_overrides(args.line_override)
+    opts["trafo_rating_repair"] = getattr(args, "trafo_rating_repair", "off")
+    opts["trafo_xpu_min"] = getattr(args, "trafo_xpu_min", DEFAULT_TRAFO_XPU_MIN)
+    opts["trafo_xpu_target"] = getattr(
+        args, "trafo_xpu_target", DEFAULT_TRAFO_XPU_TARGET
+    )
 
     if args.cut_sharing_mode is not None:
         opts["cut_sharing_mode"] = args.cut_sharing_mode
@@ -643,9 +672,21 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
         opts["integer_cuts_mode"] = args.integer_cuts_mode
     if args.boundary_cuts_mode is not None:
         opts["boundary_cuts_mode"] = args.boundary_cuts_mode
+    if getattr(args, "cut_sign_key", None):
+        opts["cut_sign_key"] = args.cut_sign_key
+    if getattr(args, "cut_validate", None):
+        opts["cut_validate"] = args.cut_validate
+    opts["cut_manifest"] = getattr(args, "cut_manifest", True)
+    opts["cut_format"] = getattr(args, "cut_format", "text") or "text"
+    opts["case_credential"] = getattr(args, "case_credential", True)
+    if getattr(args, "author", None):
+        opts["author"] = args.author
+    if getattr(args, "case_sign_key", None):
+        opts["case_sign_key"] = args.case_sign_key
     if args.boundary_max_iterations is not None:
         opts["boundary_max_iterations"] = args.boundary_max_iterations
     opts["cuts_govern_terminal"] = getattr(args, "cuts_govern_terminal", True)
+    opts["terminal_volume_policy"] = getattr(args, "terminal_volume_policy", "clamp")
     if args.no_boundary_cuts:
         opts["no_boundary_cuts"] = True
         # Keep the gtopt JSON consistent with the missing CSV: an
@@ -687,6 +728,7 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
     opts["soft_emin_cost"] = args.soft_emin_cost
     opts["embed_reservoir_constraints"] = args.embed_reservoir_constraints
     opts["plp_legacy"] = args.plp_legacy
+    opts["seepage_fix"] = getattr(args, "seepage_fix", "adjust") or "adjust"
     opts["legacy_profile"] = getattr(args, "legacy_profile", None)
     opts["legacy_toggles"] = list(getattr(args, "legacy_toggles", None) or ())
     # Auto water-shortfall pricing (see plp2gtopt._water_value).
@@ -705,6 +747,8 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
         opts["flow_right_fail_cost"] = args.flow_right_fail_cost
     opts["expand_water_rights"] = args.expand_water_rights
     opts["irrigation_couplings"] = getattr(args, "irrigation_couplings", True)
+    if getattr(args, "maule_agreements", None):
+        opts["maule_agreements"] = args.maule_agreements
     opts["pin_agreement_costs"] = getattr(args, "pin_agreement_costs", True)
     opts["expand_lng"] = args.expand_lng
     opts["expand_ror"] = args.expand_ror
@@ -722,6 +766,9 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
     # Maintenance split (plpmance → Generator.outage_fraction); default off.
     opts["mance_split"] = getattr(args, "mance_split", "off") or "off"
     opts["mance_xlsm"] = getattr(args, "mance_xlsm", None)
+    # Generator.pmin policy by PLP central type (plp2gtopt.pmin_policy).
+    opts["thermal_pmin"] = getattr(args, "thermal_pmin", "keep") or "keep"
+    opts["pmin_clamp"] = getattr(args, "pmin_clamp", "clamp") or "clamp"
     if opts["mance_split"] == "xlsm" and opts["mance_xlsm"] is None:
         raise ValueError("--mance-split xlsm needs --mance-xlsm FILE")
     if args.tech_overrides is not None:

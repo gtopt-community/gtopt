@@ -14,7 +14,6 @@ from __future__ import annotations
 import copy
 import io
 import logging
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -25,9 +24,16 @@ from run_gtopt._process import RunResult
 from run_gtopt._tui import SolverDisplay
 from run_gtopt.tui.model import MODE_GRID, RunState
 
-from ._tui_states import FakeClock, REPLAY_DIR, render_text, replay_log, replay_status
+from ._tui_states import (
+    GOLDEN_DIR,
+    REPLAY_DIR,
+    FakeClock,
+    render_text,
+    replay_log,
+    replay_status,
+    requires_golden_rich,
+)
 
-GOLDEN_DIR = Path(__file__).parent / "data" / "tui_frames"
 _REFRESH = "run_gtopt/tests/test_tui_replay.py"
 
 
@@ -113,6 +119,7 @@ def test_replay_state_progression() -> None:
     assert disp.warning_count == 0 and disp.error_count == 0
 
 
+@requires_golden_rich
 @pytest.mark.parametrize("index", [0, 1, 2], ids=["built", "iter1", "done"])
 def test_replay_frames_golden(index: int) -> None:
     _disp, _clock, states = _replay()

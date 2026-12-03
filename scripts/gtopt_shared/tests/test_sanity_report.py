@@ -658,3 +658,104 @@ def test_coupled_rewards_json_constraint_file(tmp_path: Path) -> None:
     # Absolute paths are used as-is.
     planning["system"]["user_constraint_file"] = str(tmp_path / "Input" / "uc.json")
     assert "reward_vs_coupled_penalty" in sr.build_sanity_report(planning).flagged
+
+
+# ---------------------------------------------------------------------------
+# trafo_low_xpu: a stiff, low-rated transformer (rating understated for X)
+# ---------------------------------------------------------------------------
+
+
+def _trafo_case(tmax_bad: float) -> dict[str, Any]:
+    """Two 220/110 kV transformers in parallel plus a tie and a DC link.
+
+    ``T_bad`` has X = 12.667 Ω @ 220 kV (x = 2.62e-4) on ``tmax_bad`` MW:
+    x_pu = 0.030 on 114 MW, 0.105 on 400 MW.  ``T_ok`` is 0.33 p.u.
+    """
+    buses = [
+        {"uid": 1, "name": "A220", "voltage": 220.0},
+        {"uid": 2, "name": "B110", "voltage": 110.0},
+        {"uid": 3, "name": "C110", "voltage": 110.0},
+    ]
+    lines = [
+        {
+            "uid": 1,
+            "name": "T_bad",
+            "bus_a": 1,
+            "bus_b": 2,
+            "reactance": 12.667,
+            "voltage": 220.0,
+            "tmax_ab": tmax_bad,
+            "tmax_ba": tmax_bad,
+        },
+        {
+            "uid": 2,
+            "name": "T_ok",
+            "bus_a": 1,
+            "bus_b": 3,
+            "reactance": 19.694,
+            "voltage": 220.0,
+            "tmax_ab": 800.0,
+            "tmax_ba": 800.0,
+        },
+        # Unbounded placeholder rating (PLP 9999) is never judged.
+        {
+            "uid": 3,
+            "name": "T_inf",
+            "bus_a": 1,
+            "bus_b": 3,
+            "reactance": 0.1,
+            "voltage": 220.0,
+            "tmax_ab": 9999.0,
+            "tmax_ba": 9999.0,
+        },
+        # Same-kV line: not a transformer even though x_pu is tiny.
+        {
+            "uid": 4,
+            "name": "L110",
+            "bus_a": 2,
+            "bus_b": 3,
+            "reactance": 0.175,
+            "voltage": 110.0,
+            "tmax_ab": 700.0,
+        },
+        # Unrated transformer: skipped.
+        {
+            "uid": 5,
+            "name": "T_unrated",
+            "bus_a": 1,
+            "bus_b": 2,
+            "reactance": 12.0,
+            "voltage": 220.0,
+        },
+    ]
+    return _planning({"bus_array": buses, "line_array": lines})
+
+
+def test_trafo_low_xpu_flags_understated_rating() -> None:
+    rep = sr.build_sanity_report(_trafo_case(114.0))
+    fnd = rep.findings["trafo_low_xpu"]
+    assert fnd.count == 1
+    off = fnd.offenders[0]
+    assert off["name"] == "T_bad"
+    assert off["xpu"] == pytest.approx(12.667 / 220.0**2 * 114.0)
+    assert off["tmax"] == pytest.approx(114.0)
+    assert off["tmax_at_10pct"] == pytest.approx(0.10 / (12.667 / 220.0**2))
+
+
+def test_trafo_low_xpu_clean_when_rating_consistent() -> None:
+    rep = sr.build_sanity_report(_trafo_case(400.0))
+    assert rep.findings["trafo_low_xpu"].count == 0
+
+
+def test_trafo_low_xpu_threshold_is_tunable() -> None:
+    th = sr.SanityThresholds(trafo_xpu_min=0.2)
+    rep = sr.build_sanity_report(_trafo_case(400.0), thresholds=th)
+    assert [o["name"] for o in rep.findings["trafo_low_xpu"].offenders] == ["T_bad"]
+
+
+def test_trafo_low_xpu_skips_ties() -> None:
+    case = _trafo_case(114.0)
+    # An absolute tie floor above T_bad's x turns it into a tie: not judged.
+    case["options"]["model_options"]["dc_line_reactance_threshold"] = 1e-3
+    rep = sr.build_sanity_report(case)
+    assert rep.findings["trafo_low_xpu"].count == 0

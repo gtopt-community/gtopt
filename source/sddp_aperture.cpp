@@ -22,9 +22,11 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <format>
 #include <functional>
 #include <mutex>
 #include <ranges>
+#include <string>
 #include <thread>
 #include <utility>
 
@@ -61,6 +63,7 @@ auto build_effective_apertures(std::span<const Aperture> aperture_defs,
         });
       }
     }
+    // cppcheck-suppress returnDanglingLifetime ; crefs into caller span
     return result;
   }
 
@@ -280,6 +283,106 @@ auto dual_shared_bound_correction(std::span<const double> rep_reduced_costs,
 
 // ─── solve_apertures_for_phase ──────────────────────────────────────────────
 
+auto build_aperture_feasibility_cut(const LinearInterface& aperture_li,
+                                    std::span<const StateVarLink> links,
+                                    double elastic_penalty,
+                                    const SolverOptions& opts,
+                                    double cut_coeff_eps)
+    -> std::optional<SparseRow>
+{
+  auto cut = try_build_aperture_feasibility_cut(
+      aperture_li, links, elastic_penalty, opts, cut_coeff_eps);
+  if (!cut.has_value()) {
+    return std::nullopt;
+  }
+  return std::move(*cut);
+}
+
+auto try_build_aperture_feasibility_cut(const LinearInterface& aperture_li,
+                                        std::span<const StateVarLink> links,
+                                        double elastic_penalty,
+                                        const SolverOptions& opts,
+                                        double cut_coeff_eps)
+    -> std::expected<SparseRow, ApertureFcutFailure>
+{
+  // Crossover MUST stay on: the cut reads vertex row duals of the fixing
+  // equations (same requirement as `SDDPMethod::elastic_solve`).
+  auto elastic_opts = opts;
+  elastic_opts.crossover = CrossoverMode::primal;
+  elastic_opts.advanced_basis = false;
+
+  auto elastic =
+      elastic_filter_solve(aperture_li, links, elastic_penalty, elastic_opts);
+  if (!elastic.has_value()) {
+    return std::unexpected(ApertureFcutFailure::no_state_link);
+  }
+  if (!elastic->solved) {
+    return std::unexpected(ApertureFcutFailure::elastic_not_optimal);
+  }
+  // Classical Benders feasibility cut  Σ π_i x_i ≥ Σ π_i · dep*_i  with
+  // π_i = −dual(fixing row i) and dep*_i = v̂_i + dx_i the clone's repaired
+  // state.  Built here rather than through `build_feasibility_cut_physical`
+  // on purpose: that builder can drop every link whose slack activation
+  // dx_i is ~0 (the PLP-parity filter of osicallsc.cpp, still selectable
+  // with `feasibility_cut_links = plp`), which is only sound for
+  // single-link repairs.  With several links and a degenerate repair
+  // (all of Δ routed through one reservoir while the dual still prices a
+  // shared row on both) dropping the π_j·(x_j − v̂_j) term turns the cut
+  // into `x_1 ≥ v̂_1 + Δ`, which removes feasible states (x_1 < v̂_1 + Δ
+  // compensated by x_2 > v̂_2).  Keeping every priced link reproduces the
+  // LP-duality inequality  V(x) ≥ V(v̂) + πᵀ(x − v̂), hence validity.
+  auto& clone = elastic->clone;
+  const auto duals = clone.get_row_dual();
+  const auto sol_raw = clone.get_col_sol_raw();
+  auto cut = SparseRow {
+      .lowb = 0.0,
+      .uppb = LinearProblem::DblMax,
+  };
+  double separation = 0.0;  // Σ π_i dx_i = V(v̂) / penalty-scale > 0
+  for (const auto& [link, info] : std::views::zip(links, elastic->link_infos)) {
+    if (!info.relaxed || info.fixing_row == RowIndex {unknown_index}) {
+      continue;
+    }
+    const double pi = -duals[info.fixing_row];
+    if (!std::isfinite(pi)) {
+      // Poisoned duals: no cut rather than a bad one.
+      return std::unexpected(ApertureFcutFailure::degenerate);
+    }
+    if (std::abs(pi) < cut_coeff_eps) {
+      continue;
+    }
+    const double sup_val = sol_raw[info.sup_col];
+    const double sdn_val = sol_raw[info.sdn_col];
+    const double dep_scale = clone.get_col_scale(link.dependent_col);
+    const double dx_phys = (sdn_val - sup_val) * dep_scale;
+    const double v_hat_phys = (link.state_var != nullptr)
+        ? link.state_var->col_sol_physical()
+        : link.trial_value;
+    // The clone bounds dep to the source box, so the clamp only absorbs
+    // solver tolerance; it can never tighten the cut.
+    const double repaired =
+        std::clamp(v_hat_phys + dx_phys, link.source_low, link.source_upp);
+    // π is ∂w/∂v̂_LP (the fixing row is LP-raw); the cut is in physical
+    // units, so each link takes π / col_scale(dep).  Without it, links on
+    // different energy scales get mis-weighted and the row stops being a
+    // subgradient of w (same as build_feasibility_cut_physical).
+    const double pi_phys = (dep_scale > 0.0) ? pi / dep_scale : pi;
+    cut[link.source_col] = pi_phys;
+    cut.lowb += pi_phys * repaired;
+    separation += pi_phys * (repaired - v_hat_phys);
+  }
+  // An empty row is `0 ≥ rhs` (useless or poisoned); a row that does not
+  // cut off the trial point adds nothing — never return either.
+  if (cut.cmap.empty()) {
+    return std::unexpected(ApertureFcutFailure::no_link_duals);
+  }
+  if (!std::isfinite(cut.lowb) || !(separation > cut_coeff_eps)) {
+    return std::unexpected(ApertureFcutFailure::degenerate);
+  }
+  sddp_afcut_tag.apply_to(cut);
+  return cut;
+}
+
 auto solve_apertures_for_phase(
     [[maybe_unused]] SceneIndex scene_index,
     [[maybe_unused]] PhaseIndex phase_index,
@@ -313,9 +416,20 @@ auto solve_apertures_for_phase(
     Basis* captured_basis_out,
     int aperture_screen_count,
     Basis* last_basis_out,
-    ApertureDropTracker* drop_tracker) -> std::optional<SparseRow>
+    ApertureDropTracker* drop_tracker,
+    ApertureFeasibilityCuts* feasibility_cuts) -> std::optional<SparseRow>
 {
   const auto& phase_li = sys.linear_interface();
+
+  // Soft→hard switch: snapshot the apertures of this cell that
+  // already crossed `aperture_fcut_after_drops` (read-only for the chunk
+  // tasks below; the tracker is updated after they all finished).
+  if (feasibility_cuts != nullptr && drop_tracker != nullptr
+      && feasibility_cuts->after_drops > 0)
+  {
+    feasibility_cuts->hard_apertures =
+        drop_tracker->hard_apertures(scene_uid_val, phase_uid_val);
+  }
 
   // Dual-shared modes (Lemma AP2): solve the highest-weight
   // representative aperture exactly, synthesize every other aperture's
@@ -805,6 +919,7 @@ auto solve_apertures_for_phase(
             // `prepared_view`, address-distance gives us the original
             // index into `prepared`.
             const auto prep_idx =
+                // cppcheck-suppress subtractPointers ; same array (subspan)
                 static_cast<std::size_t>(&entry - prepared_view.data());
             const auto& prep = prepared[prep_idx];
             const auto& aperture = prep.aperture.get();
@@ -1140,6 +1255,42 @@ auto solve_apertures_for_phase(
                     ap_s,
                     std::hash<std::thread::id> {}(task_tid) % 10000);
               }
+              // a PROVEN-infeasible aperture (status 2; a
+              // time-out or abandoned solve proves nothing) gets an
+              // elastic feasibility cut built off this clone, which
+              // still carries the aperture's data and the fixed trial
+              // state.  `build_aperture_feasibility_cut` clones it, so
+              // the shared chunk clone is left untouched for the next
+              // aperture.
+              std::optional<SparseRow> fcut;
+              std::optional<ApertureFcutFailure> fcut_failure;
+              // Soft→hard switch: only apertures already dropped
+              // `after_drops` times in this (scene, phase) get a cut.
+              const bool want_fcut = feasibility_cuts != nullptr
+                  && feasibility_cuts->is_hard(ap_uid)
+                  && classify_aperture_failure(
+                         status, solve_s, aperture_timeout)
+                      == ApertureFailureKind::infeasible;
+              if (want_fcut) {
+                const std::span<const StateVarLink> fcut_links =
+                    cut_links.empty()
+                    ? std::span<const StateVarLink>(src_state.outgoing_links)
+                    : cut_links;
+                auto built = try_build_aperture_feasibility_cut(
+                    clone,
+                    fcut_links,
+                    feasibility_cuts->elastic_penalty,
+                    aperture_opts,
+                    cut_coeff_eps);
+                if (built.has_value()) {
+                  built->variable_uid = phase_uid_val;
+                  built->context = make_aperture_context(
+                      scene_uid_val, phase_uid_val, ap_uid, total_cuts);
+                  fcut = std::move(*built);
+                } else {
+                  fcut_failure = built.error();
+                }
+              }
               results.push_back(ApertureCutResult {
                   .ap_uid = ap_uid,
                   .weight = weight,
@@ -1147,6 +1298,9 @@ auto solve_apertures_for_phase(
                   .status = status,
                   .solve_s = solve_s,
                   .retried_cold = retried_cold,
+                  .fcut_attempted = want_fcut,
+                  .fcut = std::move(fcut),
+                  .fcut_failure = fcut_failure,
               });
               // Memo: future duplicates inside the chunk inherit the
               // infeasible status (and don't pay the resolve cost).
@@ -1372,6 +1526,11 @@ auto solve_apertures_for_phase(
   int n_retried = 0;  // abandoned / non-optimal solves retried cold
   int n_recovered = 0;  // ... of which the cold retry reached an optimum
   std::vector<ApertureDrop> dropped_apertures;
+  // Distinct apertures whose feasibility cut was already collected (an
+  // in-chunk duplicate copies its original's result, cut included).
+  std::vector<ApertureUid> fcut_seen;
+  // Apertures whose feasibility cut was built (not dropped).
+  std::vector<ApertureUid> fcut_cut_uids;
 
   // Each future yields a chunk's worth of per-aperture results
   // (1..K elements depending on chunk_size).  Flatten as we collect.
@@ -1395,6 +1554,49 @@ auto solve_apertures_for_phase(
           n_recovered += result.feasible ? 1 : 0;
         }
         if (!result.feasible) {
+          // an infeasible aperture whose feasibility cut was
+          // built is NOT dropped — the cut carries its signal to phase
+          // s-1.  Duplicates of an aperture already cut are skipped.
+          if (feasibility_cuts != nullptr
+              && std::ranges::contains(fcut_cut_uids, result.ap_uid))
+          {
+            continue;
+          }
+          bool fcut_fallback = false;
+          if (feasibility_cuts != nullptr && result.fcut_attempted
+              && !std::ranges::contains(fcut_seen, result.ap_uid))
+          {
+            fcut_seen.push_back(result.ap_uid);
+            if (result.fcut.has_value()) {
+              fcut_cut_uids.push_back(result.ap_uid);
+              feasibility_cuts->cuts.push_back({
+                  .aperture_uid = result.ap_uid,
+                  .cut = std::move(*result.fcut),
+              });
+              dropped_apertures.push_back(ApertureDrop {
+                  .aperture_uid = result.ap_uid,
+                  .infeasible = true,
+                  .feasibility_cut = true,
+              });
+              continue;
+            }
+            ++feasibility_cuts->n_unusable;
+            fcut_fallback = true;
+            spdlog::warn(
+                "SDDP Aperture [i{} s{} p{} a{}]: infeasible and no "
+                "feasibility cut could be built ({}); falling back to "
+                "drop-and-renormalise for this aperture (scene {}, phase {}, "
+                "aperture {})",
+                gtopt::uid_of(iteration_index),
+                scene_uid_val,
+                phase_uid_val,
+                result.ap_uid,
+                to_string(result.fcut_failure.value_or(
+                    ApertureFcutFailure::elastic_not_optimal)),
+                scene_uid_val,
+                phase_uid_val,
+                result.ap_uid);
+          }
           ++n_infeasible;
           dropped_weight += result.weight;
           const auto kind = classify_aperture_failure(
@@ -1402,6 +1604,7 @@ auto solve_apertures_for_phase(
           dropped_apertures.push_back(ApertureDrop {
               .aperture_uid = result.ap_uid,
               .infeasible = kind == ApertureFailureKind::infeasible,
+              .fcut_fallback = fcut_fallback,
           });
           if (kind == ApertureFailureKind::timed_out) {
             ++n_timed_out;
@@ -1536,6 +1739,22 @@ auto solve_apertures_for_phase(
                                        iteration_index,
                                        n_solved,
                                        dropped_apertures);
+    for (const auto& sw : drop_record.newly_hard) {
+      spdlog::info(
+          "{}: aperture a{} switches to feasibility cuts after {} "
+          "infeasible drop(s) (scene {}, phase {}, aperture {}, "
+          "aperture_fcut_after_drops = {})",
+          sddp_log("Aperture",
+                   gtopt::uid_of(iteration_index),
+                   scene_uid_val,
+                   phase_uid_val),
+          sw.aperture_uid,
+          sw.drops,
+          scene_uid_val,
+          phase_uid_val,
+          sw.aperture_uid,
+          drop_tracker->hard_after_drops().value_or(0));
+    }
     for (const auto& pd : drop_record.newly_persistent) {
       spdlog::warn(
           "{}: persistent aperture infeasibility — aperture a{} dropped in "
@@ -1581,6 +1800,29 @@ auto solve_apertures_for_phase(
         n_feasible);
   }
 
+  // `aperture_infeasibility = feasibility_cut`: Q(x̂) = +∞
+  // at this trial state, so the cell's contribution this iteration is the
+  // feasibility cut(s) alone.  A cut renormalised over the feasible
+  // apertures is tight at x̂ but is not a valid under-estimator of the
+  // full expectation elsewhere, so no optimality cut is returned
+  // (classical L-shaped rule).
+  if (feasibility_cuts != nullptr && !feasibility_cuts->cuts.empty()) {
+    spdlog::info(
+        "{}: {} feasibility cut(s) from infeasible aperture(s) staged for "
+        "the source phase (active from the next forward pass); optimality "
+        "cut skipped this iteration{}",
+        sddp_log("Aperture",
+                 gtopt::uid_of(iteration_index),
+                 scene_uid_val,
+                 phase_uid_val),
+        feasibility_cuts->cuts.size(),
+        feasibility_cuts->n_unusable > 0
+            ? std::format(" ({} other infeasible aperture(s) fell back to "
+                          "drop)",
+                          feasibility_cuts->n_unusable)
+            : std::string {});
+    return std::nullopt;
+  }
   if (aperture_cuts.empty()) {
     return std::nullopt;
   }

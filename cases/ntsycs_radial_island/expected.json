@@ -1,0 +1,127 @@
+{
+ "radial_listed_skip": {
+  "description": "r_s_p listed: islanding -> skipped with a warning (default)",
+  "expect": "optimal",
+  "objective": 48000.0,
+  "rtol": 1e-06,
+  "atol": 0.0001,
+  "checks": [
+   {
+    "file": "Generator/generation_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 960.0
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 320.0
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 464.516129
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 464.516129
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": 30.967742
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 4,
+    "stage": 1,
+    "value": 30.967742
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 5,
+    "stage": 1,
+    "value": 80.0
+   }
+  ],
+  "binding": [
+   "ctg_c1_n_s|c2_n_s",
+   "ctg_c2_n_s|c1_n_s"
+  ],
+  "skipped_islanding": [
+   "ctg_r_s_p"
+  ],
+  "cross_checks": [
+   "copies_gap",
+   "lodf_err"
+  ]
+ },
+ "radial_not_listed": {
+  "description": "r_s_p not listed: same result as the skipped case",
+  "expect": "optimal",
+  "objective": 48000.0,
+  "rtol": 1e-06,
+  "atol": 0.0001,
+  "checks": [
+   {
+    "file": "Generator/generation_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 960.0
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 320.0
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 464.516129
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 464.516129
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": 30.967742
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 4,
+    "stage": 1,
+    "value": 30.967742
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 5,
+    "stage": 1,
+    "value": 80.0
+   }
+  ],
+  "binding": [
+   "ctg_c1_n_s|c2_n_s",
+   "ctg_c2_n_s|c1_n_s"
+  ],
+  "cross_checks": [
+   "copies_gap",
+   "lodf_err"
+  ]
+ },
+ "radial_listed_error": {
+  "description": "contingency_islanding = error: gtopt must refuse the case",
+  "expect": "error"
+ }
+}

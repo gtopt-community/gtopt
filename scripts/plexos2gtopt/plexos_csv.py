@@ -90,6 +90,7 @@ def read_long(
     # actually had a row in the CSV so we can fill the gaps later.
     defined: dict[str, list[bool]] = {}
     day_keys_seen: dict[tuple[str, str, str], int] = {}
+    other_band_rows = 0
     with Path(path).open("r", encoding="utf-8", newline="") as fh:
         reader = csv.DictReader(fh, delimiter=sniff_delimiter(fh))
         # CEN CSVs sometimes ship a BOM on the first header column.
@@ -101,6 +102,7 @@ def read_long(
             except ValueError:
                 continue
             if row_band != band:
+                other_band_rows += 1
                 continue
             name = (row.get("NAME") or "").strip()
             if not name:
@@ -129,6 +131,7 @@ def read_long(
             if fill_forward:
                 defined.setdefault(name, [False] * out_len)[slot] = True
 
+    _warn_other_bands(path, band, other_band_rows)
     if fill_forward:
         # Forward-fill: each undefined slot inherits the most recent
         # defined slot to its left.  Leading undefined slots (no
@@ -145,6 +148,19 @@ def read_long(
                 elif seen_first:
                     series[i] = last_defined
     return out
+
+
+def _warn_other_bands(path: Path | str, band: int, count: int) -> None:
+    """Warn that ``count`` rows of a BAND other than ``band`` were ignored."""
+    if count:
+        logger.warning(
+            "%s: ignored %d row(s) of BAND != %d (only band %d is read; "
+            "multi-band data is not converted)",
+            Path(path).name,
+            count,
+            band,
+            band,
+        )
 
 
 def read_long_stepped(
@@ -243,6 +259,7 @@ def read_wide(
     out: dict[str, list[float]] = {}
     meta_cols = {"YEAR", "MONTH", "DAY", "PERIOD", "BAND"}
     day_keys_seen: dict[tuple[str, str, str], int] = {}
+    other_band_rows = 0
     with Path(path).open("r", encoding="utf-8", newline="") as fh:
         reader = csv.DictReader(fh, delimiter=sniff_delimiter(fh))
         if reader.fieldnames is None:
@@ -260,6 +277,7 @@ def read_wide(
                 except ValueError:
                     continue
                 if row_band != band:
+                    other_band_rows += 1
                     continue
             try:
                 period = int(row.get("PERIOD", "0") or "0")
@@ -288,6 +306,7 @@ def read_wide(
                     out[col][slot] = float(raw)
                 except ValueError:
                     continue
+    _warn_other_bands(path, band, other_band_rows)
     if drop_zero_cols:
         return {k: v for k, v in out.items() if any(x != 0.0 for x in v)}
     return out

@@ -13,15 +13,21 @@
 #pragma once
 
 #include <array>
+#include <filesystem>
+#include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include <gtopt/arrow_types.hpp>
 #include <gtopt/basic_types.hpp>
+#include <gtopt/confidential_mode.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/phase.hpp>
 #include <gtopt/planning_enums.hpp>
@@ -46,6 +52,22 @@ namespace gtopt
 /// that every downstream write uses the same pre-validated codec without
 /// re-probing on each file.
 [[nodiscard]] std::string probe_parquet_codec(std::string_view requested);
+
+/// Write @p table exactly like every element output: `<stem>.parquet`
+/// for @p format `"parquet"` (codec @p compression, run-manifest footer
+/// key), else `<stem>.csv` (`.csv.zst` / `.csv.gz` with a codec) through
+/// `arrow::csv::WriteCSV`.  Sandboxed (the parent directory is created),
+/// hashed for the output certificate, sealed with `encrypt_outputs`.
+/// Pass `options.output_format()` / `options.output_compression()`.
+/// @p confidential: in confidential market mode the file is sealed
+/// (`<file>.gtseal`) or omitted (`confidential_audit = omit`) whatever
+/// its name; outside that mode it is written plain.
+[[nodiscard]] arrow::Status write_output_table(
+    std::string_view format,
+    const std::filesystem::path& stem,
+    const ArrowTable& table,
+    std::string_view compression,
+    bool confidential = false);
 
 namespace detail
 {
@@ -193,9 +215,27 @@ public:
   /// cost-factor unfolding (÷ probability · discount · duration) that
   /// `add_row_dual` applies: combine such values linearly and emit them
   /// through `add_dual_derived_values`, which applies the same unfolding.
+  /// Bounds-checked: a row outside the published duals (no duals at all,
+  /// or a row index past them) returns quiet NaN instead of reading out
+  /// of range, so a missed `has_row_duals()` check shows up as NaN in
+  /// the output, never as undefined behaviour.
   [[nodiscard]] constexpr double dual(RowIndex row) const noexcept
   {
+    const auto i = row.value_of();
+    if (i < 0 || std::cmp_greater_equal(i, row_dual_span.size())) {
+      return std::numeric_limits<double>::quiet_NaN();
+    }
     return row_dual_span[row];
+  }
+
+  /// (scene, phase) of the cell being written.
+  [[nodiscard]] constexpr SceneUid scene_uid() const noexcept
+  {
+    return m_scene_uid_;
+  }
+  [[nodiscard]] constexpr PhaseUid phase_uid() const noexcept
+  {
+    return m_phase_uid_;
   }
 
   /// True when the solve published reduced costs.  False under the
@@ -872,6 +912,13 @@ public:
   [[nodiscard]] auto emit_reduced_cost(std::string_view cname) const noexcept
       -> bool
   {
+    // Confidential market mode: the reduced cost of a reserve column is
+    // its offer cost minus public duals, i.e. it reveals the bid price.
+    // The reserve-market audit carries the bidder terms' reduced costs
+    // (sealed); the public ReserveProvision `:cost` files are not written.
+    if (cname == "ReserveProvision" && confidential_mode_active()) {
+      return false;
+    }
     return m_output_selection_.emits(OutputFlags::reduced_cost, cname);
   }
   /// Opt-in gate for streams that no current consumer reads (heat-rate
@@ -886,8 +933,24 @@ public:
 
   void write() const;
 
+  /// Record a run-failing check (e.g. `battery_spill_check = error`) found
+  /// while emitting output.  The element keeps emitting (so the streams
+  /// that explain the failure reach the disk); `SystemLP::write_out`
+  /// raises the recorded errors after `write()`.
+  void add_deferred_error(std::string msg)
+  {
+    m_deferred_errors_.push_back(std::move(msg));
+  }
+
+  [[nodiscard]] constexpr const std::vector<std::string>& deferred_errors()
+      const noexcept
+  {
+    return m_deferred_errors_;
+  }
+
 private:
   std::reference_wrapper<const SystemContext> sc;
+  std::vector<std::string> m_deferred_errors_ {};
 
   SceneUid m_scene_uid_;
   PhaseUid m_phase_uid_;

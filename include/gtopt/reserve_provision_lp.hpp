@@ -12,9 +12,14 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <functional>
+#include <map>
 #include <optional>
+#include <span>
 
+#include <gtopt/capacitor_lp.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/reserve_provision.hpp>
 #include <gtopt/reserve_zone_lp.hpp>
@@ -69,7 +74,7 @@ public:
 
   [[nodiscard]] constexpr auto generator_sid() const noexcept
   {
-    return GeneratorLPSId {reserve_provision().generator};
+    return GeneratorLPSId {reserve_provision().generator_id()};
   }
 
   [[nodiscard]] bool add_to_lp(const SystemContext& sc,
@@ -236,7 +241,151 @@ public:
     return dis.has_value() || chg.has_value();
   }
 
+  /// @name Reactive / fault-level provision (zones with a
+  /// `reactive_req` / `reactive_absorb_req` / `fault_level_req`)
+  /// @{
+  static constexpr std::string_view QprovisionName {"qprovision"};
+  static constexpr std::string_view QaprovisionName {"qaprovision"};
+  static constexpr std::string_view FlprovisionName {"flprovision"};
+  static constexpr std::array<std::string_view, num_ac_quantities>
+      AcProvisionNames {
+          QprovisionName,
+          QaprovisionName,
+          FlprovisionName,
+      };
+  /// `q − κ·capainst ≤ 0` (expandable generator / capacitor)
+  static constexpr std::string_view AcCapacityName {"accapacity"};
+  /// `p − (pmin/S)·q ≥ 0` (uncommitted unit with pmin > 0)
+  static constexpr std::string_view AcOnlineName {"aconline"};
+  /// `q − S·u ≤ 0` (committed unit; added by CommitmentLP)
+  static constexpr std::string_view AcCommitName {"accommit"};
+
+  /// False for a capacitor provision.
+  [[nodiscard]] constexpr bool has_generator() const noexcept
+  {
+    return has_generator_;
+  }
+  [[nodiscard]] const auto& capacitor_index() const noexcept
+  {
+    return capacitor_index_;
+  }
+  [[nodiscard]] const auto& reserve_zone_indexes_of() const noexcept
+  {
+    return reserve_zone_indexes;
+  }
+  /// Provision column of quantity `q` at (scenario, stage, block).
+  [[nodiscard]] std::optional<ColIndex> lookup_ac_col(
+      AcQuantity q,
+      const ScenarioLP& scenario,
+      const StageLP& stage,
+      BlockUid buid) const noexcept
+  {
+    return lookup_inner(
+        ac_[static_cast<std::size_t>(q)].cols, scenario, stage, buid);
+  }
+  /// Same, by uids (calibration).
+  [[nodiscard]] std::optional<ColIndex> lookup_ac_col(AcQuantity q,
+                                                      ScenarioUid su,
+                                                      StageUid tu,
+                                                      BlockUid bu) const
+  {
+    const auto& h = ac_[static_cast<std::size_t>(q)].cols;
+    const auto it = h.find({su, tu});
+    if (it == h.end() || !it->second.contains(bu)) {
+      return std::nullopt;
+    }
+    return it->second.at(bu);
+  }
+  /// Capability [MVAr / MVA] of the quantity-`q` column at the solution
+  /// `sol` when no investment or commitment column limits it: its column
+  /// bound S, times min(1, p/pmin) under an online-share row.  nullopt
+  /// otherwise (capacity or commitment row).
+  [[nodiscard]] std::optional<double> ac_fixed_capability(
+      AcQuantity q,
+      ScenarioUid su,
+      StageUid tu,
+      BlockUid bu,
+      std::span<const double> sol) const
+  {
+    const auto& h = ac_[static_cast<std::size_t>(q)].fixed;
+    const auto it = h.find({su, tu});
+    if (it == h.end() || !it->second.contains(bu)) {
+      return std::nullopt;
+    }
+    const auto& f = it->second.at(bu);
+    if (!f.pcol) {
+      return f.smax;
+    }
+    const auto pi = static_cast<std::size_t>(f.pcol->value_of());
+    if (pi >= sol.size()) {
+      return std::nullopt;
+    }
+    return f.smax * std::clamp(sol[pi] / f.pmin, 0.0, 1.0);
+  }
+  /// True when the user gave the effectiveness factor of quantity `q`
+  /// (`reactive_factor` / `fault_level_factor`): calibration keeps it.
+  [[nodiscard]] bool ac_factor_given(AcQuantity q) const noexcept
+  {
+    return ac_[static_cast<std::size_t>(q)].factor.has_value();
+  }
+  /// Source admittance multiplier of the fault-level provision per MVA
+  /// online: 1/xdpp (generator) or the grid-forming factor (battery).
+  [[nodiscard]] double fault_source_factor() const noexcept
+  {
+    return fault_source_factor_;
+  }
+  /// Fault-level capability S [MVA] of the provision used by the
+  /// calibration Z-bus (0 when the provision has no fault column).
+  [[nodiscard]] double fault_level_rating(StageUid tu, BlockUid bu) const
+  {
+    const auto it = fl_rating_.find(tu);
+    if (it == fl_rating_.end() || !it->second.contains(bu)) {
+      return 0.0;
+    }
+    return it->second.at(bu);
+  }
+
+  [[nodiscard]] bool add_ac_to_lp(const SystemContext& sc,
+                                  const ScenarioLP& scenario,
+                                  const StageLP& stage,
+                                  LinearProblem& lp);
+  /// Gate the reactive / fault-level columns by the commitment status:
+  /// `q − cap·u ≤ 0` (called from gate_reserve_provisions_by_status).
+  void gate_ac_by_status(const ScenarioLP& scenario,
+                         const StageLP& stage,
+                         BlockUid buid,
+                         ColIndex ucol,
+                         LinearProblem& lp) const;
+  /// @}
+
 private:
+  void init_ac(const InputContext& ic);
+  void add_ac_output(OutputContext& out) const;
+
+  struct AcProvision
+  {
+    OptTBRealSched max;
+    OptTBRealSched factor;
+    OptTBRealSched cost;
+    STBIndexHolder<ColIndex> cols;
+    /// see ac_fixed_capability
+    struct Fixed
+    {
+      double smax {0.0};
+      std::optional<ColIndex> pcol {};  ///< online-share generation column
+      double pmin {1.0};
+    };
+    STBIndexHolder<Fixed> fixed;
+  };
+  std::array<AcProvision, num_ac_quantities> ac_ {};
+  STBIndexHolder<RowIndex> ac_rows_;
+  /// per (stage, block): S used by the fault-level column
+  std::map<StageUid, std::map<BlockUid, double>> fl_rating_;
+  std::optional<ElementIndex<CapacitorLP>> capacitor_index_;
+  bool has_generator_ {true};
+  bool battery_source_ {false};
+  double fault_source_factor_ {5.0};
+
   Provision up;
   Provision dp;
   ElementIndex<GeneratorLP> generator_index;

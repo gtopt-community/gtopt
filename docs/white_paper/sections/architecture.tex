@@ -137,6 +137,7 @@ and Laja basins, for example, are built from water-right elements
 to the C++ code.
 
 \subsection{Auditability}
+\label{sec:auditability}
 
 Every LP/MIP can be written as a standard LP file with readable row and
 column names, and solved or checked with any external solver.  When a
@@ -145,8 +146,107 @@ computes an irreducible infeasible subsystem.  An LP
 \emph{fingerprint} records the structure of the model actually solved
 (element classes, constraint families and their counts), so that
 auditors and continuous integration can verify that a run uses the
-intended formulation.  The complete formulation, including the SDDP
-cut-validity conditions, is published with the source code.
+intended formulation; higher fingerprint levels add per-element digests
+of the coefficient values and the class incidence, and finally the
+exact hash of the flat LP.  The complete formulation, including the
+SDDP cut-validity conditions, is published with the source code.
+
+\paragraph{Run manifests.}
+On request, a run writes a manifest with the SHA-256 of every file it
+read (case files, PAMPL, input tables, cuts, bases, MIP starts,
+configuration and solver parameter files), of the binary and of the
+solver plugins (hashed before they are loaded), the resolved options,
+the command line, the solver versions and the hash of the merged input
+model.  The identifier of the manifest is embedded in the Parquet
+outputs and the cut files, whose rows also form a hash chain, and a
+deterministic mode runs with one solver thread, the exact fingerprint
+and the manifest.  Independent Python verifiers check a manifest
+against the files, compare the values of two runs and reproduce a run.
+
+\paragraph{Signed policies and certified cuts.}
+An approver can sign a JSON run policy with the standard
+\texttt{minisign} tool~\cite{minisign}; the solver verifies the Ed25519
+signature against a key compiled in or installed by the administrator
+(never one found in the case directory or the environment) before
+anything is solved, and enforces its rules: allowed solvers, plugin,
+binary and input hashes, pinned options, a minimum fingerprint level,
+deterministic mode, input limits and an expiry date.  Any violation is
+fatal and recorded in the manifest.  Benders cut files, including the
+boundary cuts written by the PLP and PLEXOS converters, carry a
+manifest with their origin, horizon, phases, discount convention,
+units and the identity of every state variable, a format-independent
+payload hash and an optional signature, so that a future-cost function
+handed from one study, one model or one organization to another can be
+verified, inspected and transformed by a separate tool
+(\texttt{gtopt-cuts}) before it is used.
+
+\subsection{Security}
+\label{sec:security}
+
+Cases are often exchanged between organizations, so the input is
+treated as untrusted.  The JSON input is checked against the typed
+contracts before parsing: out-of-range integers, values of the wrong
+type, invalid numbers or escapes, duplicate members and unknown option
+or mode names are errors that name the file, the JSON path and the
+position, instead of being silently coerced.  LPs with non-finite
+coefficients are refused, and optional resource limits bound the size
+of an untrusted case.  An optional path sandbox confines every file a
+case reads or writes beneath one directory, refusing symlink escapes,
+and absolute paths can be redacted from the logs.  Every solver plugin
+is hashed before it is loaded; a strict trust mode pins the plugin
+directory, refuses plugins with unsafe ownership or permissions and
+drops solver parameters that name files or servers, and allow-lists
+restrict plugins and parameter names.  The input parsers (planning
+JSON, PAMPL, tables, basis, configuration and parameter files, the
+plugin ELF reader) have fuzzing targets run under address and
+undefined-behaviour sanitizers.  Each build produces a CycloneDX
+software bill of materials~\cite{cyclonedx} with the pinned commits of
+the dependencies and the hashes of the binary and the plugins; the
+versions of audited third-party libraries are enforced at configure
+time.  Releases are published with checksums, build-provenance and
+bill-of-materials attestations and optional \texttt{minisign}
+signatures, and vulnerabilities are reported through a private
+channel.  PAMPL and constraint expressions are parsed under explicit
+limits, with errors that give the file, line and column, and inputs
+that used to be resolved silently in an ambiguous way are rejected.
+
+\paragraph{Sealed installation.}
+For production hosts inside operational-technology networks, an
+optional sealed deployment has two parts.  A sealed \gtopt{} binary
+(the normal build relinked, or a variant with static dependencies and
+the open-source solvers built in) loads a solver, nonlinear or sparse
+LU plugin only after checking its path, ownership and permissions and
+its SHA-256 against the signed install manifest, and loads it from the
+verified file descriptor, so that the file checked is the file loaded;
+it verifies itself against the same manifest before a run.  The
+Python tools are installed from a hash-locked set of wheels into a
+root-owned tree whose manifest lists every file, and every launcher
+re-verifies the tree and refuses to run if a file was modified or
+added.  Both parts reuse the manifest format, signatures, bill of
+materials and pinned dependency audit of the regular releases, and
+both are off by default.  Against an attacker with administrative
+rights on the host the checks provide tamper evidence, not tamper
+resistance, and the platform controls (read-only media, integrity
+measurement, secure boot) remain the operator's responsibility.
+
+\paragraph{Encrypted market inputs.}
+The confidential inputs of a reserve auction (the offer book of
+Section~\ref{sec:reserve} and the operator margin $\delta$) can be
+given as sealed files, encrypted to the market operator's public key
+with an authenticated cipher (XChaCha20-Poly1305 under a per-file key)
+and signed by each bidder, whose signature is checked against the
+operator's allow-list before decryption.  The files are decrypted
+only in memory, and only the bidders' raw prices need to be sealed:
+the mapping from the market's identifiers to the units and services
+of the model stays in plain text and can be reviewed without seeing an
+offer.  Loading a sealed input switches the run to a confidential
+mode, in which no LP, solver log, debug output or core dump is
+written, and the outputs from which an offer price or $\delta$ could
+be recovered (clearing prices, payments, reserve duals, the objective and the
+audit)
+are sealed as well, while the awards, requirements and energy prices
+remain public.  In the clear, the same pipeline and every diagnostic
+remain available, which is the mode used for validation.
 
 \subsection{Solver Plugins and Reproducibility}
 \label{sec:plugins}
@@ -188,14 +288,36 @@ rewards above the value of lost load.
 SDDP, PSS/E, pandapower and the open test-system formats of
 Section~\ref{sec:validation} produce its input, together with
 specialised tools for gas networks (\texttt{gasnet2gtopt}), dynamic
-line rating (\texttt{dlr2gtopt}) and the Chebyshev validation systems
-(\texttt{tcheby2gtopt}); they are described in the repository
-documentation.  A terminal dashboard follows a run live
+line rating and renewable profiles (\texttt{dlr2gtopt},
+\texttt{re2gtopt}, \texttt{gtopt\_weather}), the Chebyshev validation
+systems (\texttt{tcheby2gtopt}), distribution feeders in OpenDSS format
+(\texttt{opendss2gtopt}, and \texttt{gtopt2opendss} in the opposite
+direction), the MATPOWER distribution benchmarks
+(\texttt{mpdist2gtopt}) and the AC network of the Chilean system from
+the operator's public technical-information interface
+(\texttt{infotec2gtopt}); they are described in the repository
+documentation.  The PLEXOS converter resolves the period-dependent
+right-hand sides of user constraints (daily, hourly and custom rows)
+by their scenario and data-file tags, as PLEXOS does, so that a row
+that belongs to a scenario outside the model is not applied, and it
+reports and drops constraints left without element terms; the
+resolution of further PLEXOS properties is being extended in the same
+way.  Exporters write a \gtopt{} case and its results in the
+PLP, PSR SDDP and PLEXOS formats, reporting what the target cannot
+hold, and the results of those tools can be imported into the output
+layout of \gtopt{} for comparison.  Post-processing tools compute
+per-project cost recovery at the marginal prices, private-investor
+cash flows under market remuneration rules, marginal emission factors
+and the market of a unit added to a solved case.  A terminal dashboard follows a run live
 (Fig.~\ref{fig:tui}): stage progress, SDDP bounds and gap per iteration,
 per-scene costs, solver statistics and resource use.  A browser
 application creates and edits cases, draws the electrical and hydro
 topology, submits runs and plots the results (Fig.~\ref{fig:gui}), and
 a web service exposes the same functions as a REST API for batch use.
+A Model Context Protocol server gives AI assistants typed access to the
+same tools (case validation, runs as background jobs, result summaries
+and case derivation); it is read-only by default and confined to one
+directory tree.
 
 \begin{figure}[t]
   \centering
@@ -218,9 +340,11 @@ a web service exposes the same functions as a REST API for batch use.
 \subsection{Engineering Practice}
 
 The C++ library, the Python tools and the web services are covered by
-unit and integration test suites (more than 5\,000 C++ test cases),
-static analysis (clang-tidy and CodeQL), a thread sanitizer and coverage
-measurement, run in continuous integration.  The test suite includes
+unit and integration test suites (more than 6\,000 C++ test cases),
+static analysis (clang-tidy and CodeQL), thread, address and
+undefined-behaviour sanitizers, fuzzing of the input parsers and
+coverage measurement, run in continuous integration or in a nightly
+validation.  The test suite includes
 the benchmark cases of Section~\ref{sec:validation}, reference results
 for each case, and solver-specific tolerances where backends may return
 different optimal dual vertices.

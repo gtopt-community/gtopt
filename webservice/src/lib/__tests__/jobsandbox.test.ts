@@ -159,3 +159,143 @@ describe("redactJobTokens / publicJobError", () => {
     expect(publicJobError(null, "SIGKILL")).toContain("terminated by SIGKILL");
   });
 });
+
+// ---------------------------------------------------------------------------
+// Extra-argument allow-list, resource limits, job command
+// ---------------------------------------------------------------------------
+
+import {
+  DEFAULT_PRLIMIT,
+  EXTRA_ARGS_ALLOWED,
+  checkExtraArgs,
+  jobCommand,
+  jobLimits,
+  splitExtraArgs,
+} from "../jobsandbox";
+
+describe("checkExtraArgs", () => {
+  const ok = (args: string[]) => expect(checkExtraArgs(args, {})).toEqual({ ok: true, args });
+  const bad = (args: string[], msg: RegExp) => {
+    const res = checkExtraArgs(args, {});
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toMatch(msg);
+  };
+
+  it("accepts allowed flags in both value forms", () => {
+    ok([]);
+    ok(["--write-out", "all"]);
+    ok(["--write-out=sol,dual"]);
+    ok(["--solver", "highs", "-t", "4", "--use-single-bus"]);
+    ok(["--use-kirchhoff=false", "--aperture-chunk-size", "-1"]);
+    ok(["--sddp-convergence-tol", "1e-5", "--quiet"]);
+    ok(["--set", "sddp_options.max_iterations=5"]);
+    ok(["--set=solver_options.threads=2"]);
+  });
+
+  it("refuses flags that are not on the list", () => {
+    bad(["--lp-file", "x"], /not allowed/);
+    bad(["--json-file=out.json"], /not allowed/);
+    bad(["--config", "/etc/x"], /not allowed/);
+    bad(["--log-directory", "/tmp"], /not allowed/);
+    bad(["--lp-debug"], /not allowed/);
+    bad(["-T"], /not allowed/);
+    bad(["case.json"], /not allowed/);
+  });
+
+  it("refuses a missing value and unsafe values", () => {
+    bad(["--solver"], /needs a value/);
+    bad(["--solver", "/opt/evil.so"], /not allowed/);
+    bad(["--solver", "--lp-file"], /not allowed/);
+    bad(["--threads=~"], /not allowed/);
+  });
+
+  it("refuses path, debug and malformed --set assignments", () => {
+    bad(["--set", "output_directory=x"], /path or debug/);
+    bad(["--set", "sddp_options.cut_directory=x"], /path or debug/);
+    bad(["--set", "lp_debug=true"], /path or debug/);
+    bad(["--set", "sddp_options.fcut_log=true"], /path or debug/);
+    bad(["--set", "noequals"], /key=value/);
+    bad(["--set", "a b=1"], /invalid key/);
+    bad(["--set", "method=../x"], /value not allowed/);
+  });
+
+  it("every allow-listed flag is a long option", () => {
+    for (const name of Object.keys(EXTRA_ARGS_ALLOWED)) {
+      expect(name.startsWith("--")).toBe(true);
+    }
+  });
+
+  it("policy any passes everything; an unknown policy is an error", () => {
+    expect(checkExtraArgs(["--lp-file", "/x"], { GTOPT_EXTRA_ARGS_POLICY: "any" })).toEqual({
+      ok: true,
+      args: ["--lp-file", "/x"],
+    });
+    const res = checkExtraArgs([], { GTOPT_EXTRA_ARGS_POLICY: "loose" });
+    expect(res.ok).toBe(false);
+    expect(checkExtraArgs(["--quiet"], { GTOPT_EXTRA_ARGS_POLICY: "" }).ok).toBe(true);
+  });
+
+  it("splitExtraArgs splits on whitespace", () => {
+    expect(splitExtraArgs(undefined)).toEqual([]);
+    expect(splitExtraArgs("  --write-out   all \n")).toEqual(["--write-out", "all"]);
+  });
+});
+
+describe("jobLimits", () => {
+  it("is empty by default", () => {
+    expect(jobLimits({})).toEqual({ ok: true, prlimitArgs: [] });
+  });
+
+  it("maps every limit to a prlimit option", () => {
+    expect(
+      jobLimits({
+        GTOPT_JOB_MAX_MEMORY_BYTES: "1000",
+        GTOPT_JOB_MAX_CPU_SECONDS: "60",
+        GTOPT_JOB_MAX_FILE_BYTES: "2000",
+        GTOPT_JOB_MAX_PROCESSES: " 64 ",
+      })
+    ).toEqual({ ok: true, prlimitArgs: ["--as=1000", "--cpu=60", "--fsize=2000", "--nproc=64"] });
+  });
+
+  it("refuses non-positive or non-numeric limits", () => {
+    for (const v of ["0", "-1", "1e9", "10G", "x"]) {
+      expect(jobLimits({ GTOPT_JOB_MAX_CPU_SECONDS: v }).ok).toBe(false);
+    }
+  });
+});
+
+describe("jobCommand", () => {
+  it("runs gtopt directly without limits", () => {
+    const res = jobCommand("/bin/gtopt", "case.json", "/j/out", "/j/logs", {
+      GTOPT_EXTRA_ARGS: "--write-out all",
+    });
+    expect(res).toEqual({
+      ok: true,
+      command: {
+        program: "/bin/gtopt",
+        args: ["case.json", "--write-out", "all", ...jobForcedOptions("/j/out", "/j/logs")],
+      },
+    });
+  });
+
+  it("wraps gtopt in prlimit when limits are set", () => {
+    const res = jobCommand("/bin/gtopt", "case.json", "/o", "/l", {
+      GTOPT_JOB_MAX_MEMORY_BYTES: "1024",
+    });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.command.program).toBe(DEFAULT_PRLIMIT);
+      expect(res.command.args.slice(0, 4)).toEqual(["--as=1024", "--", "/bin/gtopt", "case.json"]);
+    }
+    const custom = jobCommand("/bin/gtopt", "c.json", "/o", "/l", {
+      GTOPT_JOB_MAX_CPU_SECONDS: "5",
+      GTOPT_PRLIMIT: "/opt/prlimit",
+    });
+    expect(custom.ok && custom.command.program).toBe("/opt/prlimit");
+  });
+
+  it("propagates argument and limit errors", () => {
+    expect(jobCommand("g", "c", "o", "l", { GTOPT_EXTRA_ARGS: "--lp-file x" }).ok).toBe(false);
+    expect(jobCommand("g", "c", "o", "l", { GTOPT_JOB_MAX_CPU_SECONDS: "x" }).ok).toBe(false);
+  });
+});

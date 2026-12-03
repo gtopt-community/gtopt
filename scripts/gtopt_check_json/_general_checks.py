@@ -476,6 +476,22 @@ def check_future_cost_aliases(planning: dict[str, Any]) -> list[Finding]:
     return findings
 
 
+def _cut_file_header(path: Any) -> list[str] | None:
+    """Column names of a boundary-cut file: text CSV or certified Parquet.
+
+    A Parquet cut file (first bytes ``PAR1``) carries the same
+    columns as the CSV in its schema.
+    """
+    with open(path, "rb") as fh:
+        magic = fh.read(4)
+    if magic == b"PAR1":
+        import pyarrow.parquet as pq  # noqa: PLC0415
+
+        return list(pq.read_schema(path).names)
+    with open(path, encoding="utf-8", newline="") as fh:
+        return next(csv.reader(fh), None)
+
+
 def check_boundary_cuts(
     planning: dict[str, Any],
     base_dir: str = "",
@@ -532,10 +548,8 @@ def check_boundary_cuts(
     # warning that named the fixed columns themselves
     # (``"iteration"``, ``"scene"``, ``"rhs"``) as unknowns.
     try:
-        with open(cuts_path, encoding="utf-8", newline="") as fh:
-            reader = csv.reader(fh)
-            header_row = next(reader, None)
-    except OSError as exc:
+        header_row = _cut_file_header(cuts_path)
+    except (OSError, ValueError) as exc:
         findings.append(
             Finding(
                 check_id="boundary_cuts",
@@ -555,7 +569,7 @@ def check_boundary_cuts(
     # Format: [iteration,]scene,rhs,StateVar1,...
     # The legacy leading ``name`` column was retired in 2026-05 but is
     # still listed as fixed so any legacy file on disk still parses.
-    fixed_cols = {"name", "iteration", "scene", "rhs"}
+    fixed_cols = {"name", "phase", "iteration", "scene", "rhs"}
     state_var_start = 0
     for i, col_name in enumerate(columns):
         if col_name.lower() not in fixed_cols:

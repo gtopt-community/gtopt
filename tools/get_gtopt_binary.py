@@ -261,6 +261,23 @@ def find_gtopt_binary() -> str | None:
 # ---------------------------------------------------------------------------
 
 
+def _place_defaults_file(bin_dir: pathlib.Path) -> None:
+    """Move ``gtopt-defaults.conf`` from ``bin_dir`` to the fixed
+    ``bin_dir/../share/gtopt/`` path the binary reads (mode 0644)."""
+    flat = bin_dir / "gtopt-defaults.conf"
+    if not flat.is_file():
+        log.warning(
+            "artifact has no gtopt-defaults.conf: the binary will refuse to "
+            "start (artifact from an older build?)"
+        )
+        return
+    target = bin_dir.parent / "share" / "gtopt" / "gtopt-defaults.conf"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(flat), target)
+    target.chmod(0o644)
+    log.info("  defaults file: %s", target)
+
+
 def download_gtopt_from_ci(
     dest_dir: pathlib.Path = _DEFAULT_CI_BIN_DIR,
     repo: str = _GITHUB_REPO,
@@ -334,6 +351,10 @@ def download_gtopt_from_ci(
         )
 
     bin_path.chmod(0o755)
+
+    # The built-in option defaults file travels flat in the artifact; the
+    # binary reads it only from <bindir>/../share/gtopt/.
+    _place_defaults_file(dest_dir)
 
     # Make solver plugin .so files executable (dlopen requires +x on some systems)
     for so_file in dest_dir.glob("libgtopt_solver_*.so"):

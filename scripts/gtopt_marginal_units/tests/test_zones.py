@@ -17,6 +17,7 @@ import pytest
 from gtopt_canonical_feed import Bus, Line, Topology
 from gtopt_marginal_units._zones import (
     build_ptdf,
+    dc_link_uids,
     estimate_flows,
     partition_zones,
     zones_to_components,
@@ -266,3 +267,33 @@ def test_build_ptdf_isolated_bus_component_yields_no_rows():
     assert ptdf.shape == (0, 1)
     assert line_uids == []
     assert bus_uids == [42]
+
+
+def test_ptdf_skip_dc_links_builds_over_kvl_lines():
+    """a reactance-less line is a DC link, not a KVL row."""
+    buses = [Bus(uid=i, name=f"b{i}") for i in (1, 2, 3)]
+    lines = [
+        Line(uid=100, bus_a_uid=1, bus_b_uid=2, tmax_ab=50, tmax_ba=50, reactance=0.05),
+        Line(uid=200, bus_a_uid=2, bus_b_uid=3, tmax_ab=50, tmax_ba=50, reactance=None),
+    ]
+    topo = Topology(buses=buses, generators=[], lines=lines)
+    assert dc_link_uids(topo) == {200}
+    with pytest.raises(InputValidationError, match="reactance"):
+        build_ptdf(topo)
+    ptdf, line_uids, bus_uids = build_ptdf(topo, skip_dc_links=True)
+    row = {u: i for i, u in enumerate(line_uids)}
+    col = {u: j for j, u in enumerate(bus_uids)}
+    assert not ptdf[row[200]].any()
+    # Bus 3 is its own AC island: it moves no KVL flow.
+    assert not ptdf[:, col[3]].any()
+    assert ptdf[row[100], col[2]] == pytest.approx(-1.0)
+
+
+def test_ptdf_skip_dc_links_still_rejects_non_positive_reactance():
+    buses = [Bus(uid=i, name=f"b{i}") for i in (1, 2)]
+    lines = [
+        Line(uid=1, bus_a_uid=1, bus_b_uid=2, tmax_ab=50, tmax_ba=50, reactance=0.0),
+    ]
+    topo = Topology(buses=buses, generators=[], lines=lines)
+    with pytest.raises(InputValidationError, match="reactance"):
+        build_ptdf(topo, skip_dc_links=True)

@@ -80,7 +80,6 @@ def _process(topology: Topology, cells: Cells, out: Path, **kw):
         "tol": TOL,
         "merit_ladder_depth": 0,
         "single_bus": False,
-        "zone_mode": "lp-duals",
         "demand_fail_cost": 1000.0,
     }
     params.update(kw)
@@ -302,6 +301,50 @@ def test_loss_factor_summary_warnings(tmp_path, monkeypatch, caplog):
         "STORAGE marginal",
     ):
         assert needle in text
+
+
+@pytest.mark.parametrize(
+    ("clamp", "label", "treatment"),
+    [
+        (False, "storage_marginal", "kept as it is"),
+        (True, "storage_clamped", "clamped to 0"),
+    ],
+)
+def test_negative_lmp_summary_mode(
+    tmp_path, monkeypatch, caplog, clamp, label, treatment
+):
+    rows = [
+        _recipe("negative", -1.0, neg="no_marginal"),
+        _recipe("missing", neg=label),
+    ]
+    monkeypatch.setattr(mu, "build_recipes_for_cell", lambda **_kw: ([], list(rows)))
+    monkeypatch.setattr(
+        mu,
+        "write_dataset",
+        lambda *_a, **_kw: SimpleNamespace(
+            rows_per_bus=0,
+            rows_per_zone=0,
+            rows_merit_ladder=0,
+            rows_price_recipe=0,
+        ),
+    )
+    cells = Cells(
+        dispatch=_frame("gen_uid", "dispatch", {10: 50.0}),
+        lmp=_frame("bus_uid", "lmp", {1: 10.0, 2: 10.0}),
+    )
+    topo = Topology(buses=_two_bus().buses, generators=_two_bus().generators)
+    with caplog.at_level(logging.WARNING, logger="gtopt_marginal_units"):
+        _process(
+            topo,
+            cells,
+            tmp_path,
+            clamp_negative_lmp=clamp,
+            neg_lmp_emissions="zero" if clamp else "walk_up",
+        )
+    assert f"negative_lmp_kind == '{label}'" in caplog.text
+    assert treatment in caplog.text
+    emission_text = "neg_lmp_renewable_spill" if clamp else "(walk_up)"
+    assert emission_text in caplog.text
 
 
 def test_summary_without_recipe_rows(tmp_path, monkeypatch, caplog):

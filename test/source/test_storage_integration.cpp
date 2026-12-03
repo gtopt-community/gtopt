@@ -187,7 +187,7 @@ struct DaySolution
   const auto sol = li.get_col_sol();
   const auto& bat = sys.elements<BatteryLP>().front();
   for (const auto& [buid, col] : bat.energy_cols_at(scenario, stage)) {
-    out.soc.push_back(bat.to_physical(sol[col]));
+    out.soc.push_back(sol[col]);
   }
   const auto& finp = bat.finp_cols_at(scenario, stage);
   const auto& fout = bat.fout_cols_at(scenario, stage);

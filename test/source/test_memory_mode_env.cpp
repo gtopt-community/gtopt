@@ -12,6 +12,8 @@
 #include <doctest/doctest.h>
 #include <gtopt/planning_options_lp.hpp>
 
+#include "config_test_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -23,35 +25,14 @@ namespace
 struct ScopedMemoryModeEnv
 {
   explicit ScopedMemoryModeEnv(const char* value)
+      : env_ {"GTOPT_MEMORY_MODE",
+              value != nullptr ? std::optional<std::string> {value}
+                               : std::nullopt}
   {
-    if (const char* const prev = std::getenv("GTOPT_MEMORY_MODE");
-        prev != nullptr)
-    {
-      prev_ = prev;
-    }
-    if (value != nullptr) {
-      ::setenv("GTOPT_MEMORY_MODE", value, 1);
-    } else {
-      ::unsetenv("GTOPT_MEMORY_MODE");
-    }
   }
-
-  ~ScopedMemoryModeEnv()
-  {
-    if (prev_.has_value()) {
-      ::setenv("GTOPT_MEMORY_MODE", prev_->c_str(), 1);
-    } else {
-      ::unsetenv("GTOPT_MEMORY_MODE");
-    }
-  }
-
-  ScopedMemoryModeEnv(const ScopedMemoryModeEnv&) = delete;
-  ScopedMemoryModeEnv(ScopedMemoryModeEnv&&) = delete;
-  ScopedMemoryModeEnv& operator=(const ScopedMemoryModeEnv&) = delete;
-  ScopedMemoryModeEnv& operator=(ScopedMemoryModeEnv&&) = delete;
 
 private:
-  std::optional<std::string> prev_;
+  gtopt::test::config::ScopedEnv env_;
 };
 
 [[nodiscard]] auto opts_with_low_memory(LowMemoryMode mode) -> PlanningOptionsLP

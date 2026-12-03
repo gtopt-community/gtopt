@@ -13,6 +13,13 @@ that drives the rows of the ``options`` worksheet in igtopt's Excel
 template (and any other consumer that needs the canonical option
 catalog).
 
+The default column of an option with a built-in default is read from
+gtopt's defaults file (``share/gtopt/gtopt-defaults.conf``, bundled as
+``gtopt_shared/data/gtopt-defaults.conf``) via
+:func:`gtopt_shared.builtin_defaults.builtin_default`, so it can never
+drift from the solver.  ``test_builtin_defaults_sync.py`` checks the rows
+that still carry a literal.
+
 Lifted from ``igtopt/_options_meta.py`` to ``gtopt_shared/`` on 2026-06-06
 as part of issue #507 Phase 1.  The original ``igtopt._options_meta``
 module remains as a thin re-export shim for backward compatibility.
@@ -21,6 +28,8 @@ module remains as a thin re-export shim for backward compatibility.
 from __future__ import annotations
 
 from typing import Any
+
+from gtopt_shared.builtin_defaults import builtin_default as _builtin
 
 # Keys that belong inside the ``sddp_options`` JSON sub-object.
 # Must match the fields in ``json_data_contract<SddpOptions>`` in
@@ -46,6 +55,7 @@ SDDP_OPTION_KEYS: frozenset[str] = frozenset(
         "fact_max_cycles",
         "fcut_log",
         "multi_cut_threshold",
+        "feasibility_cut_links",
         "apertures",
         "num_apertures",
         "aperture_selection_mode",
@@ -63,6 +73,9 @@ SDDP_OPTION_KEYS: frozenset[str] = frozenset(
         "aperture_solve_mode",
         "aperture_screen_count",
         "aperture_seed_basis",
+        "aperture_infeasibility",
+        "aperture_fcut_sharing",
+        "aperture_fcut_after_drops",
         "basis_cross_mode",
         "boundary_cuts_file",
         "boundary_cuts_mode",
@@ -81,6 +94,8 @@ SDDP_OPTION_KEYS: frozenset[str] = frozenset(
         "stationary_tol",
         "stationary_window",
         "stationary_gap_ceiling",
+        "stationary_gap_floor",
+        "stationary_bound",
         "terminal_failure_threshold",
         "convergence_mode",
         "convergence_confidence",
@@ -90,6 +105,7 @@ SDDP_OPTION_KEYS: frozenset[str] = frozenset(
         "update_lp_skip",
         "forward_sampling_mode",
         "integer_cuts_mode",
+        "strengthened_mip_time_limit",
         "forward_solver_options",
         "forward_max_fallbacks",
         "forward_fail_stop",
@@ -103,6 +119,7 @@ SDDP_OPTION_KEYS: frozenset[str] = frozenset(
         "pool_swap_growth_mb",
         "low_memory_mode",
         "memory_codec",
+        "memory_checksum",
         "lp_debug_passes",
     }
 )
@@ -117,6 +134,7 @@ CASCADE_OPTION_KEYS: frozenset[str] = frozenset(
         "sddp_options",
         "level_array",
         "write_level_outputs",
+        "model_options_inherit",
     }
 )
 
@@ -152,6 +170,92 @@ SANITY_OPTION_KEYS: frozenset[str] = frozenset(
         "line_x_pu_max",
         "line_xr_max",
         "max_offenders",
+        "seepage_check",
+        "seepage_tolerance",
+        "bound_check",
+        "bound_check_max_lines",
+        "pampl_limits",
+    }
+)
+
+# Keys that belong inside the ``resource_limits`` JSON sub-object.
+# Must match ``json_data_contract<ResourceLimits>``.  In the flat Excel
+# sheet they carry a ``resource_limits_`` prefix
+# (``resource_limits_max_blocks`` → ``resource_limits.max_blocks``).
+RESOURCE_LIMIT_OPTION_KEYS: frozenset[str] = frozenset(
+    {
+        "max_scenarios",
+        "max_stages",
+        "max_blocks",
+        "max_lp_rows",
+        "max_lp_cols",
+        "max_lp_nonzeros",
+        "max_input_file_size",
+    }
+)
+
+# Keys that belong inside the ``integrity_options`` JSON sub-object.
+# Must match ``json_data_contract<IntegrityOptions>``.  In the flat Excel
+# sheet they carry an ``integrity_`` prefix (``integrity_manifest`` →
+# ``manifest``).
+INTEGRITY_OPTION_KEYS: frozenset[str] = frozenset(
+    {
+        "manifest",
+        "fingerprint_level",
+        "deterministic",
+        "policy_file",
+        "policy_signature",
+        "cut_verify",
+        "cut_trust_dir",
+        "cut_text_output",
+        "cut_parquet_manifest",
+        "cascade_cut_seal",
+        "cascade_cut_seal_digest",
+        "cut_page_checksum",
+        "hot_start_cut_verify",
+        "hot_start_cut_splice",
+        "hot_start_cut_phase_map",
+        "hot_start_cut_state_map",
+        "hot_start_cut_source_discount_rate",
+        "hot_start_cut_pv_offset_hours",
+        "security_checks",
+        "input_verify",
+        "case_trust_dir",
+        "case_credential",
+        "output_cert",
+        "output_sign_key",
+        "decrypt_key_file",
+        "encrypt_outputs",
+        "seal_recipients",
+        "confidential_audit",
+        "bidder_keys_dir",
+        "require_bidder_signature",
+    }
+)
+
+# Keys that belong inside the ``reserve_market_options`` JSON sub-object.
+# Must match ``json_data_contract<ReserveMarketOptions>``.  In the flat
+# Excel sheet they carry a ``reserve_market_`` prefix
+# (``reserve_market_clearing_rule`` → ``clearing_rule``).
+RESERVE_MARKET_OPTION_KEYS: frozenset[str] = frozenset(
+    {
+        "clearing_rule",
+        "priority_rhs",
+        "epsilon",
+        "bid_cost",
+        "semicontinuous",
+        "settlement",
+        "settlement_nonbidder_cost",
+        "cap_margin",
+        "delta_array",
+        "offer_time_scope",
+        "offer_quantity_source",
+        "delta_table",
+        "raw_bands",
+        "raw_zero_price",
+        "raw_invalid_rows",
+        "raw_hour_base",
+        "publish_requirement_dual",
     }
 )
 
@@ -161,7 +265,10 @@ PREFIXED_OPTION_SECTIONS: dict[str, str] = {
     "solver_": "solver_options",
     "monolithic_": "monolithic_options",
     "sanity_": "sanity_options",
+    "integrity_": "integrity_options",
+    "reserve_market_": "reserve_market_options",
     "cascade_": "cascade_options",
+    "resource_limits_": "resource_limits",
 }
 
 # Keys that belong inside the ``monolithic_options`` JSON sub-object.
@@ -250,6 +357,7 @@ MODEL_OPTION_KEYS: frozenset[str] = frozenset(
         "transition_status_rows",  # removed 2026-11-26: parsed, ignored
         "startup_tier_integrality",
         "naming_dialect",
+        "units_mode",
         "kirchhoff_mode",
         "line_losses_mode",
         "dc_line_reactance_threshold",
@@ -264,29 +372,152 @@ MODEL_OPTION_KEYS: frozenset[str] = frozenset(
         "loss_overflow_cost",
         "loss_secant_segments",
         "loss_use_sos2",
+        "sos2_fallback",
         "loss_segment_bound",
         "line_thermal_limit_mode",
+        "line_losses_pwl",
+        "line_losses_tangent_points",
         "line_direction_mode",
+        "seepage_mode",
         "network_model",
         "mva_polygon_sides",
+        "mva_polygon_inscribed",
+        "ldf_radiality",
+        "ldf_loop_rows",
+        "ldf_mesh_form",
+        "ldf_vmin_margin",
+        "ldf_vmax_margin",
+        "ldf_voltage_max",
+        "ldf_boundary_q",
+        "ldf_boundary_pf",
+        "ldf_boundary_q_cost",
+        "ldf_disjunction",
+        "ldf_big_m",
+        "ldf_q_loss_segments",
+        "ldf_q_loss_guard",
+        "ldf_radiality_form",
+        "ldf_ac_check",
+        "ldf_ac_method",
+        "ldf_ac_tolerance",
+        "ldf_ac_fractional",
+        "ldf_slp_iterations",
+        "ldf_slp_tolerance",
+        "ldf_slp_obj_tolerance",
+        "ldf_slp_damping",
+        "ldf_slp_trust_region",
+        "ldf_slp_fix_integers",
+        "ldf_calibrate",
+        "ldf_ac_slack",
+        "ldf_ac_threads",
+        "ldf_ac_block_stride",
+        "ldf_use_smax",
+        "ldf_use_vset",
+        "ac_check",
+        "ac_check_slack",
+        "ac_check_q_limits",
+        "ac_check_shunt_control",
+        "ac_check_shunt_dispatch",
+        "ac_check_tolerance",
+        "ac_check_threads",
+        "ac_check_base_mva",
+        "ac_check_iterations",
+        "ac_check_derate_tolerance",
+        "ac_check_derate_damping",
+        "ac_check_derate_strategy",
+        "ac_check_derate_freeze_after",
+        "ac_check_reactive_candidates",
+        "ac_check_reactive_step",
+        "ac_check_reactive_candidate_model",
+        "ac_check_reactive_candidates_pv",
+        "ac_check_reactive_invest",
+        "ac_check_reactive_candidate_cost",
+        "ac_check_loss_update",
+        "ac_check_mva_update",
+        "ac_check_voltage_rows",
+        "ac_check_voltage_row_cost",
+        "ac_check_voltage_trust_region",
+        "ac_check_reoptimize_investment",
+        "ac_check_max_mip_resolves",
+        "ac_check_chunk_mode",
+        "ac_check_chunk_size",
+        "ac_check_warm_start",
+        "ac_check_warm_max_iterations",
+        "ac_check_vmin_floor",
+        "ac_check_linear_solver",
+        "ac_check_lu_pivot_mode",
+        "ac_check_lu_growth_limit",
+        "ac_check_cold_start",
+        "ac_check_validator",
+        "ac_check_blocks",
+        "ac_check_block_selectors",
+        "ac_check_blocks_per_selector",
+        "ac_check_selection_scope",
+        "ac_check_subset_apply",
+        "ac_check_block_hours",
+        "ac_check_block_uids",
+        "ac_opf_mode",
+        "ac_opf_solver",
+        "ac_opf_blocks",
+        "ac_opf_warm_start",
+        "ac_opf_nlp_linear_solver",
+        "ac_opf_tolerance",
+        "ac_opf_max_iterations",
+        "ac_opf_load_shed",
+        "ac_opf_redispatch_premium",
+        "ac_opf_vmin",
+        "ac_opf_vmax",
+        "ac_check_calibrate",
+        "ac_check_calibrate_zones",
+        "ac_check_calibrate_margin",
+        "ac_check_calibrate_slack_q",
+        "contingency_mode",
+        "contingency_auto",
+        "contingency_min_kv",
+        "contingency_phases",
+        "contingency_screening",
+        "contingency_rating",
+        "contingency_penalty",
+        "contingency_tolerance",
+        "contingency_max_rows_per_round",
+        "contingency_max_rounds",
+        "contingency_lodf_threshold",
+        "contingency_islanding",
         "prev_stage_link",
         "use_line_dlr",
+        "candidate_line_kvl_disjunctive",
+        "kvl_big_m_mode",
+        "power_scale_mode",
+        "candidate_line_kvl_indicator",
+        "expansion_capacity_bound_mode",
+        "default_expansion_capacity_bound",
         "dlr_limit_mode",
         "overload_slack_bound",
         "max_overload_ratio",
         "outage_reserve_mode",
         "periodic_storage",
+        "auto_relax_unchargeable_close",
         "theta_max",
         "auto_scale",
+        "auto_scale_batteries",
+        "auto_scale_storage",
         "state_violation_cost",
         "demand_fail_rhs_shift",
         "objective_mode",
+        "emission_slack_zone",
         "strict_storage_emin",
         "lp_reduction",
         "allow_oversupply",
         "battery_annual_standing_loss",
         "battery_annual_loss",  # legacy alias (gtopt-legacy dialect)
+        "line_losses_lower_bound",  # deprecated alias of line_losses_pwl
+        "battery_cost_eps",
         "battery_power_envelope",
+        "battery_energy_envelope",
+        "battery_simultaneity_check",
+        "battery_simultaneity_tol",
+        "battery_flow_mode",
+        "battery_spill_check",
+        "battery_spill_tol",
         "ramp_formula",
         "ramp_wrap",
         "uc_formulation",
@@ -294,6 +525,7 @@ MODEL_OPTION_KEYS: frozenset[str] = frozenset(
         "reservoir_storage_integration",
         "battery_storage_integration",
         "long_transition",
+        "battery_commitment_model",
         "commitment_breaks",
     }
 )
@@ -357,11 +589,13 @@ INTENTIONAL_OPTION_KEY_OVERLAPS: frozenset[str] = frozenset(
 #   reserve_fail_cost → reserve_shortage_cost  (model)
 #   hydro_fail_cost   → hydro_spill_cost       (model)
 #   battery_annual_loss → battery_annual_standing_loss  (model)
+#   line_losses_lower_bound → line_losses_pwl  (model; deprecated)
 LEGACY_OPTION_KEY_ALIASES: frozenset[str] = frozenset(
     {
         "reserve_fail_cost",
         "hydro_fail_cost",
         "battery_annual_loss",
+        "line_losses_lower_bound",
     }
 )
 
@@ -379,27 +613,35 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     # ------------------------------------------------------------------
     # Model options (nested into "model_options" in JSON output)
     # ------------------------------------------------------------------
-    ("demand_fail_cost", "[model] Penalty for unserved load [$/MWh]", 1000),
+    (
+        "demand_fail_cost",
+        "[model] Penalty for unserved load [$/MWh]",
+        _builtin("model_options", "demand_fail_cost"),
+    ),
     (
         "reserve_shortage_cost",
         "[model] Penalty for unserved spinning reserve [$/MW]",
         5000,
     ),
-    ("use_line_losses", "[model] Enable line loss modelling (true/false)", True),
+    (
+        "use_line_losses",
+        "[model] Enable line loss modelling (true/false)",
+        _builtin("model_options", "use_line_losses"),
+    ),
     (
         "loss_segments",
         "[model] Number of piecewise-linear loss segments (1=linear only)",
-        1,
+        _builtin("model_options", "loss_segments"),
     ),
     (
         "use_kirchhoff",
         "[model] Apply DC Kirchhoff OPF constraints (true/false)",
-        True,
+        _builtin("model_options", "use_kirchhoff"),
     ),
     (
         "use_single_bus",
         "[model] Copper-plate (no network) mode – ignores all line limits (true/false)",
-        False,
+        _builtin("model_options", "use_single_bus"),
     ),
     (
         "kirchhoff_threshold",
@@ -409,11 +651,12 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     (
         "scale_objective",
         "[model] Divide objective coefficients by this value for solver numerics",
-        1000,
+        _builtin("model_options", "scale_objective"),
     ),
     (
         "scale_theta",
-        "[model] Angle variable scaling factor (default: 1000)",
+        "[model] Angle variable scaling factor (template example: 1000 = "
+        "milliradians; unset = auto-scaled)",
         1000,
     ),
     (
@@ -429,7 +672,7 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "'fixed' (default, integers fixed at the incumbent), 'relaxed' "
         "(LP relaxation of the MIP) or 'fast_start' (fixed except fast-start "
         "commitments).  Dispatch is unchanged.",
-        "fixed",
+        _builtin("model_options", "pricing_mode"),
     ),
     (
         "risk_measure",
@@ -439,53 +682,53 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "cvar_weight; tail of mass 1 - cvar_alpha chosen by risk_rank_by / "
         "risk_tail.  Monolithic single-phase only.  Use instead of a risk "
         "premium in the wacc, never on top of one.",
-        "expected",
+        _builtin("model_options", "risk_measure"),
     ),
     (
         "cvar_alpha",
         "[model] CVaR tail level alpha in [0, 1): CVaR averages the worst "
         "(1 - alpha) share of scenario costs (default: 0.95)",
-        0.95,
+        _builtin("model_options", "cvar_alpha"),
     ),
     (
         "cvar_weight",
         "[model] Weight lambda in [0, 1] of CVaR in the mean-CVaR objective "
         "(default: 0.5)",
-        0.5,
+        _builtin("model_options", "cvar_weight"),
     ),
     (
         "risk_rank_by",
         "[model] Tail ranking of risk_measure: 'cost' (default, endogenous "
         "system cost, upper-tail cvar only) or 'index' (exogenous "
         "Scenario.risk_index, e.g. a hydrology index)",
-        "cost",
+        _builtin("model_options", "risk_rank_by"),
     ),
     (
         "risk_tail",
         "[model] Tail side: 'upper' (default, highest cost / index) or "
         "'lower' (lowest index; index ranking only)",
-        "upper",
+        _builtin("model_options", "risk_tail"),
     ),
     (
         "fast_start_max_hours",
         "[model] Auto fast-start rule: a commitment without an explicit "
         "fast_start is fast-start when min_up_time and min_down_time are "
         "both <= this many hours (default: 1)",
-        1.0,
+        _builtin("model_options", "fast_start_max_hours"),
     ),
     (
         "transition_integrality",
         "[model] Commitment startup/shutdown integrality: 'auto' (default, "
         "binary), 'continuous' or 'binary'.  Commitment.transition_integrality "
         "overrides it per unit.",
-        "auto",
+        _builtin("model_options", "transition_integrality"),
     ),
     (
         "startup_tier_integrality",
         "[model] Commitment hot/warm/cold start selector integrality: "
         "'continuous' (default; totally unimodular tier rows) or 'integer'.  "
         "Commitment.startup_tier_integrality overrides it per unit.",
-        "continuous",
+        _builtin("model_options", "startup_tier_integrality"),
     ),
     (
         "naming_dialect",
@@ -494,6 +737,15 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "behaviour.  Drives the input warn pass at JSON parse time and the "
         "output rename pass at planning.json write time.",
         None,
+    ),
+    (
+        "units_mode",
+        "[model] Strictness of unit strings read from files (SI unit "
+        "catalog share/gtopt/units_catalog.json): 'strict' "
+        "(default; unknown units, case-variants such as KWh and deprecated "
+        "aliases are errors) or 'lenient' (deprecated aliases warn and "
+        "normalize).",
+        "strict",
     ),
     # ------------------------------------------------------------------
     # Simulation fields (moved into "simulation" in JSON output)
@@ -608,7 +860,7 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     (
         "cut_directory",
         "[sddp] Directory for SDDP Benders cut files",
-        "cuts",
+        _builtin("sddp_options", "cut_directory"),
     ),
     (
         "api_enabled",
@@ -670,6 +922,13 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         None,
     ),
     (
+        "feasibility_cut_links",
+        '[sddp] Links in the aggregated forward-pass feasibility cut: "all" '
+        '(default; every priced link, valid with coupled reservoirs) or "plp" '
+        "(PLP parity; drops links whose slack barely moved)",
+        None,
+    ),
+    (
         "num_apertures",
         "[sddp] Number of backward-pass apertures",
         None,
@@ -716,27 +975,27 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     (
         "max_cuts_per_phase",
         "[sddp] Max retained cuts per (scene,phase) LP (0=unlimited, no pruning)",
-        0,
+        _builtin("sddp_options", "max_cuts_per_phase"),
     ),
     (
         "cut_prune_interval",
         "[sddp] Iterations between cut pruning passes (requires max_cuts_per_phase>0)",
-        10,
+        _builtin("sddp_options", "cut_prune_interval"),
     ),
     (
         "prune_dual_threshold",
         "[sddp] Dual threshold for inactive cut detection during pruning",
-        1e-8,
+        _builtin("sddp_options", "prune_dual_threshold"),
     ),
     (
         "single_cut_storage",
         "[sddp] Store cuts per-scene only, build combined on demand (saves memory)",
-        False,
+        _builtin("sddp_options", "single_cut_storage"),
     ),
     (
         "max_stored_cuts",
         "[sddp] Max stored cuts per scene (0=unlimited; oldest dropped first)",
-        0,
+        _builtin("sddp_options", "max_stored_cuts"),
     ),
     (
         "simulation_mode",
@@ -748,6 +1007,20 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "[sddp] Refuse a stationary stop while the signed gap >= this "
         "value (default: 0.02 = 2 %; negative gaps pass; 1.0 disables)",
         None,
+    ),
+    (
+        "stationary_gap_floor",
+        "[sddp] Opt-in: refuse a stationary stop while the signed gap <= "
+        "this value (LB above UB, expected with cuts from a different "
+        "system; default: -1e30 = off; e.g. -0.05)",
+        None,
+    ),
+    (
+        "stationary_bound",
+        "[sddp] Signal the stationary stop watches: `ub_best` (best UB not "
+        "improving over the window), `ub` (pre-2026-12 |ΔUB| rule), `lb`, "
+        "`either` (UB or LB), `both` or `off` (gap test only)",
+        _builtin("sddp_options", "stationary_bound"),
     ),
     (
         "terminal_failure_threshold",
@@ -862,13 +1135,20 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     ),
     (
         "cascade_level_array",
-        "[cascade] Array of cascade level configurations (JSON value)",
+        "[cascade] Array of cascade level configurations (JSON value); a level's "
+        '`transition.inherit_cuts_missing_key` defaults to `"skip_cut"`',
         None,
     ),
     (
         "cascade_write_level_outputs",
         "[cascade] When `true`, every active level except the last one also runs its SDDP "
         "simulation pass and writes a complete output set into its own subdirectory",
+        None,
+    ),
+    (
+        "cascade_model_options_inherit",
+        '[cascade] How level `model_options` merge: `"cumulative"` (default; onto the '
+        'previous level, warning on inherited overrides) or `"base"` (onto the cascade base)',
         None,
     ),
     # -- GasOptions --------------------------------------------------
@@ -965,7 +1245,7 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     # -- ModelOptions ------------------------------------------------
     (
         "kirchhoff_mode",
-        '[model] KVL formulation: `"cycle_basis"` (loop flow) or `"node_angle"` (B–θ)',
+        '[model] KVL formulation: `"node_angle"` (B–θ, default) or `"cycle_basis"` (loop flow)',
         None,
     ),
     (
@@ -1020,6 +1300,13 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         None,
     ),
     (
+        "sos2_fallback",
+        "[model] SOS2 on a backend without native SOS2 (HiGHS, CBC, MindOpt): "
+        "`error` (default), `binary` (binary segment-selector encoding) or "
+        "`binary_always`",
+        None,
+    ),
+    (
         "theta_max",
         "[model] Bound for voltage-angle variables: `θ ∈ [−theta_max, +theta_max]`",
         None,
@@ -1028,6 +1315,19 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "auto_scale",
         "[model] Enable per-element automatic scaling (reservoir energy/flow, LNG terminal "
         "energy, bus theta) that `PlanningLP` computes at construction time",
+        None,
+    ),
+    (
+        "auto_scale_batteries",
+        "[model] Battery energy auto-scale: power of ten of `emax` (else `capacity`, "
+        "`capmax`); > 1000 MWh scaled down, < 1 MWh up, clamped to [1e-3, 1e6]; "
+        "explicit `variable_scales` win; off under `auto_scale = false`",
+        None,
+    ),
+    (
+        "auto_scale_storage",
+        "[model] Same energy auto-scale for ThermalStorage, HydrogenStorage, "
+        "AmmoniaStorage and AllowancePool",
         None,
     ),
     (
@@ -1059,7 +1359,13 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     (
         "objective_mode",
         '[model] "cost" (default) minimises cost; "emissions" zeroes dispatch costs and charges '
-        "each emission source at its zone price",
+        "each zone's emissions at its price relative to the reference zone (tCO2-eq objective)",
+        None,
+    ),
+    (
+        "emission_slack_zone",
+        "[model] Reference EmissionZone of the emissions objective (unset = the only zone; "
+        '"none" = absolute zone prices)',
         None,
     ),
     (
@@ -1087,10 +1393,55 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         None,
     ),
     (
+        "battery_cost_eps",
+        "[model] $/MWh on BOTH the charge and discharge of every Battery without "
+        "its own `cost_eps`: 0 (off); 0.1 $/MWh recommended to suppress "
+        "simultaneous charge/discharge under negative prices (cycling is "
+        "unprofitable while the price stays above -eps(1+eta_rt)/(1-eta_rt))",
+        None,
+    ),
+    (
         "battery_power_envelope",
         "[model] Emit `p_charge/Pc_max + p_discharge/Pd_max ≤ 1` per block on every battery "
         "converter (`Converter/power_envelope`), cutting simultaneous full-power charge + "
         "discharge",
+        None,
+    ),
+    (
+        "battery_energy_envelope",
+        "[model] Emit the single-period convex-hull facets `a·e_{k-1} + η_in·Δ·p_c ≤ emax` and "
+        "`a·e_{k-1} − Δ·p_d/η_out ≥ emin` per block (`Battery/envelope_up|dn`), cutting "
+        "simultaneous charge + discharge that one direction alone could not hold",
+        None,
+    ),
+    (
+        "battery_simultaneity_check",
+        "[model] Post-solve report of blocks where a battery charges and discharges "
+        "simultaneously (log + `Battery/simultaneous_sol`, `Battery/simultaneous_loss_sol`)",
+        None,
+    ),
+    (
+        "battery_simultaneity_tol",
+        "[model] Tolerance [MW] of `battery_simultaneity_check` on min(charge, discharge)",
+        None,
+    ),
+    (
+        "battery_flow_mode",
+        "[model] Battery formulation: `split` (default, charge + discharge columns, "
+        "equality SoC) or `single` (one signed flow, two SoC rows; exact at "
+        "non-negative prices)",
+        None,
+    ),
+    (
+        "battery_spill_check",
+        "[model] Post-solve energy-spill check of `single`-flow batteries: `warn` "
+        "(default, log + `Battery/spill_sol`), `error` (fail the run) or `off`",
+        None,
+    ),
+    (
+        "battery_spill_tol",
+        "[model] Tolerance of `battery_spill_check`, relative to the block energy "
+        "capacity (default 1e-6)",
         None,
     ),
     (
@@ -1102,6 +1453,23 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "line_thermal_limit_mode",
         "[model] How the line thermal limit treats losses: `flow` (flow variable only, no extra "
         "row), `sending` (sending-end power `f + a·ℓ ≤ tmax`, `a` = sending-bus loss share)",
+        None,
+    ),
+    (
+        "line_losses_pwl",
+        "[model] PWL shape of the `tangent_signed_flow` loss rows: `tangent` "
+        "(outer approximation, underestimates by at most c*(F/K)^2) or `secant` "
+        "(inner approximation, overestimates by at most c*F^2/(4m^2); exact at 0, "
+        "at the nodes and at the rating) or `centered` (secants lowered by c*w^2/8, "
+        "w = F/m: error +-c*F^2/(8m^2), exact at 0).  Deprecated alias: "
+        "`line_losses_lower_bound`",
+        None,
+    ),
+    (
+        "line_losses_tangent_points",
+        "[model] Tangent points of `tangent_signed_flow` (only with "
+        "`line_losses_pwl = tangent`): `midpoint` (default), "
+        "`rating` (exact at 0 and at the rating) or `minimax` (equi-oscillating error)",
         None,
     ),
     (
@@ -1118,10 +1486,633 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         None,
     ),
     (
+        "mva_polygon_inscribed",
+        "[model] Inscribe the `lindistflow` MVA polygons in the circle (radius × "
+        "cos(π/n), so √(P²+Q²) ≤ S holds exactly; default false = circumscribed, "
+        "over-estimate ≤ 1/cos(π/n) − 1)",
+        None,
+    ),
+    (
+        "ldf_radiality",
+        "[model] Radiality rows under `lindistflow`: the in-service lines form a "
+        "spanning forest rooted at the source buses (default false)",
+        None,
+    ),
+    (
+        "ldf_loop_rows",
+        "[model] Loop (KVL) rows under `lindistflow` on meshed networks: `off` "
+        "(default) or `auto` (linearised angle drop on the lines of every loop)",
+        None,
+    ),
+    (
+        "ldf_mesh_form",
+        "[model] Form of the LinDistFlow loop rows: `angle` (default; angle "
+        "columns on meshed buses) or `cycle` (one row per fundamental cycle)",
+        None,
+    ),
+    (
+        "ldf_vmin_margin",
+        "[model] Margin [p.u.] added to every bus `vmin_pu` under `lindistflow` "
+        "(default 0), to cover the LinDistFlow far-end optimism",
+        None,
+    ),
+    (
+        "ldf_vmax_margin",
+        "[model] Margin [p.u.] subtracted from every bus `vmax_pu` under "
+        "`lindistflow` (default 0), to cover the AC voltage rise LinDistFlow "
+        "misses (the series-loss term)",
+        None,
+    ),
+    (
+        "ldf_voltage_max",
+        "[model] Mixed per-zone model under `lindistflow`: buses above this "
+        "nominal voltage [kV] keep the DC model, the others LinDistFlow "
+        "(unset: all LinDistFlow)",
+        None,
+    ),
+    (
+        "ldf_boundary_q",
+        "[model] Reactive power at the DC / LinDistFlow boundary branches: "
+        "`pf_band` (default) or `free`",
+        None,
+    ),
+    (
+        "ldf_boundary_pf",
+        "[model] Power factor of the boundary band (default 0.95)",
+        None,
+    ),
+    (
+        "ldf_big_m",
+        "[model] Big-M of the LinDistFlow replacement drop rows: `bounds` "
+        "(default, from the voltage bounds) or `circuit` (largest drop of "
+        "the circuit in service; per-edge radiality flow bounds)",
+        None,
+    ),
+    (
+        "ldf_q_loss_segments",
+        "[model] Reactive series losses r*Q^2/V^2 under `lindistflow` as N "
+        "secant segments of |Q| (default 0: off)",
+        None,
+    ),
+    (
+        "ldf_q_loss_guard",
+        "[model] Direction binary per line and block so |Q| in the reactive "
+        "losses is exact (default false)",
+        None,
+    ),
+    (
+        "ldf_radiality_form",
+        "[model] Radiality rows: `scf` (default), `st_scf` or `mcf_st`",
+        None,
+    ),
+    (
+        "ldf_disjunction",
+        "[model] Replacement alternatives under `lindistflow`: `big_m` "
+        "(default) or `hull` (one exact drop row, the convex hull)",
+        None,
+    ),
+    (
+        "ldf_boundary_q_cost",
+        "[model] Cost of |Q| at the boundary branches [$/MVArh] (default 0)",
+        None,
+    ),
+    (
+        "ldf_ac_check",
+        "[model] In-process AC power flow of the LinDistFlow solution: `off`, "
+        "`report` (AC check: Bus `vac_sol`, Line `iac_sol`/`lossac_sol`, "
+        "`ac_check_*.csv`), `slp` (sequential LP to AC agreement) (default off)",
+        None,
+    ),
+    (
+        "ldf_ac_method",
+        "[model] AC power flow: `auto` (sweep, loop compensation when meshed, "
+        "Newton fallback), `sweep`, `newton` (default auto)",
+        None,
+    ),
+    (
+        "ldf_ac_tolerance",
+        "[model] AC power-flow tolerance [p.u.] (default 1e-10)",
+        None,
+    ),
+    (
+        "ldf_ac_fractional",
+        "[model] Fractional lines in the AC check: `scale` (admittance x built "
+        "fraction) or `skip` (default scale)",
+        None,
+    ),
+    (
+        "ldf_slp_iterations",
+        "[model] Max re-solves of `ldf_ac_check = slp` (default 8)",
+        None,
+    ),
+    (
+        "ldf_slp_tolerance",
+        "[model] SLP stop: max abs(V_LDF - V_AC) [p.u.] (default 1e-4)",
+        None,
+    ),
+    (
+        "ldf_slp_obj_tolerance",
+        "[model] SLP stop: relative objective change (default 1e-4)",
+        None,
+    ),
+    (
+        "ldf_slp_damping",
+        "[model] SLP under-relaxation of the AC terms in (0, 1] (default 1)",
+        None,
+    ),
+    (
+        "ldf_slp_trust_region",
+        "[model] SLP trust region on every bus w [p.u.^2] (0 = off) (default 0)",
+        None,
+    ),
+    (
+        "ldf_slp_fix_integers",
+        "[model] SLP: fix the integer columns at the first MIP solution (false "
+        "re-solves the MIP) (default true)",
+        None,
+    ),
+    (
+        "ldf_calibrate",
+        "[model] SLP: re-fit the LinDistFlow drop coefficients per line and "
+        "stage from the AC points (calibrated LinDistFlow; default false)",
+        None,
+    ),
+    (
+        "ldf_ac_slack",
+        "[model] Who takes the AC-minus-scheduled P mismatch (the extra "
+        "losses): `single` (the reference bus: a radial feeder's substation), "
+        "`headroom`, `pmax` or `marginal` (distributed over the units by pmax "
+        "− p, by pmax, or over the block's marginal units; Newton) (default "
+        "single)",
+        None,
+    ),
+    (
+        "ldf_ac_threads",
+        "[model] Threads of the AC check (blocks solved in parallel; 0 = "
+        "hardware) (default 0)",
+        None,
+    ),
+    (
+        "ldf_ac_block_stride",
+        "[model] AC-check every k-th block of each stage (1 = every block; > "
+        "1 only for quick runs) (default 1)",
+        None,
+    ),
+    (
+        "ldf_use_smax",
+        "[model] LinDistFlow: Line.smax is the MVA polygon radius and "
+        "Generator.smax adds a (P, Q) capability polygon (default false)",
+        None,
+    ),
+    (
+        "ldf_use_vset",
+        "[model] LinDistFlow: a generator with vset fixes its bus at w = vset^2 "
+        "(default false)",
+        None,
+    ),
+    (
+        "ac_check",
+        "[model] AC validation of the DC dispatch on every block: `off`, "
+        "`report` (Bus `vac_sol`/`thetaac_sol`, Line `iac_sol`/`lossac_sol`/"
+        "`sac_sol`, `ac_check_*.csv`), `derate` (report, then derate the line "
+        "limits by the AC Q flow, book the AC losses and re-solve) (default off)",
+        None,
+    ),
+    (
+        "ac_check_slack",
+        "[model] AC check: who takes the AC-minus-DC mismatch: `single` (the "
+        "reference bus), `headroom` (units by pmax - p), `pmax` (default "
+        "headroom)",
+        None,
+    ),
+    (
+        "ac_check_q_limits",
+        "[model] AC check: PV -> PQ switching at the units' Q limits (default true)",
+        None,
+    ),
+    (
+        "ac_check_shunt_control",
+        "[model] AC check: switch Capacitor steps within their vmin_pu/vmax_pu "
+        "band (default true)",
+        None,
+    ),
+    (
+        "ac_check_shunt_dispatch",
+        "[model] AC check: auto (a switched Capacitor without integer steps "
+        "holds its bus at the band edge, Q continuous in [0, capacity]) or "
+        "steps (every bank switches q_step steps) (default auto)",
+        None,
+    ),
+    (
+        "ac_check_tolerance",
+        "[model] AC check: power-flow tolerance [MVA] (default 1e-8)",
+        None,
+    ),
+    (
+        "ac_check_threads",
+        "[model] AC check: block pool threads (0 = the LP solver pool's count "
+        "and CPU factor, 1 = sequential; results do not depend on it) "
+        "(default 0)",
+        None,
+    ),
+    (
+        "ac_check_base_mva",
+        "[model] AC check: base [MVA] of the impedances of lines without a "
+        "voltage (per-unit lines) (default 100)",
+        None,
+    ),
+    (
+        "ac_check_iterations",
+        "[model] AC check: max LP re-solves of `ac_check = derate` (default 5)",
+        None,
+    ),
+    (
+        "ac_check_derate_tolerance",
+        "[model] AC check: `derate` stop, max change of a limit or booked loss "
+        "[MW] (default 0.1)",
+        None,
+    ),
+    (
+        "ac_check_derate_damping",
+        "[model] AC check: `derate` step after the first iteration, in (0, 1] "
+        "(halved while the change grows) (default 0.5)",
+        None,
+    ),
+    (
+        "ac_check_derate_strategy",
+        "[model] AC check: `derate` with expansion: monotone (derating never "
+        "shrinks), free, freeze (investment fixed after "
+        "ac_check_derate_freeze_after re-solves), capacity_cuts (C >= S_AC on "
+        "overloaded expandable lines) (default monotone)",
+        None,
+    ),
+    (
+        "ac_check_derate_freeze_after",
+        "[model] AC check: re-solves before `freeze` fixes the investment (default 2)",
+        None,
+    ),
+    (
+        "ac_check_reactive_candidates",
+        "[model] AC check: size shunt support at the AC-infeasible blocks and "
+        "write it as Capacitor elements (ac_check_capacitors_s*_p*.json) "
+        "(default false)",
+        None,
+    ),
+    (
+        "ac_check_reactive_step",
+        "[model] AC check: step [MVAr] of the reactive candidates (default 10)",
+        None,
+    ),
+    (
+        "ac_check_reactive_candidate_model",
+        "[model] AC check: emitted reactive banks: switched (continuous), "
+        "stepped or fixed (default switched)",
+        None,
+    ),
+    (
+        "ac_check_reactive_candidates_pv",
+        "[model] AC check: a PV bus whose units hit a Q limit is a reactive "
+        "candidate site like a PQ bus (default true)",
+        None,
+    ),
+    (
+        "ac_check_reactive_invest",
+        "[model] AC check: a voltage row with a deficit gets a switched "
+        "reactive investment at its most sensitive bus "
+        "(default ac_check_reoptimize_investment)",
+        None,
+    ),
+    (
+        "ac_check_reactive_candidate_cost",
+        "[model] AC check: > 0 emits the reactive banks as expansion "
+        "candidates at this annual cost [$/MVAr-year] (default 0: installed)",
+        None,
+    ),
+    (
+        "ac_check_loss_update",
+        "[model] AC check: derate loss booking: constant (L_AC - L_DC), "
+        "tangent (iterative loss factors at the LP flow) or loss_factors "
+        "(marginal loss factors of the AC point, V2-corrected) "
+        "(default constant)",
+        None,
+    ),
+    (
+        "ac_check_mva_update",
+        "[model] AC check: derate limit of an overloaded expandable line: "
+        "constant (C - f >= delta) or tangent (first-order MVA row "
+        "a*C - f >= Q^2/P that prices the upgrade) (default constant)",
+        None,
+    ),
+    (
+        "ac_check_voltage_rows",
+        "[model] AC check: derate adds lazy linear voltage rows (dV/dP, "
+        "dV/dQ of the AC point) at the buses outside their band; their duals "
+        "price voltage support (default false)",
+        None,
+    ),
+    (
+        "ac_check_voltage_row_cost",
+        "[model] AC check: voltage row deficit penalty [$/p.u.h] (0 = hard "
+        "rows; > 0 = a priced slack that reports a deficit the LP cannot close)",
+        None,
+    ),
+    (
+        "ac_check_voltage_trust_region",
+        "[model] AC check: max voltage change [p.u.] a voltage row asks for "
+        "per derate iteration (0 = no limit)",
+        None,
+    ),
+    (
+        "ac_check_reoptimize_investment",
+        "[model] AC check: derate on a MIP re-optimizes the investment at "
+        "each AC iteration instead of keeping the polished plan fixed "
+        "(default false)",
+        None,
+    ),
+    (
+        "ac_check_max_mip_resolves",
+        "[model] AC check: cap on the MIP re-solves of "
+        "ac_check_reoptimize_investment (default 40)",
+        None,
+    ),
+    (
+        "ac_check_chunk_mode",
+        "[model] AC check: pool tasks of the blocks: chunked "
+        "(ac_check_chunk_size blocks per task), per_scene (one per "
+        "(scenario, stage)), per_block; blocks of a task by net load "
+        "(default chunked)",
+        None,
+    ),
+    (
+        "ac_check_chunk_size",
+        "[model] AC check: blocks per task of chunked (unset: "
+        "max(ceil(n / (4 threads)), min(8, n)), about 4 tasks per thread)",
+        None,
+    ),
+    (
+        "ac_check_warm_start",
+        "[model] AC check: Newton start: none, previous_iteration, scenario, "
+        "neighbor_block, auto (default none)",
+        None,
+    ),
+    (
+        "ac_check_warm_max_iterations",
+        "[model] AC check: a warm start over this many Newton iterations is "
+        "redone from a flat start (default 30)",
+        None,
+    ),
+    (
+        "ac_check_vmin_floor",
+        "[model] AC check: a Newton solution with a bus below this |V| "
+        "[p.u.] is a low-voltage branch, redone from a higher-voltage start "
+        "or the block is AC-unsolvable (default 0.7; 0 accepts it)",
+        None,
+    ),
+    (
+        "ac_check_linear_solver",
+        "[model] AC check: sparse LU of the Newton Jacobian: auto, builtin, "
+        "klu, eigen, superlu (default auto; gtopt --list-linear-solvers)",
+        None,
+    ),
+    (
+        "ac_check_lu_pivot_mode",
+        "[model] AC check: builtin LU pivot test: relative (default; pivot "
+        "against the largest entry of its row) or absolute (against 1e-12); "
+        "a failing pivot takes the dense LU",
+        None,
+    ),
+    (
+        "ac_check_lu_growth_limit",
+        "[model] AC check: builtin LU element-growth limit max|U| / max|A| "
+        "above which the dense LU takes over (default 1e8; 0 = off)",
+        None,
+    ),
+    (
+        "ac_check_cold_start",
+        "[model] AC check: Newton start without a warm start: dc (DC "
+        "power-flow angles, flat magnitudes) or flat; a failed dc start is "
+        "redone flat (default dc)",
+        None,
+    ),
+    (
+        "ac_check_blocks",
+        "[model] AC check: selected (representative blocks, for iterating) or "
+        "all (every block: run once before reporting results) (default selected)",
+        None,
+    ),
+    (
+        "ac_check_block_selectors",
+        "[model] AC check: comma-separated selectors of ac_check_blocks = "
+        "selected: peak_demand, peak_net_demand, solar_peak, night "
+        "(= min_net_demand), min_demand, min_net_demand, max_flow, hours, uids "
+        "(default peak_net_demand,solar_peak,night)",
+        None,
+    ),
+    (
+        "ac_check_blocks_per_selector",
+        "[model] AC check: top-k blocks per selector (default 1)",
+        None,
+    ),
+    (
+        "ac_check_selection_scope",
+        "[model] AC check: block selection per (scenario, stage) or global "
+        "(default stage)",
+        None,
+    ),
+    (
+        "ac_check_subset_apply",
+        "[model] AC check: reach of a derate found on the selected blocks: "
+        "checked, stage (tightest one to every block of the stage) or all "
+        "(default checked)",
+        None,
+    ),
+    (
+        "ac_check_block_hours",
+        "[model] AC check: comma-separated hours of day of the hours selector",
+        None,
+    ),
+    (
+        "ac_check_block_uids",
+        "[model] AC check: comma-separated block uids of the uids selector",
+        None,
+    ),
+    (
+        "ac_check_validator",
+        "[model] AC check block solver: power_flow (default; Newton with the distributed slack) or"
+        " opf (minimal-redispatch AC-OPF with unit P/Q limits and bus voltage bands; line ratings "
+        "left to the derate)",
+        None,
+    ),
+    (
+        "ac_opf_mode",
+        "[model] AC-OPF: off (default), validate (minimal MW redispatch for AC feasibility), "
+        "redispatch (cheapest AC-feasible move from the dispatch) or cost (economic AC-OPF)",
+        None,
+    ),
+    (
+        "ac_opf_solver",
+        "[model] AC-OPF route: slp (default; sequential LP on the --solver LP plugin) or ipopt "
+        "(NLP plugin libgtopt_nlp_ipopt.so; falls back to slp when missing)",
+        None,
+    ),
+    (
+        "ac_opf_blocks",
+        "[model] AC-OPF blocks: selected (default; the AC check's representative-block selectors) "
+        "or all",
+        None,
+    ),
+    (
+        "ac_opf_warm_start",
+        "[model] AC-OPF start: automatic (default), none (DC angles), power_flow (NR of the "
+        "dispatch), previous_iteration, scenario, neighbor_block",
+        None,
+    ),
+    (
+        "ac_opf_nlp_linear_solver",
+        "[model] AC-OPF Ipopt linear solver: auto (default; spral if built in, else mumps), mumps,"
+        " spral, ma27, ...",
+        None,
+    ),
+    (
+        "ac_opf_tolerance",
+        "[model] AC-OPF mismatch / KKT tolerance [p.u. of 100 MVA] (default 1e-6)",
+        None,
+    ),
+    (
+        "ac_opf_max_iterations",
+        "[model] AC-OPF max SLP / Ipopt iterations (default 300)",
+        None,
+    ),
+    (
+        "ac_opf_load_shed",
+        "[model] AC-OPF: offer load shedding at demand_fail_cost (default false)",
+        None,
+    ),
+    (
+        "ac_opf_redispatch_premium",
+        "[model] AC-OPF redispatch mode: cost [$/MWh] of each MW moved (default 1)",
+        None,
+    ),
+    (
+        "ac_opf_vmin",
+        "[model] AC-OPF bus voltage minimum [p.u.] where Bus.vmin_pu is unset (default 0.9)",
+        None,
+    ),
+    (
+        "ac_opf_vmax",
+        "[model] AC-OPF bus voltage maximum [p.u.] where Bus.vmax_pu is unset (default 1.1)",
+        None,
+    ),
+    (
+        "ac_check_calibrate",
+        "[model] AC check: calibrate the ReserveZone reactive / fault-level "
+        "requirements: off, voltage (virtual-SVC deficit, monotone), "
+        "strength (Z-bus fault-level data) or both (default off)",
+        None,
+    ),
+    (
+        "ac_check_calibrate_zones",
+        "[model] AC check calibration zones without explicit reactive "
+        "requirements: reserve (the case's reserve zones, else one "
+        "system-wide zone), system or explicit (default reserve)",
+        None,
+    ),
+    (
+        "ac_check_calibrate_margin",
+        "[model] AC check: margin [MVAr] added to every calibrated reactive "
+        "requirement (default 0)",
+        None,
+    ),
+    (
+        "ac_check_calibrate_slack_q",
+        "[model] AC check: also raise the reactive requirement when the "
+        "slack unit's Q exceeds its qmax with every |V| in band (default false)",
+        None,
+    ),
+    (
+        "contingency_mode",
+        "[model] Security-constrained dispatch: `off` (default), `report` (post-solve "
+        "DC N-1 check via LODF, no rows) or `preventive` (lazy post-contingency rows "
+        "C81 + warm re-solve); monolithic only",
+        None,
+    ),
+    (
+        "contingency_auto",
+        "[model] Contingency list: `none` (default, `contingency_array` only) or "
+        "`lines` (also every AC branch, see contingency_min_kv)",
+        None,
+    ),
+    (
+        "contingency_min_kv",
+        "[model] `contingency_auto = lines`: only branches with Line.voltage >= this "
+        "[kV] (default: all)",
+        None,
+    ),
+    (
+        "contingency_phases",
+        "[model] Phases screened under SDDP / cascade: `operational` (default) or "
+        "`all` (reserved; the MVP is monolithic only)",
+        None,
+    ),
+    (
+        "contingency_screening",
+        "[model] `lazy` (default, violated rows round by round) or `full` (every "
+        "checked pair before the first re-solve)",
+        None,
+    ),
+    (
+        "contingency_rating",
+        "[model] Post-contingency rating: `normal`, `lte` or `ste` (default); per "
+        "line ste -> lte -> normal fallback",
+        None,
+    ),
+    (
+        "contingency_penalty",
+        "[model] Soft-row price [$/MWh] of a post-contingency overload (default "
+        "unset: hard rows)",
+        None,
+    ),
+    (
+        "contingency_tolerance",
+        "[model] Overload [MW] above which a pair is a violation (default 0.1)",
+        None,
+    ),
+    (
+        "contingency_max_rows_per_round",
+        "[model] Rows added per block and round, worst first (default 5)",
+        None,
+    ),
+    (
+        "contingency_max_rounds",
+        "[model] Re-solve rounds of `preventive` (default 20); residual violations "
+        "are reported",
+        None,
+    ),
+    (
+        "contingency_lodf_threshold",
+        "[model] |LODF| below which the check skips a pair (default 1e-4); rows keep "
+        "exact factors",
+        None,
+    ),
+    (
+        "contingency_islanding",
+        "[model] A contingency that splits an island: `skip` (default, warn), `error` "
+        "(`shed` reserved)",
+        None,
+    ),
+    (
         "line_direction_mode",
         "[model] Radial-line flow-direction certificate: `off` (default, today's LP), "
         "`report` (log the classification only), `structural` (one-way and dead-end "
         "radial lines lose their impossible direction / are dropped)",
+        None,
+    ),
+    (
+        "seepage_mode",
+        "[model] Piecewise ReservoirSeepage formulation: `max_of_lines` (default; "
+        "q >= c_k + s_k*efin for every segment, the curve at the end-of-stage volume, "
+        "no per-stage floor) or `segment_at_start` (PLP: the segment selected at the "
+        "start-of-stage volume, one equality row)",
         None,
     ),
     (
@@ -1130,6 +2121,50 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "whose previous stage is in the same phase: `stage` = that stage's last block, "
         "`none` = 0, `period` = on a periodic stage its own last block (the cycle wraps)",
         None,
+    ),
+    (
+        "candidate_line_kvl_disjunctive",
+        "[model] Disjunctive (big-M) KVL for candidate lines (no installed capacity "
+        "+ expansion): an unbuilt candidate no longer ties its end angles "
+        "(default false)",
+        None,
+    ),
+    (
+        "kvl_big_m_mode",
+        "[model] Big-M of the disjunctive KVL rows of switchable / candidate lines: "
+        "`shortest_path` = min(per_cycle, existing-network path bound, Binato 2001) (default), "
+        "`per_cycle` = the cycle's own Σ |x_τ|·F (node_angle: 2·θ_max + |φ|), "
+        "`global_theta` = legacy 2·θ_max·|C|",
+        None,
+    ),
+    (
+        "power_scale_mode",
+        "[model] Per-area power base for LinDistFlow zones: `off` (default) or "
+        "`area` = column scale 1/median(|kr|+|kx|) per feeder "
+        "(exact; duals and outputs unchanged)",
+        None,
+    ),
+    (
+        "candidate_line_kvl_indicator",
+        "[model] Build indicator of the disjunctive candidate KVL for continuous "
+        "modules: `fraction` (default, u = capainst/C_max, pure LP; a partly built "
+        "line relaxes its voltage law) or `binary` (kvlbuild binary, law exact "
+        "once built; MIP)",
+        None,
+    ),
+    (
+        "expansion_capacity_bound_mode",
+        "[model] Finite bound of an expansion line with `capacity` unset and no "
+        "finite expansion limit, used only where the LP needs one (candidate KVL "
+        "C_max, loss range F): `by_voltage` (3*SIL at the line kV, else "
+        "default_expansion_capacity_bound), `fixed` or `off`",
+        _builtin("model_options", "expansion_capacity_bound_mode"),
+    ),
+    (
+        "default_expansion_capacity_bound",
+        "[model] Bound [MW] of expansion_capacity_bound_mode = fixed, and the "
+        "no-kV fallback of by_voltage",
+        _builtin("model_options", "default_expansion_capacity_bound"),
     ),
     (
         "use_line_dlr",
@@ -1154,7 +2189,7 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "[model] Reserve reaction to Generator.outage_fraction (maintenance): "
         "'none' (default; only the headroom shrinks), 'proportional' "
         "(urmax/drmax scaled by 1 - f) or 'exclude' (no reserve while f > 0)",
-        "none",
+        _builtin("model_options", "outage_reserve_mode"),
     ),
     (
         "periodic_storage",
@@ -1162,6 +2197,14 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "periodic stage free and closes on itself, a state storage runs one real cycle and "
         "ends at `s + n (x_last - s)`; unset / `false` = the legacy chained rules",
         None,
+    ),
+    (
+        "auto_relax_unchargeable_close",
+        "[model] `true` = a battery stage that cannot meet efin == eini for lack of "
+        "charging (no charge capability, incl. co-located sources, on the stage or a "
+        "full start) with eini > 0 closes with efin <= eini (only where the battery "
+        "gives no explicit cycle_close); `false` (default) keeps the equal close",
+        _builtin("model_options", "auto_relax_unchargeable_close"),
     ),
     (
         "tiny_reactance_rel_threshold",
@@ -1220,6 +2263,12 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         None,
     ),
     (
+        "battery_commitment_model",
+        "[model] Expansion of Battery.commitment: `converter` (default, "
+        "Converter u_charge) or `commitment` (two battery-mode Commitments)",
+        _builtin("model_options", "battery_commitment_model"),
+    ),
+    (
         "commitment_breaks",
         "[model] Default daily commitment grid: cell boundaries in hours of "
         "the day (JSON array, e.g. [3.5, 7.5, 10.5, 14.5, 17.5, 23.5])",
@@ -1262,6 +2311,330 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     ("sanity_line_x_pu_max", "[sanity] Reactance ceiling [p.u., 100 MVA base]", None),
     ("sanity_line_xr_max", "[sanity] X/R ceiling", None),
     ("sanity_max_offenders", "[sanity] Offenders named per summary line", None),
+    (
+        "sanity_seepage_check",
+        "[sanity] Seepage-line check: off, warn (default) or strict",
+        None,
+    ),
+    (
+        "sanity_seepage_tolerance",
+        "[sanity] Seepage-line check slack [hm³ / m³/s]",
+        None,
+    ),
+    (
+        "sanity_bound_check",
+        "[sanity] Bound-consistency check: off, warn or strict (default)",
+        None,
+    ),
+    (
+        "sanity_bound_check_max_lines",
+        "[sanity] Bound-check offenders listed one per line (default 20)",
+        None,
+    ),
+    (
+        "sanity_pampl_limits",
+        "[sanity] PAMPL / user-constraint parser limits, e.g. "
+        '{"max_file_bytes": 268435456} (JSON value; defaults ON)',
+        None,
+    ),
+    # -- ResourceLimits (opt-in; unset = no limit) --------------------
+    ("resource_limits_max_scenarios", "[limits] Maximum scenarios", None),
+    ("resource_limits_max_stages", "[limits] Maximum stages", None),
+    ("resource_limits_max_blocks", "[limits] Maximum blocks", None),
+    ("resource_limits_max_lp_rows", "[limits] Maximum rows of one built LP", None),
+    ("resource_limits_max_lp_cols", "[limits] Maximum columns of one built LP", None),
+    (
+        "resource_limits_max_lp_nonzeros",
+        "[limits] Maximum nonzeros of one built LP",
+        None,
+    ),
+    (
+        "resource_limits_max_input_file_size",
+        "[limits] Maximum size of one input data file [bytes]",
+        None,
+    ),
+    # -- ReserveMarketOptions ----------------------------------------
+    (
+        "reserve_market_clearing_rule",
+        "[reserve market] How bidders get priority: `hard_priority` "
+        "(default: hard cut, one binary) or `cap_penalty` (soft: "
+        "non-bidders cost their technology cap)",
+        None,
+    ),
+    (
+        "reserve_market_priority_rhs",
+        "[reserve market] hard_priority cut right-hand side: `committed` "
+        "(default, sum of offered MW of online units) or `constant`",
+        None,
+    ),
+    (
+        "reserve_market_epsilon",
+        "[reserve market] Stage-1 reserve cost epsilon [$/MW-h] (default 0.1)",
+        None,
+    ),
+    (
+        "reserve_market_bid_cost",
+        "[reserve market] hard_priority bidder cost: `scaled` (default, "
+        "epsilon * b / T_max) or `price` (b)",
+        None,
+    ),
+    (
+        "reserve_market_semicontinuous",
+        "[reserve market] Model the minimum award with a binary (default true)",
+        None,
+    ),
+    (
+        "reserve_market_settlement",
+        "[reserve market] Run the stage-2 pay-as-bid settlement (default true; "
+        "monolithic only)",
+        None,
+    ),
+    (
+        "reserve_market_settlement_nonbidder_cost",
+        "[reserve market] Stage-2 tie-break cost of non-bidder reserve (default 0.001)",
+        None,
+    ),
+    (
+        "reserve_market_cap_margin",
+        "[reserve market] Margin m of the non-pivotal cap theta*(1+m)+delta",
+        None,
+    ),
+    (
+        "reserve_market_delta_array",
+        "[reserve market] Operator delta rows {market?, service, block, delta} "
+        "(confidential; keep in its own planning file)",
+        None,
+    ),
+    (
+        "reserve_market_offer_time_scope",
+        "[reserve market] Honour the per-day scope (`day`) of offers, "
+        "capacities and pivotal flags (default true; false = every row "
+        "applies to every day)",
+        None,
+    ),
+    (
+        "reserve_market_offer_quantity_source",
+        "[reserve market] Offer quantity: `availability` (default; price-only "
+        "offers, quantity = computed availability) or `offer` (each offer "
+        "carries `mw`, its maximum per block and day; award <= min(mw, "
+        "availability))",
+        None,
+    ),
+    (
+        "reserve_market_delta_table",
+        "[reserve market] Input table with more operator delta rows",
+        None,
+    ),
+    (
+        "reserve_market_raw_bands",
+        "[reserve market] Raw offers: bands above 1 `first` (dropped) or `error`",
+        None,
+    ),
+    (
+        "reserve_market_raw_zero_price",
+        "[reserve market] Raw offers priced 0: `keep` or `drop`",
+        None,
+    ),
+    (
+        "reserve_market_raw_invalid_rows",
+        "[reserve market] Invalid raw offer rows: `error` (default in the "
+        "clear) or `discard` (default with sealed inputs)",
+        None,
+    ),
+    (
+        "reserve_market_raw_hour_base",
+        "[reserve market] First hour number of the raw `hour` column (0 or 1)",
+        None,
+    ),
+    (
+        "reserve_market_publish_requirement_dual",
+        "[reserve market] With sealed inputs, publish the reserve "
+        "requirement duals and the clearing price (default false: sealed)",
+        None,
+    ),
+    # -- IntegrityOptions --------------------------------------------
+    (
+        "integrity_manifest",
+        "[integrity] Write gtopt_manifest.json (SHA-256 of every input) and "
+        "tag the outputs with its manifest_id",
+        None,
+    ),
+    (
+        "integrity_fingerprint_level",
+        "[integrity] LP fingerprint level: 0 off, 1 structural, 2 + value "
+        "digests, 3 + exact flat-LP hash",
+        None,
+    ),
+    (
+        "integrity_deterministic",
+        "[integrity] One solver thread, fingerprint level >= 3, manifest on",
+        None,
+    ),
+    (
+        "integrity_policy_file",
+        "[integrity] Signed run policy (minisign) to verify and enforce; "
+        "failures are fatal",
+        None,
+    ),
+    (
+        "integrity_policy_signature",
+        "[integrity] Signature of policy_file (default <policy_file>.minisig)",
+        None,
+    ),
+    (
+        "integrity_cut_verify",
+        "[integrity] Boundary-cut file audit: `off`, `warn` (default: "
+        "log payload/signature problems) or `strict` (refuse unsigned, "
+        "untrusted or tampered cut files)",
+        None,
+    ),
+    (
+        "integrity_cut_trust_dir",
+        "[integrity] Directory of trusted minisign public keys for cut files "
+        "(default $GTOPT_CUT_TRUST_DIR, else /etc/gtopt/cut_keys.d)",
+        None,
+    ),
+    (
+        "integrity_cut_text_output",
+        "[integrity] Also write SDDP cuts as audited text "
+        "(<cuts>.csv + .manifest.json) next to the Parquet cut file",
+        None,
+    ),
+    (
+        "integrity_cut_parquet_manifest",
+        "[integrity] Embed the cut manifest (gtopt.cut_manifest, same payload "
+        "hash as the text twin) in the SDDP Parquet cut file (unset: follows "
+        "cut_text_output)",
+        None,
+    ),
+    (
+        "integrity_cascade_cut_seal",
+        "[integrity] Seal cascade level-to-level cut files: per-run key, "
+        "run-id guard, digest, atomic 0600 writes (default true)",
+        None,
+    ),
+    (
+        "integrity_cascade_cut_seal_digest",
+        "[integrity] Cascade cut seal digest: `file` (default, keyed BLAKE2b "
+        "of the file bytes in a <file>.seal sidecar) or `rows` (row digest + "
+        "HMAC in the Parquet metadata)",
+        None,
+    ),
+    (
+        "integrity_cut_page_checksum",
+        "[integrity] Parquet page CRC32 on SDDP / cascade cut files, "
+        "verified on load (default true)",
+        None,
+    ),
+    (
+        "integrity_hot_start_cut_verify",
+        "[integrity] Hot-start cut file audit: `off`, `warn` (default) or "
+        "`strict` (refuse unsigned, untrusted or tampered certified files)",
+        None,
+    ),
+    (
+        "integrity_hot_start_cut_splice",
+        "[integrity] Hot-start cut splice: `auto` (default: per-phase PV "
+        "shift, units, states from the manifest) or `off`",
+        None,
+    ),
+    (
+        "integrity_hot_start_cut_phase_map",
+        "[integrity] Hot-start phase map `src:dst,...` (phases not listed are dropped)",
+        None,
+    ),
+    (
+        "integrity_hot_start_cut_state_map",
+        "[integrity] Hot-start state renames `old:new,...` (empty new = drop)",
+        None,
+    ),
+    (
+        "integrity_hot_start_cut_source_discount_rate",
+        "[integrity] Source annual discount rate of the hot-start cuts "
+        "(default: manifest)",
+        None,
+    ),
+    (
+        "integrity_hot_start_cut_pv_offset_hours",
+        "[integrity] Hours from the hot-start source start to this case's "
+        "start (default 0)",
+        None,
+    ),
+    (
+        "integrity_security_checks",
+        "[integrity] Security-check profile: `auto` (default: `full` for an "
+        "installed gtopt, `light` in a build tree), `full` (every check incl. "
+        "full-file SHA-256 of solver plugins/libraries) or `light` (cheap "
+        "checks only)",
+        None,
+    ),
+    (
+        "integrity_input_verify",
+        "[integrity] Input-case credential check: `off`, `warn` "
+        "(default: log unsigned/tampered/expired credentials) or `strict` "
+        "(refuse them and cases without one)",
+        None,
+    ),
+    (
+        "integrity_case_trust_dir",
+        "[integrity] Directory of trusted minisign public keys for case "
+        "credentials (default $GTOPT_CASE_TRUST_DIR, else "
+        "/etc/gtopt/case_keys.d)",
+        None,
+    ),
+    (
+        "integrity_case_credential",
+        "[integrity] Explicit case credential file (default "
+        "gtopt_case.cred.json next to each planning file)",
+        None,
+    ),
+    (
+        "integrity_output_cert",
+        "[integrity] Run certificate gtopt_output.cert.json: `on` / `off` "
+        "(unset: on with the manifest or input_verify=strict)",
+        None,
+    ),
+    (
+        "integrity_output_sign_key",
+        "[integrity] minisign secret key signing the run certificate "
+        "(default $GTOPT_OUTPUT_SIGN_KEY; fd:N from run_gtopt)",
+        None,
+    ),
+    (
+        "integrity_decrypt_key_file",
+        "[integrity] Operator X25519 key file (0600) opening sealed "
+        "*.gtseal inputs; --decrypt-key-file / $GTOPT_DECRYPT_KEY_FILE win",
+        None,
+    ),
+    (
+        "integrity_encrypt_outputs",
+        "[integrity] Seal every output file to the operator key (+ "
+        "seal_recipients); needs sealed inputs",
+        None,
+    ),
+    (
+        "integrity_seal_recipients",
+        "[integrity] Extra public keys (.pub files) the sealed outputs "
+        "and audit are sealed to (e.g. a regulator)",
+        None,
+    ),
+    (
+        "integrity_confidential_audit",
+        "[integrity] Confidential market outputs: `sealed` (default) or `omit`",
+        None,
+    ),
+    (
+        "integrity_bidder_keys_dir",
+        "[integrity] Allow-list dir of signer public keys (minisign *.pub) "
+        "for sealed inputs",
+        None,
+    ),
+    (
+        "integrity_require_bidder_signature",
+        "[integrity] Every sealed input needs a valid signature from the "
+        "allow-list (default true)",
+        None,
+    ),
     # -- SddpOptions -------------------------------------------------
     (
         "forward_sampling_mode",
@@ -1273,6 +2646,12 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "integer_cuts_mode",
         '[sddp] Backward cuts on integer-bearing cells: "none" (default) or "strengthened" (LP '
         "cut + Lagrangian intercept)",
+        None,
+    ),
+    (
+        "strengthened_mip_time_limit",
+        "[sddp] Time limit [s] of the auxiliary Lagrangian MIP of each strengthened cut "
+        "(administrative; default 30, 0 = no limit; on expiry the LP cut is kept)",
         None,
     ),
     (
@@ -1339,6 +2718,25 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         None,
     ),
     (
+        "aperture_infeasibility",
+        '[sddp] Proven-infeasible backward aperture: `"feasibility_cut"` (default; elastic '
+        'fcut on phase s-1, next forward pass; drop fallback when no cut) or `"drop"` '
+        "(renormalise the expected cut)",
+        None,
+    ),
+    (
+        "aperture_fcut_sharing",
+        "[sddp] Install aperture feasibility cuts on every scene (sync path; default false)",
+        None,
+    ),
+    (
+        "aperture_fcut_after_drops",
+        "[sddp] Proven-infeasible drops per (scene, phase, aperture) before that aperture "
+        "switches to feasibility cuts (default 2: cut at the 3rd infeasibility; 0 = from the "
+        "first)",
+        None,
+    ),
+    (
         "basis_cross_mode",
         "[sddp] Cross-pass basis reuse between forward and backward solves of the same (scene, "
         "phase)",
@@ -1349,6 +2747,12 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "memory_codec",
         "[sddp] Compression codec for `compress` mode (`auto` = zstd level 1, `lz4`, `snappy`, "
         "`zstd`, `gzip`, `none`)",
+        None,
+    ),
+    (
+        "memory_checksum",
+        "[sddp] XXH3-64 integrity checksum of the in-memory LP snapshots, verified on every "
+        "restore (default true; false = legacy unchecked buffers)",
         None,
     ),
     (

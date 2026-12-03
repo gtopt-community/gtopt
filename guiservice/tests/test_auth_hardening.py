@@ -248,6 +248,7 @@ class TestRunServer:
 
     def test_auth_off_public_warns(self, monkeypatch, capsys):
         monkeypatch.setenv(security.AUTH_MODE_ENV, "off")
+        monkeypatch.setenv(security.ALLOW_INSECURE_ENV, "1")
         with patch.object(app, "run"):
             gui_app.run_server("10.1.1.1", 5001)
         assert "authentication disabled" in capsys.readouterr().err

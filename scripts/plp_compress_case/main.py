@@ -43,6 +43,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from gtopt_config import get_version
+from gtopt_shared import safe_archive
 
 from ._config import default_config_path, load_config
 
@@ -193,7 +194,7 @@ def _compress_file(src: Path, dst: Path, codec: str, codec_args: list[str]) -> N
     cmd = [codec, *codec_args, "-c", str(src)]
     log.debug("compress: %s", cmd)
     with open(dst, "wb") as fh:
-        subprocess.run(cmd, stdout=fh, check=True)
+        subprocess.run(cmd, stdout=fh, check=True)  # noqa: S603 - argument list, no shell
 
 
 def _decompress_file(src: Path, dst: Path) -> None:
@@ -211,8 +212,8 @@ def _decompress_file(src: Path, dst: Path) -> None:
         raise ValueError(f"Unknown compressed extension: {ext}")
     cmd = [*cmd, str(src)]
     log.debug("decompress: %s", cmd)
-    with open(dst, "wb") as fh:
-        subprocess.run(cmd, stdout=fh, check=True)
+    # Output capped by $GTOPT_MAX_EXTRACT_BYTES (gtopt_shared.safe_archive).
+    safe_archive.run_to_file_limited(cmd, dst, what=str(src))
 
 
 # ── Compress ─────────────────────────────────────────────────────────────

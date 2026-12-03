@@ -112,6 +112,20 @@ def test_l3_is_full_network_no_aperture_overrides() -> None:
     so = l3["sddp_options"]
     assert "num_apertures" not in so
     assert "aperture_selection_mode" not in so
+    # re-enables the losses the reduced levels turned off
+    assert l3["model_options"]["use_line_losses"] is True
+
+
+def test_full_network_keeps_a_lossless_model_lossless() -> None:
+    """No explicit ``use_line_losses = true`` when the model has no losses."""
+    from plp2gtopt.gtopt_writer import _with_losses
+
+    assert _with_losses({}, {}) == {"use_line_losses": True}
+    assert _with_losses({}, {"line_losses_mode": "tangent_signed_flow"}) == {
+        "use_line_losses": True
+    }
+    assert not _with_losses({}, {"use_line_losses": False})
+    assert not _with_losses({}, {"line_losses_mode": "none"})
 
 
 # ─── Aperture-ratio knob ──────────────────────────────────────────────────

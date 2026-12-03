@@ -1,7 +1,9 @@
 name: Install APT build dependencies
 description: >
   Installs C++ build dependencies (Boost, spdlog, optionally COIN-OR) and
-  Apache Arrow/Parquet from the official Apache Arrow APT repository.
+  Apache Arrow/Parquet from the official Apache Arrow APT repository, at
+  exactly the audited version in tools/dep_audit.lock (configure refuses
+  any other major; needs the repository checked out).
   Sets DEBIAN_FRONTEND=noninteractive for the Arrow repository bootstrap step.
 
 inputs:
@@ -42,7 +44,7 @@ runs:
           ccache lld "${coinor[@]}" libboost-container-dev libspdlog-dev \
           liblapack-dev libblas-dev liblapack3 libblas3 lcov \
           libjemalloc-dev \
-          zlib1g-dev libzstd-dev zstd liblz4-dev libsnappy-dev \
+          zlib1g-dev libzstd-dev zstd liblz4-dev libsnappy-dev libsodium-dev \
           ca-certificates lsb-release wget \
           ${{ inputs.extra-packages }}
 
@@ -79,7 +81,15 @@ runs:
           sleep 15
         done
 
-    - name: install Arrow and Parquet
+    - name: install Arrow and Parquet (pinned, tools/dep_audit.lock)
       shell: bash
       run: |
-        sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libarrow-dev libparquet-dev
+        pin=$(awk '$1 == "pkg-config:arrow" {print $2}' tools/dep_audit.lock)
+        if [ -z "$pin" ]; then
+          echo "::error::no pkg-config:arrow row in tools/dep_audit.lock"
+          exit 1
+        fi
+        echo "Arrow/Parquet pin: ${pin}"
+        sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+          "libarrow-dev=${pin}-*" "libparquet-dev=${pin}-*"
+        pkg-config --modversion arrow parquet

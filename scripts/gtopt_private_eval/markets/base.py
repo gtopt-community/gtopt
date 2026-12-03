@@ -157,6 +157,20 @@ class MarketModel:
             }
         return {"congestion_rent": proj.line_margin}
 
+    def fuel_adjust(
+        self,
+        ctx: EvalContext,
+        proj: ProjectData,
+        revenues: Components,
+        fuel: Any,
+        scen: str | None = None,
+    ) -> Components:
+        """Revenues re-priced by the fuel trajectory ``fuel``
+        (``evaluate.FuelPath``) beyond ``energy``, which the engine
+        scales itself; the base model has none."""
+        del ctx, proj, fuel, scen
+        return revenues
+
     def details(self, ctx: EvalContext, proj: ProjectData) -> dict[str, float]:
         """Physical quantities behind the revenues (reported, not cash):
         time-weighted mean bus price, captured price, energy."""

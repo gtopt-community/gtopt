@@ -315,7 +315,7 @@ def _plexos_uc_classification(case: PlexosCase) -> dict[str, Any]:
     by_family: dict[str, int] = {}
     active = inactive = 0
     for uc in case.user_constraints:
-        fam = uc_family(uc.name)
+        fam = uc_family(uc.name, uc.family or None)
         by_family[fam] = by_family.get(fam, 0) + 1
         if uc.active is False:
             inactive += 1
@@ -330,6 +330,7 @@ def _plexos_uc_classification(case: PlexosCase) -> dict[str, Any]:
         "total": len(case.user_constraints),
         "raw_plexos_constraints": getattr(stats, "raw_plexos_constraints", 0),
         "empty_lhs_dropped": getattr(stats, "empty_lhs_dropped", 0),
+        "empty_uc_dropped": getattr(stats, "empty_uc_dropped", 0),
         "base_emitted": getattr(stats, "base_emitted", 0),
         "hydro_synthesized": getattr(stats, "hydro_synthesized", 0),
         "plant_cap_synthesized": getattr(stats, "plant_cap_synthesized", 0),
@@ -1029,10 +1030,17 @@ def _log_uc_families(
         str(detected),
         f"{active} active / {inactive} inactive (Include-in-ST=0)",
     )
+    empty_uc = plexos_uc.get("empty_uc_dropped", 0)
+    if empty_uc:
+        funnel.add_row(
+            "− no element terms (not written)",
+            f"-{empty_uc}",
+            "constant stubs (0 <= 0) gtopt rejects; --no-plexos-drop-empty-uc",
+        )
     emit_note = ""
-    if emitted < detected:
+    if emitted < detected - empty_uc:
         emit_note = "families dropped by --pampl-uc-mode/only/off"
-    elif emitted == detected:
+    elif emitted == detected - empty_uc:
         emit_note = "all detected UCs emitted"
     funnel.add_row(
         "= emitted to gtopt JSON",
@@ -1331,6 +1339,8 @@ def _log_indicators(
 def log_conversion_stats(
     planning: dict[str, Any],
     base_dir: str | None = None,
+    *,
+    empty_uc_dropped: int = 0,
 ) -> None:
     """Print a plp2gtopt-style "Conversion Results" base-stats table.
 
@@ -1399,6 +1409,8 @@ def log_conversion_stats(
         uc_files = sys_data.get("user_constraint_files") or []
         if uc_files:
             rows.append(("Constraint files", str(len(uc_files))))
+    if empty_uc_dropped:
+        rows.append(("UCs dropped (no element terms)", str(empty_uc_dropped)))
 
     # -- Boundary cuts --
     if c.boundary_cuts:
@@ -1561,7 +1573,11 @@ def run_post_check(
 
     # plp2gtopt-style base-stats table first (units / lines / demand / … +
     # the new PLEXOS extras and UC families), then the side-by-side comparison.
-    log_conversion_stats(planning, base_dir=base_dir)
+    log_conversion_stats(
+        planning,
+        base_dir=base_dir,
+        empty_uc_dropped=getattr(case.uc_stats, "empty_uc_dropped", 0),
+    )
 
     plexos_counts = _plexos_element_counts(case)
     gtopt_counts = _gtopt_element_counts(planning, base_dir=base_dir)

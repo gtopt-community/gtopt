@@ -26,6 +26,13 @@ Categories
     zero-impedance ties (``θ_a = θ_b``).
 ``line_xr``
     ``X/R`` above ``line_xr_max``.
+``trafo_low_xpu``
+    Transformers (buses of different kV) whose short-circuit impedance on
+    their own rating, ``x · max(tmax)``, is below ``trafo_xpu_min``
+    (default 0.05 p.u.; power transformers are built to 4-12.5 %, IEC
+    60076-5): the rating is understated for the impedance, and under
+    Kirchhoff such a stiff, low-rated element in parallel with others
+    caps the whole corridor through loop flows.
 ``bus_kv``
     Bus voltages that are not a standard kV level; those equal to the
     numeric suffix of the bus name (``ESC-692`` at 692 kV) are tagged
@@ -49,6 +56,15 @@ Categories
     right whose shortfall penalty (``fcost > 0`` or ``uvalue < 0``) is
     below the reward: the LP books shortfall to collect the reward
     (Maule Res. 105, review R3).
+``bound_inversion``
+    Per-(stage, block) bound pairs that make the LP infeasible by
+    construction (``pmin > pmax``, a must-run floor above capacity,
+    ``lmin > lmax``, ``emin > emax``, ..., see
+    :mod:`gtopt_shared.bound_check`).  The C++ load-time check rejects
+    them by default (``sanity_options.bound_check = strict``).
+``bound_suspect``
+    Feasible but suspicious bounds (pmax above capacity, a commitment
+    that can never start in a block, ``initial_power`` above pmax, ...).
 
 The C++ ``validate_planning`` runs the same checks on inline values at
 load time (``options.sanity_options``); this module also sees the
@@ -69,6 +85,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
+from gtopt_shared.bound_check import check_bounds
 from gtopt_shared.field_sched import StageSchedResolver
 
 logger = logging.getLogger(__name__)
@@ -142,6 +159,8 @@ STANDARD_KV_LEVELS: frozenset[float] = frozenset(
 DEFAULT_TIE_THRESHOLD = 1e-6
 #: C++ ``PlanningOptionsLP::default_tiny_reactance_rel_threshold``.
 DEFAULT_TIE_REL_THRESHOLD = 0.01
+#: Line ratings at or above this (MW) are "unbounded" placeholders (9999).
+_UNBOUNDED_RATING = 9000.0
 #: C++ ``PlanningOptionsLP::default_dc_line_resistance_threshold``.
 DEFAULT_RESISTANCE_THRESHOLD = 1e-7
 
@@ -157,6 +176,10 @@ class SanityThresholds:
     line_x_outlier_factor: float = 50.0
     line_x_min_class_size: int = 5
     line_xr_max: float = 100.0
+    #: Transformers whose short-circuit impedance on their own rating,
+    #: ``|X|/V² · max(tmax)``, is below this have a rating understated for
+    #: their impedance (IEC 60076-5 minimums: 4-12.5 %).
+    trafo_xpu_min: float = 0.05
     max_offenders: int = 5
 
 
@@ -297,7 +320,7 @@ def _index(arr: Sequence[Mapping[str, Any]]) -> dict[str | int, Mapping[str, Any
     for elem in arr:
         if "uid" in elem and _ref_key(elem["uid"]) is not None:
             key = _ref_key(elem["uid"])
-            assert key is not None
+            assert key is not None  # noqa: S101 - invariant / type narrowing
             out[key] = elem
         if isinstance(elem.get("name"), str):
             out[elem["name"]] = elem
@@ -370,7 +393,7 @@ def _line_class(
         return "transformer", "bus"
     if va or vb:
         kv = va or vb
-        assert kv is not None
+        assert kv is not None  # noqa: S101 - invariant / type narrowing
         return _kv_label(kv), "bus"
     if v_line and v_line > 1.0:
         return _kv_label(v_line), "line"
@@ -401,8 +424,20 @@ def _check_lines(
         r_eff = (r / (v * v)) if r is not None else None
         kv_class, source = _line_class(line, buses, v_line)
         name = str(line.get("name", line.get("uid")))
+        tmax = max(
+            (
+                t
+                for t in (
+                    values.magnitude("Line", line, "tmax_ab"),
+                    values.magnitude("Line", line, "tmax_ba"),
+                )
+                if t is not None
+            ),
+            default=None,
+        )
         rows.append(
             {"name": name, "kv_class": kv_class, "source": source, "x": x_eff}
+            | ({"tmax": tmax} if tmax is not None else {})
             | ({"r": r_eff} if r_eff is not None else {})
             | ({"xr": x / r} if r else {})
         )
@@ -435,6 +470,31 @@ def _check_lines(
             and row["xr"] > th.line_xr_max
         ):
             xr.add(row["xr"], name=row["name"], kv_class=row["kv_class"], xr=row["xr"])
+
+    trafo = report.finding(
+        "trafo_low_xpu",
+        f"transformers with |X|/V²·tmax below {th.trafo_xpu_min:g} p.u. on "
+        "their own rating (rating understated for the impedance; see "
+        "plp2gtopt --trafo-rating-repair / --line-override)",
+    )
+    for row in rows:
+        tmax = row.get("tmax")
+        if (
+            row["kv_class"] != "transformer"
+            or row.get("tie")
+            or tmax is None
+            or not 0.0 < tmax < _UNBOUNDED_RATING
+        ):
+            continue
+        xpu = row["x"] * tmax
+        if xpu < th.trafo_xpu_min:
+            trafo.add(
+                1.0 / max(xpu, 1e-12),
+                name=row["name"],
+                xpu=xpu,
+                tmax=tmax,
+                tmax_at_10pct=0.10 / row["x"],
+            )
 
     outlier = report.finding(
         "line_x_outlier",
@@ -835,6 +895,7 @@ def build_sanity_report(
     _check_reservoir_floor(report, system, values)
     _check_rewards(report, planning, values, th)
     _check_coupled_rewards(report, planning, values, th, case_dir)
+    check_bounds(report, planning, case_dir)
     for fnd in report.findings.values():
         fnd.sort()
     return report

@@ -21,6 +21,9 @@
 
 #pragma once
 
+#include <optional>
+#include <vector>
+
 #include <gtopt/reservoir_lp.hpp>
 #include <gtopt/reservoir_seepage.hpp>
 #include <gtopt/schedule.hpp>
@@ -103,6 +106,18 @@ public:
     return seepage_rows.at({scenario.uid(), stage.uid()});
   }
 
+  /// Per-block segment rows under `seepage_mode = max_of_lines` (one
+  /// `q >= c_k + s_k · efin` row per segment); an empty holder for a
+  /// cell built in `segment_at_start` form (or not built).
+  [[nodiscard]] const BIndexHolder<std::vector<RowIndex>>&
+  seepage_segment_rows_at_or_empty(const ScenarioLP& scenario,
+                                   const StageLP& stage) const
+  {
+    static const BIndexHolder<std::vector<RowIndex>> empty {};
+    const auto it = seepage_segment_rows.find({scenario.uid(), stage.uid()});
+    return it == seepage_segment_rows.end() ? empty : it->second;
+  }
+
   /**
    * @brief Update reservoir-dependent LP coefficients for this seepage.
    *
@@ -135,11 +150,36 @@ public:
     /// Cached reservoir refs so `update_lp` doesn't need
     /// `sys.element<ReservoirLP>(reservoir_sid())` on the current sys.
     ReservoirRefCache reservoir_cache {};
+    /// `seepage_mode = max_of_lines`: fixed `>=` rows, `update_lp` no-op.
+    bool max_of_lines {false};
   };
 
 private:
+  /// Seepage-line check of one (scenario, stage) cell: the
+  /// implied efin band of the row against the efin column bounds, per
+  /// `sanity_options.seepage_check`.  Warnings are logged once per
+  /// (element, finding, segment); errors throw an `LpBuildError`.
+  void check_seepage_line_at(const SystemContext& sc,
+                             bool max_of_lines,
+                             const ScenarioLP& scenario,
+                             const StageLP& stage,
+                             const LinearProblem& lp,
+                             std::string_view reservoir_name,
+                             Real slope,
+                             Real constant,
+                             ColIndex efin_col,
+                             const BIndexHolder<ColIndex>& fcols) const;
+
+  /// `max_of_lines` upper cap: the chord of the convex envelope
+  /// `max(q_lowb, max_k(c_k + s_k·V))` over the efin column range
+  /// (`slope`, `intercept`); nullopt when the range is unbounded.
+  [[nodiscard]] std::optional<ReservoirSeepageCoeffs> seepage_chord_cap(
+      const LinearProblem& lp, ColIndex efin_col, ColIndex fcol) const;
+
   STBIndexHolder<ColIndex> seepage_cols;
   STBIndexHolder<RowIndex> seepage_rows;
+  /// `seepage_mode = max_of_lines`: one `>=` row per segment and block.
+  STBIndexHolder<std::vector<RowIndex>> seepage_segment_rows;
 
   /// Per-stage slope schedule (from ReservoirSeepage::slope FieldSched)
   OptTRealSched m_slope_sched_;

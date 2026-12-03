@@ -15,6 +15,8 @@ golden-value comparison, see ``gtopt_ots_ieee118.py``'s docstring.
 
 from __future__ import annotations
 
+import csv
+import json
 import os
 import shutil
 import subprocess
@@ -87,6 +89,11 @@ def test_ots_ieee118_mip_finds_positive_savings(tmp_path):
     reproducibly finds ~0.4 % savings on this case (Fisher 2008's
     all-line MIP would reach 25 % but is hours of solve time).
 
+    The optimum opens 4 of the 10 candidates.  The saving (0.37 %) is
+    smaller than a 1 % MIP gap, so the solve uses a tight gap: with
+    1 % the all-closed baseline is an acceptable incumbent.  Every
+    open line must carry no flow.
+
     Marked ``integration`` so it can be excluded from the fast unit
     subset via ``-m 'not integration'``.
     """
@@ -101,7 +108,7 @@ def test_ots_ieee118_mip_finds_positive_savings(tmp_path):
             "--time-limit",
             "300",
             "--mip-gap",
-            "0.01",
+            "1e-6",
             "--candidate-lines",
             _CANDIDATES,
         ],
@@ -178,3 +185,40 @@ def test_ots_ieee118_mip_finds_positive_savings(tmp_path):
         "(check chronological gate, kirchhoff_mode, method=monolithic) "
         "or the MIP solver returned a sub-optimal incumbent."
     )
+
+    # Physical validity: a line switched off carries no flow in either
+    # direction.  The KVL row of an open line is relaxed by big-M, so a
+    # flow on it would be a KVL-free transfer, not a switching.
+    _assert_open_lines_carry_no_flow(tmp_path / "workspace")
+
+
+def _assert_open_lines_carry_no_flow(workspace: Path) -> None:
+    """Check |flow| <= 1e-6 MW on every LineCommitment with status 0."""
+    planning = json.loads((workspace / "ieee_118b_ots.json").read_text())
+    system = planning["system"]
+    line_uid = {(ln.get("name") or ln["uid"]): ln["uid"] for ln in system["line_array"]}
+    lc_line = {
+        lc["uid"]: line_uid[lc["line"]] for lc in system["line_commitment_array"]
+    }
+    out = workspace / "out_ots"
+    closed = {
+        int(row["uid"])
+        for row in _read_csv(out / "LineCommitment" / "status_sol_s0_p0.csv")
+        if float(row["value"]) > 0.5
+    }
+    flow = {
+        int(row["uid"]): float(row["value"])
+        for row in _read_csv(out / "Line" / "flow_sol_s0_p0.csv")
+    }
+    opened = [uid for uid in lc_line if uid not in closed]
+    assert opened, "OTS opened no candidate line; no switching was found"
+    for uid in opened:
+        f = flow.get(lc_line[uid], 0.0)
+        assert abs(f) <= 1e-6, (
+            f"LineCommitment {uid} is open but line {lc_line[uid]} carries {f} MW"
+        )
+
+
+def _read_csv(path: Path) -> list[dict[str, str]]:
+    with path.open(newline="") as fh:
+        return list(csv.DictReader(fh))

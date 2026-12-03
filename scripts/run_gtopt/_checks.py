@@ -13,18 +13,30 @@ Pre-flight checks run before gtopt:
 Post-flight checks run after gtopt:
   - ``check_output``  : run gtopt_check_output analysis
   - ``check_lp``      : analyse error LP files on failure
+
+With ``workers`` > 1 the checks of a phase run concurrently on a THREAD
+pool (they are I/O, subprocess waits and pyarrow scans; check_output
+starts its own pools inside); every check writes its console output into
+a buffer, and the orchestrator logs / prints the results in registration
+order once all are done, so the report and the final-validation block
+are the same as with ``workers = 1`` (the serial path).
 """
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import os
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TextIO
+
+from gtopt_shared.parallel import Task, run_ordered
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +54,12 @@ class CheckResult:
     passed: bool
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    #: Machine-readable status rows (e.g. ``negative_duals``) for a
+    #: final-validation summary table.
+    summary: dict = field(default_factory=dict)
+    #: Console text a check wrote into a buffer (parallel runs), printed
+    #: by the orchestrator in check order.
+    output: str = ""
 
 
 _CheckFunc = Callable[..., CheckResult]
@@ -330,7 +348,12 @@ def check_json_tool(json_path: Path, **_kwargs) -> CheckResult:
     # --info (display stats) — capture output, only show on debug
     cmd_info = [check_bin, "--info", str(json_path)]
     log.info("running: %s", " ".join(cmd_info))
-    info_run = subprocess.run(cmd_info, capture_output=True, text=True, check=False)
+    info_run = subprocess.run(  # noqa: S603 - argument list, no shell
+        cmd_info,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     if info_run.stdout:
         for line in info_run.stdout.rstrip().splitlines():
             log.debug("  %s", line)
@@ -338,7 +361,12 @@ def check_json_tool(json_path: Path, **_kwargs) -> CheckResult:
     # Full validation (quiet mode — only report warnings/errors)
     cmd_check = [check_bin, "--quiet", str(json_path)]
     log.info("running: %s", " ".join(cmd_check))
-    check_run = subprocess.run(cmd_check, capture_output=True, text=True, check=False)
+    check_run = subprocess.run(  # noqa: S603 - argument list, no shell
+        cmd_check,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     if check_run.returncode != 0:
         result.warnings.append(
             f"gtopt_check_json found issues (exit code {check_run.returncode})"
@@ -357,38 +385,133 @@ def check_json_tool(json_path: Path, **_kwargs) -> CheckResult:
 # ---------------------------------------------------------------------------
 
 
+#: JSON summary the ``check_output`` post-check writes next to the results.
+CHECK_OUTPUT_SUMMARY = "check_output_summary.json"
+
+#: Status-line prefixes shown by ``check_output`` even when INFO.
+_STATUS_PREFIXES = ("negative duals", "loss eps exposure: ")
+
+
 @register_post_check("check_output")
-def post_check_output(results_dir: Path, json_path: Path, **_kwargs) -> CheckResult:
-    """Run gtopt_check_output analysis on results."""
+def post_check_output(
+    results_dir: Path,
+    json_path: Path,
+    gtopt_rc: int = 0,
+    decrypt_key_file: str | None = None,
+    workers: int = 1,
+    stdout: TextIO | None = None,
+    **_kwargs,
+) -> CheckResult:
+    """Run gtopt_check_output on the results of EVERY run.
+
+    Also after a non-zero gtopt exit, as long as output was written.
+    ``decrypt_key_file`` (the FILE the user gave gtopt, never the key)
+    lets check_output decrypt sealed outputs in memory; without it (or
+    when the key file is unusable) the checks that need a sealed file are
+    reported SKIPPED and the rest still run.
+    The negative-dual status (with its A/B attribution) lands in
+    ``summary["negative_duals"]`` and in ``<results>/check_output_summary.json``;
+    a failure of the analysis itself is logged at WARNING with the
+    exception text and recorded in ``warnings`` -- never swallowed.
+    ``workers`` is check_output's ``--workers``; ``stdout`` (default
+    ``sys.stdout``) receives the printed findings.
+    """
     result = CheckResult(name="check_output", passed=True)
 
-    if not results_dir.is_dir() or not json_path.is_file():
+    sealed_json = json_path.with_name(json_path.name + ".gtseal")
+    if not results_dir.is_dir() or not (json_path.is_file() or sealed_json.is_file()):
+        missing = results_dir if not results_dir.is_dir() else json_path
+        level = logging.INFO if gtopt_rc != 0 else logging.WARNING
+        log.log(level, "check_output: nothing to check (%s not found)", missing)
         return result
+    if gtopt_rc != 0:
+        log.warning(
+            "check_output: gtopt exited with %d; checking the output it wrote",
+            gtopt_rc,
+        )
 
     try:
-        from gtopt_check_output._checks import run_all_checks  # noqa: PLC0415
-        from gtopt_check_output._reader import load_planning  # noqa: PLC0415
-        from gtopt_check_output.main import _print_finding  # noqa: PLC0415
+        from gtopt_check_output._sealed import KeyFileError  # noqa: PLC0415
+        from gtopt_check_output.main import (  # noqa: PLC0415
+            _print_finding,
+            run_analysis,
+            write_summary,
+        )
 
-        import sys  # noqa: PLC0415
-
-        planning = load_planning(json_path)
-        report = run_all_checks(results_dir, planning)
+        candidates = [json_path]
+        # workers = 1 / no buffer: the exact serial calls of old.
+        extra: dict = {"workers": workers} if workers > 1 else {}
+        out_kw: dict = {"file": stdout} if stdout is not None else {}
+        try:
+            analysis = run_analysis(
+                results_dir, candidates, key_file=decrypt_key_file, **extra
+            )
+        except KeyFileError as exc:
+            log.warning("check_output: decrypt key not used: %s", exc)
+            result.warnings.append(f"check_output: decrypt key not used: {exc}")
+            analysis = run_analysis(results_dir, candidates, key_file=None, **extra)
+        report = analysis.report
         use_color = sys.stdout.isatty()
         for finding in report.findings:
-            if finding.severity != "INFO":
-                _print_finding(finding, use_color, quiet=False)
+            # The negative-dual OK/WARN status line (and its A/B split) is
+            # part of the final validation and is shown even when INFO.
+            is_status = finding.message.startswith(_STATUS_PREFIXES)
+            if finding.severity != "INFO" or is_status:
+                _print_finding(finding, use_color, quiet=False, **out_kw)
+        neg = report.indicators.get("negative_duals")
+        if neg is not None:
+            result.summary["negative_duals"] = neg
+            if neg.get("status") == "WARN":
+                result.warnings.append(neg["message"])
+        exposure = report.indicators.get("loss_eps_exposure")
+        if exposure is not None:
+            result.summary["loss_eps_exposure"] = exposure
+            if exposure.get("status") == "WARN":
+                result.warnings.append(exposure["message"])
         if not report.ok:
             result.warnings.append("output analysis found issues")
+        summary_path = write_summary(results_dir / CHECK_OUTPUT_SUMMARY, analysis)
+        result.summary["summary_json"] = str(summary_path)
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
-        log.debug("gtopt_check_output failed: %s", exc)
+        log.warning("check_output failed: %s: %s", type(exc).__name__, exc)
+        result.warnings.append(f"check_output failed: {type(exc).__name__}: {exc}")
 
     return result
 
 
+def final_summary_lines(results: list[CheckResult]) -> list[str]:
+    """The run's final-validation block: the negative-dual status, its
+    A / B / unattributed split and the JSON summary path (empty when
+    check_output did not run)."""
+    from gtopt_check_output._negative_dual_attribution import (  # noqa: PLC0415
+        format_attribution_lines,
+    )
+
+    lines: list[str] = []
+    for res in results:
+        if res.name != "check_output":
+            continue
+        neg = res.summary.get("negative_duals")
+        if neg is not None:
+            lines.append(neg.get("message", "negative duals: n/a"))
+            lines.extend(
+                f"  {line}"
+                for line in format_attribution_lines(neg.get("attribution") or {})
+            )
+        lines.extend(w for w in res.warnings if w.startswith("check_output failed"))
+        if "summary_json" in res.summary:
+            lines.append(f"summary: {res.summary['summary_json']}")
+    return lines
+
+
 @register_post_check("check_lp")
-def post_check_lp(results_dir: Path, gtopt_rc: int = 0, **_kwargs) -> CheckResult:
-    """Analyse error LP files when gtopt fails."""
+def post_check_lp(
+    results_dir: Path,
+    gtopt_rc: int = 0,
+    stdout: TextIO | None = None,
+    **_kwargs,
+) -> CheckResult:
+    """Analyse error LP files when gtopt fails (report to *stdout*)."""
     from ._runner import find_error_lp_files, run_check_lp  # noqa: PLC0415
 
     result = CheckResult(name="check_lp", passed=True)
@@ -404,7 +527,10 @@ def post_check_lp(results_dir: Path, gtopt_rc: int = 0, **_kwargs) -> CheckResul
     for log_dir in log_dirs:
         error_lps = find_error_lp_files(log_dir)
         if error_lps:
-            run_check_lp(error_lps)
+            if stdout is not None:
+                run_check_lp(error_lps, file=stdout)
+            else:
+                run_check_lp(error_lps)
             result.warnings.append(f"{len(error_lps)} error LP file(s) found")
             break
 
@@ -416,10 +542,26 @@ def post_check_lp(results_dir: Path, gtopt_rc: int = 0, **_kwargs) -> CheckResul
 # ---------------------------------------------------------------------------
 
 
+def _report_pre(name: str, result: CheckResult, strict: bool) -> bool:
+    """Log one pre-check result; False when it fails the pre-flight."""
+    for err in result.errors:
+        log.error("  CRITICAL: %s", err)
+    for warn in result.warnings:
+        log.warning("  WARNING: %s", warn)
+    if not result.passed:
+        return False
+    if strict and result.warnings:
+        return False
+    if not result.errors and not result.warnings:
+        log.debug("  %s: OK", name)
+    return True
+
+
 def run_preflight_checks(
     json_path: Path,
     strict: bool = False,
     enabled: set[str] | None = None,
+    workers: int = 1,
 ) -> bool:
     """Run enabled pre-flight checks.
 
@@ -427,10 +569,22 @@ def run_preflight_checks(
         json_path: Path to the planning JSON file.
         strict: If True, abort on any warning.
         enabled: Set of check names to run.  None = all.
+        workers: > 1 runs the checks concurrently (threads); their
+            results are logged in registration order afterwards.
 
     Returns:
         True if all checks passed.
     """
+    if workers > 1:
+        names = [n for n in _PRE_CHECKS if enabled is None or n in enabled]
+        results = run_ordered(
+            [Task(n, _PRE_CHECKS[n], (json_path,)) for n in names], workers, "thread"
+        )
+        ok = True
+        for name, result in zip(names, results):
+            log.debug("=== Pre-check: %s ===", name)
+            ok = _report_pre(name, result, strict) and ok
+        return ok
     ok = True
     for name, func in _PRE_CHECKS.items():
         if enabled is not None and name not in enabled:
@@ -450,21 +604,80 @@ def run_preflight_checks(
     return ok
 
 
+def _post_task(
+    name: str, func: _CheckFunc, kwargs: dict, buffered: bool
+) -> CheckResult:
+    """One post-check; an exception becomes a failed result (logged)."""
+    buf = io.StringIO() if buffered else None
+    try:
+        res = func(**kwargs, **({"stdout": buf} if buf is not None else {}))
+    except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+        log.warning("post-check %s failed: %s: %s", name, type(exc).__name__, exc)
+        res = CheckResult(
+            name=name,
+            passed=False,
+            warnings=[f"{name} failed: {type(exc).__name__}: {exc}"],
+        )
+    if buf is not None:
+        res.output = buf.getvalue()
+    return res
+
+
 def run_postflight_checks(
     results_dir: Path,
     json_path: Path,
     gtopt_rc: int = 0,
     enabled: set[str] | None = None,
-) -> None:
-    """Run enabled post-flight checks.
+    decrypt_key_file: str | None = None,
+    workers: int = 1,
+) -> list[CheckResult]:
+    """Run enabled post-flight checks and return their results.
 
     Args:
         results_dir: Path to the results directory.
         json_path: Path to the planning JSON file.
         gtopt_rc: gtopt exit code (0=success).
         enabled: Set of check names to run.  None = all.
+
+    A check that raises is logged at WARNING (with the exception text)
+    and reported as a failed result; the remaining checks still run.
+    ``workers`` > 1 runs the checks concurrently (threads, console output
+    buffered and printed in registration order) and is passed on to
+    check_output.
     """
+    if workers > 1:
+        names = [n for n in _POST_CHECKS if enabled is None or n in enabled]
+        kwargs = {
+            "results_dir": results_dir,
+            "json_path": json_path,
+            "gtopt_rc": gtopt_rc,
+            "decrypt_key_file": decrypt_key_file,
+            "workers": workers,
+        }
+        tasks = [Task(n, _post_task, (n, _POST_CHECKS[n], kwargs, True)) for n in names]
+        out: list[CheckResult] = run_ordered(tasks, workers, "thread")
+        for res in out:
+            if res.output:
+                sys.stdout.write(res.output)
+        sys.stdout.flush()
+        return out
+    results: list[CheckResult] = []
     for name, func in _POST_CHECKS.items():
         if enabled is not None and name not in enabled:
             continue
-        func(results_dir=results_dir, json_path=json_path, gtopt_rc=gtopt_rc)
+        try:
+            res = func(
+                results_dir=results_dir,
+                json_path=json_path,
+                gtopt_rc=gtopt_rc,
+                decrypt_key_file=decrypt_key_file,
+            )
+        except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+            log.warning("post-check %s failed: %s: %s", name, type(exc).__name__, exc)
+            res = CheckResult(
+                name=name,
+                passed=False,
+                warnings=[f"{name} failed: {type(exc).__name__}: {exc}"],
+            )
+        results.append(res)
+    return results

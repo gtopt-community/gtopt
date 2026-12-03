@@ -98,7 +98,7 @@ class UnservedEnergy:  # pylint: disable=too-many-instance-attributes
     def single_value(self) -> float:
         """One value for tools that admit a single cost: the first tier."""
         if self.kind == "single":
-            assert self.cost is not None
+            assert self.cost is not None  # noqa: S101 - invariant / type narrowing
             return self.cost
         return self.tiers[0].cost
 

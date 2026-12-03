@@ -168,6 +168,8 @@ def _patch_materialise(monkeypatch: pytest.MonkeyPatch, horizon: Any) -> list[An
     seen: list[Any] = []
 
     class _Report:
+        object_data_files: dict[str, dict[str, list[str]]] = {}
+
         def as_dict(self) -> dict[str, Any]:
             return {"model": "M"}
 
@@ -584,3 +586,52 @@ def test_python_dash_m_entry_point(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(SystemExit) as exc:
         runpy.run_module("plexos2gtopt", run_name="__main__")
     assert exc.value.code in (0, None)
+
+
+def test_convert_social_costs_hook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import gtopt_shared.emissions as em
+    import gtopt_shared.social_costs as sc
+
+    def _apply(planning: dict[str, Any], src: Any, **kw: Any) -> None:
+        planning["system"]["emission_zone_array"] = [
+            {"uid": 1, "name": "z", "emissions": [{"pollutant": "co2"}]}
+        ]
+
+    seen: dict[str, Any] = {}
+
+    def _social(planning: dict[str, Any], options: Any, **kw: Any) -> None:
+        seen.update(kw)
+        seen["schedule"] = options.get("carbon_price_schedule")
+
+    monkeypatch.setattr(em, "apply_emission_defaults_from_file", _apply)
+    monkeypatch.setattr(sc, "apply_social_costs_from_options", _social)
+    src = tmp_path / "em.json"
+    _convert(
+        tmp_path,
+        emissions_file=str(src),
+        carbon_price_schedule="psc-cl",
+        price_start_year=2025,
+    )
+    assert seen["schedule"] == "psc-cl"
+    assert seen["emissions_file"] == src
+    assert seen["report_path"] == tmp_path / "out" / "social_costs_report.json"
+
+
+def test_convert_social_costs_off_by_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import gtopt_shared.emissions as em
+    import gtopt_shared.social_costs as sc
+
+    def _apply(planning: dict[str, Any], src: Any, **kw: Any) -> None:
+        planning["system"]["emission_zone_array"] = []
+
+    called: list[bool] = []
+    monkeypatch.setattr(em, "apply_emission_defaults_from_file", _apply)
+    monkeypatch.setattr(
+        sc, "apply_social_costs_from_options", lambda *a, **k: called.append(True)
+    )
+    _convert(tmp_path, emissions_file=str(tmp_path / "em.json"))
+    assert not called

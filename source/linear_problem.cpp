@@ -177,6 +177,28 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
     col_scales[i] = col.scale;
   }
 
+  // Non-finite entries: NaN anywhere, ±inf in a coefficient
+  // or objective cost.  One `isfinite` per entry on the hot path; the
+  // label is built only for the first few offenders.
+  FlatLinearProblem::NonFinite non_finite;
+  const auto row_where = [](auto i, const SparseRow& r)
+  {
+    return std::format("row {} ({}.{} uid {})",
+                       i,
+                       r.class_name,
+                       r.constraint_name,
+                       r.variable_uid);
+  };
+  const auto col_where = [this](size_t j)
+  {
+    const auto& c = cols[j];
+    return std::format("col {} ({}.{} uid {})",
+                       j,
+                       c.class_name,
+                       c.variable_name,
+                       c.variable_uid);
+  };
+
   std::vector<double> rowlb(nrows);
   std::vector<double> rowub(nrows);
   // Finite-bound limit: solver infinity capped at DblMax, so a true-IEEE
@@ -197,11 +219,26 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
     rowub[i_sz] = (rs != 1.0 && row.uppb > -inf_lim && row.uppb < inf_lim)
         ? row.uppb * inv_rs
         : row.uppb;
+    if (std::isnan(row.lowb) || std::isnan(row.uppb)) [[unlikely]] {
+      non_finite.add("rhs",
+                     std::isnan(row.lowb) ? row.lowb : row.uppb,
+                     [&] { return row_where(i_sz, row); });
+    }
 
     for (const auto& [j, v_raw] : row.cmap) {
       assert(j >= 0 && "column index in row.cmap must be non-negative");
       const auto cs = col_scales[static_cast<size_t>(j)];
       const auto v = v_raw * cs * inv_rs;
+      if (!std::isfinite(v)) [[unlikely]] {
+        non_finite.add("coeff",
+                       v,
+                       [&]
+                       {
+                         return std::format("{} {}",
+                                            row_where(i_sz, row),
+                                            col_where(static_cast<size_t>(j)));
+                       });
+      }
       if (eps < 0 || std::abs(v) > eps) [[likely]] {
         const auto c = static_cast<size_t>(j);
         const auto pos = static_cast<size_t>(colpos[c]);
@@ -315,6 +352,14 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
     // Objective cost: physical cost × col_scale.  Since LP variable =
     // physical / col_scale, this ensures obj = cost_phys × x_phys.
     objval[i] = col.cost * s;
+    if (std::isnan(col.lowb) || std::isnan(col.uppb)) [[unlikely]] {
+      non_finite.add("bound",
+                     std::isnan(col.lowb) ? col.lowb : col.uppb,
+                     [&] { return col_where(i); });
+    }
+    if (!std::isfinite(objval[i])) [[unlikely]] {
+      non_finite.add("obj", objval[i], [&] { return col_where(i); });
+    }
 
     if (col.is_integer) [[unlikely]] {
       colint.push_back(static_cast<fp_index_t>(i));
@@ -570,8 +615,8 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
   // would otherwise renormalise the row and undo the factor.
   {
     const double target = opts.water_dual_target.value_or(0.0);
-    const double clamp_k = opts.water_dual_clamp.value_or(
-        LpMatrixOptions::default_water_dual_clamp);
+    const double clamp_k = LpMatrixOptions::effective_row_clamp(
+        opts.water_dual_clamp, LpMatrixOptions::default_water_dual_clamp);
     std::vector<double> cfac;
     for (const auto& [i, row] : enumerate(rows)) {
       double c = 1.0;
@@ -580,7 +625,9 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
       } else if (target > 0.0 && row.dual_hint > 0.0) {
         const double rs = row_scales_vec.empty() ? 1.0 : row_scales_vec[i];
         const double y_lp = row.dual_hint * rs / opts.scale_objective;
-        c = std::clamp(y_lp / target, 1.0 / clamp_k, clamp_k);
+        if (std::isfinite(y_lp)) {
+          c = std::clamp(y_lp / target, 1.0 / clamp_k, clamp_k);
+        }
       }
       if (c != 1.0) {
         if (cfac.empty()) {
@@ -1010,6 +1057,7 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
       .row_type_stats = std::move(row_type_stats_vec),
       .variable_scale_map = std::move(m_vsm_),
       .label_maker = effective_lm,
+      .non_finite = std::move(non_finite),
   };
 }
 

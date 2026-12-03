@@ -571,3 +571,89 @@ def sanitize_json(
 
     log.debug("sanitized JSON written to %s", out_path)
     return out_path
+
+
+# ---------------------------------------------------------------------------
+# Certified cases: no rewritten copy, only run-environment overrides
+# ---------------------------------------------------------------------------
+
+#: Name of the case credential next to the planning JSON.
+CREDENTIAL_FILE_NAME = "gtopt_case.cred.json"
+
+
+def is_certified_case(json_path: Path) -> bool:
+    """True when *json_path* has a case credential (``gtopt_case.cred.json``).
+
+    Also true when the planning options name one
+    (``integrity_options.case_credential``).
+    """
+    if (json_path.parent / CREDENTIAL_FILE_NAME).is_file():
+        return True
+    try:
+        with open(json_path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return False
+    integ = (data.get("options") or {}).get("integrity_options") or {}
+    return bool(isinstance(integ, dict) and integ.get("case_credential"))
+
+
+def certified_overrides(
+    json_path: Path,
+    *,
+    compression: str | None = None,
+    threads: int | None = None,
+) -> list[str] | None:
+    """``--set`` arguments that replace :func:`sanitize_json` for a certified case.
+
+    A certified case must reach gtopt byte for byte as certified, so that
+    ``integrity_options.input_verify = strict`` can check it.  Instead of
+    writing a rewritten copy, run_gtopt passes the original planning JSON
+    and applies only the run-environment settings as ``--set`` overrides:
+    ``output_compression`` and ``solver_options.threads``.  These are left
+    out of the credential's model-options pin
+    (docs/design/certification-spec.md, section 2.3), and the run
+    certificate records them in ``run.options``.  Relative directories
+    need no rewrite, because gtopt resolves them against the JSON's
+    directory.  Model-option fixes (``FIX:``) are NOT applied: they are
+    logged and gtopt judges the certified values itself.
+
+    Returns ``None`` when the JSON cannot be read.
+    """
+    try:
+        with open(json_path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError) as exc:
+        log.error("cannot load JSON: %s", exc)
+        return None
+    probe = copy.deepcopy(data)
+    opts = probe.setdefault("options", {})
+    messages = _validate_options(opts)
+    _validate_future_cost(probe, messages)
+    for msg in messages:
+        if msg.startswith("FIX:"):
+            log.warning(
+                "certified case: not auto-fixed (%s); fix the case and "
+                "re-certify it with 'gtopt-case certify'",
+                msg.removeprefix("FIX:").strip(),
+            )
+        else:
+            log.info("  %s", msg)
+
+    sets: list[str] = []
+    orig = data.get("options") or {}
+    if compression:
+        out_format = str(orig.get("output_format", "parquet")).lower()
+        if out_format == "csv" and compression not in _CSV_CODECS:
+            log.warning(
+                "compression '%s' is not supported for CSV output; keeping "
+                "the case's setting",
+                compression,
+            )
+        elif orig.get("output_compression", "") != compression:
+            sets += ["--set", f"output_compression={compression}"]
+    if threads is not None:
+        cur = (orig.get("solver_options") or {}).get("threads")
+        if cur != threads:
+            sets += ["--set", f"solver_options.threads={threads}"]
+    return sets

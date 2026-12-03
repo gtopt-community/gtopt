@@ -27,11 +27,23 @@ template<>
 struct json_data_contract<CascadeTransition>
 {
   using type =
-      json_member_list<json_number_null<"inherit_optimality_cuts", OptInt>>;
+      json_member_list<json_number_null<"inherit_optimality_cuts", OptInt>,
+                       json_string_null<"inherit_cuts_missing_key", OptName>,
+                       json_string_null<"inherit_cuts_key_match", OptName>,
+                       json_string_null<"inherit_cuts_key_mismatch", OptName>,
+                       json_string_null<"inherit_cuts_state_map_file", OptName>,
+                       json_number_null<"inherit_cuts_max_loss", OptReal>,
+                       json_number_null<"inherit_cuts_lb_tol", OptReal>>;
 
   constexpr static auto to_json_data(CascadeTransition const& opt)
   {
-    return std::forward_as_tuple(opt.inherit_optimality_cuts);
+    return std::forward_as_tuple(opt.inherit_optimality_cuts,
+                                 opt.inherit_cuts_missing_key,
+                                 opt.inherit_cuts_key_match,
+                                 opt.inherit_cuts_key_mismatch,
+                                 opt.inherit_cuts_state_map_file,
+                                 opt.inherit_cuts_max_loss,
+                                 opt.inherit_cuts_lb_tol);
   }
 };
 
@@ -51,10 +63,14 @@ struct json_data_contract<CascadeLevelMethod>
       json_number_null<"aperture_chunk_size", OptInt>,
       json_number_null<"aperture_screen_count", OptInt>,
       json_bool_null<"aperture_seed_basis", OptBool>,
+      json_string_null<"aperture_infeasibility", OptName>,
+      json_bool_null<"aperture_fcut_sharing", OptBool>,
+      json_number_null<"aperture_fcut_after_drops", OptInt>,
       json_number_null<"convergence_tol", OptReal>,
       json_number_null<"stationary_tol", OptReal>,
       json_number_null<"stationary_gap_ceiling", OptReal>,
       json_number_null<"stationary_window", OptInt>,
+      json_string_null<"stationary_bound", OptName>,
       json_string_null<"elastic_mode", OptName>,
       json_number_null<"elastic_penalty", OptReal>,
       json_class_null<"forward_solver_options", std::optional<SolverOptions>>,
@@ -72,10 +88,14 @@ struct json_data_contract<CascadeLevelMethod>
                                  opt.aperture_chunk_size,
                                  opt.aperture_screen_count,
                                  opt.aperture_seed_basis,
+                                 opt.aperture_infeasibility,
+                                 opt.aperture_fcut_sharing,
+                                 opt.aperture_fcut_after_drops,
                                  opt.convergence_tol,
                                  opt.stationary_tol,
                                  opt.stationary_gap_ceiling,
                                  opt.stationary_window,
+                                 opt.stationary_bound,
                                  opt.elastic_mode,
                                  opt.elastic_penalty,
                                  opt.forward_solver_options,
@@ -91,6 +111,7 @@ struct json_data_contract<CascadeLevel>
                        json_string_null<"name", OptName>,
                        json_bool_null<"active", OptBool>,
                        json_class_null<"model_options", ModelOptions>,
+                       json_string_null<"model_options_inherit", OptName>,
                        json_string_null<"system_file", OptName>,
                        json_string_null<"aperture_system_file", OptName>,
                        json_class_null<"sddp_options", CascadeLevelMethod>,
@@ -102,6 +123,7 @@ struct json_data_contract<CascadeLevel>
                                  opt.name,
                                  opt.active,
                                  opt.model_options,
+                                 opt.model_options_inherit,
                                  opt.system_file,
                                  opt.aperture_system_file,
                                  opt.sddp_options,
@@ -116,14 +138,16 @@ struct json_data_contract<CascadeOptions>
       json_class_null<"model_options", ModelOptions>,
       json_class_null<"sddp_options", SddpOptions>,
       json_array_null<"level_array", gtopt::Array<CascadeLevel>, CascadeLevel>,
-      json_bool_null<"write_level_outputs", OptBool>>;
+      json_bool_null<"write_level_outputs", OptBool>,
+      json_string_null<"model_options_inherit", OptName>>;
 
   constexpr static auto to_json_data(CascadeOptions const& opt)
   {
     return std::forward_as_tuple(opt.model_options,
                                  opt.sddp_options,
                                  opt.level_array,
-                                 opt.write_level_outputs);
+                                 opt.write_level_outputs,
+                                 opt.model_options_inherit);
   }
 };
 

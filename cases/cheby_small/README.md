@@ -48,7 +48,7 @@ below).
 |------|--------|-----------:|-----------:|-----------|
 | `caso2emb` | `caso2emb_ver19/` PLP files | 135000 | 135000 | PLP 135000 (hand: CT energy) |
 | `caso1emb` | `system1_caso1emb_fact.db` + `simu1_caso1emb_fact.db` | 252000 | 247143.292205529 | block by hand |
-| `losses` | `system1_losses.db` | 626454.116041310 | 626454.116041310 | 626400 lossless by hand + losses |
+| `losses` | `system1_losses.db` | 626413.545857978 | 626413.545857978 | 626400 lossless by hand + losses (4 loss segments) |
 | `system2_week` | `system2.db` (9 buses, 262 units, 1 week) | 48407753.8832999 | 46675189.8127262 | regression |
 | `mini/battery_ramp` | new | 7260 | 7241.46825689373 | block by hand; point regression (*) |
 | `mini/hydro` | new | 27400 | 27400 | both by hand |

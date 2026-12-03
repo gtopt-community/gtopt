@@ -1654,12 +1654,13 @@ def test_build_provenance_documents_element_classes() -> None:
     assert gen["count"] == 2
     assert gen["plexos_source"] == "Generator"
     assert gen["units"]["pmax"] == "MW"
-    assert gen["units"]["pmin_fcost"] == "$/MWh"
+    assert gen["units"]["pmin_fcost"] == "USD/MWh"
     assert prov["elements"]["Line"]["count"] == 1
     assert prov["elements"]["UserConstraint"]["count"] == 1
     # Classes with no emitted elements still document units/source (count 0).
     assert prov["elements"]["Battery"]["count"] == 0
-    assert prov["elements"]["Reservoir"]["units"]["vmax"] == "hm³"
+    assert prov["elements"]["Reservoir"]["units"]["vmax"] == "hm3"
+    assert gen["unit_notes"]["heat_rate"].startswith("fuel-unit/MWh")
 
 
 def test_write_provenance_creates_valid_json(tmp_path) -> None:
@@ -2059,3 +2060,75 @@ def test_fuel_transport_is_a_fuel_price_adder() -> None:
         (gen,), (FuelSpec(object_id=2, name="Gas_NuevaRenca_GN_A", price=price),)
     )[0]
     assert price * entry["heat_rate"] + entry["gcost"] == pytest.approx(44.65, abs=0.01)
+
+
+# ---------------------------------------------------------------------------
+# Min Stable Level lives on Commitment.pmin; Fixed Load blocks override it
+# ---------------------------------------------------------------------------
+
+
+def test_msl_on_commitment_pmin_not_generator_pmin() -> None:
+    """A committed thermal's Min Stable Level -> Commitment.pmin only;
+    Generator.pmin (the always-on floor) is not emitted."""
+    from plexos2gtopt.entities import CommitmentSpec
+    from plexos2gtopt.gtopt_writer import build_commitment_array
+
+    gens = (GeneratorSpec(object_id=1, name="TH", bus_name="b1", pmax=100.0),)
+    out_g = build_generator_array(
+        gens, fuels=(), generators_with_commitment=frozenset({"TH"})
+    )
+    assert "pmin" not in out_g[0]
+    out_c = build_commitment_array(
+        (CommitmentSpec(generator_name="TH", pmin=40.0, startup_cost=1.0),)
+    )
+    assert out_c[0]["pmin"] == 40.0
+
+
+def test_fixed_load_zeroes_commitment_pmin_only_on_forced_blocks() -> None:
+    """Fixed Load forces Generator.pmin = pmax = FL on its blocks (data
+    must-run, kept); the MSL stays on Commitment.pmin on the free ones."""
+    from plexos2gtopt.entities import CommitmentSpec
+    from plexos2gtopt.gtopt_writer import build_commitment_array, fixed_load_blocks
+
+    layout = ((1, 2), (3, 4), (5, 6))
+    gen = GeneratorSpec(
+        object_id=1,
+        name="TH",
+        bus_name="b1",
+        pmax=100.0,
+        fuel_price_override=10.0,
+        heat_rate=2.0,
+        fixed_load_profile=(30.0, 30.0, 0.0, 0.0, 0.0, 0.0),
+    )
+    out_g = build_generator_array((gen,), fuels=(), block_layout=layout)
+    assert out_g[0]["pmin"] == [[30.0, 0.0, 0.0]]  # forced floor kept
+    forced = fixed_load_blocks((gen,), layout)
+    assert forced == {"TH": [True, False, False]}
+    out_c = build_commitment_array(
+        (CommitmentSpec(generator_name="TH", pmin=40.0, startup_cost=1.0),),
+        block_layout=layout,
+        fixed_load=forced,
+    )
+    assert out_c[0]["pmin"] == [[0.0, 40.0, 40.0]]
+    # varying MSL profile: aggregated, then zeroed on the forced block
+    out_p = build_commitment_array(
+        (
+            CommitmentSpec(
+                generator_name="TH",
+                pmin=20.0,
+                pmin_profile=(20.0, 20.0, 20.0, 20.0, 50.0, 50.0),
+                startup_cost=1.0,
+            ),
+        ),
+        block_layout=layout,
+        fixed_load=forced,
+    )
+    assert out_p[0]["pmin"] == [[0.0, 20.0, 50.0]]
+    # forced on every block: no commitment floor left at all
+    all_forced = build_commitment_array(
+        (CommitmentSpec(generator_name="TH", pmin=40.0, startup_cost=1.0),),
+        block_layout=layout,
+        fixed_load={"TH": [True, True, True]},
+    )
+    assert "pmin" not in all_forced[0]
+    assert not fixed_load_blocks((GeneratorSpec(object_id=2, name="X", bus_name="b"),))

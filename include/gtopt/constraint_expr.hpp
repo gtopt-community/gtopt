@@ -186,17 +186,35 @@
 #pragma once
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <format>
+#include <iterator>
 #include <memory>
 #include <optional>
+#include <ranges>
+#include <stdexcept>
 #include <string>
+#include <string_view>
+#include <unordered_map>
+#include <variant>
 #include <vector>
 
 #include <gtopt/basic_types.hpp>
-#include <gtopt/linear_parser.hpp>
 
 namespace gtopt
 {
+
+/// Comparison operator of a parsed constraint.
+enum class ConstraintType : std::uint8_t
+{
+  LESS_EQUAL,  // <=
+  EQUAL,  // =
+  GREATER_EQUAL,  // >=
+  RANGE,  // lower <= expr <= upper
+};
 
 /**
  * @brief Reference to a gtopt element and one of its LP attributes

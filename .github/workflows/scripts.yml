@@ -13,6 +13,9 @@ on:
       - ".github/actions/affected-tests/**"
       - "tools/affected_tests.py"
       - "tools/test_affected_tests.py"
+      - "tools/pip_audit_gate.py"
+      - "tools/test_pip_audit_gate.py"
+      - "guiservice/requirements*.txt"
   pull_request:
     branches:
       - master
@@ -24,6 +27,9 @@ on:
       - ".github/actions/affected-tests/**"
       - "tools/affected_tests.py"
       - "tools/test_affected_tests.py"
+      - "tools/pip_audit_gate.py"
+      - "tools/test_pip_audit_gate.py"
+      - "guiservice/requirements*.txt"
   workflow_dispatch:
     inputs:
       full_run:
@@ -55,13 +61,22 @@ jobs:
       - name: Set up Python with uv
         uses: ./.github/actions/setup-python-uv
 
+      # Fails only on advisories with a fixed release (upgrade the pin:
+      # tools/update_python_locks.sh --upgrade); advisories without a fix
+      # are reported as warnings + job summary (tools/pip_audit_gate.py).
       - name: pip-audit (locked dependencies)
         run: |
+          reports=()
           for lock in scripts/requirements-lock.txt guiservice/requirements-lock.txt; do
+            out="$RUNNER_TEMP/pip-audit-$(basename "$(dirname "$lock")").json"
             echo "::group::pip-audit $lock"
-            uvx pip-audit==2.10.1 --disable-pip --require-hashes --progress-spinner off -r "$lock"
+            # Exit status 1 = vulnerabilities found; the gate decides.
+            uvx pip-audit==2.10.1 --disable-pip --require-hashes --progress-spinner off \
+              -f json -o "$out" -r "$lock" || true
             echo "::endgroup::"
+            reports+=("$out")
           done
+          python tools/pip_audit_gate.py "${reports[@]}"
 
   test:
     runs-on: ubuntu-latest
@@ -95,8 +110,10 @@ jobs:
           uv pip install --system --no-deps -e ./scripts
           uv pip install --system pytest-testmon
 
-      - name: Selector self-test (tools/affected_tests.py)
-        run: python -m pytest -q -n 0 -p no:cacheprovider tools/test_affected_tests.py
+      - name: Tool self-tests (affected_tests.py, pip_audit_gate.py)
+        run: >-
+          python -m pytest -q -n 0 -p no:cacheprovider
+          tools/test_affected_tests.py tools/test_pip_audit_gate.py
 
       # testmon database: any older DB is safe (testmon re-selects every
       # test whose recorded dependencies changed since), so fall back to
@@ -210,7 +227,7 @@ jobs:
           PYLINT: ${{ steps.affected.outputs.pylint }}
         run: |
           if [ "$MODE" = "full" ] || [ "$PY" = "full" ]; then
-            pylint --jobs=0 gtopt_compare gtopt_compare_runs gtopt_usage cvs2parquet gtopt_diagram gtopt_field_extractor igtopt plp2gtopt pp2gtopt opendss2gtopt gtopt2opendss gtopt_monitor ts2gtopt gtopt2pp gtopt_check_json gtopt_check_lp gtopt_check_output gtopt_check_solvers gtopt_compress_lp gtopt_config run_gtopt sddp2gtopt gtopt2plp gtopt2sddp gtopt2plexos plexos2gtopt gasnet2gtopt dlr2gtopt gtopt_cost_recovery gtopt_private_eval
+            pylint --jobs=0 gtopt_compare gtopt_compare_runs gtopt_usage cvs2parquet gtopt_diagram gtopt_field_extractor igtopt infotec2gtopt plp2gtopt pp2gtopt opendss2gtopt gtopt2opendss gtopt_monitor ts2gtopt gtopt2pp gtopt_check_json gtopt_check_lp gtopt_check_output gtopt_check_solvers gtopt_compress_lp gtopt_config run_gtopt sddp2gtopt gtopt2plp gtopt2sddp gtopt2plexos plexos2gtopt gasnet2gtopt dlr2gtopt gtopt_cost_recovery gtopt_private_eval gtopt_mcp gtopt_emission_dual gtopt_opsim gtopt_sced gtopt_cuts gtopt_daily gtopt_weather gtopt_unit_study gtopt_sealed
           elif [ -n "$PYLINT" ]; then
             # shellcheck disable=SC2086
             pylint --jobs=0 $PYLINT
@@ -228,7 +245,7 @@ jobs:
           MYPY: ${{ steps.affected.outputs.mypy }}
         run: |
           if [ "$MODE" = "full" ] || [ "$PY" = "full" ]; then
-            mypy cen2gtopt cen_demanda cucdata2gtopt cvs2parquet dlr2gtopt gtopt2pbi gtopt2pp gtopt_canonical_feed gtopt_check_cases gtopt_check_fingerprint gtopt_check_json gtopt_check_lp gtopt_check_output gtopt_check_pampl gtopt_check_solvers gtopt_check_topology gtopt_compare gtopt_compare_runs gtopt_usage gtopt_compress_lp gtopt_config gtopt_diagram gtopt_expand gtopt_field_extractor gasnet2gtopt gtopt_marginal_units gtopt_monitor gtopt_operators gtopt_pricing_uplift gtopt_cost_recovery gtopt_private_eval gtopt_reduce_network gtopt_results_summary gtopt_shared gtopt_timeseries_export igtopt nrel118_to_gtopt plexos2gtopt plexos_compress_case plp2gtopt plp_compress_case pp2gtopt opendss2gtopt gtopt2opendss psse2gtopt rts_gmlc_to_gtopt run_gtopt sddp2gtopt gtopt2plp gtopt2sddp gtopt2plexos sienna2gtopt ts2gtopt --ignore-missing-imports
+            mypy cen2gtopt cen_demanda cucdata2gtopt cvs2parquet dlr2gtopt gtopt2pbi gtopt2pp gtopt_canonical_feed gtopt_check_cases gtopt_check_fingerprint gtopt_check_json gtopt_check_lp gtopt_check_output gtopt_check_pampl gtopt_check_solvers gtopt_check_topology gtopt_compare gtopt_compare_runs gtopt_usage gtopt_cuts gtopt_daily gtopt_weather gtopt_compress_lp gtopt_config gtopt_diagram gtopt_expand gtopt_field_extractor gasnet2gtopt gtopt_marginal_units gtopt_mcp gtopt_monitor gtopt_operators gtopt_pricing_uplift gtopt_cost_recovery gtopt_private_eval gtopt_emission_dual gtopt_opsim gtopt_reduce_network gtopt_results_summary gtopt_sced gtopt_shared gtopt_timeseries_export igtopt infotec2gtopt nrel2gtopt plexos2gtopt plexos_compress_case plp2gtopt plp_compress_case pp2gtopt opendss2gtopt gtopt2opendss psse2gtopt rtsgmlc2gtopt run_gtopt sddp2gtopt gtopt2plp gtopt2sddp gtopt2plexos sienna2gtopt ts2gtopt gtopt_sealed nrel118_to_gtopt rts_gmlc_to_gtopt --ignore-missing-imports gtopt_unit_study
           elif [ -n "$MYPY" ]; then
             # shellcheck disable=SC2086
             mypy $MYPY --ignore-missing-imports

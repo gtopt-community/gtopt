@@ -1051,7 +1051,7 @@ class PlpWriter:
         ]
         for ce in recs:
             q = ce.inflow
-            assert q is not None
+            assert q is not None  # noqa: S101 - invariant / type narrowing
             if q.shape[0] != ns:
                 q = np.repeat(q[:1], ns, axis=0)
             lines += [

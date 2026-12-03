@@ -6,12 +6,14 @@
 #   curl -fsSL https://raw.githubusercontent.com/gtopt-community/gtopt/master/install.sh | bash
 #
 # Options and solver notes: see usage() below, or run with --help.
+# AI working environment (gtopt + assistant package + workspace):
+#   curl -fsSL .../install.sh | bash -s -- --ai      (see --ai --help)
 
 set -euo pipefail
 
 # Everything runs inside main() so a partially downloaded script does nothing.
 main() {
-  local prefix=/usr/local ref=master python=0 deps=1 dry=0
+  local prefix=/usr/local ref=master python=0 deps=1 dry=0 prefix_set=0 help=0
   local src="${XDG_CACHE_HOME:-$HOME/.cache}/gtopt/src"
   local repo=https://github.com/gtopt-community/gtopt.git
   local jobs
@@ -19,7 +21,7 @@ main() {
 
   while (($#)); do
     case $1 in
-      --prefix) prefix=$(need_arg "$@"); shift 2 ;;
+      --prefix) prefix=$(need_arg "$@"); prefix_set=1; shift 2 ;;
       --ref) ref=$(need_arg "$@"); shift 2 ;;
       --src) src=$(need_arg "$@"); shift 2 ;;
       --repo) repo=$(need_arg "$@"); shift 2 ;;
@@ -34,12 +36,48 @@ main() {
       --no-detect) DETECT=0; shift ;;
       --jobs) jobs=$(need_arg "$@"); shift 2 ;;
       --dry-run) dry=1; shift ;;
-      -h | --help) usage; return 0 ;;
+      # AI working environment (install.sh --ai --help).
+      --ai) AI=1; shift ;;
+      --update) AI_UPDATE=1; shift ;;
+      -y | --yes) AI_YES=1; shift ;;
+      --profile) AI_PROFILE=$(need_arg "$@"); shift 2 ;;
+      --profile=*) AI_PROFILE=${1#*=}; shift ;;
+      --workspace) AI_WORKSPACE=$(need_arg "$@"); shift 2 ;;
+      --workspace=*) AI_WORKSPACE=${1#*=}; shift ;;
+      --team-repo) AI_TEAM_REPO=$(need_arg "$@"); shift 2 ;;
+      --team-repo=*) AI_TEAM_REPO=${1#*=}; shift ;;
+      --skip) AI_SKIP+=${AI_SKIP:+,}$(need_arg "$@"); shift 2 ;;
+      --skip=*) AI_SKIP+=${AI_SKIP:+,}${1#*=}; shift ;;
+      --mcp) AI_MCP=1; shift ;;
+      --mcp-allow-run) AI_MCP_ALLOW_RUN=1; shift ;;
+      --mcp-allow-network) AI_MCP_ALLOW_NETWORK=1; shift ;;
+      --mcp-max-jobs) AI_MCP_MAX_JOBS=$(need_arg "$@"); shift 2 ;;
+      --install-tools) AI_INSTALL_TOOLS=1; shift ;;
+      --from-source) AI_FROM_SOURCE=1; shift ;;
+      --gui-autostart) AI_GUI_AUTOSTART=1; shift ;;
+      --gui-port) AI_GUI_PORT=$(need_arg "$@"); shift 2 ;;
+      -h | --help) help=1; shift ;;
       *) die "unknown option: $1 (use --help)" ;;
     esac
   done
 
+  if ((help)); then
+    if ((AI)); then ai_usage; else usage; fi
+    return 0
+  fi
   DRY=$dry
+  if ((AI)); then
+    ((prefix_set)) || prefix=$HOME/.local
+    ai_main
+    return
+  fi
+  ai_reject_ai_options
+  build_install
+}
+
+# The source build (the default mode).  Uses main()'s locals (prefix, ref,
+# src, repo, python, deps, jobs) through bash dynamic scoping.
+build_install() {
   local sudo=""
   if ((EUID != 0)); then
     command -v sudo >/dev/null || ((deps == 0)) ||
@@ -75,6 +113,7 @@ main() {
   fi
 
   fetch_source "$repo" "$ref" "$src"
+  ((deps)) && install_arrow "$sudo" "$src"
 
   local build="$src/build-install"
   say "Configuring (Release)"
@@ -194,6 +233,10 @@ Options:
   --no-deps        do not install system packages or solvers (you do)
   --jobs N         parallel build jobs (default: number of CPUs)
   --dry-run        print what would be done, change nothing
+  --ai             set up the AI working environment for gtopt instead
+                   (prebuilt gtopt where possible, Python tools, assistant
+                   package for Claude Code and other agents, workspace,
+                   GUI): see `install.sh --ai --help`
   -h, --help       show this help
 
 Default solvers (no --solvers): HiGHS and CBC/CLP (installed), every
@@ -252,10 +295,31 @@ install_deps() {
   run $sudo apt-get install -y -q --no-install-recommends \
     git ca-certificates wget gnupg pkg-config ninja-build lld \
     gcc-14 g++-14 python3 python3-venv \
-    libboost-container-dev zlib1g-dev libzstd-dev liblz4-dev libsnappy-dev \
+    libboost-container-dev zlib1g-dev libzstd-dev liblz4-dev libsnappy-dev libsodium-dev \
     "${extra[@]}"
+}
 
-  if ! dpkg -s libarrow-dev libparquet-dev >/dev/null 2>&1; then
+# Apache Arrow/Parquet at exactly the audited version of the checkout
+# (tools/dep_audit.lock; the configure refuses another major), from the
+# Apache Arrow apt repository.  Runs after fetch_source: the pin is read
+# from the source being built.
+install_arrow() {
+  local sudo=$1 src=$2 pin cur
+  pin=$(awk '$1 == "pkg-config:arrow" {print $2}' "$src/tools/dep_audit.lock" 2>/dev/null || true)
+  if [[ -z $pin ]]; then
+    ((DRY)) || die "no pkg-config:arrow row in $src/tools/dep_audit.lock"
+    pin="<tools/dep_audit.lock pin>"
+  fi
+  cur=$(dpkg-query -W -f='${Version}' libarrow-dev 2>/dev/null || true)
+  if [[ ${cur%%-*} == "$pin" ]] && dpkg -s libparquet-dev >/dev/null 2>&1; then
+    say "Apache Arrow/Parquet $pin already installed"
+    return 0
+  fi
+  [[ -n $cur ]] && warn "libarrow-dev $cur is not the pinned Arrow $pin: replacing it"
+  [[ -r /etc/os-release ]] || die "cannot detect the OS; install Arrow $pin by hand (BUILDING.md) and use --no-deps"
+  # shellcheck disable=SC1091
+  . /etc/os-release
+  if ! dpkg -s apache-arrow-apt-source >/dev/null 2>&1; then
     say "Adding the Apache Arrow apt repository"
     local id codename deb tmp
     # From /etc/os-release (sourced above): lsb_release is not installed
@@ -271,10 +335,11 @@ install_deps() {
     tmp=$(mktemp -d)
     run wget -q -O "$tmp/$deb" "https://packages.apache.org/artifactory/arrow/${id}/${deb}"
     run $sudo apt-get install -y -q "$tmp/$deb"
-    run $sudo apt-get update -q
-    run $sudo apt-get install -y -q --no-install-recommends libarrow-dev libparquet-dev
     rm -rf "$tmp"
   fi
+  run $sudo apt-get update -q
+  run $sudo apt-get install -y -q --no-install-recommends --allow-downgrades \
+    "libarrow-dev=${pin}-*" "libparquet-dev=${pin}-*"
 }
 
 # CMake >= 3.31.6 is required; fall back to the PyPI wheel in a private venv.
@@ -302,6 +367,8 @@ find_cmake() {
 # Keep tag= in sync with .github/actions/install-highs (CI pin, BUILDING.md).
 install_highs() {
   local sudo=$1 cmake=$2 prefix=$3 jobs=$4 tag=v1.16.0
+  # The commit $tag must point to (tags can move); keep in sync with tag.
+  local commit=f3f113d230429a8c0014b12ab0dd1a3847e58c55
   local apt_ver
   apt_ver=$(apt-cache policy libhighs-dev 2>/dev/null \
     | awk '/Candidate:/ {print $2}')
@@ -324,6 +391,13 @@ install_highs() {
   tmp=$(mktemp -d)
   say "Building HiGHS $tag from source (no package at or above ${tag#v})"
   run git clone -q --depth 1 --branch "$tag" https://github.com/ERGO-Code/HiGHS.git "$tmp/HiGHS"
+  if [[ -d $tmp/HiGHS/.git ]]; then
+    local got
+    got=$(git -C "$tmp/HiGHS" rev-parse HEAD)
+    if [[ $got != "$commit" ]]; then
+      die "HiGHS $tag is commit $got, expected $commit (tag moved?)"
+    fi
+  fi
   # -DHIPO=ON: the parallel interior-point solver (gtopt's `barrier`
   # algorithm); -DBUILD_OPENBLAS=ON fetches + builds the OpenBLAS it needs
   # (installed next to libhighs, with the libhighs_extras plugin).
@@ -775,11 +849,19 @@ fetch_source() {
 install_python() {
   local src=$1
   local venv="${XDG_DATA_HOME:-$HOME/.local/share}/gtopt/venv"
-  local bindir="$HOME/.local/bin"
   say "Installing the Python tools into $venv"
   run python3 -m venv "$venv"
   run "$venv/bin/pip" install -q --upgrade pip
   run "$venv/bin/pip" install -q "$src/scripts"
+  link_venv_tools "$venv" "$HOME/.local/bin"
+}
+
+# Link every console script of VENV (not python/pip/activate) into BINDIR,
+# or only the scripts NAMES when given.
+link_venv_tools() {  # link_venv_tools VENV BINDIR [NAMES...]
+  local venv=$1 bindir=$2
+  shift 2
+  local only=" $* "
   run mkdir -p "$bindir"
   if ((DRY == 0)); then
     local exe n=0
@@ -787,6 +869,7 @@ install_python() {
       case $(basename "$exe") in
         python* | pip* | activate* | Activate* | *.py | cmake* | ctest | cpack) continue ;;
       esac
+      [[ $only == "  " || $only == *" $(basename "$exe") "* ]] || continue
       if head -c 200 "$exe" 2>/dev/null | grep -q "$venv"; then
         ln -sf "$exe" "$bindir/$(basename "$exe")"
         n=$((n + 1))
@@ -796,6 +879,1058 @@ install_python() {
   fi
 }
 
+# ===========================================================================
+# AI working environment: install.sh --ai
+#
+# Sets up gtopt plus the user's AI working environment for it: Python
+# tools, AI coding tools (detected; installed only on request), the gtopt
+# assistant package (ai/ in the repo: AGENTS.md, CLAUDE.md, skills, Cursor
+# rules) in a workspace, example cases, the GUI, optional MCP registration,
+# and a report (<workspace>/.gtopt-ai-env.json).  Every step asks first
+# (or follows --yes), can be skipped (--skip) and is idempotent.  The
+# installer never logs in to any service and never asks for or stores
+# API keys, tokens or passwords.
+# ===========================================================================
+
+AI_ALL_STEPS="gtopt python tools package workspace examples gui mcp verify"
+AI_EXAMPLES="c0 ieee_4b_ori ieee_9b ieee_14b"
+AI_SMOKE_CASE=ieee_4b_ori
+AI_BEGIN="<!-- gtopt-ai:begin"
+AI_END="<!-- gtopt-ai:end -->"
+AI_LAUNCHER_TAG="# gtopt-ai launcher (install.sh --ai)"
+AI_RELEASE_REPO=${GTOPT_RELEASE_REPO:-gtopt-community/gtopt}
+AI_PUBLIC_REPO=gtopt-community/gtopt
+
+ai_usage() {
+  cat <<'USAGE'
+GTOpt installer, AI working environment mode (install.sh --ai).
+
+Sets up gtopt and an AI working environment for it in a workspace
+directory: the Python tools, the gtopt assistant package for Claude Code
+and other agents (AGENTS.md, CLAUDE.md, .claude/skills/gtopt-*,
+.cursor/rules), example cases and the GUI.  Interactive by default: every
+step asks first and can be skipped.
+
+  curl -fsSL https://raw.githubusercontent.com/gtopt-community/gtopt/master/install.sh \
+    | bash -s -- --ai
+
+Options:
+  --ai               this mode
+  --profile NAME     minimal  gtopt + assistant package + examples
+                     analyst  + Python tools, GUI, gh CLI   (default)
+                     team     analyst + a shared team case repository
+                     dev      analyst, but gtopt from the developer sandbox
+                              (tools/setup_sandbox.sh --build)
+  --workspace DIR    workspace directory (default: ~/gtopt-workspace)
+  --team-repo URL    clone this team case repository as the workspace
+  -y, --yes          unattended: answer every question with its default
+  --skip LIST        skip steps (comma list): gtopt, python, tools,
+                     package, workspace, examples, gui, mcp, verify
+  --update           refresh only the assistant package (keeps your edits
+                     outside the gtopt-ai marker blocks) and the report
+  --mcp              install the gtopt MCP server (gtopt-scripts[mcp])
+                     and register `gtopt-mcp --root <workspace>` with the
+                     detected tools: Claude Code, Claude Desktop, Cursor,
+                     Codex.  Shows a diff and backs up each config first.
+                     The server is read-only unless you allow more:
+  --mcp-allow-run    let the MCP server run solves (default: asked, off)
+  --mcp-allow-network  let it download (default: asked, off)
+  --mcp-max-jobs N   at most N concurrent solves of the MCP server
+  --install-tools    with --yes, also install missing third-party tools
+                     (Claude Code, uv, gh, git-lfs); without it --yes
+                     only reports them
+  --from-source      build gtopt from source even when a prebuilt release
+                     fits this system
+  --gui-autostart    with --yes, also enable the GUI systemd user unit
+  --gui-port N       GUI port (default 5001, bound to 127.0.0.1 only)
+  --prefix DIR       where gtopt goes (default in this mode: ~/.local)
+  --ref REF          branch or tag of the assistant package, the Python
+                     tools and the GUI (default: master)
+  --dry-run          print what would be done, change nothing
+  -h, --help         this help (plain `install.sh --help` for the build)
+
+The other build options (--solvers, --without, --jobs, ...) apply when
+gtopt is built from source.
+
+Steps: 1 gtopt (kept if found; else the prebuilt release on Ubuntu LTS
+x86_64, native or WSL; else built from source), 2 Python tools venv (uv),
+3 AI tools (claude, codex, cursor, code, gh, git-lfs), 4 assistant
+package, 5 workspace (template, git, Git LFS for *.parquet), 6 example
+cases, 7 GUI (localhost only; optional systemd user unit), 8 MCP (with
+--mcp, or when you accept it in step 2), 9 verify and write <workspace>/.gtopt-ai-env.json.
+
+Security: nothing logs in for you and no key, token or password is asked
+for or stored; the login commands are printed for you to run.  No port is
+opened beyond 127.0.0.1 and nothing on the Windows side is changed.
+USAGE
+}
+
+# Options that only make sense with --ai.
+ai_reject_ai_options() {
+  local bad=""
+  ((AI_UPDATE)) && bad+=" --update"
+  ((AI_YES)) && bad+=" --yes"
+  [[ -n $AI_PROFILE ]] && bad+=" --profile"
+  [[ -n $AI_WORKSPACE ]] && bad+=" --workspace"
+  [[ -n $AI_TEAM_REPO ]] && bad+=" --team-repo"
+  [[ -n $AI_SKIP ]] && bad+=" --skip"
+  ((AI_MCP)) && bad+=" --mcp"
+  ((AI_MCP_ALLOW_RUN)) && bad+=" --mcp-allow-run"
+  ((AI_MCP_ALLOW_NETWORK)) && bad+=" --mcp-allow-network"
+  [[ -n $AI_MCP_MAX_JOBS ]] && bad+=" --mcp-max-jobs"
+  ((AI_INSTALL_TOOLS)) && bad+=" --install-tools"
+  ((AI_FROM_SOURCE)) && bad+=" --from-source"
+  ((AI_GUI_AUTOSTART)) && bad+=" --gui-autostart"
+  [[ $AI_GUI_PORT != 5001 ]] && bad+=" --gui-port"
+  [[ -z $bad ]] || die "option(s)$bad need --ai (see install.sh --ai --help)"
+}
+
+# Steps enabled for a profile (before --skip), one line, space separated.
+ai_profile_steps() {  # ai_profile_steps PROFILE
+  case $1 in
+    minimal) echo "gtopt tools package workspace examples verify" ;;
+    analyst | team | dev) echo "gtopt python tools package workspace examples gui verify" ;;
+    *) die "unknown profile '$1' (minimal, analyst, team, dev)" ;;
+  esac
+}
+
+# Resolve AI_PROFILE, AI_WORKSPACE and AI_ENABLED from the options.
+ai_resolve_steps() {
+  local steps s
+  if ! [[ $AI_GUI_PORT =~ ^[0-9]+$ ]] || ((AI_GUI_PORT < 1 || AI_GUI_PORT > 65535)); then
+    die "--gui-port needs a port number (1-65535)"
+  fi
+  if [[ -n $AI_MCP_MAX_JOBS ]] && ! [[ $AI_MCP_MAX_JOBS =~ ^[1-9][0-9]*$ ]]; then
+    die "--mcp-max-jobs needs a positive number"
+  fi
+  AI_WORKSPACE=${AI_WORKSPACE:-$HOME/gtopt-workspace}
+  case $AI_WORKSPACE in /*) ;; *) AI_WORKSPACE=$PWD/$AI_WORKSPACE ;; esac
+  AI_PROFILE=${AI_PROFILE:-analyst}
+  if ((AI_UPDATE)); then
+    steps="package verify"
+  else
+    steps=$(ai_profile_steps "$AI_PROFILE")
+  fi
+  # --mcp installs the server (python step) unless only updating.
+  ((AI_MCP)) && steps+=" mcp"
+  ((AI_MCP && !AI_UPDATE)) && steps+=" python"
+  for s in ${AI_SKIP//,/ }; do
+    [[ " $AI_ALL_STEPS " == *" $s "* ]] ||
+      die "--skip: unknown step '$s' (steps: ${AI_ALL_STEPS// /, })"
+  done
+  AI_ENABLED=" "
+  for s in $AI_ALL_STEPS; do   # keep the canonical order
+    [[ " $steps " == *" $s "* ]] || continue
+    [[ ",$AI_SKIP," == *",$s,"* ]] && continue
+    AI_ENABLED+="$s "
+  done
+}
+
+ai_want() { [[ $AI_ENABLED == *" $1 "* ]]; }
+
+ai_tty_ok() { { : </dev/tty; } 2>/dev/null; }
+
+# ai_ask QUESTION DEFAULT(y|n) -> status 0 for yes.  --yes takes DEFAULT.
+ai_ask() {
+  local q=$1 def=$2 ans hint="[Y/n]"
+  [[ $def == n ]] && hint="[y/N]"
+  if ((AI_YES)); then
+    if [[ $def == y ]]; then ans=yes; else ans=no; fi
+    printf '  %s %s %s (--yes)\n' "$q" "$hint" "$ans" >&2
+    [[ $def == y ]]
+    return
+  fi
+  read -r -p "  $q $hint " ans </dev/tty || ans=""
+  ans=${ans:-$def}
+  [[ ${ans,,} == y* ]]
+}
+
+# Installing a third-party tool: default no, unless --install-tools.
+ai_ask_tool() {
+  local def=n
+  ((AI_INSTALL_TOOLS)) && def=y
+  ai_ask "$1" "$def"
+}
+
+ai_read() {  # ai_read PROMPT DEFAULT -> answer on stdout
+  local ans=""
+  if ((AI_YES)); then printf '%s\n' "$2"; return; fi
+  read -r -p "  $1 [${2:-none}] " ans </dev/tty || ans=""
+  printf '%s\n' "${ans:-$2}"
+}
+
+ai_step_header() { printf '\n\033[1;36m[%s] %s\033[0m\n' "$1" "$2"; }
+
+ai_next() { AI_NEXT+=("$1"); }
+
+ai_sudo() {  # prints "sudo" or "" (root); returns 1 when neither works
+  if ((EUID == 0)); then echo ""; return 0; fi
+  command -v sudo >/dev/null || return 1
+  echo sudo
+}
+
+ai_apt_install() {  # ai_apt_install PKG... ; 1 when apt is not usable
+  local s
+  command -v apt-get >/dev/null || return 1
+  s=$(ai_sudo) || return 1
+  run $s apt-get install -y -q --no-install-recommends "$@"
+}
+
+ai_venv() { echo "${XDG_DATA_HOME:-$HOME/.local/share}/gtopt/venv"; }
+
+ai_is_wsl() {
+  [[ -n ${WSL_DISTRO_NAME:-} ]] ||
+    grep -qi microsoft "$_ROOT/proc/sys/kernel/osrelease" 2>/dev/null
+}
+
+# ---- source of the assistant package, GUI, Python tools and examples ----
+
+# A checkout next to this script (git clone + bash install.sh), or
+# $GTOPT_AI_SRC; empty when the script came through `curl | bash`.
+ai_local_source() {
+  local here=""
+  if [[ -n ${GTOPT_AI_SRC:-} ]]; then
+    printf '%s\n' "$GTOPT_AI_SRC"
+    return
+  fi
+  if [[ -n ${BASH_SOURCE[0]:-} && -f ${BASH_SOURCE[0]} ]]; then
+    here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+    [[ -f $here/ai/AGENTS.md ]] && printf '%s\n' "$here"
+  fi
+  return 0
+}
+
+# Sparse, shallow clone of only what --ai needs (ai, guiservice, scripts,
+# the example cases), kept up to date on later runs.
+ai_fetch_source() {  # ai_fetch_source REPO REF DIR
+  local repo=$1 ref=$2 dir=$3 c
+  local -a paths=(ai guiservice scripts)
+  for c in $AI_EXAMPLES; do paths+=("cases/$c"); done
+  command -v git >/dev/null ||
+    die "git is required (sudo apt-get install git), then rerun"
+  if [[ -d $dir/.git ]]; then
+    say "Updating the gtopt files ($ref) in $dir"
+    run git -C "$dir" fetch -q --depth 1 origin "$ref"
+    run git -C "$dir" checkout -q FETCH_HEAD
+  else
+    say "Fetching the gtopt files ($ref) into $dir"
+    run mkdir -p "$(dirname "$dir")"
+    run git clone -q --depth 1 --filter=blob:none --sparse --branch "$ref" \
+      "$repo" "$dir"
+  fi
+  run git -C "$dir" sparse-checkout set "${paths[@]}"
+}
+
+ai_setup_source() {
+  AI_SRC=$(ai_local_source)
+  if [[ -z $AI_SRC ]]; then
+    AI_SRC="${XDG_CACHE_HOME:-$HOME/.cache}/gtopt/ai-src"
+    ai_fetch_source "$repo" "$ref" "$AI_SRC"
+  fi
+  if ((DRY)) && [[ ! -f $AI_SRC/ai/AGENTS.md ]]; then
+    AI_VERSION=unknown AI_SRC_REV=""
+    return
+  fi
+  [[ -f $AI_SRC/ai/AGENTS.md ]] ||
+    die "no assistant package in $AI_SRC/ai (use --ref with a gtopt version that has ai/)"
+  AI_VERSION=$(tr -d '[:space:]' <"$AI_SRC/ai/VERSION" 2>/dev/null || echo unknown)
+  AI_SRC_REV=$(git -C "$AI_SRC" rev-parse --short=12 HEAD 2>/dev/null || true)
+}
+
+# ---- step 1: gtopt ---------------------------------------------------------
+
+ai_find_gtopt() {
+  local c
+  for c in "${GTOPT_BIN:-}" "$(command -v gtopt 2>/dev/null || true)" \
+    "$prefix/bin/gtopt"; do
+    if [[ -n $c && -x $c ]] && "$c" --version >/dev/null 2>&1; then
+      printf '%s\n' "$c"
+      return 0
+    fi
+  done
+  return 1
+}
+
+ai_os_field() {  # ai_os_field KEY -> value from /etc/os-release
+  sed -n "s/^$1=//p" "$_ROOT/etc/os-release" 2>/dev/null | head -1 | tr -d "\"'"
+}
+
+# The prebuilt release targets Ubuntu LTS (24.04 or newer) on x86_64,
+# natively or in WSL.  Anything else builds from source.
+ai_prebuilt_supported() {
+  local arch id ver major
+  arch=${GTOPT_INSTALL_ARCH:-$(uname -m)}
+  [[ $arch == x86_64 ]] || return 1
+  [[ -r $_ROOT/etc/os-release ]] || return 1
+  id=$(ai_os_field ID)
+  ver=$(ai_os_field VERSION_ID)
+  [[ $id == ubuntu && $ver =~ ^([0-9]+)\.04$ ]] || return 1
+  major=${BASH_REMATCH[1]}
+  ((major >= 24 && major % 2 == 0))
+}
+
+ai_install_release() {
+  local url tag ver asset base tmp dest
+  command -v curl >/dev/null || { warn "curl is needed for the prebuilt release"; return 1; }
+  tag=${GTOPT_RELEASE_TAG:-}
+  if [[ -z $tag ]]; then
+    url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
+      "https://github.com/$AI_RELEASE_REPO/releases/latest") || return 1
+    tag=${url##*/}
+  fi
+  [[ $tag == v* ]] || { warn "cannot find the latest gtopt release"; return 1; }
+  ver=${tag#v}
+  asset="gtopt-$ver-linux-x86_64.tar.gz"
+  base="https://github.com/$AI_RELEASE_REPO/releases/download/$tag"
+  dest="$prefix/opt/gtopt-$ver-linux-x86_64"
+  say "Installing the prebuilt gtopt $ver into $dest"
+  if ((DRY)); then
+    printf '  + curl %s/{%s,SHA256SUMS}; sha256sum -c; tar -xzf -C %s/opt\n' \
+      "$base" "$asset" "$prefix"
+    printf '  + ln -sfn %s/bin/gtopt %s/bin/gtopt\n' "$dest" "$prefix"
+    AI_GTOPT_BIN=$prefix/bin/gtopt AI_GTOPT_SOURCE=release
+    return 0
+  fi
+  tmp=$(mktemp -d)
+  if ! curl -fsSL -o "$tmp/$asset" "$base/$asset" ||
+    ! curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"; then
+    rm -rf "$tmp"
+    warn "download failed"
+    return 1
+  fi
+  if ! grep -q " $asset\$" "$tmp/SHA256SUMS" ||
+    ! (cd "$tmp" && grep " $asset\$" SHA256SUMS | sha256sum --strict -c - >/dev/null); then
+    rm -rf "$tmp"
+    warn "checksum of $asset does not match SHA256SUMS"
+    return 1
+  fi
+  mkdir -p "$prefix/opt" "$prefix/bin"
+  tar -xzf "$tmp/$asset" -C "$prefix/opt"
+  rm -rf "$tmp"
+  if [[ -e $prefix/bin/gtopt && ! -L $prefix/bin/gtopt ]]; then
+    warn "$prefix/bin/gtopt exists and is not a link; leaving it (new one: $dest/bin/gtopt)"
+    AI_GTOPT_BIN=$dest/bin/gtopt
+  else
+    ln -sfn "$dest/bin/gtopt" "$prefix/bin/gtopt"
+    AI_GTOPT_BIN=$prefix/bin/gtopt
+  fi
+  AI_GTOPT_SOURCE=release
+  case ":$PATH:" in *":$prefix/bin:"*) ;; *)
+    ai_next "Add $prefix/bin to your PATH to run gtopt" ;;
+  esac
+}
+
+ai_dev_sandbox() {
+  local full=$src
+  say "dev profile: the developer sandbox (tools/setup_sandbox.sh --build)"
+  ai_ask "Clone the full gtopt source into $full and run tools/setup_sandbox.sh --build (installs packages with sudo, builds and tests)?" y ||
+    return 0
+  fetch_source "$repo" "$ref" "$full"
+  (cd "$full" && run bash tools/setup_sandbox.sh --build) ||
+    { warn "setup_sandbox.sh failed; see its output"; return 0; }
+  AI_GTOPT_BIN=$full/build/standalone/gtopt AI_GTOPT_SOURCE=dev-sandbox
+}
+
+ai_step_gtopt() {
+  local bin
+  if ((AI_FROM_SOURCE == 0)) && bin=$(ai_find_gtopt); then
+    say "gtopt found: $bin ($("$bin" --version 2>/dev/null | head -1))"
+    AI_GTOPT_BIN=$bin AI_GTOPT_SOURCE=existing
+    return 0
+  fi
+  if [[ $AI_PROFILE == dev ]]; then
+    ai_dev_sandbox
+    return 0
+  fi
+  if ((AI_FROM_SOURCE == 0)) && ai_prebuilt_supported; then
+    if ai_ask "Install the prebuilt gtopt release (Ubuntu LTS x86_64) into $prefix?" y; then
+      ai_install_release && return 0
+      warn "the prebuilt release did not install; trying the source build"
+    fi
+  elif ((AI_FROM_SOURCE == 0)); then
+    say "No prebuilt gtopt for this system (it targets Ubuntu LTS x86_64, native or WSL)"
+  fi
+  if ai_ask "Build gtopt from source into $prefix (system packages with sudo; 20-40 min)?" y; then
+    build_install
+    AI_GTOPT_BIN=$prefix/bin/gtopt AI_GTOPT_SOURCE=source-build
+  else
+    warn "gtopt is not installed; rerun later or see BUILDING.md"
+  fi
+}
+
+# ---- step 2: Python tools ---------------------------------------------------
+
+ai_step_python() {
+  local venv py uv="" gui=0 what=""
+  venv=$(ai_venv) py="$venv/bin/python"
+  [[ $AI_PROFILE == minimal ]] || gui=1 what=", GUI"
+  ai_ask "Install the gtopt Python tools (converters, results, cost recovery, Excel export$what) into $venv?" y ||
+    return 0
+  if ! command -v uv >/dev/null; then
+    if ai_ask_tool "uv (Python package manager) is missing.  Install it with its official installer (astral.sh, into ~/.local/bin; your shell profile is not changed)?"; then
+      run env UV_NO_MODIFY_PATH=1 sh -c 'curl -LsSf https://astral.sh/uv/install.sh | sh'
+      PATH="$HOME/.local/bin:$PATH"
+    fi
+  fi
+  uv=$(command -v uv 2>/dev/null || true)
+  # The MCP server is the optional extra gtopt-scripts[mcp].
+  local spec="$AI_SRC/scripts"
+  if ((AI_MCP == 0)) && [[ $AI_PROFILE == analyst || $AI_PROFILE == team ]] &&
+    ai_ask "Also install the gtopt MCP server (gtopt-mcp: gtopt for Claude Desktop, Cursor, Codex, ...; read-only by default)?" n; then
+    AI_MCP=1
+    AI_ENABLED+="mcp "
+  fi
+  ((AI_MCP)) && spec="$AI_SRC/scripts[mcp]"
+  local -a reqs=("$spec")
+  ((gui)) && reqs+=(-r "$AI_SRC/guiservice/requirements.txt")
+  if [[ -n $uv ]]; then
+    [[ -x $py ]] || run "$uv" venv -q "$venv"
+    run "$uv" pip install -q --python "$py" "${reqs[@]}"
+  else
+    say "uv not available; using python3 -m venv + pip"
+    [[ -x $py ]] || run python3 -m venv "$venv"
+    run "$venv/bin/pip" install -q --upgrade pip
+    run "$venv/bin/pip" install -q "${reqs[@]}"
+  fi
+  # Only gtopt's own commands go on PATH, not those of its dependencies.
+  local -a names=()
+  if ((DRY == 0)); then
+    mapfile -t names < <("$py" -c 'from importlib.metadata import distribution
+for e in distribution("gtopt-scripts").entry_points:
+    if e.group == "console_scripts":
+        print(e.name)' 2>/dev/null)
+  fi
+  ((${#names[@]})) || names=(gtopt_check_json)
+  link_venv_tools "$venv" "$HOME/.local/bin" "${names[@]}"
+  case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *)
+    ai_next "Add ~/.local/bin to your PATH (e.g. in ~/.bashrc: export PATH=\"\$HOME/.local/bin:\$PATH\")" ;;
+  esac
+}
+
+# ---- step 3: AI tools ---------------------------------------------------------
+
+ai_tool_path() {  # ai_tool_path NAME -> path or empty
+  case $1 in
+    git-lfs) git lfs version >/dev/null 2>&1 && command -v git-lfs 2>/dev/null; return 0 ;;
+    *) command -v "$1" 2>/dev/null; return 0 ;;
+  esac
+}
+
+# Detect the tools; fills AI_TOOLS ("name=path" lines).  Pure detection:
+# safe to call any number of times.
+ai_detect_tools() {
+  local t p
+  AI_TOOLS=""
+  for t in claude codex cursor code gh git-lfs; do
+    p=$(ai_tool_path "$t")
+    AI_TOOLS+="$t=$p"$'\n'
+  done
+}
+
+ai_tool() {  # ai_tool NAME -> path (empty when missing)
+  local line
+  while IFS= read -r line; do
+    [[ ${line%%=*} == "$1" ]] && { printf '%s\n' "${line#*=}"; return 0; }
+  done <<<"$AI_TOOLS"
+}
+
+ai_step_tools() {
+  local t p
+  ai_detect_tools
+  for t in claude codex cursor code gh git-lfs; do
+    p=$(ai_tool "$t")
+    printf '  %-8s %s\n' "$t" "${p:-not found}"
+  done
+  if [[ -z $(ai_tool claude) ]]; then
+    if ai_ask_tool "Claude Code is not installed.  Install it with the official installer (https://claude.ai/install.sh)?"; then
+      run bash -c 'curl -fsSL https://claude.ai/install.sh | bash'
+      PATH="$HOME/.local/bin:$PATH"
+    else
+      ai_next "Install Claude Code (optional): curl -fsSL https://claude.ai/install.sh | bash"
+    fi
+  fi
+  if [[ $AI_PROFILE != minimal && -z $(ai_tool gh) ]]; then
+    if ai_ask_tool "The GitHub CLI (gh) is missing (used to file issues and PRs to $AI_PUBLIC_REPO).  Install it with apt?"; then
+      ai_apt_install gh || warn "could not install gh with apt; see https://cli.github.com"
+    else
+      ai_next "Install the GitHub CLI (optional, for issues and PRs): sudo apt-get install gh"
+    fi
+  fi
+  if [[ -z $(ai_tool git-lfs) ]]; then
+    if ai_ask_tool "Git LFS is missing (Parquet files in the workspace).  Install it with apt?"; then
+      ai_apt_install git-lfs || warn "could not install git-lfs with apt"
+    else
+      ai_next "Install Git LFS for Parquet files: sudo apt-get install git-lfs"
+    fi
+  fi
+  ai_detect_tools
+  [[ -n $(ai_tool claude) ]] &&
+    ai_next "Log in to Claude Code yourself: cd $AI_WORKSPACE && claude  (the installer never logs in or stores keys)"
+  [[ -n $(ai_tool codex) ]] && ai_next "Codex CLI: run 'codex login' yourself"
+  [[ -n $(ai_tool gh) && $AI_PROFILE != minimal ]] &&
+    ai_next "To file issues or PRs to $AI_PUBLIC_REPO: run 'gh auth login' yourself"
+  return 0
+}
+
+# ---- step 4: assistant package ------------------------------------------------
+
+# ai_merge_managed SRC DST: install SRC into DST inside a marker block.
+# A YAML front matter of SRC (--- ... ---) is placed first.  Text of DST
+# outside the block is kept; a DST without a block keeps its text after
+# the new block.  Writes DST only when it changes.  Prints "new",
+# "updated" or "unchanged"; status 1 (DST untouched) on a broken block.
+ai_merge_managed() {
+  local src=$1 dst=$2 out rc=0
+  out=$(mktemp)
+  local -a files=("$src")
+  [[ -s $dst ]] && files+=("$dst")
+  awk -v begin="$AI_BEGIN" -v beginl="$AI_BEGIN version=$AI_VERSION: managed by install.sh --ai; text inside this block is replaced on update, add yours outside it -->" \
+    -v endm="$AI_END" '
+    FNR == 1 { f++ }
+    f == 1 {
+      if (FNR == 1 && $0 == "---") { infm = 1; sfm = $0 "\n"; next }
+      if (infm) { sfm = sfm $0 "\n"; if ($0 == "---") infm = 0; next }
+      if (!started && $0 == "") next
+      started = 1; body[++nb] = $0; next
+    }
+    { dl[++n] = $0 }
+    END {
+      while (nb > 0 && body[nb] == "") nb--
+      i = 1
+      if (sfm != "" && n > 0 && dl[1] == "---") {
+        for (i = 2; i <= n && dl[i] != "---"; i++) ;
+        i++
+      }
+      b = 0; e = 0
+      for (j = i; j <= n; j++) {
+        if (!b && index(dl[j], begin) == 1) b = j
+        else if (b && dl[j] == endm) { e = j; break }
+      }
+      if (b && !e) exit 3
+      printf "%s", sfm
+      if (b) for (j = i; j < b; j++) print dl[j]
+      print beginl
+      for (j = 1; j <= nb; j++) print body[j]
+      print endm
+      if (b) for (j = e + 1; j <= n; j++) print dl[j]
+      else if (n >= i) { print ""; for (j = i; j <= n; j++) print dl[j] }
+    }' "${files[@]}" >"$out" || rc=$?
+  if ((rc)); then
+    rm -f "$out"
+    warn "$dst has a gtopt-ai begin marker without an end marker; not changed"
+    return 1
+  fi
+  if [[ ! -e $dst ]]; then
+    echo new
+  elif cmp -s "$out" "$dst"; then
+    rm -f "$out"
+    echo unchanged
+    return 0
+  else
+    echo updated
+  fi
+  if ((DRY)); then rm -f "$out"; return 0; fi
+  mkdir -p "$(dirname "$dst")"
+  cat "$out" >"$dst"
+  rm -f "$out"
+}
+
+# The Cursor rule file, generated from AGENTS.md.
+ai_cursor_rule() {  # ai_cursor_rule AGENTS.md OUT
+  {
+    printf -- '---\n'
+    printf 'description: gtopt assistant rules (generated from AGENTS.md by install.sh --ai)\n'
+    printf 'globs:\n'
+    printf 'alwaysApply: true\n'
+    printf -- '---\n\n'
+    cat "$1"
+  } >"$2"
+}
+
+ai_ensure_workspace() {
+  local ws=$AI_WORKSPACE
+  if [[ -e $ws ]]; then
+    [[ -d $ws ]] || die "workspace $ws exists and is not a directory"
+    return 0
+  fi
+  if [[ -n $AI_TEAM_REPO ]]; then
+    say "Cloning the team case repository into $ws"
+    run git clone -q "$AI_TEAM_REPO" "$ws" ||
+      die "could not clone $AI_TEAM_REPO (check the URL and your git access; run 'gh auth login' yourself for GitHub)"
+  else
+    run mkdir -p "$ws"
+  fi
+}
+
+ai_step_package() {
+  local pkg=$AI_SRC/ai ws=$AI_WORKSPACE d name st tmp
+  local -a items=()
+  ai_ensure_workspace
+  say "Installing the gtopt assistant package $AI_VERSION into $ws"
+  st=$(ai_merge_managed "$pkg/AGENTS.md" "$ws/AGENTS.md") && items+=("AGENTS.md:$st")
+  st=$(ai_merge_managed "$pkg/CLAUDE.md" "$ws/CLAUDE.md") && items+=("CLAUDE.md:$st")
+  for d in "$pkg"/skills/*/; do
+    name=$(basename "$d")
+    [[ -f $d/SKILL.md ]] || continue
+    st=$(ai_merge_managed "$d/SKILL.md" "$ws/.claude/skills/$name/SKILL.md") &&
+      items+=(".claude/skills/$name:$st")
+  done
+  tmp=$(mktemp)
+  ai_cursor_rule "$pkg/AGENTS.md" "$tmp"
+  st=$(ai_merge_managed "$tmp" "$ws/.cursor/rules/gtopt.mdc") && items+=(".cursor/rules/gtopt.mdc:$st")
+  rm -f "$tmp"
+  printf '  %s\n' "${items[@]}"
+  AI_PACKAGE_FILES=("${items[@]%%:*}")
+}
+
+# ---- step 5: workspace ----------------------------------------------------------
+
+ai_step_workspace() {
+  local ws=$AI_WORKSPACE tpl=$AI_SRC/ai/workspace-template f
+  ai_ensure_workspace
+  if [[ -z $AI_TEAM_REPO ]]; then
+    while IFS= read -r f; do
+      [[ -e $ws/$f ]] && continue
+      run mkdir -p "$(dirname "$ws/$f")"
+      run cp "$tpl/$f" "$ws/$f"
+    done < <(cd "$tpl" && find . -type f | sed 's|^\./||' | sort)
+  fi
+  if command -v git >/dev/null; then
+    [[ -e $ws/.git ]] || run git -C "$ws" init -q
+    if ((DRY == 0)) && [[ -d $ws/.git/info ]] &&
+      ! grep -qx '.gtopt-ai-env.json' "$ws/.git/info/exclude" 2>/dev/null; then
+      printf '.gtopt-ai-env.json\n' >>"$ws/.git/info/exclude"
+    fi
+    if git lfs version >/dev/null 2>&1; then
+      run git -C "$ws" lfs install --local >/dev/null
+    else
+      warn "Git LFS is not installed: Parquet files will be stored as plain git blobs"
+      ai_next "Install Git LFS, then run 'git lfs install --local' in $ws"
+    fi
+  else
+    warn "git is not installed; the workspace is not a git repository"
+  fi
+  say "Workspace $ws ready ($([[ -d $ws/.git ]] && echo git)$(git lfs version >/dev/null 2>&1 && echo ', Git LFS for *.parquet'))"
+  if [[ -n $AI_TEAM_REPO ]]; then
+    ai_next "Team repository: commit with a clear message; ask before pushing to shared branches"
+  fi
+}
+
+# ---- step 6: example cases -----------------------------------------------------
+
+ai_step_examples() {
+  local c n=0 dst=$AI_WORKSPACE/cases
+  ai_ask "Copy the bundled example cases ($AI_EXAMPLES) into $dst?" y || return 0
+  for c in $AI_EXAMPLES; do
+    [[ -e $dst/$c ]] && continue
+    [[ -d $AI_SRC/cases/$c ]] || { warn "example $c not found in $AI_SRC/cases"; continue; }
+    run mkdir -p "$dst"
+    if ((DRY)); then
+      printf '  + copy %s -> %s (no output*)\n' "$AI_SRC/cases/$c" "$dst/$c"
+    else
+      tar -C "$AI_SRC/cases" --exclude="$c/output*" -cf - "$c" | tar -C "$dst" -xf -
+    fi
+    n=$((n + 1))
+  done
+  say "Example cases copied: $n (existing ones are left untouched)"
+  ai_next "More cases (inputs only): git clone https://github.com/gtopt-community/gtopt-cases"
+}
+
+# ---- step 7: GUI ------------------------------------------------------------------
+
+ai_systemd_user_ok() {
+  command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1
+}
+
+ai_step_gui() {
+  local venv share guidir launcher unit
+  venv=$(ai_venv)
+  share="${XDG_DATA_HOME:-$HOME/.local/share}/gtopt"
+  guidir=$share/guiservice launcher=$HOME/.local/bin/gtopt_guisrv
+  unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/gtopt-guiservice.service"
+  AI_GUI_URL="http://localhost:$AI_GUI_PORT"
+  if [[ ! -x $venv/bin/python ]] && ((DRY == 0)); then
+    warn "the GUI needs the Python tools venv (step python); skipping the GUI"
+    return 0
+  fi
+  ai_ask "Install the gtopt GUI (guiservice, bound to 127.0.0.1:$AI_GUI_PORT only)?" y || return 0
+  run mkdir -p "$share" "$HOME/.local/bin"
+  run rm -rf "$guidir.new"
+  run cp -r "$AI_SRC/guiservice" "$guidir.new"
+  run rm -rf "$guidir.new/tests" "$guidir"
+  run mv "$guidir.new" "$guidir"
+  if [[ -e $launcher ]] && ! grep -qF "$AI_LAUNCHER_TAG" "$launcher"; then
+    warn "$launcher exists and was not written by install.sh --ai; not replacing it"
+  elif ((DRY == 0)); then
+    printf '#!/bin/sh\n%s\nexec "%s" "%s" "$@"\n' "$AI_LAUNCHER_TAG" \
+      "$venv/bin/python" "$guidir/gtopt_guisrv.py" >"$launcher"
+    chmod 755 "$launcher"
+  fi
+  ((DRY)) || AI_GUI_INSTALLED=1
+  if ai_systemd_user_ok; then
+    local def=n
+    ((AI_GUI_AUTOSTART)) && def=y
+    if ai_ask "Start the GUI at login (systemd user unit, localhost only)?" "$def"; then
+      if ((DRY == 0)); then
+        mkdir -p "$(dirname "$unit")"
+        cat >"$unit" <<EOF
+# gtopt GUI service, user unit written by install.sh --ai.
+[Unit]
+Description=gtopt GUI service (user)
+
+[Service]
+Environment=GTOPT_GUI_HOST=127.0.0.1
+ExecStart=$launcher --port $AI_GUI_PORT
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+EOF
+      fi
+      run systemctl --user daemon-reload
+      run systemctl --user enable --now gtopt-guiservice.service
+      AI_GUI_AUTOSTARTED=1
+    fi
+  fi
+  ((AI_GUI_AUTOSTARTED)) ||
+    ai_next "Start the GUI: gtopt_guisrv --port $AI_GUI_PORT, then open $AI_GUI_URL"
+  if ai_is_wsl; then
+    say "WSL: open $AI_GUI_URL in the Windows browser (WSL2 forwards localhost)."
+    say "Nothing was changed on the Windows side (no startup task, port proxy or firewall rule)."
+  fi
+}
+
+# ---- step 8: MCP registration ------------------------------------------------------
+
+# Add the gtopt server to a JSON config (mcpServers.gtopt: Claude Desktop,
+# Cursor) or to Codex's TOML (a marked [mcp_servers.gtopt] block).  Other
+# entries are kept; shows the diff, asks, keeps a backup.
+ai_mcp_config() {  # ai_mcp_config KIND(json|toml) FILE LABEL PY EXE [ARG...]
+  local kind=$1 file=$2 label=$3 py=$4 new rc=0
+  shift 4
+  new=$(mktemp)
+  "$py" - "$kind" "$file" "$new" "$@" <<'PY' || rc=$?
+import json, os, re, sys
+kind, path, new, exe = sys.argv[1:5]
+args = sys.argv[5:]
+text = ""
+if os.path.exists(path):
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+if kind == "json":
+    data = json.loads(text) if text.strip() else {}
+    if not isinstance(data, dict):
+        sys.exit(12)
+    servers = data.setdefault("mcpServers", {})
+    want = {"command": exe, "args": args}
+    if servers.get("gtopt") == want:
+        sys.exit(10)
+    servers["gtopt"] = want
+    out = json.dumps(data, indent=2) + "\n"
+else:
+    begin, end = "# gtopt-ai:begin mcp", "# gtopt-ai:end mcp"
+    block = "\n".join([
+        begin,
+        "[mcp_servers.gtopt]",
+        "command = " + json.dumps(exe),
+        "args = " + json.dumps(args),
+        end,
+    ])
+    pat = re.compile(re.escape(begin) + r".*?" + re.escape(end), re.S)
+    if pat.search(text):
+        out = pat.sub(lambda _m: block, text)
+    elif re.search(r"^\[mcp_servers\.gtopt\]", text, re.M):
+        sys.exit(11)
+    else:
+        out = text + ("\n" if text and not text.endswith("\n") else "")
+        out += ("\n" if text else "") + block + "\n"
+    if out == text:
+        sys.exit(10)
+with open(new, "w", encoding="utf-8") as fh:
+    fh.write(out)
+PY
+  case $rc in
+    0) ;;
+    10) say "$label: gtopt MCP server already registered ($file)"; rm -f "$new"; return 0 ;;
+    11) warn "$label: $file has its own [mcp_servers.gtopt]; not changed"; rm -f "$new"; return 0 ;;
+    *) warn "$label: cannot read $file (not valid $kind?); not changed"; rm -f "$new"; return 0 ;;
+  esac
+  say "$label: proposed change to $file"
+  if [[ -e $file ]]; then diff -u "$file" "$new" | sed 's/^/    /' || true
+  else sed 's/^/    + /' "$new"; fi
+  if ai_ask "Apply it (a backup of the current file is kept)?" y && ((DRY == 0)); then
+    mkdir -p "$(dirname "$file")"
+    [[ -e $file ]] && cp -p "$file" "$file.gtopt-bak-$(date +%Y%m%d%H%M%S)"
+    cat "$new" >"$file"
+    AI_MCP_REGISTERED+=("$label")
+  fi
+  rm -f "$new"
+}
+
+# The registered command: gtopt-mcp --root <workspace> [options].
+ai_mcp_args() {  # ai_mcp_args EXE -> fills AI_MCP_CMD
+  local bin def
+  AI_MCP_CMD=("$1" --root "$AI_WORKSPACE")
+  bin=${AI_GTOPT_BIN:-}
+  [[ -n $bin && -x $bin ]] || bin=$(ai_find_gtopt) || bin=""
+  [[ -n $bin ]] && AI_MCP_CMD+=(--gtopt-bin "$bin")
+  def=n
+  ((AI_MCP_ALLOW_RUN)) && def=y
+  ai_ask "Allow the MCP server to run solves (--allow-run; otherwise read-only)?" "$def" &&
+    AI_MCP_CMD+=(--allow-run)
+  def=n
+  ((AI_MCP_ALLOW_NETWORK)) && def=y
+  ai_ask "Allow the MCP server to download (--allow-network)?" "$def" &&
+    AI_MCP_CMD+=(--allow-network)
+  [[ -n $AI_MCP_MAX_JOBS ]] && AI_MCP_CMD+=(--max-jobs "$AI_MCP_MAX_JOBS")
+  return 0
+}
+
+ai_step_mcp() {
+  local venv exe py cfg rc=0 err
+  venv=$(ai_venv)
+  exe=$venv/bin/gtopt-mcp
+  [[ -x $exe ]] || exe=$(command -v gtopt-mcp 2>/dev/null || true)
+  if [[ -z $exe ]]; then
+    say "gtopt-mcp (the gtopt MCP server) is not installed; skipping MCP registration."
+    say "Install it with 'install.sh --ai --mcp' (step python installs gtopt-scripts[mcp])."
+    AI_MCP_STATUS=not-installed
+    return 0
+  fi
+  # Check the server: --list-tools prints its tools as JSON and exits 0;
+  # exit 2 = the optional 'mcp' extra is missing (it prints a hint).
+  err=$(mktemp)
+  "$exe" --root "$AI_WORKSPACE" --list-tools >/dev/null 2>"$err" || rc=$?
+  case $rc in
+    0) AI_MCP_STATUS=available ;;
+    2)
+      say "gtopt-mcp: the MCP extra is not installed; skipping MCP registration."
+      sed 's/^/    /' "$err" | tail -3
+      AI_MCP_STATUS="extra-missing"
+      rm -f "$err"
+      return 0
+      ;;
+    *)
+      warn "gtopt-mcp --list-tools failed (exit $rc); skipping MCP registration"
+      sed 's/^/    /' "$err" | tail -5 >&2
+      AI_MCP_STATUS=failed
+      rm -f "$err"
+      return 0
+      ;;
+  esac
+  rm -f "$err"
+  say "gtopt-mcp --list-tools: ok"
+  ai_mcp_args "$exe"
+  py=$venv/bin/python
+  [[ -x $py ]] || py=$(command -v python3)
+  ai_detect_tools
+  if [[ -n $(ai_tool claude) ]]; then
+    if claude mcp get gtopt >/dev/null 2>&1; then
+      say "Claude Code: gtopt MCP server already registered (claude mcp get gtopt; to change it: claude mcp remove -s user gtopt, then rerun)"
+    else
+      say "Claude Code: claude mcp add -s user gtopt -- ${AI_MCP_CMD[*]}"
+      if ai_ask "Register the gtopt MCP server with Claude Code (user scope)?" y; then
+        run claude mcp add -s user gtopt -- "${AI_MCP_CMD[@]}" >/dev/null &&
+          AI_MCP_REGISTERED+=("claude-code")
+      fi
+    fi
+  fi
+  cfg="${XDG_CONFIG_HOME:-$HOME/.config}/Claude"
+  [[ -d $cfg ]] &&
+    ai_mcp_config json "$cfg/claude_desktop_config.json" "Claude Desktop" "$py" "${AI_MCP_CMD[@]}"
+  if [[ -d $HOME/.cursor || -n $(ai_tool cursor) ]]; then
+    ai_mcp_config json "$HOME/.cursor/mcp.json" "Cursor" "$py" "${AI_MCP_CMD[@]}"
+  fi
+  if [[ -d $HOME/.codex || -n $(ai_tool codex) ]]; then
+    ai_mcp_config toml "$HOME/.codex/config.toml" "Codex" "$py" "${AI_MCP_CMD[@]}"
+  fi
+  ai_is_wsl &&
+    say "WSL: Windows-side apps (Claude Desktop, Cursor for Windows) are not configured; see the gtopt-wsl-setup skill."
+  return 0
+}
+
+# ---- step 9: verify and report ----------------------------------------------------
+
+ai_json() {  # ai_json STRING -> JSON string literal
+  local s=$1
+  s=${s//\\/\\\\} s=${s//\"/\\\"} s=${s//$'\n'/\\n} s=${s//$'\t'/\\t} s=${s//$'\r'/}
+  printf '"%s"' "$s"
+}
+
+ai_json_list() {  # ai_json_list ITEM... -> JSON array
+  local first=1 x
+  printf '['
+  for x in "$@"; do
+    ((first)) || printf ', '
+    first=0
+    ai_json "$x"
+  done
+  printf ']'
+}
+
+ai_gui_health() {  # -> ok | failed | skipped
+  local launcher=$HOME/.local/bin/gtopt_guisrv port pid i st=failed log
+  if ! ((AI_GUI_INSTALLED)) && [[ ! -x $launcher ]]; then echo skipped; return; fi
+  command -v curl >/dev/null || { echo skipped; return; }
+  if curl -fsS -o /dev/null "http://127.0.0.1:$AI_GUI_PORT/api/schemas" 2>/dev/null; then
+    echo ok
+    return
+  fi
+  [[ -x $launcher ]] || { echo failed; return; }
+  # Not running: start it briefly on a free loopback port (admin probe).
+  port=$("$(ai_venv)/bin/python" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])' 2>/dev/null) ||
+    { echo failed; return; }
+  log=$(mktemp)
+  GTOPT_GUI_HOST=127.0.0.1 GTOPT_GUI_LOG_FILE="$log.app" "$launcher" --port "$port" >"$log" 2>&1 &
+  pid=$!
+  for ((i = 0; i < 60; i++)); do
+    if curl -fsS -o /dev/null "http://127.0.0.1:$port/api/schemas" 2>/dev/null; then st=ok; break; fi
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.5
+  done
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  [[ $st == ok ]] || sed 's/^/    gui: /' "$log" | tail -5 >&2
+  rm -f "$log" "$log.app"
+  echo "$st"
+}
+
+ai_smoke() {  # ai_smoke GTOPT -> ok | failed | skipped
+  local bin=$1 case_src tmp st=failed
+  case_src=$AI_WORKSPACE/cases/$AI_SMOKE_CASE
+  [[ -d $case_src ]] || case_src=$AI_SRC/cases/$AI_SMOKE_CASE
+  [[ -n $bin && -d $case_src ]] || { echo skipped; return; }
+  tmp=$(mktemp -d)
+  tar -C "$(dirname "$case_src")" --exclude="$AI_SMOKE_CASE/output*" -cf - "$AI_SMOKE_CASE" |
+    tar -C "$tmp" -xf -
+  if (cd "$tmp/$AI_SMOKE_CASE" && "$bin" "$AI_SMOKE_CASE.json" -d out >run.log 2>&1) &&
+    grep -q ',optimal,' "$tmp/$AI_SMOKE_CASE/out/solution.csv" 2>/dev/null; then
+    st=ok
+  else
+    tail -5 "$tmp/$AI_SMOKE_CASE/run.log" 2>/dev/null | sed 's/^/    smoke: /' >&2
+  fi
+  rm -rf "$tmp"
+  echo "$st"
+}
+
+ai_step_verify() {
+  local bin ver="" solvers=() smoke=skipped gui=skipped t p os="" venv pyver=""
+  local report=$AI_WORKSPACE/.gtopt-ai-env.json
+  bin=${AI_GTOPT_BIN:-}
+  [[ -n $bin && -x $bin ]] || bin=$(ai_find_gtopt) || bin=""
+  if [[ -n $bin ]]; then
+    ver=$("$bin" --version 2>/dev/null | head -1)
+    mapfile -t solvers < <("$bin" --solvers 2>/dev/null | awk '
+      /^Available LP solvers:/ { f = 1; next }
+      f && /^[[:space:]]*$/ { exit }
+      f { print $1 }')
+    say "gtopt: $bin ($ver); solvers: ${solvers[*]:-none}"
+    smoke=$(ai_smoke "$bin")
+    say "smoke case $AI_SMOKE_CASE: $smoke"
+  else
+    warn "gtopt not found; skipping the gtopt checks"
+  fi
+  if ai_want gui || [[ -x $HOME/.local/bin/gtopt_guisrv ]]; then
+    gui=$(ai_gui_health)
+    say "GUI health (/api/schemas): $gui"
+  fi
+  venv=$(ai_venv)
+  [[ -x $venv/bin/python ]] && pyver=$("$venv/bin/python" -c 'import sys; print(sys.version.split()[0])')
+  os=$(ai_os_field PRETTY_NAME)
+  ai_detect_tools
+  ((DRY)) && { say "dry run: not writing $report"; return 0; }
+  mkdir -p "$AI_WORKSPACE"
+  {
+    printf '{\n'
+    printf '  "schema": 1,\n'
+    printf '  "generated": %s,\n' "$(ai_json "$(date -u +%Y-%m-%dT%H:%M:%SZ)")"
+    printf '  "installer": "install.sh --ai",\n'
+    printf '  "profile": %s,\n' "$(ai_json "$AI_PROFILE")"
+    printf '  "workspace": %s,\n' "$(ai_json "$AI_WORKSPACE")"
+    printf '  "platform": {"os": %s, "arch": %s, "wsl": %s},\n' "$(ai_json "$os")" \
+      "$(ai_json "$(uname -m)")" "$(ai_is_wsl && echo true || echo false)"
+    printf '  "assistant_package": {"version": %s, "source_rev": %s, "files": %s},\n' \
+      "$(ai_json "$AI_VERSION")" "$(ai_json "$AI_SRC_REV")" \
+      "$(ai_json_list "${AI_PACKAGE_FILES[@]}")"
+    printf '  "gtopt": {"path": %s, "version": %s, "source": %s, "solvers": %s, "smoke_case": %s, "smoke": %s},\n' \
+      "$(ai_json "$bin")" "$(ai_json "$ver")" "$(ai_json "${AI_GTOPT_SOURCE:-existing}")" \
+      "$(ai_json_list "${solvers[@]}")" "$(ai_json "$AI_SMOKE_CASE")" "$(ai_json "$smoke")"
+    printf '  "python": {"venv": %s, "version": %s},\n' "$(ai_json "$venv")" "$(ai_json "$pyver")"
+    printf '  "ai_tools": {'
+    local first=1
+    for t in claude codex cursor code gh git-lfs; do
+      p=$(ai_tool "$t")
+      ((first)) || printf ', '
+      first=0
+      if [[ -n $p ]]; then printf '"%s": %s' "$t" "$(ai_json "$p")"; else printf '"%s": null' "$t"; fi
+    done
+    printf '},\n'
+    printf '  "gui": {"url": %s, "health": %s, "autostart": %s},\n' \
+      "$(ai_json "http://localhost:$AI_GUI_PORT")" "$(ai_json "$gui")" \
+      "$( ((AI_GUI_AUTOSTARTED)) && echo true || echo false)"
+    printf '  "mcp": {"status": %s, "registered": %s, "command": %s},\n' \
+      "$(ai_json "${AI_MCP_STATUS:-not-requested}")" \
+      "$(ai_json_list "${AI_MCP_REGISTERED[@]}")" "$(ai_json_list "${AI_MCP_CMD[@]}")"
+    printf '  "team_repo": %s\n' "$(ai_json "$AI_TEAM_REPO")"
+    printf '}\n'
+  } >"$report"
+  say "Wrote $report"
+}
+
+ai_main() {
+  local given=$AI_PROFILE
+  ai_resolve_steps
+  if ((AI_YES == 0)) && ! ai_tty_ok; then
+    die "no terminal for the questions: rerun with --yes (and --profile NAME)"
+  fi
+  if ((AI_YES == 0 && AI_UPDATE == 0)) && [[ -z $given ]]; then
+    AI_PROFILE=$(ai_read "Profile (minimal, analyst, team, dev)" "$AI_PROFILE")
+    ai_resolve_steps
+  fi
+  if [[ $AI_PROFILE == team && -z $AI_TEAM_REPO && ! -e $AI_WORKSPACE ]] &&
+    ((AI_UPDATE == 0)); then
+    AI_TEAM_REPO=$(ai_read "Team case repository URL to clone (empty: a new local workspace)" "")
+  fi
+  if [[ $AI_PROFILE == team ]]; then
+    say "Team cases server: coming.  Share cases through the team git repository for now."
+  fi
+  say "GTOpt AI working environment: profile=$AI_PROFILE workspace=$AI_WORKSPACE"
+  say "Steps:${AI_ENABLED% }"
+  ai_setup_source
+  local s n=0 title
+  for s in $AI_ALL_STEPS; do
+    ai_want "$s" || continue
+    n=$((n + 1))
+    case $s in
+      gtopt) title="gtopt" ;;
+      python) title="Python tools" ;;
+      tools) title="AI tools" ;;
+      package) title="Assistant package" ;;
+      workspace) title="Workspace" ;;
+      examples) title="Example cases" ;;
+      gui) title="GUI" ;;
+      mcp) title="MCP server registration" ;;
+      verify) title="Verify and report" ;;
+    esac
+    ai_step_header "$n" "$title"
+    "ai_step_$s"
+  done
+  printf '\n'
+  say "Done.  Workspace: $AI_WORKSPACE"
+  if ((${#AI_NEXT[@]})); then
+    say "Next steps:"
+    printf '  - %s\n' "${AI_NEXT[@]}"
+  fi
+}
+
 DRY=0 PSUDO=""
+AI=0 AI_UPDATE=0 AI_YES=0 AI_PROFILE="" AI_WORKSPACE="" AI_TEAM_REPO=""
+AI_MCP_ALLOW_RUN=0 AI_MCP_ALLOW_NETWORK=0 AI_MCP_MAX_JOBS="" AI_MCP_CMD=()
+AI_SKIP="" AI_MCP=0 AI_INSTALL_TOOLS=0 AI_FROM_SOURCE=0 AI_GUI_AUTOSTART=0
+AI_GUI_PORT=5001 AI_ENABLED=" " AI_SRC="" AI_VERSION="" AI_SRC_REV=""
+AI_GTOPT_BIN="" AI_GTOPT_SOURCE="" AI_GUI_INSTALLED=0
+AI_GUI_AUTOSTARTED=0 AI_GUI_URL="" AI_MCP_STATUS="" AI_TOOLS=""
+AI_NEXT=() AI_PACKAGE_FILES=() AI_MCP_REGISTERED=()
 # GTOPT_INSTALL_NO_MAIN=1: define the functions only (used by the tests).
 [[ -n ${GTOPT_INSTALL_NO_MAIN:-} ]] || main "$@"

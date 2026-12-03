@@ -392,5 +392,205 @@ TEST_CASE(  // NOLINT
   CHECK(any_balance_dual_nonzero);
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// Editing the problem after the fix-integers pass (post-fix contract)
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// Contract (`SolverBackend::unfix_mip`), identical on every MIP backend:
+// after a successful pass the live problem is the FROZEN-PLAN LP —
+// integers pinned to the incumbent, integrality relaxed.  Edits and
+// re-solves keep the plan fixed; only `unfix_mip()` brings the MIP back.
+//
+// Regression: CPLEX runs the pass through `CPXPROB_FIXEDMILP`, a view in
+// which every modification routine fails with CPXERR_NOT_ONE_PROBLEM, so
+// the AC-check derate loop adding rows after the post-MIP polish threw
+// "CPXaddrows failed with status 1023" — and, once editable, re-optimized
+// the MIP where the other backends kept the plan frozen.
+
+namespace
+{
+
+/// A commitment MIP: serve 60 MW; gen (50 $/MWh) needs the binary u;
+/// unserved energy costs 1000.  The fixed cost of u (10000) is large so
+/// the frozen plan (70000) and the re-optimized one (60000) differ well
+/// beyond any MIP gap tolerance.
+struct CommitMip
+{
+  FlatLinearProblem flat;
+  ColIndex gen_col;
+  ColIndex fail_col;
+  ColIndex commit_col;
+};
+
+[[nodiscard]] CommitMip make_commit_mip()
+{
+  LinearProblem lp("commit_mip_edit");
+  const auto load_col = lp.add_col(SparseCol {
+      .lowb = 0.0,
+      .uppb = 60.0,
+      .cost = 0.0,
+  });
+  const auto gen_col = lp.add_col(SparseCol {
+      .lowb = 0.0,
+      .uppb = 100.0,
+      .cost = 50.0,
+  });
+  const auto fail_col = lp.add_col(SparseCol {
+      .lowb = 0.0,
+      .uppb = LinearProblem::DblMax,
+      .cost = 1000.0,
+  });
+  const auto commit_col = lp.add_col(SparseCol {
+      .lowb = 0.0,
+      .uppb = 1.0,
+      .cost = 10000.0,
+      .is_integer = true,
+  });
+  auto cap_row = SparseRow {};
+  cap_row[load_col] = 1.0;
+  cap_row[fail_col] = 1.0;
+  cap_row.equal(60.0);
+  std::ignore = lp.add_row(std::move(cap_row));
+  auto balance = SparseRow {};
+  balance[gen_col] = 1.0;
+  balance[load_col] = -1.0;
+  balance.equal(0.0);
+  std::ignore = lp.add_row(std::move(balance));
+  auto commit = SparseRow {};
+  commit[gen_col] = 1.0;
+  commit[commit_col] = -100.0;
+  commit.less_equal(0.0);
+  std::ignore = lp.add_row(std::move(commit));
+  return CommitMip {
+      .flat = lp.flatten({
+          .equilibration_method = LpEquilibrationMethod::none,
+      }),
+      .gen_col = gen_col,
+      .fail_col = fail_col,
+      .commit_col = commit_col,
+  };
+}
+
+/// Every loaded MIP plugin except an unlicensed gurobi (see
+/// `mip_solver_recovers_duals`).
+[[nodiscard]] std::vector<std::string> mip_solvers_for_contract()
+{
+  auto& reg = SolverRegistry::instance();
+  reg.load_all_plugins();
+  std::vector<std::string> out;
+  for (const auto& name : reg.available_solvers()) {
+    if (reg.supports_mip(name) && name != "gurobi") {
+      out.push_back(name);
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+TEST_CASE(
+    "fix-integers post-fix contract: edits keep the plan frozen")  // NOLINT
+{
+  const auto solvers = mip_solvers_for_contract();
+  if (solvers.empty()) {
+    MESSAGE("No MIP-capable solver available — skipping");
+    return;
+  }
+  for (const auto& solver : solvers) {
+    CAPTURE(solver);
+    const auto mip = make_commit_mip();
+    LinearInterface li(solver, mip.flat);
+    // `resolve()`, not `initial_solve()`: CBC runs branch-and-bound only
+    // in `resolve()` (its `initial_solve()` is the LP relaxation).
+    REQUIRE(li.resolve({}).has_value());
+    REQUIRE(li.is_optimal());
+    // MIP optimum: u = 1, gen = 60 -> 60 * 50 + 10000.
+    REQUIRE(li.get_obj_value() == doctest::Approx(13000.0));
+
+    auto fix = li.fix_integers_and_resolve({});
+    REQUIRE(fix.has_value());
+    REQUIRE(!fix->bailed);
+    CHECK(fix->fixed_columns == 1);
+    CHECK(li.mip_fixed());
+    CHECK(!li.has_integer_cols());
+
+    // Edit after the pass: take the generator out (gen <= 0) through a
+    // new row, plus a bound edit on a continuous column.
+    auto derate = SparseRow {};
+    derate[mip.gen_col] = 1.0;
+    derate.less_equal(0.0);
+    std::ignore = li.add_row(derate);
+    li.set_col_upp(mip.fail_col, 1000.0);
+
+    // Frozen plan: u stays 1 although committing is now useless.
+    REQUIRE(li.resolve({}).has_value());
+    REQUIRE(li.is_optimal());
+    {
+      const auto sol = li.get_col_sol();
+      CHECK(sol[mip.commit_col] == doctest::Approx(1.0));
+      CHECK(sol[mip.gen_col] == doctest::Approx(0.0));
+      CHECK(sol[mip.fail_col] == doctest::Approx(60.0));
+    }
+    CHECK(li.get_obj_value() == doctest::Approx(70000.0));
+    CHECK(li.mip_fixed());
+
+    // A second pass on the frozen LP is a no-op.
+    auto fix2 = li.fix_integers_and_resolve({});
+    REQUIRE(fix2.has_value());
+    CHECK(!fix2->bailed);
+    CHECK(fix2->fixed_columns == 0);
+    CHECK(li.get_obj_value() == doctest::Approx(70000.0));
+
+    // Explicit release: the MIP is back and re-optimizes u = 0.
+    CHECK(li.unfix_mip() == 1);
+    CHECK(!li.mip_fixed());
+    CHECK(li.has_integer_cols());
+    CHECK(li.is_integer(mip.commit_col));
+    REQUIRE(li.resolve({}).has_value());
+    REQUIRE(li.is_optimal());
+    {
+      const auto sol = li.get_col_sol();
+      CHECK(sol[mip.commit_col] == doctest::Approx(0.0));
+      CHECK(sol[mip.fail_col] == doctest::Approx(60.0));
+    }
+    CHECK(li.get_obj_value() == doctest::Approx(60000.0));
+    CHECK(li.unfix_mip() == 0);  // nothing left to release
+
+    // ... and can be fixed again.
+    auto fix3 = li.fix_integers_and_resolve({});
+    REQUIRE(fix3.has_value());
+    CHECK(!fix3->bailed);
+    CHECK(fix3->fixed_columns == 1);
+    CHECK(li.get_obj_value() == doctest::Approx(60000.0));
+  }
+}
+
+TEST_CASE("fix-integers post-fix contract: unfix without edits")  // NOLINT
+{
+  const auto solvers = mip_solvers_for_contract();
+  for (const auto& solver : solvers) {
+    CAPTURE(solver);
+    const auto mip = make_commit_mip();
+    LinearInterface li(solver, mip.flat);
+    // `resolve()`, not `initial_solve()`: CBC runs branch-and-bound only
+    // in `resolve()` (its `initial_solve()` is the LP relaxation).
+    REQUIRE(li.resolve({}).has_value());
+    auto fix = li.fix_integers_and_resolve({});
+    REQUIRE(fix.has_value());
+    REQUIRE(!fix->bailed);
+
+    // Release straight after the pass (CPLEX: native fixed-view flip).
+    CHECK(li.unfix_mip() == 1);
+    CHECK(!li.mip_fixed());
+    CHECK(li.is_integer(mip.commit_col));
+    // The released column has its original [0, 1] bounds again.
+    CHECK(li.get_col_low_raw()[mip.commit_col] == doctest::Approx(0.0));
+    CHECK(li.get_col_upp_raw()[mip.commit_col] == doctest::Approx(1.0));
+    REQUIRE(li.resolve({}).has_value());
+    REQUIRE(li.is_optimal());
+    CHECK(li.get_obj_value() == doctest::Approx(13000.0));
+  }
+}
+
 // NOLINTEND(bugprone-throwing-static-initialization,
 // bugprone-unchecked-optional-access,cert-err58-cpp)

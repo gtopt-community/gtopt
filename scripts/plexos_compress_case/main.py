@@ -19,10 +19,9 @@ All operations use a temporary directory so an interruption leaves the
 original files intact.
 
 The companion to ``plp_compress_case`` for ``.dat``/``.csv`` PLP cases —
-see the ``plp_*/source/`` folders of gtopt-cases for that format.
-This tool targets the PLEXOS PCP bundles of gtopt-cases, e.g.
-``chile/daily_scheduling/pcp_2026-04-22/source/`` (CEN Programa de
-Coordinación de Predespacho).
+see ``plp_compress_case``.  This tool targets PLEXOS PCP bundles
+(CEN Programa de Coordinación de Predespacho), e.g. a
+``pcp_2026-04-22/source/`` directory.
 
 Configuration
 -------------
@@ -232,7 +231,7 @@ def _compress_file(src: Path, dst: Path, codec: str, codec_args: list[str]) -> N
     cmd = [codec, *codec_args, "-c", str(src)]
     log.debug("compress: %s", cmd)
     with open(dst, "wb") as fh:
-        subprocess.run(cmd, stdout=fh, check=True)
+        subprocess.run(cmd, stdout=fh, check=True)  # noqa: S603 - argument list, no shell
 
 
 def _decompress_file(src: Path, dst: Path) -> None:
@@ -250,8 +249,8 @@ def _decompress_file(src: Path, dst: Path) -> None:
         raise ValueError(f"Unknown compressed extension: {ext}")
     cmd = [*cmd, str(src)]
     log.debug("decompress: %s", cmd)
-    with open(dst, "wb") as fh:
-        subprocess.run(cmd, stdout=fh, check=True)
+    # Output capped by $GTOPT_MAX_EXTRACT_BYTES (gtopt_shared.safe_archive).
+    safe_archive.run_to_file_limited(cmd, dst, what=str(src))
 
 
 def _is_outer_wrapper(zip_path: Path) -> bool:

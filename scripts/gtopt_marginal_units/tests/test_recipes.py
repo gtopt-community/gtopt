@@ -61,7 +61,7 @@ def test_single_unit_recipe_round_trip():
     assert price[0].recomputed_value == pytest.approx(20.0)
     assert em[0].marginal_data == [400.0]
     assert em[0].recomputed_value == pytest.approx(400.0)
-    # Lin & Tang invariant: identical uids on both sides.
+    # He, Tsang & Chen invariant: identical uids on both sides.
     assert price[0].marginal_gen_uids == em[0].marginal_gen_uids
     assert price[0].marginal_weights == em[0].marginal_weights
 
@@ -194,6 +194,7 @@ def test_missing_emission_rate_yields_nan():
 # ---------------------------------------------------------------------------
 # Issue #525 — phantom-bus / storage-marginal classification
 # ---------------------------------------------------------------------------
+from gtopt_marginal_units._zones import is_phantom_bus  # noqa: E402
 
 
 def _make_gen(uid: int, name: str, bus_uid: int = 0, kind: str = "thermal"):

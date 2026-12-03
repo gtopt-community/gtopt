@@ -124,7 +124,7 @@ def _run_compressor(
     try:
         # Use text=False to avoid UnicodeDecodeError when a compressor
         # (e.g. lz4) writes binary data to stdout.
-        result = subprocess.run(
+        result = subprocess.run(  # noqa: S603 - argument list, no shell
             cmd,
             capture_output=True,
             text=False,

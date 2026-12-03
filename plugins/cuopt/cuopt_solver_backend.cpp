@@ -1153,6 +1153,12 @@ int CuOptSolverBackend::get_log_level() const
   return m_options_.log_level;
 }
 
+std::optional<double> CuOptSolverBackend::get_mip_gap_abs() const
+{
+  // cuOpt settings are built per solve from these options.
+  return m_options_.mip_gap_abs;
+}
+
 // ---- diagnostics ----------------------------------------------------------
 
 std::optional<double> CuOptSolverBackend::get_kappa() const

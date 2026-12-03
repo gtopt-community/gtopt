@@ -625,3 +625,209 @@ TEST_CASE("MindOpt get_basis/set_basis round-trip warm-starts")  // NOLINT
     CHECK_FALSE(other->set_basis(*captured));
   }
 }
+
+// ---------------------------------------------------------------------------
+// F. Options reach the live model
+//
+// MindOpt gives every model its own COPY of the env at MDOnewmodel /
+// MDOcopymodel.  The plugin used to set every parameter on its master
+// env only, so options applied after load_problem() (the usual order)
+// never reached the model: the solve ran with MindOpt's defaults.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+// min -1e-7·x - 2e-7·y   s.t.   x + y <= 1,  x, y in [0, 1].
+// Optimum y = 1, obj = -2e-7.  The costs sit below MindOpt's default
+// simplex dual tolerance (1e-6): primal simplex without presolve stops
+// at x = y = 0 (obj 0) unless the tolerance is tightened.
+struct MindoptTinyCostLP
+{
+  std::array<int, 3> matbeg {
+      0,
+      1,
+      2,
+  };
+  std::array<int, 2> matind {
+      0,
+      0,
+  };
+  std::array<double, 2> matval {
+      1.0,
+      1.0,
+  };
+  std::array<double, 2> collb {
+      0.0,
+      0.0,
+  };
+  std::array<double, 2> colub {
+      1.0,
+      1.0,
+  };
+  std::array<double, 2> obj {
+      -1e-7,
+      -2e-7,
+  };
+  std::array<double, 1> rowlb {};
+  std::array<double, 1> rowub {1.0};
+
+  explicit MindoptTinyCostLP(double inf) { rowlb.fill(-inf); }
+
+  void load_into(SolverBackend& b) const
+  {
+    b.load_problem(2,
+                   1,
+                   matbeg.data(),
+                   matind.data(),
+                   matval.data(),
+                   collb.data(),
+                   colub.data(),
+                   obj.data(),
+                   rowlb.data(),
+                   rowub.data());
+  }
+};
+
+[[nodiscard]] SolverOptions tight_primal_options()
+{
+  SolverOptions opts;
+  opts.algorithm = LPAlgo::primal;
+  opts.presolve = false;
+  opts.threads = 1;
+  opts.optimal_eps = 1e-9;
+  opts.mip_gap_abs = 0.125;
+  return opts;
+}
+
+}  // namespace
+
+TEST_CASE(
+    "MindOpt apply_options after load_problem reaches the model")  // NOLINT
+{
+  auto backend = make_mindopt_or_skip();
+  if (!backend) {
+    return;
+  }
+  MindoptTinyCostLP lp {backend->infinity()};
+  lp.load_into(*backend);
+  backend->apply_options(tight_primal_options());
+
+  SUBCASE("a parameter read back from the model's env")
+  {
+    CHECK(backend->get_mip_gap_abs().value_or(-1.0) == doctest::Approx(0.125));
+  }
+  SUBCASE("the tightened dual tolerance changes the solve")
+  {
+    backend->initial_solve();
+    REQUIRE(backend->is_proven_optimal());
+    // the default tolerance stops at obj 0
+    CHECK(backend->obj_value() < -1.5e-7);
+    CHECK(backend->col_solution()[1] == doctest::Approx(1.0));
+  }
+  SUBCASE("still there after the next load_problem")
+  {
+    lp.load_into(*backend);
+    CHECK(backend->get_mip_gap_abs().value_or(-1.0) == doctest::Approx(0.125));
+    backend->initial_solve();
+    REQUIRE(backend->is_proven_optimal());
+    // the default tolerance stops at obj 0
+    CHECK(backend->obj_value() < -1.5e-7);
+  }
+  SUBCASE("and on a clone")
+  {
+    auto cloned = backend->clone();
+    REQUIRE(cloned != nullptr);
+    CHECK(cloned->get_mip_gap_abs().value_or(-1.0) == doctest::Approx(0.125));
+    cloned->initial_solve();
+    REQUIRE(cloned->is_proven_optimal());
+    CHECK(cloned->obj_value() < -1.5e-7);
+  }
+}
+
+TEST_CASE("MindOpt options applied before load_problem still apply")  // NOLINT
+{
+  auto backend = make_mindopt_or_skip();
+  if (!backend) {
+    return;
+  }
+  backend->apply_options(tight_primal_options());
+  MindoptTinyCostLP lp {backend->infinity()};
+  lp.load_into(*backend);
+  CHECK(backend->get_mip_gap_abs().value_or(-1.0) == doctest::Approx(0.125));
+  backend->initial_solve();
+  REQUIRE(backend->is_proven_optimal());
+  // the default tolerance stops at obj 0
+  CHECK(backend->obj_value() < -1.5e-7);
+}
+
+TEST_CASE("MindOpt barrier on a MIP: solved, LP keeps barrier")  // NOLINT
+{
+  // MindOpt 2.3.0 segfaults in its MIP warm-start path with Method = 2
+  // (barrier) on a model with integer columns.  The backend runs
+  // the MIP with Method auto and leaves barrier for the LP solves.
+  auto backend = make_mindopt_or_skip();
+  if (!backend) {
+    return;
+  }
+  // min -x - 2y   s.t.   x + y <= 1.5,  x in [0, 1],  y in {0, 1}
+  const std::array<int, 3> matbeg {
+      0,
+      1,
+      2,
+  };
+  const std::array<int, 2> matind {
+      0,
+      0,
+  };
+  const std::array<double, 2> matval {
+      1.0,
+      1.0,
+  };
+  const std::array<double, 2> collb {
+      0.0,
+      0.0,
+  };
+  const std::array<double, 2> colub {
+      1.0,
+      1.0,
+  };
+  const std::array<double, 2> obj {
+      -1.0,
+      -2.0,
+  };
+  const std::array<double, 1> rowlb {-backend->infinity()};
+  const std::array<double, 1> rowub {1.5};
+  backend->load_problem(2,
+                        1,
+                        matbeg.data(),
+                        matind.data(),
+                        matval.data(),
+                        collb.data(),
+                        colub.data(),
+                        obj.data(),
+                        rowlb.data(),
+                        rowub.data());
+  SolverOptions opts;
+  opts.algorithm = LPAlgo::barrier;
+  opts.threads = 2;
+  backend->apply_options(opts);
+  backend->set_integer(1);
+
+  // the MIP, warm-started from a feasible point
+  const std::array<double, 2> start {
+      0.5,
+      1.0,
+  };
+  REQUIRE(backend->set_mip_start(start, MipStartEffort::check_feasibility));
+  backend->initial_solve();
+  REQUIRE(backend->is_proven_optimal());
+  CHECK(backend->obj_value() == doctest::Approx(-2.5));
+  CHECK(backend->col_solution()[1] == doctest::Approx(1.0));
+
+  // integrality relaxed: an LP again, solved with barrier + crossover
+  backend->set_continuous(1);
+  backend->resolve();
+  REQUIRE(backend->is_proven_optimal());
+  CHECK(backend->obj_value() == doctest::Approx(-2.5));
+}

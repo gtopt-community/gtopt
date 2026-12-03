@@ -664,6 +664,18 @@ bool FlowRightLP::add_to_lp(const SystemContext& sc,
                                 },
                                 stage_ctx);
     qeh_cols[st_key] = fa.flow_col;
+    // `stage_uniform`: the single qeh column IS the served flow of every
+    // block (constant rate across the stage).  Expose it to PAMPL as the
+    // per-block `flow` attribute so user constraints reference a
+    // constant-rate right exactly like a per-block one.
+    if (mode == FlowMode::stage_uniform) {
+      BIndexHolder<ColIndex> uniform_cols;
+      for (auto&& block : blocks) {
+        uniform_cols[block.uid()] = fa.flow_col;
+      }
+      sc.add_ampl_variable(
+          ampl_name, uid(), FlowName, scenario, stage, uniform_cols);
+    }
     if (fa.excess_col) {
       qeh_sp_cols[st_key] = *fa.excess_col;
     }

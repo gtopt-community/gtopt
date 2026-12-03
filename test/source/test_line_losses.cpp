@@ -184,14 +184,42 @@ TEST_CASE("line_losses::resolve_mode fallback chain")
           == LineLossesMode::piecewise);
   }
 
-  SUBCASE("explicit line mode overrides use_line_losses")
+  SUBCASE("an explicit use_line_losses = false wins over the line mode")
   {
     Line line;
     line.use_line_losses = false;
     line.line_losses_mode = "linear";
-    // Explicit mode wins over deprecated bool
+    // an explicit off is never overridden (a warning names the mode)
+    CHECK(line_losses::resolve_mode(line, options_lp, false)
+          == LineLossesMode::none);
+    // the line mode alone, or with use_line_losses = true, holds
+    line.use_line_losses = true;
     CHECK(line_losses::resolve_mode(line, options_lp, false)
           == LineLossesMode::linear);
+  }
+
+  SUBCASE("a global use_line_losses = false wins over the global mode")
+  {
+    PlanningOptions o;
+    o.model_options.use_line_losses = false;
+    o.model_options.line_losses_mode = OptName {"tangent_signed_flow"};
+    o.model_options.demand_fail_cost = 1000.0;
+    const PlanningOptionsLP olp(o);
+    CHECK(olp.line_losses_mode() == LineLossesMode::none);
+    CHECK_FALSE(olp.use_line_losses());
+    const Line plain;
+    CHECK(line_losses::resolve_mode(plain, olp, false) == LineLossesMode::none);
+    // the more specific scope still wins: a line mode, or a per-line on
+    Line lm;
+    lm.line_losses_mode = "linear";
+    CHECK(line_losses::resolve_mode(lm, olp, false) == LineLossesMode::linear);
+    // unset or true: the mode holds
+    o.model_options.use_line_losses = true;
+    CHECK(PlanningOptionsLP(o).line_losses_mode()
+          == LineLossesMode::tangent_signed_flow);
+    o.model_options.use_line_losses = {};
+    CHECK(PlanningOptionsLP(o).line_losses_mode()
+          == LineLossesMode::tangent_signed_flow);
   }
 
   SUBCASE(

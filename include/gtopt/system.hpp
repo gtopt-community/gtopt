@@ -29,9 +29,11 @@
 #include <gtopt/ammonia_storage.hpp>
 #include <gtopt/battery.hpp>
 #include <gtopt/bus.hpp>
+#include <gtopt/capacitor.hpp>
 #include <gtopt/capacity_profile.hpp>
 #include <gtopt/carrier_converter.hpp>
 #include <gtopt/commitment.hpp>
+#include <gtopt/contingency.hpp>
 #include <gtopt/converter.hpp>
 #include <gtopt/decision_variable.hpp>
 #include <gtopt/demand.hpp>
@@ -62,6 +64,7 @@
 #include <gtopt/lng_terminal.hpp>
 #include <gtopt/plant.hpp>
 #include <gtopt/pump.hpp>
+#include <gtopt/reserve_market.hpp>
 #include <gtopt/reserve_provision.hpp>
 #include <gtopt/reserve_zone.hpp>
 #include <gtopt/reservoir.hpp>
@@ -112,6 +115,8 @@ struct System
 
   // ── Energy storage ──────────────────────────────────────────────────────
   Array<Battery> battery_array {};  ///< Battery energy storage systems
+  /// Shunt capacitor banks (LinDistFlow reactive support).
+  Array<Capacitor> capacitor_array {};
   Array<Converter>
       converter_array {};  ///< Battery ↔ generator/demand couplings
 
@@ -168,6 +173,9 @@ struct System
       reserve_zone_array {};  ///< Spinning-reserve requirement zones
   Array<ReserveProvision>
       reserve_provision_array {};  ///< Generator → reserve zone links
+  Array<ReserveMarket>
+      reserve_market_array {};  ///< Day-ahead reserve auctions (offer
+                                ///< books) on the zones above
 
   // ── Fuels ──────────────────────────────────────────────────────────────
   /// Time-schedulable fuel price + combustion / upstream emission
@@ -218,6 +226,12 @@ struct System
   /// ``validate_planning.cpp`` time per issue #509 §"Why monolithic
   /// only, not SDDP".
   Array<LineCommitment> line_commitment_array {};
+
+  /// Branch contingencies (N-1 / N-k outage sets) checked by
+  /// `model_options.contingency_mode` (`report` / `preventive`).  Inert
+  /// with the default `contingency_mode = "off"`.  See
+  /// ``contingency.hpp``.
+  Array<Contingency> contingency_array {};
 
   // ── Inertia modeling ───────────────────────────────────────────────────
   Array<InertiaZone>
@@ -308,9 +322,31 @@ struct System
    * After expansion, both `bus` and `source_generator` fields on the battery
    * are cleared so that re-expansion is idempotent.
    *
+   * ### Battery-mode commitments
+   * A Commitment with `battery` (+ `mode`) is resolved to the battery's
+   * discharge Generator (`mode = "discharge"`, default) or charge Demand
+   * (`mode = "charge"`); this works for unified batteries (expanded here)
+   * and for multi-element batteries (through their Converter).  An
+   * explicit discharge-mode Commitment replaces the synthetic
+   * `uc_<bat>_gen`.  The mode floor (`pmin_discharge` / `pmin_charge`)
+   * becomes the commitment `pmin` when the commitment leaves it unset.
+   *
+   * @param uniform_commitment  `model_options.battery_commitment_model =
+   *   "commitment"`: `Battery.commitment = true` expands to two binary
+   *   Commitments (`uc_<bat>_gen` discharge, `uc_<bat>_dem` charge)
+   *   instead of the Converter's own `u_charge` binary (default false =
+   *   the legacy expansion).
+   *
+   * @param default_flow_mode  `model_options.battery_flow_mode` (unset =
+   *   `split`).  A battery whose effective mode (its own `flow_mode`,
+   *   else this) is `single` is NOT expanded: BatteryLP injects its one
+   *   signed flow column straight into the `bus` balance, so it keeps its
+   *   `bus` and gets no Generator / Demand / Converter / Commitment.
+   *
    * This is called automatically by PlanningLP before LP construction.
    */
-  void expand_batteries();
+  void expand_batteries(bool uniform_commitment = false,
+                        const OptName& default_flow_mode = {});
 
   /**
    * @brief Extracts inline reservoir constraints into flat system arrays
@@ -441,6 +477,28 @@ struct System
   void fold_legacy_simple_commitments();
 
   void setup_reference_bus(const class PlanningOptionsLP& options);
+
+  /**
+   * @brief Reactive / fault-level reserve set-up (opt-in, see
+   * docs/methods/monolithic.md §4.6)
+   *
+   * - `ReserveProvision.battery` without a generator gets the battery's
+   *   discharge generator (`<battery>_gen`, or its Converter's).
+   * - With `model_options.ac_check_calibrate` = `voltage` / `both` and no
+   *   zone carrying an explicit reactive requirement, the calibration
+   *   zones are created by `ac_check_calibrate_zones`: `reserve`
+   *   (default) gives every existing ReserveZone a calibrated
+   *   `reactive_req = 0` (its provisions reused, unprovisioned capacitor
+   *   banks attached to the zones holding their bus); no reserve zone, or
+   *   `system`, adds one system-wide zone `ac_system` with a provision per
+   *   generator with reactive data (vset / qmax / smax) and per capacitor
+   *   bank; `explicit` adds nothing.
+   * - `strength` / `both`: zones with a fault-level requirement are
+   *   calibrated.
+   *
+   * A no-op without those options or fields (LP unchanged).
+   */
+  void expand_ac_reserve(const class PlanningOptionsLP& options);
 };
 
 }  // namespace gtopt

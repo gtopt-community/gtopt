@@ -79,6 +79,7 @@ TEST_CASE("load_gtopt_config_from - every [gtopt] key")  // NOLINT
                                "stats = true\n"
                                "trace-log = trace.log\n"
                                "async-logger = false\n"
+                               "log-flush-interval = 2.5\n"
                                "lp-dump-backward = 3\n"
                                "fcut-log = true\n"
                                "cut-directory = cuts\n"
@@ -126,6 +127,7 @@ TEST_CASE("load_gtopt_config_from - every [gtopt] key")  // NOLINT
   CHECK(o.print_stats.value_or(false) == true);
   CHECK(o.trace_log.value_or("") == "trace.log");
   CHECK(o.async_logger.value_or(true) == false);
+  CHECK(o.log_flush_interval.value_or(0.0) == doctest::Approx(2.5));
   CHECK(o.lp_dump_backward.value_or("") == "3");
   CHECK(o.fcut_log.value_or(false) == true);
   CHECK(o.cut_directory.value_or("") == "cuts");

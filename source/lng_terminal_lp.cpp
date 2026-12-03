@@ -242,8 +242,7 @@ void LngTerminalLP::add_spot_cargoes(SystemContext& sc,
 
   ColIndex spot_col {};
   if (terminal().spot_integer.value_or(false)) {
-    const auto is_integer =
-        !sc.simulation().phases()[stage.phase_index()].is_continuous();
+    const auto is_integer = !sc.simulation().phase_is_continuous(stage);
     spot_col = sc.add_integer_col(
         lp,
         IntegerVariable::key(scenario,
@@ -342,6 +341,14 @@ bool LngTerminalLP::add_to_lp(SystemContext& sc,
 
   BIndexHolder<ColIndex> del_cols;
   map_reserve(del_cols, blocks.size());
+  // ``lp_reduction``: the delivery is a constant (a column pinned at
+  // ``[rate, rate]`` entering only the tank rows), so it is substituted
+  // out — folded into the balance-row RHS (`StorageOptions::fixed_finp`)
+  // and its contract cost into the objective constant.  Same feasible
+  // set, optimum and tank duals; ``delivery_sol`` / the PAMPL attribute
+  // report the constant rate.
+  const bool fold_delivery = sc.options().lp_reduction();
+  BIndexHolder<double> del_fixed;
 
   if (stage_delivery > 0.0 && stage_duration > 0.0) {
     const auto delivery_rate = stage_delivery / stage_duration;
@@ -352,6 +359,13 @@ bool LngTerminalLP::add_to_lp(SystemContext& sc,
 
     for (auto&& block : blocks) {
       const auto buid = block.uid();
+      if (fold_delivery) {
+        del_fixed[buid] = delivery_rate;
+        lp.add_obj_constant(
+            CostHelper::block_ecost(scenario, stage, block, stage_delivery_cost)
+            * delivery_rate);
+        continue;
+      }
       // Fixed-rate delivery: bounds = [rate, rate] (equality)
       const auto dc = lp.add_col(SparseCol {
           .lowb = delivery_rate,
@@ -393,6 +407,7 @@ bool LngTerminalLP::add_to_lp(SystemContext& sc,
       .variable_uid = uid(),
       .energy_scale = energy_scale,
       .scost = lng_scost,
+      .fixed_finp = del_fixed.empty() ? nullptr : &del_fixed,
   };
 
   if (!StorageBase::add_to_lp(
@@ -446,7 +461,9 @@ bool LngTerminalLP::add_to_lp(SystemContext& sc,
       return out;
     }
     for (const auto& rp : sc.elements<ReserveProvisionLP>()) {
-      if (&sc.element<GeneratorLP>(rp.generator_sid()) == &gen) {
+      if (rp.has_generator()
+          && &sc.element<GeneratorLP>(rp.generator_sid()) == &gen)
+      {
         out.push_back(&rp);
       }
     }
@@ -543,15 +560,26 @@ bool LngTerminalLP::add_to_lp(SystemContext& sc,
 
   // ── Store column indices ──────────────────────────────────────────────
   const auto st_key = std::tuple {scenario.uid(), stage.uid()};
-  delivery_cols[st_key] = std::move(del_cols);
-
-  // Register element-specific PAMPL columns.
-  sc.add_ampl_variable(ampl_name,
-                       uid(),
-                       DeliveryName,
-                       scenario,
-                       stage,
-                       delivery_cols.at(st_key));
+  if (del_fixed.empty()) {
+    delivery_cols[st_key] = std::move(del_cols);
+    sc.add_ampl_variable(ampl_name,
+                         uid(),
+                         DeliveryName,
+                         scenario,
+                         stage,
+                         delivery_cols.at(st_key));
+  } else {
+    // Folded delivery: `lng_terminal.delivery` resolves to the constant
+    // rate (offset, no column) and `delivery_sol` is written from it.
+    sc.add_ampl_variable(ampl_name,
+                         uid(),
+                         DeliveryName,
+                         scenario,
+                         stage,
+                         BIndexHolder<ColIndex> {},
+                         del_fixed);
+    m_delivery_fixed_[st_key] = std::move(del_fixed);
+  }
   // `volume` — the tank level [m³] under its physical name; same
   // columns as the storage `energy` attribute (cf. `reservoir.volume`).
   sc.add_ampl_variable(ampl_name,
@@ -574,6 +602,11 @@ bool LngTerminalLP::add_to_output(OutputContext& out) const
 
   out.add_col_sol(cname, DeliveryName, id(), delivery_cols);
   out.add_col_cost(cname, DeliveryName, id(), delivery_cols);
+  if (!m_delivery_fixed_.empty()) {
+    // `lp_reduction`: the delivery is a folded constant — same
+    // `delivery_sol` values, no reduced cost (no column).
+    out.add_col_sol_values(cname, DeliveryName, id(), m_delivery_fixed_);
+  }
   out.add_col_sol(cname, SpotName, id(), m_spot_cols_);
   out.add_col_cost(cname, SpotName, id(), m_spot_cols_);
   out.add_row_dual(cname, SpotAnnualName, id(), m_spot_annual_rows_);

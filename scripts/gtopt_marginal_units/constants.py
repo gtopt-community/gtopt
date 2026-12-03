@@ -112,17 +112,19 @@ class FormulaKind(str, Enum):
     # marginal: the LP value carries a reactance-loop artefact, an
     # energy-constraint dual (must-run / spillover penalty), or a
     # ramp-limit shadow.  Recipe row sets ``marginal_gen_uids=[]``,
-    # records the original (negative) lambda_z in ``recomputed_value``
-    # for audit, and emits a warning summary.  Downstream arbitrage /
-    # battery-balance scripts MUST filter on
+    # records the original (negative) bus LMP in ``recomputed_value``
+    # (0 under ``--clamp-negative-lmp``), and emits a warning summary.
+    # Downstream arbitrage / battery-balance scripts MUST filter on
     # ``formula_kind == 'no_marginal_neg_lmp'`` to skip these cells —
     # there is no guaranteed payment / attribution.
     #
     # When the marginal IS a storage (battery / hydro) the negative
     # LMP IS meaningful (spillover penalty / regulation constraint
     # binding) and the recipe keeps the storage marginal flagged
-    # SINGLE_UNIT / HYDRO_MARGINAL, with the dual clamped to 0 so
-    # energy + CO2 arbitrage continues.
+    # SINGLE_UNIT / HYDRO_MARGINAL.  In both cases the negative value
+    # is kept as it is (negative duals are real signals; never clipped
+    # by default); ``--clamp-negative-lmp`` restores the legacy floor
+    # at 0.
     NO_MARGINAL_NEG_LMP = "no_marginal_neg_lmp"
     UNATTRIBUTED = "unattributed"
 

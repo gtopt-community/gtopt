@@ -5,7 +5,7 @@ pandas>=2.2.3
 # pyarrow is provided by gtopt-scripts; installing it here clobbers
 # source-built pyarrow with a pre-built PyPI wheel that bundles
 # incompatible libarrow_substrait/libarrow_flight shared objects.
-# pyarrow>=23.0.1
+# pyarrow>=26,<27
 requests>=2.33.0
 # Production WSGI server (app.main() falls back to the Werkzeug dev server
 # when it is missing).

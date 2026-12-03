@@ -8,6 +8,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <charconv>
 #include <cmath>
@@ -46,7 +47,9 @@ namespace
       std::format("Parse error at column {}: {}", column + 1, message);
   if (!source.empty()) {
     out += "\n  ";
-    out += source;
+    // Untrusted text: control bytes are masked and newlines flattened so
+    // the caret below stays aligned and no terminal escape is echoed.
+    out += printable_for_diagnostic(source);
     out += "\n  ";
     const std::size_t padding = column < source.size() ? column : source.size();
     out.append(padding, ' ');
@@ -87,25 +90,17 @@ std::string ConstraintParser::strip_comments(std::string_view input)
       result += input[i];
       continue;
     }
-    // Line comment: # or //
-    if (input[i] == '#') {
-      // Skip to end of line
+    // Line comment: # or // — blanked byte for byte (not removed) so a
+    // diagnostic column of the stripped text is a column of the input.
+    if (input[i] == '#'
+        || (input[i] == '/' && i + 1 < input.size() && input[i + 1] == '/'))
+    {
       while (i < input.size() && input[i] != '\n') {
-        ++i;
-      }
-      // Replace comment with whitespace to preserve line structure
-      if (i < input.size()) {
         result += ' ';
-      }
-      continue;
-    }
-    if (input[i] == '/' && i + 1 < input.size() && input[i + 1] == '/') {
-      // Skip to end of line
-      while (i < input.size() && input[i] != '\n') {
         ++i;
       }
       if (i < input.size()) {
-        result += ' ';
+        result += input[i];  // keep the newline
       }
       continue;
     }
@@ -114,10 +109,191 @@ std::string ConstraintParser::strip_comments(std::string_view input)
   return result;
 }
 
+// ── Numeric literals ────────────────────────────────────────────────────────
+
+namespace
+{
+[[nodiscard]] constexpr bool is_digit_char(char c) noexcept
+{
+  return c >= '0' && c <= '9';
+}
+
+/// True when @p c is a control byte (C0 range or DEL).
+[[nodiscard]] constexpr bool is_control_char(char c) noexcept
+{
+  const auto u = static_cast<unsigned char>(c);
+  return u < 0x20 || u == 0x7F;
+}
+
+/// A character for a diagnostic: itself when printable ASCII, else
+/// `\xNN`.
+[[nodiscard]] std::string char_for_diagnostic(char c)
+{
+  const auto u = static_cast<unsigned char>(c);
+  if (u >= 0x20 && u < 0x7F) {
+    std::string out(1, c);
+    return out;
+  }
+  return std::format("\\x{:02X}", static_cast<unsigned>(u));
+}
+
+}  // namespace
+
+std::expected<std::size_t, std::string> scan_numeric_literal(
+    std::string_view src, std::size_t pos)
+{
+  const auto start = pos;
+  const auto n = src.size();
+  const auto digit_at = [&](std::size_t i)
+  { return i < n && is_digit_char(src[i]); };
+  const auto skip_digits = [&](std::size_t i)
+  {
+    while (digit_at(i)) {
+      ++i;
+    }
+    return i;
+  };
+
+  pos = skip_digits(pos);
+  const bool int_digits = pos > start;
+  bool frac_digits = false;
+  // A '.' belongs to the literal unless it opens a `..` range token.
+  if (pos < n && src[pos] == '.' && (pos + 1 >= n || src[pos + 1] != '.')) {
+    const auto frac_start = pos + 1;
+    pos = skip_digits(frac_start);
+    frac_digits = pos > frac_start;
+  }
+  if (!int_digits && !frac_digits) {
+    return std::unexpected(std::string {"expected a number"});
+  }
+  if (pos < n && (src[pos] == 'e' || src[pos] == 'E')) {
+    auto exp_pos = pos + 1;
+    if (exp_pos < n && (src[exp_pos] == '+' || src[exp_pos] == '-')) {
+      ++exp_pos;
+    }
+    if (!digit_at(exp_pos)) {
+      return std::unexpected(
+          std::format("malformed number '{}': exponent needs digits after '{}'",
+                      src.substr(start, exp_pos - start),
+                      src.substr(pos, exp_pos - pos)));
+    }
+    pos = skip_digits(exp_pos);
+  }
+  if (pos + 1 < n && src[pos] == '.' && is_digit_char(src[pos + 1])) {
+    const auto end = skip_digits(pos + 1);
+    return std::unexpected(
+        std::format("malformed number '{}': more than one decimal point",
+                    src.substr(start, end - start)));
+  }
+  return pos;
+}
+
+std::expected<double, std::string> parse_numeric_literal(std::string_view text)
+{
+  double value = 0.0;
+  const auto* const first = text.data();
+  const auto* const last = first + text.size();
+  const auto [ptr, ec] =
+      std::from_chars(first, last, value, std::chars_format::general);
+  if (ec == std::errc::result_out_of_range) {
+    return std::unexpected(std::format(
+        "numeric literal '{}' is out of the double-precision range", text));
+  }
+  if (ec != std::errc {} || ptr != last) {
+    return std::unexpected(std::format("malformed numeric literal '{}'", text));
+  }
+  return value;
+}
+
+std::optional<std::size_t> find_invalid_utf8(std::string_view text) noexcept
+{
+  const auto n = text.size();
+  std::size_t i = 0;
+  const auto byte = [&](std::size_t k)
+  { return static_cast<unsigned char>(text[k]); };
+  const auto cont = [&](std::size_t k)
+  { return k < n && (byte(k) & 0xC0U) == 0x80U; };
+  while (i < n) {
+    const unsigned c = byte(i);
+    if (c < 0x80U) {
+      ++i;
+      continue;
+    }
+    if (c >= 0xC2U && c <= 0xDFU) {
+      if (!cont(i + 1)) {
+        return i;
+      }
+      i += 2;
+      continue;
+    }
+    if (c >= 0xE0U && c <= 0xEFU) {
+      if (!cont(i + 1) || !cont(i + 2)) {
+        return i;
+      }
+      const unsigned c1 = byte(i + 1);
+      if ((c == 0xE0U && c1 < 0xA0U) || (c == 0xEDU && c1 >= 0xA0U)) {
+        return i;  // overlong, or a UTF-16 surrogate
+      }
+      i += 3;
+      continue;
+    }
+    if (c >= 0xF0U && c <= 0xF4U) {
+      if (!cont(i + 1) || !cont(i + 2) || !cont(i + 3)) {
+        return i;
+      }
+      const unsigned c1 = byte(i + 1);
+      if ((c == 0xF0U && c1 < 0x90U) || (c == 0xF4U && c1 >= 0x90U)) {
+        return i;  // overlong, or above U+10FFFF
+      }
+      i += 4;
+      continue;
+    }
+    return i;  // stray continuation byte, 0xC0/0xC1, or 0xF5..0xFF
+  }
+  return std::nullopt;
+}
+
+std::string printable_for_diagnostic(std::string_view text)
+{
+  std::string out {text};
+  for (auto& c : out) {
+    if (c == '\n' || c == '\r' || c == '\t') {
+      c = ' ';
+    } else if (is_control_char(c)) {
+      c = '?';
+    }
+  }
+  return out;
+}
+
+namespace
+{
+/// Value of a NUMBER token.  The lexer already validated the literal, so
+/// the error branch is a defensive guard, never a silent fallback.
+[[nodiscard]] double number_token_value(const std::string& text)
+{
+  const auto value = parse_numeric_literal(text);
+  if (!value) {
+    throw std::invalid_argument(value.error());
+  }
+  return *value;
+}
+
+/// True when @p text is a plain unsigned integer literal (digits only).
+[[nodiscard]] bool is_integer_literal(std::string_view text) noexcept
+{
+  return !text.empty() && std::ranges::all_of(text, is_digit_char);
+}
+}  // namespace
+
 // ── Lexer implementation ────────────────────────────────────────────────────
 
-ConstraintParser::Lexer::Lexer(std::string_view input) noexcept
+ConstraintParser::Lexer::Lexer(std::string_view input,
+                               std::size_t max_identifier_length,
+                               std::size_t max_string_length) noexcept
     : m_input_(input)
+    , m_max_identifier_length_(max_identifier_length)
+    , m_max_string_length_(max_string_length)
 {
 }
 
@@ -133,16 +309,28 @@ void ConstraintParser::Lexer::skip_whitespace_and_comments() noexcept
 ConstraintParser::Token ConstraintParser::Lexer::scan_number()
 {
   const auto start = m_pos_;
-  while (m_pos_ < m_input_.size()
-         && (std::isdigit(static_cast<unsigned char>(m_input_[m_pos_])) != 0
-             || (m_input_[m_pos_] == '.' && m_pos_ + 1 < m_input_.size()
-                 && m_input_[m_pos_ + 1] != '.')))
+  const auto fail = [&](const std::string& msg)
   {
-    ++m_pos_;
+    constexpr std::string_view kHint =
+        "write numbers as 12, 1.5, .5, 2.5e3, 1e-06 or 1E+3";
+    throw ConstraintParseError(
+        format_error_with_caret(m_input_, start, msg, kHint),
+        msg,
+        std::string {kHint},
+        start);
+  };
+  const auto end = scan_numeric_literal(m_input_, start);
+  if (!end) {
+    fail(end.error());
+  }
+  m_pos_ = *end;
+  auto text = std::string {m_input_.substr(start, m_pos_ - start)};
+  if (const auto value = parse_numeric_literal(text); !value) {
+    fail(value.error());
   }
   return Token {
       .type = TokenType::NUMBER,
-      .value = std::string {m_input_.substr(start, m_pos_ - start)},
+      .value = std::move(text),
       .start_pos = start,
   };
 }
@@ -153,9 +341,32 @@ ConstraintParser::Token ConstraintParser::Lexer::scan_string()
   const char quote = m_input_[m_pos_];  // remember opening quote (" or ')
   ++m_pos_;  // skip opening quote
   std::string result;
+  const auto fail = [&](std::size_t column, const std::string& msg)
+  {
+    constexpr std::string_view kHint =
+        "element names and descriptions are printable text on one line";
+    throw ConstraintParseError(
+        format_error_with_caret(m_input_, column, msg, kHint),
+        msg,
+        std::string {kHint},
+        column);
+  };
   while (m_pos_ < m_input_.size() && m_input_[m_pos_] != quote) {
     if (m_input_[m_pos_] == '\\' && m_pos_ + 1 < m_input_.size()) {
       ++m_pos_;  // skip backslash
+    }
+    // A control byte (NUL, ESC, newline, ...) inside a name is never
+    // valid and would leak into LP names, logs and output files.
+    if (is_control_char(m_input_[m_pos_]) && m_input_[m_pos_] != '\t') {
+      fail(m_pos_,
+           std::format("control character '{}' inside a string literal",
+                       char_for_diagnostic(m_input_[m_pos_])));
+    }
+    if (result.size() >= m_max_string_length_) {
+      fail(start,
+           std::format("string literal longer than the limit of {} bytes "
+                       "(pampl_limits.max_string_length)",
+                       m_max_string_length_));
     }
     result += m_input_[m_pos_];
     ++m_pos_;
@@ -185,6 +396,18 @@ ConstraintParser::Token ConstraintParser::Lexer::scan_ident()
              || m_input_[m_pos_] == '_'))
   {
     ++m_pos_;
+  }
+  if (m_pos_ - start > m_max_identifier_length_) {
+    const std::string msg = std::format(
+        "identifier longer than the limit of {} characters "
+        "(pampl_limits.max_identifier_length)",
+        m_max_identifier_length_);
+    constexpr std::string_view kHint = "use a shorter name";
+    throw ConstraintParseError(
+        format_error_with_caret(m_input_, start, msg, kHint),
+        msg,
+        std::string {kHint},
+        start);
   }
   return Token {
       .type = TokenType::IDENT,
@@ -259,6 +482,14 @@ ConstraintParser::Token ConstraintParser::Lexer::next()
           .start_pos = start,
       };
     }
+  }
+
+  // Leading-dot number `.5` (an attribute after `.` is an identifier, so a
+  // digit after `.` can only start a fraction).
+  if (c == '.' && m_pos_ + 1 < m_input_.size()
+      && std::isdigit(static_cast<unsigned char>(m_input_[m_pos_ + 1])) != 0)
+  {
+    return scan_number();
   }
 
   // Single-character tokens
@@ -394,7 +625,8 @@ ConstraintParser::Token ConstraintParser::Lexer::next()
     return scan_ident();
   }
 
-  const std::string msg = std::format("unexpected character '{}'", c);
+  const std::string msg =
+      std::format("unexpected character '{}'", char_for_diagnostic(c));
   constexpr std::string_view kHint =
       "remove the stray character or quote it as a string literal";
   throw ConstraintParseError(
@@ -414,9 +646,16 @@ ConstraintParser::Token ConstraintParser::Lexer::peek()
 
 // ── Parser implementation ─────────────────────────────────────────────────
 
-ConstraintParser::Parser::Parser(Lexer lexer, std::string_view raw_source)
+ConstraintParser::Parser::Parser(Lexer lexer,
+                                 std::string_view raw_source,
+                                 const PamplLimits& limits)
     : m_lexer_(lexer)
     , m_raw_source_(raw_source)
+    , m_max_depth_(limits.effective_max_nesting_depth())
+    , m_max_expansion_(limits.effective_max_expansion_size())
+    , m_max_tokens_(limits.effective_max_expression_tokens())
+    , m_max_abs_value_(limits.effective_max_abs_value())
+    , m_reject_trivial_(limits.effective_reject_trivial_constraints())
 {
   advance();
 }
@@ -424,6 +663,77 @@ ConstraintParser::Parser::Parser(Lexer lexer, std::string_view raw_source)
 void ConstraintParser::Parser::advance()
 {
   m_current_ = m_lexer_.next();
+  if (++m_token_count_ > m_max_tokens_) {
+    error_at_current(std::format("expression has more than {} tokens "
+                                 "(pampl_limits.max_expression_tokens)",
+                                 m_max_tokens_),
+                     "split the constraint, or aggregate with sum(...)");
+  }
+}
+
+void ConstraintParser::Parser::check_value(double value,
+                                           std::size_t column,
+                                           std::string_view what) const
+{
+  if (!std::isfinite(value)) {
+    error_at(column,
+             std::format("{} is not a finite number ({}): it would poison "
+                         "the LP",
+                         what,
+                         value),
+             "check for overflowing products or divisions by tiny numbers");
+  }
+  if (std::abs(value) > m_max_abs_value_) {
+    error_at(column,
+             std::format("{} {:g} exceeds the magnitude limit {:g} "
+                         "(pampl_limits.max_abs_value)",
+                         what,
+                         value,
+                         m_max_abs_value_),
+             "rescale the constraint (e.g. MW instead of W, M$ instead of $)");
+  }
+}
+
+void ConstraintParser::Parser::check_term_values(
+    const std::vector<ConstraintTerm>& terms, std::size_t fallback_column) const
+{
+  for (const auto& t : terms) {
+    const auto col = t.column > 0 ? t.column - 1 : fallback_column;
+    check_value(t.coefficient, col, "coefficient");
+    if (t.coeff_profile) {
+      for (const double v : *t.coeff_profile) {
+        check_value(v, col, "coefficient profile entry");
+      }
+    }
+    if (t.abs_expr) {
+      check_term_values(t.abs_expr->inner, col);
+    }
+    if (t.minmax_expr) {
+      for (const auto& arg : t.minmax_expr->args) {
+        check_term_values(arg, col);
+      }
+    }
+    if (t.if_expr) {
+      check_term_values(t.if_expr->then_branch, col);
+      check_term_values(t.if_expr->else_branch, col);
+    }
+    if (t.time_agg) {
+      check_term_values(t.time_agg->inner, col);
+    }
+  }
+}
+
+void ConstraintParser::Parser::check_values(const ConstraintExpr& expr) const
+{
+  check_term_values(expr.terms, 0);
+  const auto col = m_current_.start_pos;
+  check_value(expr.rhs, col, "right-hand side");
+  if (expr.lower_bound) {
+    check_value(*expr.lower_bound, col, "range lower bound");
+  }
+  if (expr.upper_bound) {
+    check_value(*expr.upper_bound, col, "range upper bound");
+  }
 }
 
 std::string_view ConstraintParser::Parser::token_type_name(
@@ -528,6 +838,7 @@ bool ConstraintParser::Parser::match(TokenType type)
 /// Deprecated element-type spellings folded onto their canonical type:
 /// ``simple_commitment`` elements are Commitments since the merge, so
 /// ``simple_commitment("x").status`` reads ``commitment("x").status``.
+// cppcheck-suppress passedByValue ; sink parameter, returned by move
 std::string ConstraintParser::Parser::canonical_element_type(std::string name)
 {
   if (name == "simple_commitment") {
@@ -536,7 +847,9 @@ std::string ConstraintParser::Parser::canonical_element_type(std::string name)
   return name;
 }
 
-bool ConstraintParser::Parser::is_element_type(const std::string& name)
+namespace
+{
+[[nodiscard]] bool is_element_type_name(std::string_view name) noexcept
 {
   return name == "generator" || name == "demand" || name == "line"
       || name == "battery" || name == "converter" || name == "reservoir"
@@ -570,6 +883,45 @@ bool ConstraintParser::Parser::is_element_type(const std::string& name)
       || name == "user_constraint";
 }
 
+[[nodiscard]] bool is_singleton_class_name(std::string_view name) noexcept
+{
+  return name == "options" || name == "system" || name == "stage"
+      || name == "block";
+}
+}  // namespace
+
+bool ConstraintParser::Parser::is_element_type(const std::string& name)
+{
+  return is_element_type_name(name);
+}
+
+bool ConstraintParser::is_reserved_name(std::string_view name) noexcept
+{
+  // Words with a meaning inside an expression: a param / set of that
+  // name would be unreachable or change how the expression parses.
+  static constexpr std::array<std::string_view, 17> kKeywords {
+      "sum",
+      "abs",
+      "state",
+      "prev",
+      "max",
+      "min",
+      "if",
+      "then",
+      "else",
+      "for",
+      "in",
+      "all",
+      "and",
+      "dur",
+      "day",
+      "scenario",
+      "month",
+  };
+  return std::ranges::contains(kKeywords, name) || is_element_type_name(name)
+      || is_singleton_class_name(name);
+}
+
 bool ConstraintParser::Parser::is_singleton_class(const std::string& name)
 {
   // Singleton classes expose globally-scoped read-only scalars and are
@@ -581,8 +933,7 @@ bool ConstraintParser::Parser::is_singleton_class(const std::string& name)
   // `block.*` likewise reads the active BlockLP (currently `block.duration`),
   // and additionally folds into a term's `duration_weighted` Δt factor when
   // it multiplies a variable (see `multiply_terms`).
-  return name == "options" || name == "system" || name == "stage"
-      || name == "block";
+  return is_singleton_class_name(name);
 }
 
 ConstraintExpr ConstraintParser::Parser::parse_constraint()
@@ -735,13 +1086,50 @@ ConstraintExpr ConstraintParser::Parser::parse_constraint()
   // Parse optional for clause
   if (m_current_.type == TokenType::COMMA) {
     advance();
-    if (m_current_.type == TokenType::IDENT && m_current_.value == "for") {
-      advance();
-      result.domain = parse_for_clause();
+    if (m_current_.type != TokenType::IDENT || m_current_.value != "for") {
+      error_at_current(std::format("expected 'for' after ',', got '{}'",
+                                   m_current_.value.empty() ? "end of input"
+                                                            : m_current_.value),
+                       "write `<expr> <= rhs, for(stage in {1,2})`");
     }
+    advance();
+    result.domain = parse_for_clause();
   } else if (m_current_.type == TokenType::IDENT && m_current_.value == "for") {
     advance();
     result.domain = parse_for_clause();
+  }
+
+  // Nothing may follow: input after a complete constraint (`x = 1 = 2`,
+  // `x <= 5 y`, `x <= 5 >= 3`) used to be dropped silently, turning a
+  // typo into a different constraint.
+  if (m_current_.type != TokenType::END) {
+    error_at_current(
+        std::format("unexpected '{}' after the end of the constraint",
+                    m_current_.value),
+        "a constraint is `lhs <op> rhs [, for(...)]`; chained comparisons "
+        "are only `lower <= expr <= upper`");
+  }
+
+  check_values(result);
+
+  if (m_reject_trivial_) {
+    if (result.terms.empty()) {
+      error_at(0,
+               "constraint has no variable or parameter term: it is a "
+               "constant relation (always true or always false)",
+               "reference at least one element attribute or parameter; "
+               "pampl_limits.reject_trivial_constraints = false accepts it");
+    }
+    if (result.lower_bound && result.upper_bound
+        && *result.lower_bound > *result.upper_bound)
+    {
+      error_at(0,
+               std::format("range constraint lower bound {:g} exceeds its "
+                           "upper bound {:g}: always infeasible",
+                           *result.lower_bound,
+                           *result.upper_bound),
+               "swap the bounds");
+    }
   }
 
   return result;
@@ -907,6 +1295,7 @@ std::vector<ConstraintTerm> multiply_terms(std::vector<ConstraintTerm> lhs,
     }
     vt.coefficient = 1.0;
     vt.coeff_profile = std::move(profile);
+    // cppcheck-suppress returnStdMoveLocal ; a reference to a by-value param
     return std::move(var_terms);
   }
 
@@ -946,6 +1335,7 @@ std::vector<ConstraintTerm> multiply_terms(std::vector<ConstraintTerm> lhs,
       t.coefficient *= k;
       t.duration_weighted = true;
     }
+    // cppcheck-suppress returnStdMoveLocal ; a reference to a by-value param
     return std::move(var_terms);
   }
 
@@ -1016,6 +1406,14 @@ std::vector<ConstraintTerm> ConstraintParser::Parser::parse_mul_expr()
                is_div ? "divisor must be a numeric constant (no variables)"
                       : "at least one operand of '*' must be a constant");
     }
+    // A folded product / quotient can overflow (1e200 * 1e200) or, under
+    // a tiny divisor, explode: reject a non-finite constant at the
+    // operator (the magnitude limit applies to the final values only,
+    // see check_values).  Only the single-term result of a constant
+    // fold is checked here, which keeps a long product chain linear.
+    if (terms.size() == 1 && !std::isfinite(terms.front().coefficient)) {
+      check_value(terms.front().coefficient, op_col, "folded constant");
+    }
   }
 
   return terms;
@@ -1024,10 +1422,10 @@ std::vector<ConstraintTerm> ConstraintParser::Parser::parse_mul_expr()
 ConstraintParser::Parser::DepthGuard::DepthGuard(Parser& parser)
     : m_parser_(parser)
 {
-  if (++m_parser_.m_depth_ > max_nesting_depth) {
+  if (++m_parser_.m_depth_ > m_parser_.m_max_depth_) {
     const auto message =
         std::format("expression nested too deeply (more than {} levels)",
-                    max_nesting_depth);
+                    m_parser_.m_max_depth_);
     --m_parser_.m_depth_;
     m_parser_.error_at_current(message,
                                "simplify the expression or split it into "
@@ -1076,9 +1474,10 @@ std::vector<ConstraintTerm> ConstraintParser::Parser::parse_primary()
   // Numeric literal
   if (m_current_.type == TokenType::NUMBER) {
     ConstraintTerm t {
-        .coefficient = std::stod(m_current_.value),
+        .coefficient = number_token_value(m_current_.value),
         .column = anchor_col,
     };
+    check_value(t.coefficient, m_current_.start_pos, "numeric literal");
     advance();
     return {
         std::move(t),
@@ -1230,7 +1629,16 @@ std::vector<ConstraintTerm> ConstraintParser::Parser::parse_coeff_profile()
               m_current_.value.empty() ? "end of input" : m_current_.value),
           "a profile is a bracketed list of numbers, e.g. [1, 2, 3]");
     }
-    profile.push_back(sign * std::stod(m_current_.value));
+    profile.push_back(sign * number_token_value(m_current_.value));
+    check_value(
+        profile.back(), m_current_.start_pos, "coefficient profile entry");
+    if (profile.size() > m_max_expansion_) {
+      error_at(open_col,
+               std::format("coefficient profile has more than {} entries "
+                           "(pampl_limits.max_expansion_size)",
+                           m_max_expansion_),
+               "a profile holds one entry per block");
+    }
     advance();
     if (m_current_.type == TokenType::COMMA) {
       advance();  // consume ',' (trailing comma tolerated)
@@ -1332,6 +1740,11 @@ ConstraintTerm ConstraintParser::Parser::parse_sum_expr()
         advance();
       } else if (m_current_.type == TokenType::NUMBER) {
         // Bare numeric UID: 3 → stored as "uid:3"
+        if (!is_integer_literal(m_current_.value)) {
+          error_at_current(std::format("numeric UID '{}' must be an integer",
+                                       m_current_.value),
+                           "use bare integer UIDs like 3, or quote the name");
+        }
         sum_ref.element_ids.push_back("uid:" + m_current_.value);
         advance();
       } else {
@@ -1729,6 +2142,10 @@ std::vector<ConstraintTerm> ConstraintParser::Parser::parse_minmax_expr(
   const_vals.reserve(args.size());
   for (const auto& a : args) {
     if (const auto c = extract_constant(a)) {
+      // max/min over a NaN would silently pick a neighbour.
+      if (!std::isfinite(*c)) {
+        check_value(*c, mm_col, "min/max argument");
+      }
       const_vals.push_back(*c);
     } else {
       all_const = false;
@@ -1819,7 +2236,7 @@ uid_t ConstraintParser::Parser::parse_if_cond_integer(const std::string& s)
 {
   uid_t val = 0;
   const auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), val);
-  if (ec != std::errc {}) {
+  if (ec != std::errc {} || ptr != s.data() + s.size()) {
     error_at_current(
         std::format("invalid integer literal '{}' in if-condition", s),
         "if-condition RHS must fit in a 32-bit signed integer");
@@ -1896,12 +2313,38 @@ IfCondAtom ConstraintParser::Parser::parse_if_cond_atom()
                   m_current_.value.empty() ? "end of input" : m_current_.value),
               "range form is `start..end`");
         }
+        const auto end_col = m_current_.start_pos;
         const uid_t end = parse_if_cond_integer(m_current_.value);
         advance();
-        for (uid_t i = start; i <= end; ++i) {
-          atom.set_values.push_back(i);
+        // 64-bit count and loop variable: `0..2147483647` must neither
+        // overflow `i` (UB) nor allocate billions of entries.
+        if (end >= start) {
+          const auto count =
+              static_cast<std::size_t>(static_cast<std::int64_t>(end)
+                                       - static_cast<std::int64_t>(start) + 1);
+          if (count > m_max_expansion_
+              || atom.set_values.size() > m_max_expansion_ - count)
+          {
+            error_at(end_col,
+                     std::format("condition set too large ({}..{} expands "
+                                 "past the limit of {} values)",
+                                 start,
+                                 end,
+                                 m_max_expansion_),
+                     "use a comparison such as `stage >= N` instead");
+          }
+          atom.set_values.reserve(atom.set_values.size() + count);
+          for (std::int64_t i = start; i <= end; ++i) {
+            atom.set_values.push_back(static_cast<uid_t>(i));
+          }
         }
       } else {
+        if (atom.set_values.size() >= m_max_expansion_) {
+          error_at_current(std::format("condition set has more than {} "
+                                       "values",
+                                       m_max_expansion_),
+                           "use a comparison such as `stage >= N` instead");
+        }
         atom.set_values.push_back(start);
       }
       if (m_current_.type != TokenType::COMMA) {
@@ -1946,6 +2389,11 @@ ElementRef ConstraintParser::Parser::parse_element_ref(std::string type_name)
     advance();
   } else if (m_current_.type == TokenType::NUMBER) {
     // Bare numeric UID: generator(3) → stored as "uid:3"
+    if (!is_integer_literal(m_current_.value)) {
+      error_at_current(
+          std::format("numeric UID '{}' must be an integer", m_current_.value),
+          "use 'name' for named refs or bare integer UIDs, e.g. generator(3)");
+    }
     ref.element_id = "uid:" + m_current_.value;
     advance();
   } else {
@@ -1992,6 +2440,7 @@ ConstraintDomain ConstraintParser::Parser::parse_for_clause()
 
   expect(TokenType::LPAREN);
 
+  std::vector<std::string> seen_dims;
   while (m_current_.type != TokenType::RPAREN
          && m_current_.type != TokenType::END)
   {
@@ -2022,6 +2471,13 @@ ConstraintDomain ConstraintParser::Parser::parse_for_clause()
     }
 
     auto index_set = parse_index_set();
+
+    if (std::ranges::contains(seen_dims, dim)) {
+      error_at(dim_col,
+               std::format("dimension '{}' given twice in for clause", dim),
+               "list each of scenario, stage, block at most once");
+    }
+    seen_dims.push_back(dim);
 
     if (dim == "scenario") {
       domain.scenarios = std::move(index_set);
@@ -2055,7 +2511,7 @@ int ConstraintParser::Parser::parse_index_value()
     error_at_current(std::format("index '{}' is out of range", text),
                      "indices must fit in a 32-bit signed integer");
   }
-  if (ec != std::errc {} || ptr == text.data()) {
+  if (ec != std::errc {} || ptr != text.data() + text.size()) {
     error_at_current(std::format("invalid index '{}'", text),
                      "use integer indices like `{1, 2, 5..8}`");
   }
@@ -2073,15 +2529,15 @@ void ConstraintParser::Parser::append_index_range(IndexRange& range,
   // 64-bit arithmetic: `end - start + 1` cannot overflow here.
   const auto count = static_cast<std::size_t>(
       static_cast<std::int64_t>(end) - static_cast<std::int64_t>(start) + 1);
-  if (count > max_index_set_size
-      || range.values.size() > max_index_set_size - count)
+  if (count > m_max_expansion_
+      || range.values.size() > m_max_expansion_ - count)
   {
     error_at(column,
              std::format("index set too large ({}..{} expands past the "
                          "limit of {} indices)",
                          start,
                          end,
-                         max_index_set_size),
+                         m_max_expansion_),
              "use a smaller range or `all`");
   }
   range.values.reserve(range.values.size() + count);
@@ -2157,8 +2613,11 @@ IndexRange ConstraintParser::Parser::parse_index_set()
       // Bare range: N..M
       advance();
       if (m_current_.type != TokenType::NUMBER) {
-        throw std::invalid_argument(std::format(
-            "Expected number after '..', got '{}'", m_current_.value));
+        error_at_current(
+            std::format(
+                "expected number after '..', got '{}'",
+                m_current_.value.empty() ? "end of input" : m_current_.value),
+            "range requires upper bound, e.g. `1..10`");
       }
       const int end = parse_index_value();
       advance();
@@ -2180,6 +2639,13 @@ IndexRange ConstraintParser::Parser::parse_index_set()
 ConstraintExpr ConstraintParser::parse(std::string_view name,
                                        std::string_view expression)
 {
+  return parse(name, expression, PamplLimits {});
+}
+
+ConstraintExpr ConstraintParser::parse(std::string_view name,
+                                       std::string_view expression,
+                                       const PamplLimits& limits)
+{
   if (expression.empty()) {
     throw ConstraintParseError("Parse error: empty constraint expression",
                                "empty constraint expression",
@@ -2187,11 +2653,26 @@ ConstraintExpr ConstraintParser::parse(std::string_view name,
                                0);
   }
 
-  // Strip comments before tokenizing
+  if (limits.effective_require_utf8()) {
+    if (const auto bad = find_invalid_utf8(expression)) {
+      const std::string msg = "invalid UTF-8 byte sequence";
+      constexpr std::string_view kHint = "save the file as UTF-8";
+      throw ConstraintParseError(
+          format_error_with_caret(expression, *bad, msg, kHint),
+          msg,
+          std::string {kHint},
+          *bad);
+    }
+  }
+
+  // Strip comments before tokenizing (length-preserving: columns of the
+  // cleaned text are columns of `expression`).
   const std::string cleaned = strip_comments(expression);
 
-  const Lexer lexer(cleaned);
-  Parser parser(lexer, cleaned);
+  const Lexer lexer(cleaned,
+                    limits.effective_max_identifier_length(),
+                    limits.effective_max_string_length());
+  Parser parser(lexer, cleaned, limits);
   auto result = parser.parse_constraint();
   result.name = std::string {name};
   // Compound attributes (e.g. `line.flow` → `+flowp - flown`) are now

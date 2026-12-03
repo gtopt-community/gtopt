@@ -24,6 +24,8 @@ from gasnet2gtopt.common import BuildOptions
 from gasnet2gtopt.legacy import build_legacy
 from gasnet2gtopt.native import build_native
 from gasnet2gtopt.source_version import SOURCE_FORMAT, detect_version
+from gtopt_config import add_log_level_argument, configure_logging
+from gtopt_shared.json_planning import write_planning
 from gtopt_shared.source_versions import (
     add_source_version_argument,
     apply_source_version,
@@ -86,6 +88,7 @@ def make_parser() -> argparse.ArgumentParser:
         help="ignore the plants' minimum fuel-gas pressure",
     )
     add_source_version_argument(ap, SOURCE_FORMAT)
+    add_log_level_argument(ap)
     return ap
 
 
@@ -111,6 +114,7 @@ def options_from_args(args: argparse.Namespace) -> BuildOptions:
 def main(argv: list[str] | None = None) -> int:
     """Entry point; returns the process exit code."""
     args = make_parser().parse_args(argv)
+    configure_logging(args, fmt="%(levelname)s %(message)s")
     desc = json.loads(args.gasnet.read_text(encoding="utf-8"))
     opts = options_from_args(args)
     build = build_legacy if args.legacy else build_native
@@ -122,8 +126,7 @@ def main(argv: list[str] | None = None) -> int:
         provenance=meta,
         log=logger,
     )
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(planning, indent=1), encoding="utf-8")
+    write_planning(planning, args.out)
     args.out.with_suffix(".meta.json").write_text(
         json.dumps(meta, indent=1), encoding="utf-8"
     )

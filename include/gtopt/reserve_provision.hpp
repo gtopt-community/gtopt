@@ -53,7 +53,16 @@ struct ReserveProvision
   OptName description {};  ///< Optional free-text description (e.g. conversion
                            ///< provenance)
 
-  SingleId generator {unknown_uid};  ///< ID of the providing generator
+  /// ID of the providing generator (a synchronous condenser is a
+  /// Generator with pmax 0).  Unset only for a `capacitor` provision.
+  OptSingleId generator {};
+  /// Shunt capacitor bank providing static reactive reserve (instead of
+  /// a generator; only reactive requirements, never active ones).
+  OptSingleId capacitor {};
+  /// Battery providing reactive / fault-level reserve through its
+  /// discharge generator `<battery>_gen` (grid-forming inverter); set by
+  /// `System::expand_batteries` as the `generator` of the provision.
+  OptSingleId battery {};
   Array<SingleId> reserve_zones {};  ///< Typed array of ReserveZone IDs / names
 
   OptTBRealFieldSched urmax {};  ///< Maximum up-reserve offer [MW]
@@ -173,6 +182,42 @@ struct ReserveProvision
   OptTBRealFieldSched ur_degradation_cost {};
   OptTBRealFieldSched dr_degradation_cost {};  ///< Down analogue
   /// @}
+
+  /// @name Reactive and fault-level provision
+  /// Used only by zones with `reactive_req` / `reactive_absorb_req` /
+  /// `fault_level_req` / `scr_min` (see ReserveZone).  One column per
+  /// (provision, block) and quantity, entering every such zone row.
+  /// @{
+  /// Reactive injection capability [MVAr].  Unset: Generator.qmax, else
+  /// Generator.smax, else the generator's capacity; capacitor: its size
+  /// at vmin_pu² of its bus.
+  OptTBRealFieldSched reactive_max {};
+  /// Reactive absorption capability [MVAr, ≥ 0].  Unset: |Generator.qmin|,
+  /// else `reactive_max`; a reactor (`Capacitor.q_step < 0`) its size.
+  OptTBRealFieldSched reactive_absorb_max {};
+  /// Effectiveness w of the provision in the zone rows (default 1; the
+  /// AC-check calibration sets it from Q–V sensitivities when unset and
+  /// the zone has `auto_calibrate`).  0 disables the reactive provision.
+  OptTBRealFieldSched reactive_factor {};
+  OptTBRealFieldSched reactive_cost {};  ///< Provision cost [$/MVAr·h]
+  /// Online short-circuit MVA S_g [MVA].  Unset: Generator.smax, else the
+  /// generator's capacity.
+  OptTBRealFieldSched fault_level_max {};
+  /// Fault-level contribution c per MVA online [MVA/MVA].  Unset: 1/xdpp
+  /// (generator) or 1.5 (`battery`, grid-forming); the AC-check
+  /// calibration sets it from the Z-bus when the zone has
+  /// `auto_calibrate`.  0 disables the fault-level provision.
+  OptTBRealFieldSched fault_level_factor {};
+  /// Subtransient reactance x''d [p.u. on the machine base] (default 0.2).
+  OptReal xdpp {};
+  OptTBRealFieldSched fault_level_cost {};  ///< Provision cost [$/MVA·h]
+  /// @}
+
+  /// The generator of the provision (unknown uid for a capacitor one).
+  [[nodiscard]] SingleId generator_id() const
+  {
+    return generator.value_or(SingleId {unknown_uid});
+  }
 };
 
 }  // namespace gtopt

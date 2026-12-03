@@ -29,11 +29,21 @@
  *
  * When a monthly-indexed parameter is referenced in a constraint,
  * the value is automatically resolved using the stage's calendar month.
+ *
+ * A stage-indexed parameter (PAMPL ``set S within stage := 2 5;`` +
+ * ``param p{S} [default v] := 2 40 5 35;``) carries parallel
+ * ``stage_uids`` / ``stage_values`` arrays; ``value`` is then the
+ * default for stages without an entry:
+ *
+ * ```json
+ * {"name": "p", "value": 0, "stage_uids": [2, 5], "stage_values": [40, 35]}
+ * ```
  */
 
 #pragma once
 
 #include <optional>
+#include <vector>
 
 #include <gtopt/basic_types.hpp>
 
@@ -42,15 +52,22 @@ namespace gtopt
 
 /// Named parameter for user constraint expressions.
 ///
-/// Either `value` (scalar) or `monthly` (12-element array) must be set.
+/// Either `value` (scalar) or `monthly` (12-element array) must be set,
+/// or the stage-indexed pair `stage_uids` / `stage_values`.
 /// When `monthly` is set, the parameter is resolved using the stage's
-/// calendar month (0=january, 11=december).
+/// calendar month (0=january, 11=december).  When `stage_uids` is set,
+/// it is resolved by the stage uid; `value` (if set) is the default for
+/// stages without an entry, otherwise such a stage is an error.
 struct UserParam
 {
   Name name {};  ///< Parameter name (referenced in expressions)
-  OptReal value {};  ///< Scalar value (mutually exclusive with monthly)
+  OptReal value {};  ///< Scalar value, or default of a stage-indexed param
   std::optional<std::vector<Real>>
       monthly {};  ///< Monthly values [jan=0 .. dec=11], must have 12 elements
+  std::optional<std::vector<Uid>>
+      stage_uids {};  ///< Stage-indexed keys (parallel to stage_values)
+  std::optional<std::vector<Real>>
+      stage_values {};  ///< Stage-indexed values (parallel to stage_uids)
 };
 
 /// A collection of named parameters, keyed by name for fast lookup.

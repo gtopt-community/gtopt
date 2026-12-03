@@ -1,0 +1,1 @@
+sum(generator(all).generation) <= 1000

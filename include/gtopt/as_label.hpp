@@ -984,6 +984,9 @@ template<detail::string_like T>
  * auto lbl = snake_case(as_label("HTTPCode")); // "http_code"
  * @endcode
  */
+// By value on purpose: a `const std::string&` overload would lose to the
+// `snake_case(T&&)` view overload for rvalues and leave a dangling view.
+// cppcheck-suppress passedByValue ; see above
 [[nodiscard]] inline std::string snake_case(std::string s)
 {
   std::string out;

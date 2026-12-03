@@ -69,7 +69,11 @@ TEST_CASE(  // NOLINT
      "pmax":50,"gcost":20,"capacity":50}],
    "demand_array":[{"uid":1,"name":"d1","bus":"b1","lmax":10}],
    "battery_array":[{"uid":1,"name":"bat_off","type":"li_ion","bus":"b1",
-     "active":0,"emin":0,"emax":100,"eini":0,"capacity":100}]})";
+     "active":0,"emin":0,"emax":100,"eini":0,"capacity":100}],
+   "thermal_node_array":[{"uid":31,"name":"tn"}],
+   "thermal_storage_array":[{"uid":1,"name":"tes_off","type":"molten_salt",
+     "thermal_node":31,"active":0,"emin":0,"emax":100,"eini":0,
+     "capacity":100,"daily_cycle":false}]})";
 
   const PlanningOptionsLP options;
   const auto sim = inactive_metadata_simulation();
@@ -96,4 +100,7 @@ TEST_CASE(  // NOLINT
 
   CHECK(type_of("generator", Uid {2}) == "diesel");
   CHECK(type_of("battery", Uid {1}) == "li_ion");
+  // CarrierStorage (thermal / hydrogen / ammonia) registered it after the
+  // activity check: an inactive storage had no metadata.
+  CHECK(type_of("thermal_storage", Uid {1}) == "molten_salt");
 }

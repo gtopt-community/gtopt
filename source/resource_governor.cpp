@@ -28,7 +28,6 @@ namespace
 [[nodiscard]] int env_gpu_concurrency() noexcept
 {
   // getenv: read once under the governor lock.
-  // NOLINTNEXTLINE(concurrency-mt-unsafe)
   if (const char* env = std::getenv("GTOPT_GPU_CONCURRENCY"); env != nullptr) {
     const std::string_view text {env};
     int value = 0;

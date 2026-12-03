@@ -45,7 +45,13 @@ namespace gtopt
 
 CommitmentLP::CommitmentLP(const Commitment& commitment, const InputContext& ic)
     : Base(commitment, ic, Element::class_name)
-    , generator_index_(ic.element_index(generator_sid()))
+    , targets_demand_(object().demand.has_value())
+    , generator_index_(targets_demand_ ? ElementIndex<GeneratorLP> {}
+                                       : ic.element_index(generator_sid()))
+    , demand_index_(targets_demand_
+                        ? ic.element_index(DemandLPSId {
+                              object().demand.value_or(SingleId {})})
+                        : ElementIndex<DemandLP> {})
     , startup_cost_(
           ic, Element::class_name, id(), std::move(object().startup_cost))
     , shutdown_cost_(
@@ -66,6 +72,13 @@ CommitmentLP::CommitmentLP(const Commitment& commitment, const InputContext& ic)
     , wear_load_cost_(
           ic, Element::class_name, id(), std::move(object().wear_load_cost))
 {
+  if (object().battery) {
+    throw std::runtime_error(std::format(
+        "Commitment '{}': its battery mode was not resolved (unknown "
+        "battery, or no Converter links it); System::expand_batteries() "
+        "must run before the LP is built",
+        object().name));
+  }
 }
 
 bool CommitmentLP::has_chronological_data() const noexcept
@@ -520,9 +533,24 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   // and PAMPL accessors are shared by both.
   const bool chronological = stage.is_chronological();
 
-  auto&& generator_lp = sc.element(generator_index_);
-  if (!generator_lp.is_active(stage)) {
-    return true;
+  // Gated element: a Generator (classic) or a Demand (e.g.
+  // a battery charge mode).  The u/v/w model is the same; the
+  // generator-only parts (initial generation, heat-rate kinks, reserve
+  // headroom, power-based rows) are skipped for a Demand.
+  const GeneratorLP* generator_ptr = nullptr;
+  const DemandLP* demand_ptr = nullptr;
+  if (targets_demand_) {
+    demand_ptr = &sc.element(demand_index_);
+    // cppcheck-suppress danglingTemporaryLifetime ; element() is a ref
+    if (!demand_ptr->is_active(stage)) {
+      return true;
+    }
+  } else {
+    generator_ptr = &sc.element(generator_index_);
+    // cppcheck-suppress danglingTemporaryLifetime ; element() is a ref
+    if (!generator_ptr->is_active(stage)) {
+      return true;
+    }
   }
 
   // Tolerant lookup: same rationale as the patch at
@@ -535,8 +563,9 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   // per-block ``generation_cols.find(buid)`` checks below safely
   // iterate zero times and no commitment row is emitted for blocks
   // without a dispatchable gen column.
-  const auto& generation_cols =
-      generator_lp.lookup_generation_cols(scenario, stage);
+  const auto& generation_cols = generator_ptr != nullptr
+      ? generator_ptr->lookup_generation_cols(scenario, stage)
+      : demand_ptr->lookup_load_cols(scenario, stage);
   const auto& blocks = stage.blocks();
 
   // Time structure.  Every stage is a partition into cells of length
@@ -694,10 +723,11 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   // never re-applied mid-horizon.
   const bool horizon_start = sc.simulation().prev_stage(stage).first == nullptr;
   const auto initial_p = commitment().initial_power.value_or(
-      horizon_start ? generator_lp.generator().initial_generation.value_or(0.0)
-                    : 0.0);
+      (horizon_start && generator_ptr != nullptr)
+          ? generator_ptr->generator().initial_generation.value_or(0.0)
+          : 0.0);
   const auto is_relax = commitment().relax.value_or(false)
-      || sc.simulation().phases()[stage.phase_index()].is_continuous();
+      || sc.simulation().phase_is_continuous(stage);
   const auto is_must_run = commitment().must_run.value_or(false);
   // Ramp limits / startup-shutdown envelopes are now per-(stage, block)
   // schedules (``OptTBRealSched``), resolved block-by-block below exactly
@@ -738,9 +768,13 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   // rows (warned once).
   const bool power_based =
       chronological
+      // A Demand target (battery charge mode) always uses the
+      // energy-block rows (documented; validation rejects an explicit
+      // per-unit power_based there).
+      && generator_ptr != nullptr
       && commitment().is_power_based(sc.options().uc_power_based())
       && power_based_applies(
-          stage, point, generator_lp.capacity_col_at(stage).has_value());
+          stage, point, generator_ptr->capacity_col_at(stage).has_value());
 
   // Resolve piecewise heat rate curve.
   //
@@ -1546,9 +1580,9 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   // power_based: the generation column is the trapezoid energy, which is
   // positive in start-up / shut-down blocks with u = 0 — keep the constant
   // breakpoints there.
-  if (!block_ucol.empty() && !power_based) {
-    const auto& kink_rows = generator_lp.heat_rate_kink_rows();
-    const auto& breakpoints = generator_lp.heat_rate_kink_breakpoints();
+  if (!block_ucol.empty() && !power_based && generator_ptr != nullptr) {
+    const auto& kink_rows = generator_ptr->heat_rate_kink_rows();
+    const auto& breakpoints = generator_ptr->heat_rate_kink_breakpoints();
     if (!kink_rows.empty() && kink_rows.size() == breakpoints.size()) {
       for (size_t k = 0; k < kink_rows.size(); ++k) {
         const auto kit = kink_rows[k].find(st_key);
@@ -1577,7 +1611,7 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   // when set (the documented pattern is ``Generator.pmin = 0`` plus a
   // conditional ``Commitment.pmin``), never below the always-on
   // ``Generator.pmin`` stored as the row's lowb.
-  if (!block_ucol.empty()) {
+  if (!block_ucol.empty() && generator_ptr != nullptr) {
     gate_reserve_provisions_by_status(
         sc,
         scenario,
@@ -1586,7 +1620,7 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
         generator_index_,
         block_ucol,
         generation_cols,
-        generator_lp.capacity_col_at(stage),
+        generator_ptr->capacity_col_at(stage),
         [&](BlockUid buid, double gen_floor)
         {
           return std::max(gen_floor,
@@ -2313,7 +2347,9 @@ void CommitmentLP::add_power_based(
   // generation term and keep only the status gate `r ≤ cap·u`.
   std::vector<const ReserveProvisionLP*> provisions;
   for (const auto& rprov : sc.elements<ReserveProvisionLP>()) {
-    if (sc.element_index(rprov.generator_sid()) == generator_index_) {
+    if (rprov.has_generator()
+        && sc.element_index(rprov.generator_sid()) == generator_index_)
+    {
       provisions.push_back(&rprov);
     }
   }
@@ -2473,6 +2509,23 @@ bool CommitmentLP::add_to_output(OutputContext& out) const
   return true;
 }
 
+std::optional<ColIndex> CommitmentLP::gated_col(const SystemContext& sc,
+                                                const ScenarioLP& scenario,
+                                                const StageLP& stage,
+                                                BlockUid buid) const
+{
+  if (!targets_demand_) {
+    return sc.element(generator_index_)
+        .lookup_generation_col(scenario, stage, buid);
+  }
+  const auto& cols =
+      sc.element(demand_index_).lookup_load_cols(scenario, stage);
+  if (const auto it = cols.find(buid); it != cols.end()) {
+    return it->second;
+  }
+  return std::nullopt;
+}
+
 void CommitmentLP::add_wear_to_output(OutputContext& out) const
 {
   // Operation wear costs, split from the other commitment costs:
@@ -2481,7 +2534,6 @@ void CommitmentLP::add_wear_to_output(OutputContext& out) const
   //   Commitment/operation_wear_cost_sol — a·u + b·(p − Pmin·u)  [$/h].
   static constexpr std::string_view cname = Element::class_name.full_name();
   const auto& sc = out.system_context();
-  const auto& gen = sc.element(generator_index_);
 
   STBIndexHolder<double> start_values;
   for (const auto& [st_key, coefs] : startup_wear_coefs_) {
@@ -2508,7 +2560,7 @@ void CommitmentLP::add_wear_to_output(OutputContext& out) const
       const auto& pvals = wear_pmin_.at(st_key);
       for (const auto& [buid, a] : ait->second) {
         const auto ucol = lookup_status_col(scenario, stage, buid);
-        const auto gcol = gen.lookup_generation_col(scenario, stage, buid);
+        const auto gcol = gated_col(sc, scenario, stage, buid);
         if (!ucol || !gcol) {
           continue;
         }
@@ -2528,7 +2580,8 @@ void CommitmentLP::add_usage_to_output(OutputContext& out) const
   static constexpr std::string_view cname = Element::class_name.full_name();
   const auto& sc = out.system_context();
   const auto& sys = sc.system();
-  const auto& gen = sc.element(generator_index_);
+  const GeneratorLP* gen =
+      targets_demand_ ? nullptr : &sc.element(generator_index_);
 
   STBIndexHolder<double> pmin_values;
   STBIndexHolder<double> at_pmin_values;
@@ -2545,11 +2598,13 @@ void CommitmentLP::add_usage_to_output(OutputContext& out) const
         // Floor of a committed unit: the larger of the generator pmin
         // (scaled by a scheduled maintenance outage) and the
         // commitment's own pmin.
-        const double pmin =
-            std::max(gen.param_pmin(stage.uid(), buid).value_or(0.0)
-                         * gen.available_fraction_at(scenario, stage, buid),
-                     committed_pmin(stage.uid(), buid).value_or(0.0));
-        const auto gcol = gen.lookup_generation_col(scenario, stage, buid);
+        const double gen_floor = gen != nullptr
+            ? gen->param_pmin(stage.uid(), buid).value_or(0.0)
+                * gen->available_fraction_at(scenario, stage, buid)
+            : 0.0;
+        const double pmin = std::max(
+            gen_floor, committed_pmin(stage.uid(), buid).value_or(0.0));
+        const auto gcol = gated_col(sc, scenario, stage, buid);
         const double p = gcol ? out.primal(*gcol) : 0.0;
         pmin_values[st_key][buid] = pmin;
         const double tol =
@@ -2568,7 +2623,7 @@ auto find_unit_commitment(const SystemContext& sc,
                           const StageLP& stage) -> const CommitmentLP*
 {
   for (const auto& cm : sc.elements<CommitmentLP>()) {
-    if (cm.is_active(stage)
+    if (cm.targets_generator() && cm.is_active(stage)
         && sc.element_index(cm.generator_sid()) == gen_index)
     {
       return &cm;
@@ -2594,7 +2649,9 @@ auto find_noload_fuel_commitment(const SystemContext& sc,
                                  const GeneratorLP& gen) -> const CommitmentLP*
 {
   for (const auto& cmt : sc.elements<CommitmentLP>()) {
-    if (cmt.commitment().noload_fuel.value_or(0.0) == 0.0) {
+    if (!cmt.targets_generator()
+        || cmt.commitment().noload_fuel.value_or(0.0) == 0.0)
+    {
       continue;
     }
     if (sc.element<GeneratorLP>(cmt.generator_sid()).uid() == gen.uid()) {

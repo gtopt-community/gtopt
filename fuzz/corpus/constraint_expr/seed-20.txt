@@ -1,0 +1,1 @@
+generator(3).generation <= pct_elec * system.demand_fail_cost # comment ; here

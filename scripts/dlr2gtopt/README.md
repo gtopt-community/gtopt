@@ -205,7 +205,9 @@ Reuse the cache rather than re-downloading.
   (found by bisecting the server's nearest-node snapping). The series are
   in Chilean standard time (UTC−4) and are converted to UTC. Variables:
   wind speed and direction at 10/20 m, temperature at 10/20 m, GHI. The
-  site states no licence; cite it and do not redistribute the series. It
+  site is a public, open-access and open-use tool of the Ministerio de
+  Energía (no licence text): cite it; derived data are withdrawn if the
+  owner asks. It
   is a **hindcast**, not a forecast. It describes how weather varies in
   space along a line, which is what the critical-span selection needs. It
   carries no forecast error.
@@ -522,8 +524,10 @@ Service information"), served by Open-Meteo (CC BY 4.0). **Open-Meteo's
 free endpoint is for non-commercial use only**: pass `--api-key`
 (customer endpoint) or `--base-url` (your own server). Requests are
 per year and per ERA5 cell, cached, `--pause` apart, and retried after
-HTTP 429 (`--retries`, waiting 60 s and doubling). The Explorador recon
-series have no stated licence; cite them and do not redistribute.
+HTTP 429 (`--retries`, waiting 60 s and doubling). The Explorador Eólico
+and Explorador Solar are public, open-access and open-use tools of the
+Ministerio de Energía (no licence text): cite them; derived data are
+withdrawn if the owner asks.
 
 ### Validation: Los Vilos – Las Palmas 220 kV
 

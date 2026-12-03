@@ -101,7 +101,16 @@ def _parser() -> argparse.ArgumentParser:
         "jan..dec) written as Stage.commitment_breaks; months missing from "
         "the file use --commitment-breaks",
     )
-    cv.add_argument("--pmin", choices=("hard", "drop"), default="hard")
+    cv.add_argument(
+        "--pmin",
+        choices=("hard", "hydro", "drop"),
+        default="hard",
+        help="Generator.pmin (always-on floor) of uncommitted units: hard "
+        "(default) keeps it (without a commitment the source floor is "
+        "intentional), hydro keeps it on turbine-linked generators only, "
+        "drop removes all; committed units always carry it on "
+        "Commitment.pmin",
+    )
     cv.add_argument(
         "--line-losses", action="store_true", help="emit line resistance (losses)"
     )

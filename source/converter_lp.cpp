@@ -295,8 +295,13 @@ bool ConverterLP::add_to_lp(SystemContext& sc,
   // this converter's power-axis expansion, so a candidate is built as one
   // technology (e.g. a 4 h battery).  Needs both capacity columns; when
   // only one axis has a column (fixed energy or fixed power) the ratio is
-  // a property of the inputs and nothing is added.
-  if (const auto ratio = converter().energy_power_ratio; ratio && *ratio > 0) {
+  // a property of the inputs and nothing is added.  Both capacity columns
+  // are stage-level (built once per scene, on its first scenario), so the
+  // row is emitted once per stage too: one copy per scenario would only
+  // add identical, linearly dependent rows.
+  if (const auto ratio = converter().energy_power_ratio;
+      ratio && *ratio > 0 && scenario.is_first())
+  {
     const auto bat_cap_col = bat_ptr->capacity_col_at(stage);
     if (bat_cap_col && capacity_col) {
       auto row =
@@ -339,7 +344,25 @@ bool ConverterLP::add_to_lp(SystemContext& sc,
   // ``Converter.exclusive_charge_discharge``): ``u_charge + u_discharge
   // ≤ 1`` per block on the two mode binaries, so the battery is never
   // in both modes in the same block.
-  if (converter().commitment.value_or(false)) {
+  //
+  // Uniform commitment: a charge-mode Commitment (a
+  // CommitmentLP gating this converter's charge Demand) owns the charge
+  // binary and its rows; this converter then adds only the exclusivity
+  // row on the two Commitment statuses.
+  const auto legacy_commitment = converter().commitment.value_or(false);
+  const CommitmentLP* charge_cmt = nullptr;
+  {
+    const auto dem_index = sc.element_index(demand_sid());
+    for (const auto& cmt : sc.elements<CommitmentLP>()) {
+      if (!cmt.targets_generator() && cmt.demand_index() == dem_index
+          && cmt.find_status_cols(scenario, stage) != nullptr)
+      {
+        charge_cmt = &cmt;
+        break;
+      }
+    }
+  }
+  if (legacy_commitment || charge_cmt != nullptr) {
     const bool exclusive =
         converter().exclusive_charge_discharge.value_or(true);
     // Look up the CommitmentLP that points at this converter's
@@ -348,7 +371,9 @@ bool ConverterLP::add_to_lp(SystemContext& sc,
     // Pair by resolved element index (uid and name references alike).
     const auto gen_index = sc.element_index(generator_sid());
     for (const auto& cmt : sc.elements<CommitmentLP>()) {
-      if (sc.element_index(cmt.generator_sid()) != gen_index) {
+      if (!cmt.targets_generator()
+          || sc.element_index(cmt.generator_sid()) != gen_index)
+      {
         continue;
       }
       shared_ucol = cmt.find_status_cols(scenario, stage);
@@ -357,8 +382,7 @@ bool ConverterLP::add_to_lp(SystemContext& sc,
       }
     }
     // Same LP-relaxation rule as CommitmentLP for a continuous phase.
-    const auto mode_domain =
-        sc.simulation().phases()[stage.phase_index()].is_continuous()
+    const auto mode_domain = sc.simulation().phase_is_continuous(stage)
         ? IntegerDomain::Relaxed
         : IntegerDomain::Binary;
 
@@ -390,7 +414,7 @@ bool ConverterLP::add_to_lp(SystemContext& sc,
       // Migrate ``Generator.pmin`` from a static col floor to a
       // u-gated row.  ``u_discharge`` exists only when the discharge
       // envelope is non-degenerate (pmax > 0).
-      if (shared_ucol == nullptr && block_pmax > 0.0) {
+      if (legacy_commitment && shared_ucol == nullptr && block_pmax > 0.0) {
         lp.col_at(gcol).lowb = 0.0;
         const std::array<BlockUid, 1> u_disc_blocks {buid};
         const auto u_disc = sc.add_integer_col(
@@ -444,9 +468,12 @@ bool ConverterLP::add_to_lp(SystemContext& sc,
         }
       }
 
-      // ── Charge side: own ``u_charge`` mode binary gating the
-      // synthetic ``Demand.lmin`` / ``Demand.lmax``.
-      if (block_lmax > 0.0) {
+      // ── Charge side: the charge-mode Commitment status when present
+      // (its CommitmentLP already gates the load), else the converter's
+      // own ``u_charge`` mode binary gating ``Demand.lmin`` / ``lmax``.
+      if (charge_cmt != nullptr) {
+        u_chg_col = charge_cmt->lookup_status_col(scenario, stage, buid);
+      } else if (block_lmax > 0.0) {
         lp.col_at(dcol).lowb = 0.0;
         const std::array<BlockUid, 1> u_chg_blocks {buid};
         const auto u_chg = sc.add_integer_col(
@@ -567,6 +594,26 @@ bool ConverterLP::add_to_output(OutputContext& out) const
   return CapacityBase::add_to_output(out);
 }
 
+std::vector<ColIndex> ConverterLP::reserve_split_columns() const
+{
+  std::vector<ColIndex> cols;
+  const auto collect = [&](const STBIndexHolder<ColIndex>& h)
+  {
+    for (const auto& [st, by_block] : h) {
+      for (const auto& [buid, col] : by_block) {
+        cols.push_back(col);
+      }
+    }
+  };
+  for (const auto& sc : reserve_split_cols_) {
+    collect(sc.up_dis);
+    collect(sc.up_chg);
+    collect(sc.dn_dis);
+    collect(sc.dn_chg);
+  }
+  return cols;
+}
+
 bool is_native_bess_reserve_generator(const SystemContext& sc,
                                       const GeneratorLP& gen)
 {
@@ -617,7 +664,9 @@ void ConverterLP::add_native_reserve_rows(const SystemContext& sc,
   std::vector<const ReserveProvisionLP*> provisions;
   for (const auto& rp : sc.elements<ReserveProvisionLP>()) {
     try {
-      if (&sc.element<GeneratorLP>(rp.generator_sid()) == &gen) {
+      if (rp.has_generator()
+          && &sc.element<GeneratorLP>(rp.generator_sid()) == &gen)
+      {
         provisions.push_back(&rp);
       }
     } catch (const std::exception&) {

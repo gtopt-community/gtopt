@@ -34,6 +34,7 @@ Cases that need special instructions:
 
 | Case | What is different |
 |------|-------------------|
+| `unit_study_demo` | SDDP base for `gtopt_unit_study` (new unit + hot start + market statistics); run through that tool, see [the how-to](../docs/examples/new-unit-hot-start.md) |
 | `sddp_hydro_3phase` | SDDP: set the iterations and Parquet output, and check with `tools/validate_sddp_output.py` against the `golden_iter*.json` files |
 | `ieee_24b_rts` | Optional PAMPL operating limits (`uc_opf_limits.pampl`), attached through the JSON |
 | `uc_small`, `ieee_118b` | No reference results; they are run by hand (`uc_small` is also checked by a unit test) |
@@ -94,6 +95,7 @@ can be checked by hand.
 | [`exp_gen_4b`](exp_gen_4b/) | The four-bus network with generation expansion: the cheap generator can expand from 10 to 300 MW at an annual capacity cost. |
 | [`bat_4b`](bat_4b/) | The four-bus network with a battery (200 MWh, 60 MW, 95% charge and discharge efficiency) and a solar profile, four blocks. |
 | [`bat_4b_24`](bat_4b_24/) | `bat_4b` over 24 hours: daily battery cycling. Also compared against pandapower. Used in [`docs/storage-and-water-values.md`](../docs/storage-and-water-values.md). |
+| [`bat_4b_24_eps`](bat_4b_24_eps/) | `bat_4b_24` with the battery throughput cost `battery_cost_eps = 0.1` \$/MWh on charge and discharge (opt-in, default 0). |
 | [`exp_bat_4b`](exp_bat_4b/), [`exp_bat_4b_24`](exp_bat_4b_24/) | The battery cases with battery expansion: capacity starts at zero and is built if it pays off. |
 | [`invest_screening_1b`](invest_screening_1b/) | One bus, six-block load-duration curve, four candidate technologies: screening curve / peak-load pricing with VOLL scarcity. Variants LP, MIP (integer modules), social rate and private WACC. Every built unit recovers opex + annuity at the LP prices ([investment economics](../docs/methods/investment-economics.md)). |
 | [`invest_garver_6b`](invest_garver_6b/) | Garver (1970) 6-bus transmission expansion, transport model, data from Romero et al. (2002): congestion rent pays each expanded corridor; LP and MIP. |
@@ -101,6 +103,7 @@ can be checked by hand.
 | [`invest_wacc_1b`](invest_wacc_1b/) | Many small base-load modules vs one large block, with a uniform rate and with a private rate per candidate (`overnight_capcost`, `economic_life`, `wacc`); LP and MIP. |
 | [`invest_wacc_2c`](invest_wacc_2c/) | Two candidates differing in cost and `wacc`, one 8760-h block: the small end-to-end check of the per-candidate annuity. |
 | [`ldf_tiny`](ldf_tiny/) | 12.47/4.16 kV radial feeder converted from OpenDSS, `network_model = "lindistflow"`: squared voltages, reactive balance, optimised regulator taps, capacitor and line-charging shunts over 24 hours ([distribution expansion](../docs/methods/distribution-expansion.md)). |
+| [`ldf_vad3`](ldf_vad3/) | 4-bus LinDistFlow MIP: switchable ties under `ldf_radiality`, reconductoring and a discrete-tap regulator as `replaces` alternatives, a switched capacitor-bank candidate. |
 | [`uc_small`](uc_small/) | One bus, three units with unit commitment over six hours: minimum output, no-load and start-up costs, minimum up and down times and initial status. |
 | [`uc_power_based`](uc_power_based/) | One bus, three units over eight hours with the power-based unit commitment (`uc_formulation = "power_based"`): boundary powers, trapezoid energies, ramp limits on the instantaneous power, start-up and shut-down trajectories. |
 | [`uc_power_based_philipsen2019`](uc_power_based_philipsen2019/) | Power-based schedule from the literature: Philipsen et al., Applied Energy 2019, Scenario 2 — two ramp-limited units, published optimum 12 570 (Table 9) and schedule (Table 8). |
@@ -109,6 +112,7 @@ can be checked by hand.
 | [`reserve_cpf_planes`](reserve_cpf_planes/), [`reserve_cpf_planes_endogenous`](reserve_cpf_planes_endogenous/) | Three buses, 24 hours, solar surplus: CEN CPF max-of-planes requirement with the exogenous (default) and the PLEXOS-compat endogenous load term — 0 vs −0.732 $/MWh at the curtailed hours. |
 | [`reserve_cpf_contingency_inertia`](reserve_cpf_contingency_inertia/) | Two buses, six hours: CPF planes with a contingency term, an inertia zone and a commitment-dependent inertia credit. |
 | [`reserve_sscc_full`](reserve_sscc_full/) | One bus, eight hours: CPF, CSF (equality) and CTF with shared headroom, cold CTF from a peaker and a BESS offering both sides with per-side caps. |
+| [`unit_study_demo`](unit_study_demo/) | Four buses, a reservoir, coal / CCGT / diesel and a solar plant, 24 monthly SDDP phases of 4 representative-day blocks, three hydrologies. Synthetic public base of the new-unit workflow (`gtopt_unit_study`): add a unit at a bus, hot-start from the base cuts, report its revenue statistics. |
 | [`sddp_hydro_3phase`](sddp_hydro_3phase/) | One reservoir (150 hm³), a hydro and a thermal unit, three phases of 24 hours solved with SDDP. Regression case for SDDP: the `golden_iter*.json` files pin the results after 0, 3 and 50 iterations, also with the low-memory modes and hot start. |
 
 ## IEEE and standard test networks
@@ -126,6 +130,7 @@ add a 24-hour profile.
 | [`ieee30b`](ieee30b/) | 30 buses, 6 generators, 41 lines | IEEE 30-bus test case, from pandapower `case_ieee30` with linear costs. Compared against pandapower's DC OPF. |
 | [`ieee_57b`](ieee_57b/) | 57 buses, 7 generators, 80 lines | IEEE 57-bus test case, from pandapower `case57` with the quadratic costs removed. Compared against pandapower's DC OPF. |
 | [`ieee_24b_rts`](ieee_24b_rts/) | 24 buses, 11 generators, 38 lines | IEEE Reliability Test System 1996 (RTS-96), from pandapower `case24_ieee_rts` via `pp2gtopt`. Generation is short of load, which exercises the unserved-demand accounting. |
+| [`ieee_24b_tep`](ieee_24b_tep/) | 24 buses, 38 lines + 7 candidate corridors | The RTS-24 network with seven new corridors (load 35 %, ratings 30 %): transmission expansion with the disjunctive candidate-line KVL (`candidate_line_kvl_disjunctive`). |
 | [`ieee_118b`](ieee_118b/) | 118 buses, 54 generators, 186 lines | IEEE 118-bus test case (AEP system, early 1960s), from pandapower with pglib-opf costs via `pp2gtopt`. Reference system only; not registered as a test. |
 | [`case3375wp`](case3375wp/) | 3374 buses, 590 generators, 4161 lines | Polish transmission grid, winter 2007–08 evening peak (R. Korab), from MATPOWER `case3375wp` (BSD). The largest network in the test suite. |
 

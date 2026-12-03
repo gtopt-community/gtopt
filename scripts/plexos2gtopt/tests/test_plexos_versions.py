@@ -28,6 +28,7 @@ from gtopt_shared.source_versions import (
     SourceFormat,
     format_source_versions,
 )
+
 from plexos2gtopt import _plexos_versions as pv
 from plexos2gtopt import compare_with_plexos as cwp
 from plexos2gtopt import plexos2gtopt as conv
@@ -446,8 +447,8 @@ def _fake_mdb(monkeypatch: pytest.MonkeyPatch, tables: dict[str, Any]) -> list[s
 
     def fake_check_output(cmd: list[str], **_kw: Any) -> str:
         assert cmd[0] == "mdb-export"
-        calls.append(cmd[2])
-        return _csv(tables.get(cmd[2], []))
+        calls.append(cmd[-1])
+        return _csv(tables.get(cmd[-1], []))
 
     monkeypatch.setattr("subprocess.check_output", fake_check_output)
     return calls

@@ -8,7 +8,8 @@ fixtures are 4-bus synthetic cases). This test composes the two
 worlds:
 
   * IEEE 57-bus topology (57 buses, 80 lines, 7 thermals) loaded from
-    the prebuilt ``test_output/ieee_57b/planning.json``.
+    the ``planning.json`` gtopt writes when
+    solving ``cases/ieee_57b`` (``solved_case`` fixture).
   * 1 battery-shadow generator at a high-demand bus, parameters from
     ``bat_4b_24``'s ``battery_array``.
   * 3 solar-profile generators distributed across the network.
@@ -65,19 +66,7 @@ from gtopt_marginal_units.consumer import MarginalUnitDataset
 from gtopt_marginal_units.main import cli
 
 
-# Prebuilt e2e outputs from the gtopt integration suite; override the
-# location with GTOPT_TEST_OUTPUT_DIR=<build>/integration_test/test_output.
-_OUTPUT_ROOT = Path(
-    os.environ.get(
-        "GTOPT_TEST_OUTPUT_DIR",
-        Path(__file__).resolve().parents[4]
-        / "build"
-        / "integration_test"
-        / "test_output",
-    )
-)
-_IEEE57_PLANNING = _OUTPUT_ROOT / "ieee_57b" / "planning.json"
-_BAT_PLANNING = _OUTPUT_ROOT / "bat_4b_24" / "planning.json"
+pytestmark = pytest.mark.integration
 
 # Where the synthetic generators land in the IEEE 57-bus topology.
 _HOST_BUS_BATTERY = 8  # high-demand bus per the IEEE 57-bus standard
@@ -210,12 +199,13 @@ _BATTERY_PEAK_HOURS = range(17, 22)
 
 
 @pytest.fixture
-def composite_feed(tmp_path: Path) -> Path:
-    if not _IEEE57_PLANNING.exists() or not _BAT_PLANNING.exists():
-        pytest.skip("IEEE 57b or bat_4b_24 prebuilt output not available")
-
-    ieee57 = json.loads(_IEEE57_PLANNING.read_text(encoding="utf-8"))
-    bat_planning = json.loads(_BAT_PLANNING.read_text(encoding="utf-8"))
+def composite_feed(tmp_path: Path, solved_case) -> Path:
+    # planning.json as gtopt writes it next to the solution files of
+    # cases/ieee_57b and cases/bat_4b_24 (solved once per session).
+    ieee57_planning = solved_case("ieee_57b") / "planning.json"
+    bat_planning_json = solved_case("bat_4b_24") / "planning.json"
+    ieee57 = json.loads(ieee57_planning.read_text(encoding="utf-8"))
+    bat_planning = json.loads(bat_planning_json.read_text(encoding="utf-8"))
 
     base_topo = topology_from_planning(ieee57)
     bat_params = bat_planning["system"]["battery_array"][0]

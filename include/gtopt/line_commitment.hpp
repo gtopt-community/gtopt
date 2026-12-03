@@ -39,7 +39,8 @@
  *   "name": "L_18_19_ots",
  *   "line": "L_18_19",
  *   "initial_status": 1,
- *   "kvl_big_m": 18.5
+ *   "kvl_big_m": 18.5,
+ *   "status_cost": 250.0
  * }
  * ```
  *
@@ -333,6 +334,20 @@ struct LineCommitment
   /// by the stage weight `duration / period_hours`.  `initial_status` /
   /// `initial_hours` are ignored.
   OptName cycle {};
+
+  /// Energised-hour cost [$/h] — per-(scenario, stage, block).  Adds
+  /// ``status_cost · duration · u_l`` (probability- and discount-
+  /// weighted like any energy cost) to the objective, i.e. a price on
+  /// every hour the line stays CLOSED.  Models a wildfire-ignition-risk
+  /// price for endogenous public safety power shutoffs (PSPS): the LP
+  /// opens the line wherever ``status_cost`` exceeds the value of the
+  /// load the line keeps served (``demand_fail_cost``), reproducing the
+  /// optimal power shutoff of Rhodes, Ntaimo & Roald (IEEE TPWRS 36(4),
+  /// 2021) with ``status_cost = α/(1−α) · R_l`` per unit of served
+  /// load weight.  Scenario-indexed so each fire-weather scenario can
+  /// carry its own risk.  Unset / ``0`` ⇒ no objective term (the LP is
+  /// unchanged).  Negative values are rejected by ``validate_planning``.
+  OptSTBRealFieldSched status_cost {};
 
   /// True when `cycle = "stage"`.
   [[nodiscard]] bool is_cyclic() const noexcept

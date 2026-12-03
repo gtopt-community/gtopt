@@ -723,18 +723,125 @@ inline constexpr auto aperture_chunk_mode_entries =
   return std::span {aperture_chunk_mode_entries};
 }
 
-/// THE single default for the backward-pass aperture grouping.
-inline constexpr auto default_aperture_chunk_mode =
-    ApertureChunkMode::per_scene;
+// The defaults of the aperture grouping (`[sddp] aperture-chunk-mode`),
+// of the screened re-solve count (`aperture-screen-count`) and of
+// `aperture-infeasibility` are entries of share/gtopt/gtopt-defaults.conf;
+// handles `default_aperture_chunk_mode`, `default_sddp_aperture_screen_count`
+// and `default_aperture_infeasibility_mode` live in option_defaults.hpp.
 
-/// THE single default for the number of dual-shared aperture cuts
-/// re-solved exactly under `aperture_solve_mode = screened` (largest
-/// |intercept correction| first).  Referenced by the
-/// `PlanningOptionsLP::sddp_aperture_screen_count()` accessor, the
-/// runtime `SDDPOptions::aperture_screen_count` field default, and the
-/// `solve_apertures_for_phase` parameter default — one constant, three
-/// consumers.
-inline constexpr int default_sddp_aperture_screen_count = 2;
+// ─── ApertureInfeasibilityMode ─────────────────────────────────────────────
+
+/**
+ * @brief What the backward pass does with an aperture LP that is proven
+ *        infeasible at the forward trial state.
+ *
+ * - `drop` (the 1.2.0 behaviour): the aperture is dropped and
+ *   the expected optimality cut is renormalised over the remaining
+ *   apertures.  Without relatively complete recourse the policy never
+ *   learns about the infeasibility (the same trial point and cut repeat),
+ *   and an iteration that dropped apertures is never reported converged.
+ * - `feasibility_cut` (**default**): once an aperture has been dropped
+ *   `aperture_fcut_after_drops` times (default 2) in a (scene, phase) it
+ *   switches to "hard" and, from then on, an elastic (Phase-1) clone of
+ *   the infeasible aperture LP is solved and a Benders feasibility cut
+ *   `Σ πᵢ xᵢ ≥ Σ πᵢ (v̂ᵢ + Δᵢ)` over every link with a nonzero dual is
+ *   built at phase s and installed
+ *   on phase s-1.  The cut is staged during the backward pass and
+ *   committed at the iteration boundary, so it is active from the NEXT
+ *   forward pass on and never changes the cut set of the backward pass
+ *   that produced it.  A (scene, phase) cell that emitted a feasibility
+ *   cut installs NO optimality cut in that iteration (classical L-shaped
+ *   rule: Q(x̂) = +∞, and a cut renormalised over the feasible apertures
+ *   is not a valid under-estimator of the full expectation away from
+ *   x̂).  Apertures that time out / are abandoned (not proven
+ *   infeasible) keep the `drop` handling; so does an infeasible aperture
+ *   whose cut cannot be built (elastic clone not optimal, no nonzero
+ *   link dual, numerically degenerate row), with one WARNING naming
+ *   scene, phase, aperture and reason, counted as an fcut fallback.
+ */
+enum class ApertureInfeasibilityMode : uint8_t
+{
+  drop = 0,  ///< Drop and renormalise the expected cut (1.2.0 behaviour).
+  feasibility_cut = 1,  ///< Elastic feasibility cut on phase s-1, active
+                        ///< from the next forward pass (default).
+};
+
+inline constexpr auto aperture_infeasibility_mode_entries =
+    std::to_array<EnumEntry<ApertureInfeasibilityMode>>({
+        {.name = "drop", .value = ApertureInfeasibilityMode::drop},
+        {
+            .name = "feasibility_cut",
+            .value = ApertureInfeasibilityMode::feasibility_cut,
+        },
+        {
+            .name = "fcut",
+            .value = ApertureInfeasibilityMode::feasibility_cut,
+            .is_alias = true,
+        },
+    });
+
+[[nodiscard]] constexpr auto enum_entries(
+    ApertureInfeasibilityMode /*tag*/) noexcept
+{
+  return std::span {aperture_infeasibility_mode_entries};
+}
+
+// The default of `aperture_infeasibility` (feasibility_cut now)
+// is the `[sddp] aperture-infeasibility` entry of the defaults file
+// (`default_aperture_infeasibility_mode`, option_defaults.hpp).
+
+// ─── FeasibilityCutLinks ────────────────────────────────────────────────────
+
+/**
+ * @brief Which state links enter the aggregated forward-pass feasibility
+ *        cut `Σ πᵢ xᵢ ≥ Σ πᵢ (v̂ᵢ + Δᵢ)` (`build_feasibility_cut_physical`).
+ *
+ * πᵢ is the (sign-flipped) dual of the fixing row `depᵢ + supᵢ − sdnᵢ =
+ * v̂ᵢ` of the elastic Phase-1 clone and Δᵢ = sdnᵢ − supᵢ its slack
+ * activation.  By complementary slackness Σ πᵢ Δᵢ is the Phase-1 optimum
+ * w(v̂), and −π is a subgradient of the convex Phase-1 value function w at
+ * v̂, so  w(x) ≥ w(v̂) − πᵀ(x − v̂).  A state x is feasible only if
+ * w(x) = 0, hence the cut over EVERY priced link is valid: the classical
+ * L-shaped / Benders feasibility cut (Benders 1962; Van Slyke & Wets
+ * 1969; Birge & Louveaux 2011, §5.1).
+ *
+ * - `all` (**default**): keep every link whose |πᵢ| ≥ `cut_coeff_eps`.
+ *   Valid for any number of coupled reservoirs.
+ * - `plp`: PLP parity (`osicallsc.cpp`, `osi_lp_get_feasible_cut`): also
+ *   drop every link whose |Δᵢ| < (|v̂ᵢ| + 1e-8) · `cut_coeff_eps`.  Exact
+ *   with a single reservoir, but with several coupled reservoirs the
+ *   dropped πⱼ(xⱼ − v̂ⱼ) term is what lets a larger xⱼ compensate a
+ *   smaller xᵢ, so the reduced cut can remove feasible states.  Kept
+ *   reachable for PLP-parity comparisons.
+ */
+enum class FeasibilityCutLinks : uint8_t
+{
+  all = 0,  ///< Every priced link (valid; default).
+  plp = 1,  ///< PLP rule: also drop links whose slack barely moved.
+};
+
+inline constexpr auto feasibility_cut_links_entries =
+    std::to_array<EnumEntry<FeasibilityCutLinks>>({
+        {.name = "all", .value = FeasibilityCutLinks::all},
+        {.name = "plp", .value = FeasibilityCutLinks::plp},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(FeasibilityCutLinks /*tag*/) noexcept
+{
+  return std::span {feasibility_cut_links_entries};
+}
+
+// The default of `feasibility_cut_links` (all: every priced link, the only
+// rule that is valid with several coupled reservoirs) is the
+// `[sddp] feasibility-cut-links` entry of the defaults file
+// (`default_feasibility_cut_links`, option_defaults.hpp).
+
+// The default of `aperture_fcut_after_drops` (2: an aperture is dropped on
+// its first 2 proven infeasibilities in a (scene, phase), the early forward
+// trajectories often leave the infeasible region by themselves, and gets
+// feasibility cuts from the 3rd on) is the `[sddp]
+// aperture-fcut-after-drops` entry of the defaults file
+// (`default_aperture_fcut_after_drops`, option_defaults.hpp).
 
 // ─── BasisCrossMode ────────────────────────────────────────────────────────
 
@@ -875,6 +982,132 @@ inline constexpr auto recovery_mode_entries =
   return std::span {recovery_mode_entries};
 }
 
+// ─── CutMissingKeyMode ─────────────────────────────────────────────────────
+
+/**
+ * @brief What a cascade level does with an inherited cut whose state
+ *        key `(class, var, uid)` does not resolve in its own LP
+ *        (`CascadeTransition::inherit_cuts_missing_key`).
+ *
+ * - `skip_cut`: drop the whole cut when any coefficient does not
+ *               resolve (cascade default).  Fewer cuts is always a
+ *               relaxation, so the inherited cut set stays valid.
+ * - `drop`:     drop the unresolved coefficient and keep the cut (the
+ *               cascade behaviour before 2026-11, and the default of the
+ *               non-cascade `load_cuts` / hot-start path).  The cut is
+ *               then evaluated as if that state were zero, which is NOT
+ *               a valid relaxation when the cost-to-go decreases in the
+ *               state (installed capacity): it over-tightens the bound.
+ * - `error`:    fail the level load with an error naming the keys.
+ */
+enum class CutMissingKeyMode : uint8_t
+{
+  drop = 0,  ///< Drop the coefficient, keep the cut
+  skip_cut = 1,  ///< Drop the whole cut (cascade default)
+  error = 2,  ///< Fail the cut load
+};
+
+inline constexpr auto cut_missing_key_mode_entries =
+    std::to_array<EnumEntry<CutMissingKeyMode>>({
+        {.name = "drop", .value = CutMissingKeyMode::drop},
+        {.name = "skip_cut", .value = CutMissingKeyMode::skip_cut},
+        {.name = "error", .value = CutMissingKeyMode::error},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(CutMissingKeyMode /*tag*/) noexcept
+{
+  return std::span {cut_missing_key_mode_entries};
+}
+
+// ─── CutKeyMatchMode ───────────────────────────────────────────────────────
+
+/**
+ * @brief How an inherited cut's state key is matched in the target LP
+ *        (`CascadeTransition::inherit_cuts_key_match`).
+ *
+ * - `uid_or_name`: by `(class, var, uid)`, then — when the uid does not
+ *                  resolve — by the element name recorded in the cut
+ *                  file's fingerprint (default).  A renumbered element
+ *                  keeps its cuts.
+ * - `uid`:         by `(class, var, uid)` only (the behaviour before
+ *                  2026-11).
+ */
+enum class CutKeyMatchMode : uint8_t
+{
+  uid = 0,  ///< Match by uid only
+  uid_or_name = 1,  ///< Match by uid, then by element name (default)
+};
+
+inline constexpr auto cut_key_match_mode_entries =
+    std::to_array<EnumEntry<CutKeyMatchMode>>({
+        {.name = "uid", .value = CutKeyMatchMode::uid},
+        {.name = "uid_or_name", .value = CutKeyMatchMode::uid_or_name},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(CutKeyMatchMode /*tag*/) noexcept
+{
+  return std::span {cut_key_match_mode_entries};
+}
+
+// ─── CutKeyMismatchMode ────────────────────────────────────────────────────
+
+/**
+ * @brief What a cut load does when a state key's uid resolves but names
+ *        a DIFFERENT element than the one the cut was written on (a
+ *        reused uid; `CascadeTransition::inherit_cuts_key_mismatch`).
+ *
+ * - `error`: fail the load, naming the keys (default).
+ * - `warn`:  warn and re-resolve the coefficient by the recorded name
+ *            (unmapped when no element has that name).
+ */
+enum class CutKeyMismatchMode : uint8_t
+{
+  error = 0,  ///< Fail the load (default)
+  warn = 1,  ///< Warn and re-resolve by name
+};
+
+inline constexpr auto cut_key_mismatch_mode_entries =
+    std::to_array<EnumEntry<CutKeyMismatchMode>>({
+        {.name = "error", .value = CutKeyMismatchMode::error},
+        {.name = "warn", .value = CutKeyMismatchMode::warn},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(CutKeyMismatchMode /*tag*/) noexcept
+{
+  return std::span {cut_key_mismatch_mode_entries};
+}
+
+// ─── ModelOptionsInherit ───────────────────────────────────────────────────
+
+/**
+ * @brief How a cascade level's `model_options` are resolved
+ *        (`CascadeLevel::model_options_inherit`,
+ *        `CascadeOptions::model_options_inherit`).
+ *
+ * - `cumulative`: merged onto the PREVIOUS level's effective options
+ *                 (default; historical behaviour).  An override set by
+ *                 an earlier level stays in force unless restated.
+ * - `base`:       merged onto the cascade base (planning
+ *                 `model_options` + `cascade_options.model_options`),
+ *                 ignoring every earlier level's overrides.
+ */
+enum class ModelOptionsInherit : uint8_t
+{
+  cumulative = 0,  ///< Merge onto the previous level (historical)
+  base = 1,  ///< Merge onto the cascade base
+};
+
+inline constexpr auto model_options_inherit_entries =
+    std::to_array<EnumEntry<ModelOptionsInherit>>({
+        {.name = "cumulative", .value = ModelOptionsInherit::cumulative},
+        {.name = "base", .value = ModelOptionsInherit::base},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(ModelOptionsInherit /*tag*/) noexcept
+{
+  return std::span {model_options_inherit_entries};
+}
+
 // ─── MissingCutVarMode ─────────────────────────────────────────────────────
 
 /**
@@ -933,6 +1166,63 @@ inline constexpr auto convergence_mode_entries =
 [[nodiscard]] constexpr auto enum_entries(ConvergenceMode /*tag*/) noexcept
 {
   return std::span {convergence_mode_entries};
+}
+
+// ─── StationaryBound ───────────────────────────────────────────────────────
+
+/**
+ * @brief Which SDDP bound signal the stationary (bound-stall) stop watches.
+ *
+ * `ub` / `lb`: a bound has stalled when its relative change over the last
+ * `stationary_window` iterations is below `stationary_tol`:
+ * `|B[i] − B[i−w]| / max(|B[i−w]|, 1e-10) < stationary_tol`.
+ * `ub_best`: the best (minimum) UB seen so far, `best_ub[i] = min_{k<=i}
+ * UB[k]`, has not improved by more than `stationary_tol` over the window:
+ * `(best_ub[i−w] − best_ub[i]) / max(|best_ub[i−w]|, 1e-10) <
+ * stationary_tol`.
+ * Every mode is still gated by `stationary_gap_ceiling`,
+ * `stationary_gap_floor`, the own-iteration window and `min_iterations`.
+ *
+ * - `ub_best`: the best UB stopped improving (default).  We minimise, so
+ *             the UB (cost of a feasible policy) is what matters; robust
+ *             to a noisy UB that oscillates without improving, where
+ *             `|ΔUB|` never falls under the tolerance.  Ignores the LB and
+ *             the sign of the gap (the LB can be untrustworthy with
+ *             foreign / hot-start cuts, LB > UB).
+ * - `either`: stop when the UB OR the LB has stalled.
+ * - `ub`:     `|ΔUB|` stall only (the behaviour before 2026-12).
+ * - `lb`:     LB stall only.
+ * - `both`:   both bounds must have stalled.
+ * - `off`:    no stationary stop; the primary gap test
+ *             (`convergence_tol`) is the stop criterion, like
+ *             `stationary_tol = 0`.
+ *
+ * Also used as the "which bound stalled" tag of an iteration result,
+ * where `off` means "none".
+ */
+enum class StationaryBound : uint8_t
+{
+  either = 0,  ///< UB or LB stalled
+  ub = 1,  ///< |ΔUB| stalled (pre-2026-12 rule)
+  lb = 2,  ///< LB stalled
+  both = 3,  ///< UB and LB stalled
+  off = 4,  ///< No stationary stop (gap test only)
+  ub_best = 5,  ///< Best (minimum) UB not improving (default)
+};
+
+inline constexpr auto stationary_bound_entries =
+    std::to_array<EnumEntry<StationaryBound>>({
+        {.name = "ub_best", .value = StationaryBound::ub_best},
+        {.name = "either", .value = StationaryBound::either},
+        {.name = "ub", .value = StationaryBound::ub},
+        {.name = "lb", .value = StationaryBound::lb},
+        {.name = "both", .value = StationaryBound::both},
+        {.name = "off", .value = StationaryBound::off},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(StationaryBound /*tag*/) noexcept
+{
+  return std::span {stationary_bound_entries};
 }
 
 // ─── StateVariableLookupMode ───────────────────────────────────────────────

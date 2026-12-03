@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Callable
 
+from gtopt_check_pampl._limits import find_limit_issues
+
 
 # ── Severity / Finding ──────────────────────────────────────────────────────
 
@@ -258,7 +260,7 @@ def check_semicolons(
 
         # Detect statement starts (constraint or param)
         if re.match(
-            r"^\s*(?:(?:inactive\s+)?constraint\s+\w+|param\s+\w+)",
+            r"^\s*(?:(?:inactive\s+)?constraint\s+\w+|(?:param|set)\s+\w+)",
             stripped,
         ):
             if in_statement:
@@ -415,6 +417,156 @@ def check_param_declarations(
                 )
             )
 
+    findings.extend(_check_sets_and_indexed_params(source, filename))
+    return findings
+
+
+# Mirrors source/pampl_parser.cpp (parse_set / parse_indexed_param).
+_RE_SET_STMT = re.compile(r"^set\s+(\w+)(?:\s+within\s+(\w+))?\s*:=(.*)$", re.DOTALL)
+_RE_INDEXED_PARAM_STMT = re.compile(
+    r"^param\s+(\w+)\s*\{\s*(\w+)\s*\}"
+    r"(?:\s*default\s+([^:]+?))?\s*:=(.*)$",
+    re.DOTALL,
+)
+_RE_INT = re.compile(r"^[+-]?\d+$")
+_RE_NUMBER = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
+_SET_AXES = {"stage"}
+
+
+def _data_tokens(text: str) -> list[str]:
+    """AMPL data tokens: whitespace / comma separated."""
+    return [t for t in re.split(r"[\s,]+", text) if t]
+
+
+def _check_sets_and_indexed_params(  # pylint: disable=too-many-branches
+    source: str,
+    filename: str = "",
+) -> list[Finding]:
+    """Check ``set S within stage := ...;`` and ``param p{S} := k v ...;``.
+
+    Same rules as the C++ PAMPL parser: a set needs ``within stage`` and
+    integer stage uids without duplicates; an indexed param must be
+    declared over an earlier set, with integer keys that are members of
+    the set, each given once, and one numeric value per key.
+    """
+    findings: list[Finding] = []
+    templated = _has_template_syntax(source)
+    sets: dict[str, set[int] | None] = {}
+
+    def add(lineno: int, message: str, action: str) -> None:
+        findings.append(
+            Finding(
+                check_id="param_declarations",
+                severity=Severity.CRITICAL,
+                message=message,
+                line=lineno,
+                file=filename,
+                action=action,
+            )
+        )
+
+    for stmt_text, lineno in _split_statements(_strip_template_syntax(source)):
+        stmt = stmt_text.strip()
+        if re.match(r"set\b", stmt):
+            m = _RE_SET_STMT.match(stmt)
+            if m is None:
+                add(
+                    lineno,
+                    f"Malformed set declaration on line {lineno}",
+                    "Use 'set <NAME> within stage := <uid> <uid> ...;'.",
+                )
+                continue
+            name, axis, body = m.group(1), m.group(2), m.group(3)
+            if axis is None or axis not in _SET_AXES:
+                add(
+                    lineno,
+                    f"Set '{name}' on line {lineno} needs 'within stage' "
+                    f"(got {axis or 'no axis'}); PAMPL sets are sets of "
+                    "stage uids",
+                    f"Use 'set {name} within stage := ...;'.",
+                )
+            if name in sets:
+                add(
+                    lineno,
+                    f"Duplicate set '{name}' on line {lineno}",
+                    "Use unique set names.",
+                )
+            if templated:
+                sets[name] = None  # elements come from the template
+                continue
+            elems: set[int] = set()
+            for tok in _data_tokens(body):
+                if not _RE_INT.match(tok):
+                    add(
+                        lineno,
+                        f"Set '{name}' on line {lineno}: element '{tok}' is "
+                        "not an integer stage uid",
+                        "List integer stage uids.",
+                    )
+                elif int(tok) in elems:
+                    add(
+                        lineno,
+                        f"Set '{name}' on line {lineno}: duplicate element {tok}",
+                        "List each stage uid once.",
+                    )
+                else:
+                    elems.add(int(tok))
+            sets[name] = elems
+            continue
+
+        m = _RE_INDEXED_PARAM_STMT.match(stmt)
+        if m is None:
+            if re.match(r"param\s+\w+\s*\{", stmt):
+                add(
+                    lineno,
+                    f"Malformed indexed param on line {lineno}",
+                    "Use 'param <name>{<SET>} [default <v>] := <uid> <v> ...;'.",
+                )
+            continue
+        name, set_name, _default, body = m.groups()
+        if set_name not in sets:
+            add(
+                lineno,
+                f"Param '{name}' on line {lineno} is indexed over undeclared "
+                f"set '{set_name}'",
+                f"Declare 'set {set_name} within stage := ...;' before it.",
+            )
+            continue
+        members = sets[set_name]
+        if templated or members is None:
+            continue
+        toks = _data_tokens(body)
+        if len(toks) % 2 != 0:
+            add(
+                lineno,
+                f"Param '{name}' on line {lineno}: data must be '<uid> <value>' pairs",
+                "Give one value per key.",
+            )
+            continue
+        seen: set[int] = set()
+        for key, val in zip(toks[::2], toks[1::2]):
+            if not _RE_INT.match(key) or int(key) not in members:
+                add(
+                    lineno,
+                    f"Param '{name}' on line {lineno}: key '{key}' is not a "
+                    f"member of set '{set_name}'",
+                    f"Add {key} to set '{set_name}' or drop the entry.",
+                )
+            elif int(key) in seen:
+                add(
+                    lineno,
+                    f"Param '{name}' on line {lineno}: duplicate key {key}",
+                    "Give each key once.",
+                )
+            else:
+                seen.add(int(key))
+            if not _RE_NUMBER.match(val):
+                add(
+                    lineno,
+                    f"Param '{name}' on line {lineno}: value '{val}' is not a number",
+                    "Use numeric literals in indexed param data.",
+                )
+
     return findings
 
 
@@ -483,7 +635,7 @@ def check_operator_usage(
 
         # Skip param and var declarations (``var slack_<NAME>;`` names the
         # soft-constraint slack column; it has no comparison operator).
-        if re.match(r"(?:param|var)\s", stripped):
+        if re.match(r"(?:param|var|set)\s", stripped):
             continue
 
         # Remove the constraint header if present
@@ -825,7 +977,32 @@ def compute_stats(source: str, filename: str = "") -> PamplStats:
 
 CheckFunction = Callable[[str, str], list[Finding]]
 
+
+def check_limits(
+    source: str,
+    filename: str = "",
+) -> list[Finding]:
+    """gtopt's PAMPL input limits (``sanity_options.pampl_limits``).
+
+    Same defaults as the solver, so a file this check passes is not
+    rejected by gtopt for a size / depth / magnitude limit or a reserved
+    name.  See :mod:`gtopt_check_pampl._limits`.
+    """
+    return [
+        Finding(
+            check_id="limits",
+            severity=Severity.CRITICAL,
+            message=issue.message,
+            action=issue.action,
+            line=issue.line,
+            file=filename,
+        )
+        for issue in find_limit_issues(source, element_types=ELEMENT_TYPES)
+    ]
+
+
 _CHECK_FUNCTIONS: dict[str, CheckFunction] = {
+    "limits": check_limits,
     "syntax": check_syntax,
     "semicolons": check_semicolons,
     "constraint_names": check_constraint_names,
@@ -899,6 +1076,34 @@ def _strip_comments(line: str) -> str:
     return "".join(result)
 
 
+def _split_outside_quotes(line: str) -> list[str]:
+    """Split *line* at every ``;`` that is not inside a quoted string."""
+    parts: list[str] = []
+    current: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if quote:
+            current.append(ch)
+            if ch == "\\" and i + 1 < len(line):
+                current.append(line[i + 1])
+                i += 1
+            elif ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+            current.append(ch)
+        elif ch == ";":
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+        i += 1
+    parts.append("".join(current))
+    return parts
+
+
 def _strip_template_syntax(source: str) -> str:
     """Remove Jinja2 {{ }} and {% %} blocks for analysis."""
     result = re.sub(r"\{\{.*?\}\}", '""', source)
@@ -927,8 +1132,9 @@ def _split_statements(
     for lineno, line in enumerate(lines, start=1):
         stripped = _strip_comments(line)
 
-        # Handle semicolons within the line
-        parts = stripped.split(";")
+        # Handle semicolons within the line (not inside a quoted name,
+        # as in gtopt's scanner)
+        parts = _split_outside_quotes(stripped)
         for i, part in enumerate(parts):
             if not current_stmt:
                 start_line = lineno

@@ -394,3 +394,27 @@ def test_point_storage_options_rules():
         "battery_storage_integration": "cc",
         "reservoir_storage_integration": "cc",
     }
+
+
+def test_pmin_mode_default_keeps_uncommitted_floor():
+    """Without a commitment the source pmin is intentional: default
+    ``hard`` keeps it on thermal and hydro; ``hydro`` (opt-in) drops the
+    non-hydro floor (reported)."""
+    sysm, sim = caso2emb_system()
+    for g in sysm.generators:
+        if g.name in ("CT", "CH"):
+            g.pmin = StepSchedule(5.0)
+    grid = TimeGrid("block", sim.stages, nodes=24)
+
+    def gens(**kw):
+        conv = convert(sysm, grid, sim, ConvertOptions(**kw))
+        return {g["name"]: g for g in conv.planning["system"]["generator_array"]}, conv
+
+    by, _ = gens()
+    assert by["CT"]["pmin"] == 5 and by["CH"]["pmin"] == 5
+    hyd, conv = gens(pmin_mode="hydro")
+    assert "pmin" not in hyd["CT"]
+    assert hyd["CH"]["pmin"] == 5
+    assert any("pmin dropped" in n and "CT" in n for n in conv.notes)
+    with pytest.raises(ValueError, match="pmin_mode"):
+        gens(pmin_mode="soft")

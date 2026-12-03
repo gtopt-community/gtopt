@@ -63,16 +63,14 @@ TEST_CASE("KirchhoffMode enum parsing")
 
 TEST_CASE("PlanningOptionsLP::kirchhoff_mode default + override")
 {
-  SUBCASE("unset → cycle_basis (post-2026-05-14 default)")
+  SUBCASE("unset → node_angle (default)")
   {
-    // Default flipped from `node_angle` to `cycle_basis` so meshed grids
-    // get the smaller LP without explicit opt-in (no theta vars / no
-    // ref-θ-per-island fixings).  Tests that need the older B–θ form
-    // must pin `kirchhoff_mode = node_angle` explicitly.
+    // Tests that need the loop-flow form must pin
+    // `kirchhoff_mode = cycle_basis` explicitly.
     PlanningOptionsLP options {};
-    CHECK(options.kirchhoff_mode() == KirchhoffMode::cycle_basis);
+    CHECK(options.kirchhoff_mode() == KirchhoffMode::node_angle);
     CHECK(PlanningOptionsLP::default_kirchhoff_mode
-          == KirchhoffMode::cycle_basis);
+          == KirchhoffMode::node_angle);
   }
 
   SUBCASE("model_options.kirchhoff_mode = 'cycle_basis'")
@@ -96,7 +94,7 @@ TEST_CASE("PlanningOptionsLP::kirchhoff_mode default + override")
     PlanningOptions popts;
     popts.model_options.kirchhoff_mode = OptName {"not-a-mode"};
     PlanningOptionsLP options {std::move(popts)};
-    CHECK(options.kirchhoff_mode() == KirchhoffMode::cycle_basis);
+    CHECK(options.kirchhoff_mode() == KirchhoffMode::node_angle);
   }
 }
 
@@ -294,9 +292,9 @@ TEST_CASE(  // NOLINT
 TEST_CASE(  // NOLINT
     "kirchhoff_mode — cycle_basis suppresses bus.theta in AMPL resolver")
 {
-  // Default options ⇒ kirchhoff_mode=cycle_basis (post-2026-05-14).
-  const auto planning =
+  auto planning =
       daw::json::from_json<Planning>(triangle_3bus_json, StrictParsePolicy);
+  planning.options.model_options.kirchhoff_mode = OptName {"cycle_basis"};
 
   PlanningLP planning_lp(Planning {planning});
   REQUIRE(planning_lp.resolve().has_value());

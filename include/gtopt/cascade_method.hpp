@@ -22,6 +22,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <expected>
 #include <filesystem>
 #include <memory>
@@ -31,6 +32,8 @@
 #include <vector>
 
 #include <gtopt/basic_types.hpp>
+#include <gtopt/csv_table_writer.hpp>
+#include <gtopt/cut_seal.hpp>
 #include <gtopt/lp_context.hpp>
 #include <gtopt/lp_matrix_options.hpp>
 #include <gtopt/planning_method.hpp>
@@ -44,6 +47,44 @@ namespace gtopt
 // ─── Per-level statistics ────────────────────────────────────────────────────
 
 /// Statistics collected for each cascade level after solving.
+/// How the cuts inherited by a cascade level transferred (empty when
+/// the level inherited nothing).  Mirrors `CutLoadResult`'s accounting.
+struct InheritedCutStats
+{
+  bool loaded {false};  ///< A cut file was loaded into this level
+  int rows_read {};
+  int installed {};
+  int lost {};
+  double lost_fraction {};
+  int coeffs_total {};
+  int coeffs_identity {};
+  int coeffs_by_name {};
+  int coeffs_mapped {};
+  int coeffs_unmapped {};
+  int alpha_remapped {};
+  int key_mismatches {};
+  /// Inherited-bound check after the level's first iteration.
+  double first_lower_bound {};
+  double first_upper_bound {};
+  bool lb_check_failed {false};
+};
+
+/// Relative excess of a lower bound over an upper bound beyond @p tol
+/// (relative to max(1, |ub|)); nullopt when within tolerance or when
+/// @p tol is negative (check disabled).
+[[nodiscard]] constexpr auto inherited_bound_excess(double lb,
+                                                    double ub,
+                                                    double tol) noexcept
+    -> std::optional<double>
+{
+  if (tol < 0.0) {
+    return std::nullopt;
+  }
+  const double scale = std::max(1.0, ub < 0.0 ? -ub : ub);
+  const double excess = (lb - ub) / scale;
+  return excess > tol ? std::optional<double> {excess} : std::nullopt;
+}
+
 struct CascadeLevelStats
 {
   std::string name {};  ///< Level name (from config or auto-generated)
@@ -65,9 +106,28 @@ struct CascadeLevelStats
   LpMatrixOptions lp_options {};
   /// Backward-pass aperture statistics of this level (all of its solves).
   ApertureSummary apertures {};
+  /// Transfer accounting of the cuts this level inherited.
+  InheritedCutStats inherited {};
 };
 
+/// `cascade_levels.csv` (one row per finished level, written through
+/// Arrow by the cascade).  Exposed for unit tests.
+[[nodiscard]] CsvTable cascade_levels_csv_table(
+    const std::vector<CascadeLevelStats>& stats);
+
 // ─── CascadePlanningMethod ──────────────────────────────────────────────────
+
+/// A level that inherits `use_line_losses = false` from an earlier
+/// level (`source`) while `line_losses_mode` names a loss model: since
+/// an explicit false wins, the level runs lossless.  Returns the error
+/// message to log, or nothing (the level sets `use_line_losses` itself,
+/// the effective value is not false, no loss mode is set, or `source`
+/// is empty: the false comes from the global options).
+[[nodiscard]] std::optional<std::string> cascade_inherited_loss_off(
+    std::string_view level,
+    const ModelOptions& level_options,
+    const ModelOptions& effective,
+    std::string_view source);
 
 /**
  * @class CascadePlanningMethod
@@ -156,6 +216,10 @@ private:
   /// Private (mkdtemp, 0700) directory holding the level-to-level cut
   /// files; created on first use, removed when solve() returns.
   std::filesystem::path m_tmp_dir_ {};
+  /// Per-run ephemeral HMAC key + run id sealing the hand-off files
+  /// (`integrity_options.cascade_cut_seal`, default on); created when
+  /// solve() starts, wiped when it returns.
+  std::optional<CutSealKey> m_seal_key_ {};
 
   /// True when @p path lives directly in m_tmp_dir_, i.e. it is a
   /// level-to-level hand-off file this run created (and may delete).

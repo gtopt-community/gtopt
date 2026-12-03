@@ -1,0 +1,1 @@
+max(generator('a').generation, generator('b').generation, 10) <= 80

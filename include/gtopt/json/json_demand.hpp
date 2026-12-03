@@ -122,7 +122,12 @@ struct json_data_contract<Demand>
       json_variant_null<"fixed_om_cost",
                         OptTRealFieldSched,
                         jvtl_TRealFieldSched>,
-      json_number_null<"power_factor", OptReal>>;
+      json_number_null<"power_factor", OptReal>,
+      json_variant_null<"qload", OptTBRealFieldSched, jvtl_TBRealFieldSched>,
+      json_variant_null<"sink_price",
+                        OptTBRealFieldSched,
+                        jvtl_TBRealFieldSched>,
+      json_string_null<"emin_period", OptName>>;
 
   constexpr static auto to_json_data(Demand const& demand)
   {
@@ -151,7 +156,10 @@ struct json_data_contract<Demand>
                                  demand.economic_life,
                                  demand.wacc,
                                  demand.fixed_om_cost,
-                                 demand.power_factor);
+                                 demand.power_factor,
+                                 demand.qload,
+                                 demand.sink_price,
+                                 demand.emin_period);
   }
 };
 

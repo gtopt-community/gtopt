@@ -17,7 +17,9 @@ struct json_data_contract<ReserveProvision>
       json_variant_null<"active", OptActive, jvtl_Active>,
       json_string_null<"type", OptName>,
       json_string_null<"description", OptName>,
-      json_variant<"generator", SingleId>,
+      json_variant_null<"generator", OptSingleId, jvtl_SingleId>,
+      json_variant_null<"capacitor", OptSingleId, jvtl_SingleId>,
+      json_variant_null<"battery", OptSingleId, jvtl_SingleId>,
       // Typed array of ReserveZone references — each element is a
       // Uid (number) or Name (string).  Replaces the legacy
       // colon/comma-delimited string form: `"reserve_zones": [1,
@@ -93,6 +95,28 @@ struct json_data_contract<ReserveProvision>
                         jvtl_TBRealFieldSched>,
       json_variant_null<"dr_degradation_cost",
                         OptTBRealFieldSched,
+                        jvtl_TBRealFieldSched>,
+      json_variant_null<"reactive_max",
+                        OptTBRealFieldSched,
+                        jvtl_TBRealFieldSched>,
+      json_variant_null<"reactive_absorb_max",
+                        OptTBRealFieldSched,
+                        jvtl_TBRealFieldSched>,
+      json_variant_null<"reactive_factor",
+                        OptTBRealFieldSched,
+                        jvtl_TBRealFieldSched>,
+      json_variant_null<"reactive_cost",
+                        OptTBRealFieldSched,
+                        jvtl_TBRealFieldSched>,
+      json_variant_null<"fault_level_max",
+                        OptTBRealFieldSched,
+                        jvtl_TBRealFieldSched>,
+      json_variant_null<"fault_level_factor",
+                        OptTBRealFieldSched,
+                        jvtl_TBRealFieldSched>,
+      json_number_null<"xdpp", OptReal>,
+      json_variant_null<"fault_level_cost",
+                        OptTBRealFieldSched,
                         jvtl_TBRealFieldSched>>;
 
   constexpr static auto to_json_data(ReserveProvision const& obj)
@@ -103,6 +127,8 @@ struct json_data_contract<ReserveProvision>
                                  obj.type,
                                  obj.description,
                                  obj.generator,
+                                 obj.capacitor,
+                                 obj.battery,
                                  obj.reserve_zones,
                                  obj.urmax,
                                  obj.drmax,
@@ -132,7 +158,15 @@ struct json_data_contract<ReserveProvision>
                                  obj.ur_activation_cost,
                                  obj.dr_activation_cost,
                                  obj.ur_degradation_cost,
-                                 obj.dr_degradation_cost);
+                                 obj.dr_degradation_cost,
+                                 obj.reactive_max,
+                                 obj.reactive_absorb_max,
+                                 obj.reactive_factor,
+                                 obj.reactive_cost,
+                                 obj.fault_level_max,
+                                 obj.fault_level_factor,
+                                 obj.xdpp,
+                                 obj.fault_level_cost);
   }
 };
 

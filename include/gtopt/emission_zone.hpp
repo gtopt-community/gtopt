@@ -56,6 +56,13 @@
 
 #pragma once
 
+#include <cstdint>
+#include <expected>
+#include <optional>
+#include <span>
+#include <string>
+#include <vector>
+
 #include <gtopt/lp_class_name.hpp>
 #include <gtopt/object.hpp>
 
@@ -143,6 +150,61 @@ struct EmissionZone
   /// tracking them in a separate zone.  Explicit `EmissionSource` rows
   /// are not filtered.
   Array<SingleId> buses {};
+
+  /// Optional multi-stage window of `cap`.  When set, `cap`
+  /// is a budget per WINDOW instead of per stage: the zone carries a
+  /// cumulative-emissions state `C_t = C_{t-1} + Σ_b Σ_s α_{s,b}·gen_{s,b}`
+  /// [tCO₂-eq] that resets to 0 at the first stage of every window, and
+  /// one cap row `C_t ≤ cap` (soft with `cap_cost`) at the window's last
+  /// stage.  Across SDDP phases `C_t` is a state variable, so the
+  /// backward pass builds cuts on it.  Values:
+  ///   * `"annual"` — calendar years (a new window when the stage
+  ///     month wraps; every 8760 h of stage duration when the stages
+  ///     carry no month);
+  ///   * `"monthly"` — calendar months (every 730 h without months);
+  ///   * `"horizon"` — one window over the whole horizon;
+  ///   * an integer N — consecutive groups of N stages.
+  /// Unset (default) keeps the per-stage cap.  Incompatible with
+  /// `allowance_pool` (the pool's bank already carries the multi-stage
+  /// budget).
+  OptSingleId cap_window {};
 };
+
+/// Kind of an `EmissionZone.cap_window`.
+enum class CapWindowKind : uint8_t
+{
+  stages,  ///< consecutive groups of `count` stages
+  annual,  ///< calendar years
+  monthly,  ///< calendar months
+  horizon,  ///< the whole horizon
+};
+
+/// Parsed `EmissionZone.cap_window`.
+struct CapWindowSpec
+{
+  CapWindowKind kind {CapWindowKind::horizon};
+  Int count {1};  ///< stage count for `CapWindowKind::stages`
+};
+
+/// Parse a `cap_window` value: a positive integer (stage count, also as
+/// a digit string) or one of `annual` / `year` / `yearly`, `monthly` /
+/// `month`, `horizon`.  Error text names the accepted values.
+[[nodiscard]] std::expected<CapWindowSpec, std::string> parse_cap_window(
+    const SingleId& spec);
+
+/// Calendar facts of one stage needed to place it in a window.
+struct StageCalendar
+{
+  std::optional<int> month {};  ///< 1..12 when the stage carries one
+  double hours {0.0};  ///< stage duration [h]
+};
+
+/// Window index of every stage (same order as @p stages).  Years /
+/// months follow the stage months when EVERY stage carries one (a new
+/// year when the month decreases, a new month when it changes);
+/// otherwise the stage start time from the accumulated durations
+/// (8760 h per year, 730 h per month).
+[[nodiscard]] std::vector<int> cap_window_indices(
+    const CapWindowSpec& spec, std::span<const StageCalendar> stages);
 
 }  // namespace gtopt

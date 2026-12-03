@@ -1,0 +1,567 @@
+/**
+ * @file      run_manifest.cpp
+ * @brief     Per-run input manifest (`gtopt_manifest.json`) and audit block
+ * @date      2026-11-29
+ * @author    marcelo
+ * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
+ *            see LICENSING.md
+ */
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <iterator>
+#include <random>
+#include <ranges>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#include <gtopt/build_info.hpp>
+#include <gtopt/builtin_defaults.hpp>
+#include <gtopt/cut_audit.hpp>
+#include <gtopt/path_sandbox.hpp>
+#include <gtopt/process_util.hpp>
+#include <gtopt/run_manifest.hpp>
+#include <gtopt/sha256.hpp>
+#include <spdlog/spdlog.h>
+#include <unistd.h>
+
+namespace gtopt
+{
+
+namespace
+{
+
+namespace fs = std::filesystem;
+
+[[nodiscard]] std::string utc_now_iso()
+{
+  const auto now = std::chrono::floor<std::chrono::seconds>(
+      std::chrono::system_clock::now());
+  return std::format("{:%FT%TZ}", now);
+}
+
+[[nodiscard]] std::string random_id()
+{
+  std::random_device rd;
+  std::string out;
+  out.reserve(32);
+  for (int i = 0; i < 4; ++i) {
+    std::format_to(std::back_inserter(out), "{:08x}", rd());
+  }
+  return out;
+}
+
+[[nodiscard]] std::string absolute_normal(const fs::path& path)
+{
+  std::error_code ec;
+  auto abs = fs::absolute(path, ec);
+  return (ec ? path : abs).lexically_normal().string();
+}
+
+[[nodiscard]] std::string json_quote(std::string_view s)
+{
+  return std::format("\"{}\"", json_escape_string(s));
+}
+
+void append_entry(std::string& out,
+                  const ManifestEntry& e,
+                  std::string_view indent)
+{
+  out += std::format(
+      "{0}{{\"role\": {1}, \"path\": {2}, \"abs_path\": {3}, "
+      "\"variant\": {4}, \"size\": {5}, \"sha256\": {6}}}",
+      indent,
+      json_quote(e.role),
+      json_quote(e.path),
+      json_quote(e.abs_path),
+      json_quote(e.variant),
+      e.size,
+      json_quote(e.sha256));
+}
+
+}  // namespace
+
+std::string json_escape_string(std::string_view s)
+{
+  std::string out;
+  out.reserve(s.size() + 2);
+  for (const char c : s) {
+    switch (c) {
+      case '"':
+        out += "\\\"";
+        break;
+      case '\\':
+        out += "\\\\";
+        break;
+      case '\n':
+        out += "\\n";
+        break;
+      case '\r':
+        out += "\\r";
+        break;
+      case '\t':
+        out += "\\t";
+        break;
+      default:
+        if (static_cast<unsigned char>(c) < 0x20U) {
+          std::format_to(std::back_inserter(out),
+                         "\\u{:04x}",
+                         static_cast<unsigned>(static_cast<unsigned char>(c)));
+        } else {
+          out += c;
+        }
+    }
+  }
+  return out;
+}
+
+RunManifest& RunManifest::instance()
+{
+  static RunManifest manifest;
+  return manifest;
+}
+
+void RunManifest::stage_cli(std::vector<std::string> argv,
+                            const fs::path& config_file)
+{
+  const std::scoped_lock lock(m_mutex_);
+  m_staged_argv_ = std::move(argv);
+  m_staged_config_ =
+      config_file.empty() ? std::string {} : config_file.string();
+}
+
+void RunManifest::begin_run()
+{
+  std::string config;
+  {
+    const std::scoped_lock lock(m_mutex_);
+    m_enabled_.store(false, std::memory_order_release);
+    std::erase_if(m_entries_,
+                  [](const auto& kv) { return !kv.second.process_scope; });
+    m_manifest_id_ = random_id();
+    m_parent_manifest_id_.clear();
+    m_started_at_ = utc_now_iso();
+    m_argv_ = std::exchange(m_staged_argv_, {});
+    config = std::exchange(m_staged_config_, {});
+    std::error_code ec;
+    m_cwd_ = fs::current_path(ec).string();
+    m_model_input_path_.clear();
+    m_model_input_hash_.clear();
+    m_options_json_.clear();
+    m_solver_name_.clear();
+    m_solver_version_.clear();
+    m_fingerprints_.clear();
+    m_policy_json_.clear();
+    m_case_credential_id_.clear();
+    m_case_credential_json_.clear();
+  }
+  cuts::CutLineage::instance().reset();
+  if (!config.empty()) {
+    record_input(manifest_role::config_file, config);
+  }
+}
+
+void RunManifest::enable()
+{
+  if (m_enabled_.exchange(true, std::memory_order_acq_rel)) {
+    return;
+  }
+  std::error_code ec;
+  const auto exe = fs::read_symlink("/proc/self/exe", ec);
+  if (!ec && !exe.empty()) {
+    record_process_input(manifest_role::binary, exe);
+  }
+  hash_pending();
+}
+
+void RunManifest::record(std::string_view role,
+                         const fs::path& path,
+                         std::string_view variant,
+                         bool process_scope)
+{
+  if (path.empty()) {
+    return;
+  }
+  auto abs = absolute_normal(path);
+  std::string key;
+  key.reserve(role.size() + 1 + abs.size());
+  key.append(role).push_back('\0');
+  key += abs;
+
+  bool do_hash = false;
+  {
+    const std::scoped_lock lock(m_mutex_);
+    if (m_entries_.contains(key)) {
+      return;
+    }
+    std::error_code ec;
+    const auto size = fs::file_size(abs, ec);
+    m_entries_.emplace(key,
+                       ManifestEntry {
+                           .role = std::string {role},
+                           .path = path.string(),
+                           .abs_path = abs,
+                           .variant = std::string {variant},
+                           .size = ec ? 0 : size,
+                           .sha256 = {},
+                           .process_scope = process_scope,
+                       });
+    do_hash = m_enabled_.load(std::memory_order_acquire);
+  }
+  if (!do_hash) {
+    return;
+  }
+  auto digest = sha256_file_hex(abs).value_or(std::string {});
+  const std::scoped_lock lock(m_mutex_);
+  if (const auto it = m_entries_.find(key); it != m_entries_.end()) {
+    it->second.sha256 = std::move(digest);
+  }
+}
+
+void RunManifest::record_input(std::string_view role,
+                               const fs::path& path,
+                               std::string_view variant)
+{
+  record(role, path, variant, /*process_scope=*/false);
+}
+
+void RunManifest::record_process_input(std::string_view role,
+                                       const fs::path& path,
+                                       std::string_view variant)
+{
+  record(role, path, variant, /*process_scope=*/true);
+}
+
+void RunManifest::hash_pending()
+{
+  std::vector<std::pair<std::string, std::string>> todo;  // key, abs_path
+  {
+    const std::scoped_lock lock(m_mutex_);
+    for (const auto& [key, e] : m_entries_) {
+      if (e.sha256.empty()) {
+        todo.emplace_back(key, e.abs_path);
+      }
+    }
+  }
+  for (const auto& [key, abs] : todo) {
+    auto digest = sha256_file_hex(abs).value_or(std::string {});
+    const std::scoped_lock lock(m_mutex_);
+    if (const auto it = m_entries_.find(key); it != m_entries_.end()) {
+      it->second.sha256 = std::move(digest);
+    }
+  }
+}
+
+void RunManifest::set_model_input(const fs::path& state_json)
+{
+  auto digest = sha256_file_hex(state_json).value_or(std::string {});
+  const std::scoped_lock lock(m_mutex_);
+  m_model_input_path_ = absolute_normal(state_json);
+  m_model_input_hash_ = std::move(digest);
+}
+
+void RunManifest::set_parent_manifest_id(std::string id)
+{
+  const std::scoped_lock lock(m_mutex_);
+  m_parent_manifest_id_ = std::move(id);
+}
+
+void RunManifest::set_options_json(std::string json)
+{
+  const std::scoped_lock lock(m_mutex_);
+  m_options_json_ = std::move(json);
+}
+
+void RunManifest::set_solver(std::string name, std::string version)
+{
+  const std::scoped_lock lock(m_mutex_);
+  m_solver_name_ = std::move(name);
+  m_solver_version_ = std::move(version);
+}
+
+void RunManifest::set_fingerprint(int scene_uid,
+                                  int phase_uid,
+                                  std::string json_object)
+{
+  const std::scoped_lock lock(m_mutex_);
+  m_fingerprints_[{scene_uid, phase_uid}] = std::move(json_object);
+}
+
+void RunManifest::set_policy_json(std::string json_object)
+{
+  const std::scoped_lock lock(m_mutex_);
+  m_policy_json_ = std::move(json_object);
+}
+
+void RunManifest::set_case_credential(std::string id, std::string json_object)
+{
+  const std::scoped_lock lock(m_mutex_);
+  m_case_credential_id_ = std::move(id);
+  m_case_credential_json_ = std::move(json_object);
+}
+
+std::string RunManifest::case_credential_id() const
+{
+  const std::scoped_lock lock(m_mutex_);
+  return m_case_credential_id_;
+}
+
+std::map<std::pair<int, int>, std::string> RunManifest::fingerprints() const
+{
+  const std::scoped_lock lock(m_mutex_);
+  return m_fingerprints_;
+}
+
+void RunManifest::complete_hashes()
+{
+  if (enabled()) {
+    hash_pending();
+  }
+}
+
+std::string RunManifest::manifest_id() const
+{
+  const std::scoped_lock lock(m_mutex_);
+  return m_manifest_id_;
+}
+
+std::string RunManifest::options_sha256() const
+{
+  const std::scoped_lock lock(m_mutex_);
+  return m_options_json_.empty() ? std::string {} : sha256_hex(m_options_json_);
+}
+
+std::string RunManifest::model_input_hash() const
+{
+  const std::scoped_lock lock(m_mutex_);
+  return m_model_input_hash_;
+}
+
+std::vector<ManifestEntry> RunManifest::entries() const
+{
+  const std::scoped_lock lock(m_mutex_);
+  std::vector<ManifestEntry> out;
+  out.reserve(m_entries_.size());
+  for (const auto& e : m_entries_ | std::views::values) {
+    out.push_back(e);
+  }
+  return out;
+}
+
+std::string RunManifest::inputs_digest() const
+{
+  // The map is ordered by role + '\0' + abs_path, which is the canonical
+  // order the Python verifier reproduces.
+  Sha256 h;
+  const std::scoped_lock lock(m_mutex_);
+  for (const auto& e : m_entries_ | std::views::values) {
+    if (e.process_scope) {
+      continue;
+    }
+    h.update(e.role);
+    h.update(std::string_view {"\0", 1});
+    h.update(e.abs_path);
+    h.update(std::string_view {"\0", 1});
+    h.update(e.sha256);
+    h.update("\n");
+  }
+  return h.hex_digest();
+}
+
+std::string RunManifest::audit_json_member(std::string_view indent) const
+{
+  if (!enabled()) {
+    return {};
+  }
+  const std::scoped_lock lock(m_mutex_);
+  return std::format(
+      "{0}\"audit\": {{\"manifest_id\": {1}, \"manifest_file\": {2}, "
+      "\"model_input_hash\": {3}}}",
+      indent,
+      json_quote(m_manifest_id_),
+      json_quote(file_name),
+      json_quote(m_model_input_hash_));
+}
+
+std::string RunManifest::to_json(std::string_view status) const
+{
+  const auto digest = inputs_digest();
+  const auto build = build_info();
+  const auto env = gtopt_environment(spawn_environment());
+
+  const std::scoped_lock lock(m_mutex_);
+  std::string out;
+  out.reserve(4096 + (m_entries_.size() * 256) + m_options_json_.size());
+  out += "{\n";
+  out += "  \"format\": \"gtopt-run-manifest\",\n";
+  out += std::format("  \"version\": {},\n", format_version);
+  out += std::format("  \"manifest_id\": {},\n", json_quote(m_manifest_id_));
+  if (!m_parent_manifest_id_.empty()) {
+    out += std::format("  \"parent_manifest_id\": {},\n",
+                       json_quote(m_parent_manifest_id_));
+  }
+  out += std::format("  \"status\": {},\n", json_quote(status));
+  out += std::format("  \"started_at\": {},\n", json_quote(m_started_at_));
+  out += std::format("  \"written_at\": {},\n", json_quote(utc_now_iso()));
+  out += std::format(
+      "  \"gtopt\": {{\"version\": {}, \"revision\": {}, \"build_tag\": "
+      "{}}},\n",
+      json_quote(build.version),
+      json_quote(build.git_revision),
+      json_quote(build.build_tag));
+  // The built-in option defaults the run resolved its unset options
+  // against: path, SHA-256 and schema version tie a result to
+  // the exact defaults file.
+  if (const auto& defaults = try_builtin_defaults(); defaults) {
+    out += std::format(
+        "  \"defaults\": {{\"path\": {}, \"sha256\": {}, "
+        "\"schema_version\": {}, \"source\": {}, \"hash_verified\": {}}},\n",
+        json_quote(absolute_normal(defaults->path())),
+        json_quote(defaults->sha256()),
+        defaults->schema_version(),
+        json_quote(defaults_source_name(defaults->source())),
+        defaults->hash_verified() ? "true" : "false");
+  }
+  out += std::format("  \"pid\": {},\n", static_cast<std::int64_t>(::getpid()));
+  out += std::format("  \"cwd\": {},\n", json_quote(m_cwd_));
+
+  out += "  \"argv\": [";
+  for (const auto& [i, a] : std::views::enumerate(m_argv_)) {
+    out += std::format("{}{}", i == 0 ? "" : ", ", json_quote(a));
+  }
+  out += "],\n";
+
+  out += "  \"environment\": {";
+  for (const auto& [i, kv] : std::views::enumerate(env)) {
+    out += std::format("{}{}: {}",
+                       i == 0 ? "" : ", ",
+                       json_quote(kv.first),
+                       json_quote(kv.second));
+  }
+  out += "},\n";
+
+  out += std::format("  \"solver\": {{\"name\": {}, \"version\": {}}},\n",
+                     json_quote(m_solver_name_),
+                     json_quote(m_solver_version_));
+  out += std::format("  \"model_input\": {{\"path\": {}, \"sha256\": {}}},\n",
+                     json_quote(m_model_input_path_),
+                     json_quote(m_model_input_hash_));
+  out += std::format("  \"model_input_hash\": {},\n",
+                     json_quote(m_model_input_hash_));
+  out += std::format("  \"inputs_digest\": {},\n", json_quote(digest));
+  if (!m_options_json_.empty()) {
+    out += std::format("  \"options_sha256\": {},\n",
+                       json_quote(sha256_hex(m_options_json_)));
+    out += "  \"options\": ";
+    out += m_options_json_;
+    out += ",\n";
+  }
+
+  if (const auto cut_audit = cuts::CutLineage::instance().audit_json();
+      cut_audit != "[]")
+  {
+    out += "  \"cut_audit\": ";
+    out += cut_audit;
+    out += ",\n";
+  }
+
+  if (!m_case_credential_json_.empty()) {
+    out += std::format("  \"case_credential_id\": {},\n",
+                       json_quote(m_case_credential_id_));
+    out += "  \"case_credential\": ";
+    out += m_case_credential_json_;
+    out += ",\n";
+  }
+
+  if (!m_policy_json_.empty()) {
+    out += "  \"policy\": ";
+    out += m_policy_json_;
+    out += ",\n";
+  }
+
+  if (!m_fingerprints_.empty()) {
+    out += "  \"fingerprints\": [\n";
+    for (bool first = true; const auto& [key, obj] : m_fingerprints_) {
+      out += std::format(
+          "{}    {{\"scene_uid\": {}, \"phase_uid\": {}, "
+          "\"hashes\": {}}}",
+          first ? "" : ",\n",
+          key.first,
+          key.second,
+          obj);
+      first = false;
+    }
+    out += "\n  ],\n";
+  }
+
+  const auto write_list = [&](std::string_view name, bool process_scope)
+  {
+    out += std::format("  \"{}\": [\n", name);
+    bool first = true;
+    for (const auto& e : m_entries_ | std::views::values) {
+      if (e.process_scope != process_scope) {
+        continue;
+      }
+      if (!first) {
+        out += ",\n";
+      }
+      append_entry(out, e, "    ");
+      first = false;
+    }
+    out += "\n  ]";
+  };
+  write_list("inputs", false);
+  out += ",\n";
+  write_list("process_inputs", true);
+  out += "\n}\n";
+  return out;
+}
+
+fs::path RunManifest::write(const fs::path& output_dir, std::string_view status)
+{
+  if (!enabled()) {
+    return {};
+  }
+  // Entries recorded while the hash of a concurrent reader was still in
+  // flight are complete by now; anything still unhashed is retried.
+  hash_pending();
+
+  std::error_code ec;
+  sandbox_create_directories(output_dir, ec);
+  auto path = output_dir / file_name;
+  const auto tmp = output_dir / std::format("{}.tmp.{}", file_name, ::getpid());
+  {
+    // Under a path sandbox: confined, no symlink, mode 0640.
+    auto out = sandbox_ofstream(tmp, std::ios::trunc);
+    out << to_json(status);
+    if (!out) {
+      spdlog::warn("manifest: cannot write {}", tmp.string());
+      return {};
+    }
+  }
+  fs::rename(tmp, path, ec);
+  if (ec) {
+    spdlog::warn("manifest: cannot rename {} to {}: {}",
+                 tmp.string(),
+                 path.string(),
+                 ec.message());
+    return {};
+  }
+  return path;
+}
+
+std::string active_manifest_id()
+{
+  const auto& m = RunManifest::instance();
+  return m.enabled() ? m.manifest_id() : std::string {};
+}
+
+}  // namespace gtopt

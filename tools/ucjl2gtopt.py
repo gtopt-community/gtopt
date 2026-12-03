@@ -67,12 +67,15 @@ UC.jl problems map onto gtopt's native unit-commitment formulation:
   ``Maximum charge/discharge rate (MW)`` → ``pmax_charge`` /
   ``pmax_discharge``, ``Charge/Discharge efficiency`` →
   ``input_efficiency`` / ``output_efficiency``,
-  ``Initial level (MWh)`` → ``eini``,
+  ``Initial level (MWh)`` → ``eini`` (UC.jl default 0, always emitted),
   ``Last period minimum level (MWh)`` → ``efin``,
   ``Discharge cost ($/MW)`` → ``gcost``,
   ``Charge cost ($/MW)`` → ``charge_cost``,
-  ``Loss factor`` → folded into both efficiencies via the
-  symmetric multiplier ``√(1 − λ)``.  gtopt's
+  ``Loss factor`` λ (per-step SoC decay) → ``annual_standing_loss =
+  λ · 8760 / Δt`` (0 when absent: UC.jl storage is lossless by default),
+  ``Allow simultaneous charging and discharging`` →
+  ``exclusive_charge_discharge`` (with ``commitment`` under ``--mip``).
+  gtopt's
   ``System::expand_batteries()`` auto-instantiates the discharge
   Generator / charge Demand / linking Converter at LP-build time;
   ``charge_cost`` rides on the synthetic Demand as a negative
@@ -106,13 +109,11 @@ Not yet mapped (scoped out, will silently no-op when present):
   ``Flow limit penalty`` is used for contingency soft-constraint
   penalty but the global ``demand_fail_cost`` carries the steady-
   state Power balance penalty separately.
-* Per-block min charge / discharge rates, last-period max level
-  (``Last period maximum level (MWh)``), and ``Allow simultaneous
-  charging and discharging`` — see the inline comment at the Storage
-  block for the dropped fields.  Per-block schedules on storage
-  rate / efficiency / cost lists are collapsed to first-hour scalar
-  because ``Battery`` exposes ``OptTRealFieldSched`` (per-stage), not
-  ``OptTBRealFieldSched`` (per-block).
+* Per-hour ``Loss factor`` and ``Allow simultaneous charging and
+  discharging`` lists: ``annual_standing_loss`` and
+  ``exclusive_charge_discharge`` are per battery / per stage, so the
+  loss factor keeps its first hour and a mixed simultaneity list is
+  exclusive in every hour.
 """
 
 import argparse
@@ -1471,58 +1472,31 @@ def convert(  # pylint: disable=too-many-locals,too-many-statements,too-many-bra
             else:
                 b_entry[gtopt_key] = float(value)
 
-        # UC.jl ``Loss factor`` models per-period SoC decay
-        # ``SoC[t+1] = (1 − λ) × SoC[t] + η_in·charge − discharge/η_out``.
-        # gtopt's Battery has no native SoC-decay term, but folding λ
-        # into the existing efficiencies recovers the same round-trip
-        # energy loss:
-        #
-        #   η_in_eff  = η_in  × √(1 − λ)
-        #   η_out_eff = η_out × √(1 − λ)
-        #
-        # The square root splits the decay symmetrically across one
-        # charge-discharge cycle.  For UC.jl ``Loss factor = 0.01``,
-        # this shaves ~0.5 % off each efficiency — a faithful
-        # approximation for BESS that cycles every block (the
-        # case14/storage workload).  For long-horizon idle storage,
-        # this would underestimate decay; a true ``Battery.loss_factor``
-        # SoC-row term would be the semantic-pure fix (left as
-        # follow-up).
+        # UC.jl ``Loss factor`` λ is the fraction of the level lost per
+        # time step: ``level[t] = (1 − λ)·level[t−1] + Δt·(η_in·c − d/η_out)``
+        # (UC.jl ``src/model/formulations/base/storage.jl``).  gtopt's
+        # Battery decays the SoC by ``annual_standing_loss / 8760 · Δt`` per
+        # block, so ``annual_standing_loss = λ · 8760 / Δt`` reproduces it
+        # exactly.  Without a loss factor UC.jl storage is lossless, so emit
+        # 0 explicitly: gtopt's planning-wide default (0.48 p.u./year) would
+        # otherwise drain the SoC.  ``annual_standing_loss`` is per stage; a
+        # per-hour UC.jl list keeps its first hour.
         loss_factor_raw = sdata.get("Loss factor")
-        if loss_factor_raw is not None:
-            lf_scalar = float(_first_hour(loss_factor_raw))
-            if lf_scalar > 0.0:
-                damp = math.sqrt(max(1.0 - lf_scalar, 0.0))
-
-                # Default efficiencies are 1.0 when UC.jl omitted them.
-                # Efficiencies are TB since PR-E — the field may be a
-                # scalar (broadcast) or a 2-D ``[[h0, h1, ...]]`` list.
-                # When 2-D, multiply each cell by damp; when scalar,
-                # multiply directly.
-                def _scale_eff(raw: Any, damp_v: float) -> Any:
-                    if raw is None:
-                        return round(damp_v, 6)
-                    if isinstance(raw, list):
-                        # 2-D [[h0, h1, ...], ...] - scale each cell.
-                        return [
-                            [round(float(c) * damp_v, 6) for c in row] for row in raw
-                        ]
-                    return round(float(raw) * damp_v, 6)
-
-                b_entry["input_efficiency"] = _scale_eff(
-                    b_entry.get("input_efficiency"), damp
-                )
-                b_entry["output_efficiency"] = _scale_eff(
-                    b_entry.get("output_efficiency"), damp
-                )
-        # Scalars (not field schedules).
-        for ucjl_key, gtopt_key in (
-            ("Initial level (MWh)", "eini"),
-            ("Last period minimum level (MWh)", "efin"),
-        ):
-            value = sdata.get(ucjl_key)
-            if value is not None:
-                b_entry[gtopt_key] = float(value)
+        lf_scalar = (
+            float(_first_hour(loss_factor_raw)) if loss_factor_raw is not None else 0.0
+        )
+        b_entry["annual_standing_loss"] = (
+            lf_scalar * 8760.0 / block_duration_h if lf_scalar > 0.0 else 0.0
+        )
+        # Scalars (not field schedules).  UC.jl's ``Initial level (MWh)``
+        # defaults to 0, so ``eini`` is always emitted: left unset, gtopt
+        # treats the initial SoC as free and the LP starts the battery at
+        # whatever level is cheapest — free energy that made case14-storage
+        # ~5 k$ cheaper than UC.jl's optimum.
+        b_entry["eini"] = float(sdata.get("Initial level (MWh)", 0.0))
+        efin_raw = sdata.get("Last period minimum level (MWh)")
+        if efin_raw is not None:
+            b_entry["efin"] = float(efin_raw)
 
         # Discharge cost → ``Battery.discharge_cost``; Charge cost →
         # ``Battery.charge_cost``.  Both are ``OptTBRealFieldSched``
@@ -1561,14 +1535,29 @@ def convert(  # pylint: disable=too-many-locals,too-many-statements,too-many-bra
         # fire when the corresponding binary is 1 — matching UC.jl.
         # Commitment binaries are always integer (introduces a true MIP);
         # LP-only solves drop the floors instead (see the rate loop).
-        if not relax_commitment and any(
+        #
+        # ``Allow simultaneous charging and discharging`` (UC.jl default
+        # true) adds ``is_charging + is_discharging <= 1`` where false.
+        # gtopt's matching row is ``Battery.exclusive_charge_discharge``
+        # (default true, one flag per battery, needs the mode binaries of
+        # ``commitment``): emit it explicitly — false when UC.jl allows
+        # simultaneity in every hour, true when it forbids it in any hour
+        # (a mixed per-hour list is then exclusive in every hour, slightly
+        # tighter than UC.jl; simultaneous charge + discharge only burns
+        # energy, so it is rarely optimal anyway).
+        allow_raw = sdata.get("Allow simultaneous charging and discharging", True)
+        allow_list = allow_raw if isinstance(allow_raw, list) else [allow_raw]
+        exclusive = not all(bool(v) for v in allow_list)
+        has_rate_floor = any(
             sdata.get(k) is not None
             for k in (
                 "Minimum charge rate (MW)",
                 "Minimum discharge rate (MW)",
             )
-        ):
+        )
+        if not relax_commitment and (has_rate_floor or exclusive):
             b_entry["commitment"] = True
+            b_entry["exclusive_charge_discharge"] = exclusive
         battery_array.append(b_entry)
 
     # --- Lines ---------------------------------------------------------------

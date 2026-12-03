@@ -1,0 +1,122 @@
+{
+  "description": "Social prices of emissions for Chile: the official social price of carbon (MDSF/SNI), the US EPA 2023 per-gas social costs used as CH4/N2O ratios, the green-tax (impuesto verde) per-commune rate of the local pollutants and the EMEP/EEA 2023 Tier 1 emission factors of those pollutants.  Every value carries its source; see docs/emissions.md, section Social costs.",
+  "carbon_price": {
+    "psc_cl": {
+      "description": "Precio social del carbono (PSC) of Chile, USD/tCO2e, real terms, linear path from 2020 to 2050.",
+      "unit": "USD/tCO2e",
+      "formula": "price(year) = 7.72 * (year - 2019) + 24.778",
+      "sources": [
+        "Ministerio de Desarrollo Social y Familia, Sistema Nacional de Inversiones, Precios Sociales Vigentes 2025: 70,540 CLP/tCO2e = 71.1 USD/tCO2e for 2025 (dollar of 30 Dec 2024), https://sni.gob.cl/wp-content/uploads/Precios_Sociales_2025.pdf",
+        "Pica, Cid, Ferrer, Valdes, Peralta, Contreras, Henriquez, Estimacion del precio social del carbono para la evaluacion de la inversion publica en Chile, CEPAL Documentos de Proyectos LC/TS.2024/110, 2024, Cuadro 23 (y = 7.72x + 24.778, x = 1 in 2020), https://www.cepal.org/es/publicaciones/80999-estimacion-precio-social-carbono-la-evaluacion-la-inversion-publica-chile"
+      ],
+      "outside_range": "Years before 2020 take the 2020 value and years after 2050 the 2050 value.",
+      "values": {
+        "2020": 32.5, "2021": 40.2, "2022": 47.9, "2023": 55.7, "2024": 63.4,
+        "2025": 71.1, "2026": 78.8, "2027": 86.6, "2028": 94.3, "2029": 102.0,
+        "2030": 109.7, "2031": 117.4, "2032": 125.2, "2033": 132.9, "2034": 140.6,
+        "2035": 148.3, "2036": 156.0, "2037": 163.8, "2038": 171.5, "2039": 179.2,
+        "2040": 186.9, "2041": 194.7, "2042": 202.4, "2043": 210.1, "2044": 217.8,
+        "2045": 225.5, "2046": 233.3, "2047": 241.0, "2048": 248.7, "2049": 256.4,
+        "2050": 264.2
+      }
+    },
+    "constant_default": {
+      "value": 35.0,
+      "unit": "USD/tCO2e",
+      "note": "The constant price the converters stamp in --only-emissions mode (the earlier Chilean reference, kept as the default of --carbon-price)."
+    }
+  },
+  "ghg_social_cost_ratios": {
+    "epa2023": {
+      "description": "US EPA (2023) social cost of greenhouse gases, near-term Ramsey discount rate 2.0 % (central), 2020 USD per metric ton.  Used only as RATIOS SC-gas / SC-CO2 applied to the Chilean PSC: no Chilean social cost of CH4 or N2O exists (the SNI prices tCO2e).",
+      "source": "US EPA, Report on the Social Cost of Greenhouse Gases: Estimates Incorporating Recent Scientific Advances, Dec 2023, Table ES.1, https://www.epa.gov/system/files/documents/2023-12/epa_scghg_2023_report_final.pdf",
+      "unit": "USD2020/t",
+      "years": [2020, 2030, 2040, 2050, 2060, 2070, 2080],
+      "co2": [190, 230, 270, 310, 350, 380, 410],
+      "ch4": [1600, 2400, 3300, 4200, 5100, 5900, 6800],
+      "n2o": [54000, 66000, 79000, 93000, 110000, 120000, 130000]
+    }
+  },
+  "green_tax": {
+    "description": "Impuesto verde to fixed sources, Ley 20.780 art. 8 as amended by Ley 21.210 (2020): tax per tonne of MP, NOx and SO2 = 0.1 * T_ij, T_ij = CCA_ij * CSCpc_i * Pob_j [USD/t].",
+    "source": "Servicio de Impuestos Internos, Circular N 49 of 20 Jul 2020, section 2.5, https://www.sii.cl/normativa_legislacion/circulares/2020/circu49.pdf",
+    "factor": 0.1,
+    "cscpc_usd": {"pm": 0.9, "so2": 0.01, "nox": 0.025},
+    "cca": {"saturated": 1.2, "latent": 1.1, "none": 1.0},
+    "cca_rules": "A zone that covers part of a commune covers the whole commune; a commune in both a saturated and a latent zone takes the saturated value.  The coefficient is per pollutant: the commune must be declared for the respective pollutant (MP10/MP2.5 -> pm, NO2 -> nox, SO2 -> so2).",
+    "population": {
+      "file": "chile_population_ine2017.csv",
+      "source": "INE, Estimaciones y proyecciones de la poblacion de Chile, comunas 2002-2035 (base Censo 2017), https://www.ine.gob.cl/docs/default-source/proyecciones-de-poblacion/cuadros-estadisticos/base-2017/estimaciones-y-proyecciones-2002-2035-comunas.xlsx",
+      "outside_range": "Years outside the file take the nearest year."
+    },
+    "co2_tax_usd_per_t": 5.0,
+    "zones": [
+      {"name": "Tocopilla", "decree": "DS 50/2007 (MP10 saturated)", "pm": "saturated",
+       "communes": ["Tocopilla"], "url": "https://ppda.mma.gob.cl/antofagasta/pda-para-la-ciudad-de-tocopilla-y-su-zona-circundante/"},
+      {"name": "Calama", "decree": "MP10 saturated", "pm": "saturated",
+       "communes": ["Calama"], "url": "https://ppda.mma.gob.cl/antofagasta/plan-para-la-ciudad-de-calama-y-su-area-circundante/"},
+      {"name": "Huasco", "decree": "DS 40/2012 (MP10 latent)", "pm": "latent",
+       "communes": ["Huasco"], "url": "https://ppda.mma.gob.cl/atacama/ppa-huasco-y-su-zona-circundante/"},
+      {"name": "Andacollo", "decree": "DS 8/2009 (MP10 saturated)", "pm": "saturated",
+       "communes": ["Andacollo"], "url": "https://ppda.mma.gob.cl/coquimbo/pda-para-la-localidad-de-andacollo-y-sectores-aledanos/"},
+      {"name": "Concon-Quintero-Puchuncavi", "decree": "DS 10/2015 (MP2.5 saturated and latent)", "pm": "saturated",
+       "communes": ["Concón", "Quintero", "Puchuncaví"], "url": "https://ppda.mma.gob.cl/valparaiso/ppda-concon-quintero-puchuncavi/"},
+      {"name": "Quillota-Catemu-Panquehue-Llaillay", "decree": "MP10 saturated (plan DS 18/2023)", "pm": "saturated",
+       "communes": ["Quillota", "Calera", "Hijuelas", "La Cruz", "Nogales", "Catemu", "Panquehue", "Llaillay"],
+       "url": "https://ppda.mma.gob.cl/valparaiso/plan-para-la-provincia-de-quillota-y-comunas-de-catemu-panquehue-y-llaillay/"},
+      {"name": "Catemu SO2", "decree": "SO2 latent", "so2": "latent",
+       "communes": ["Catemu"], "url": "https://ppda.mma.gob.cl/valparaiso/plan-para-la-provincia-de-quillota-y-comunas-de-catemu-panquehue-y-llaillay/"},
+      {"name": "Region Metropolitana", "decree": "DS 131/1996 (MP10 saturated, NO2 latent), DS 67/2014 (MP2.5 saturated)", "pm": "saturated", "nox": "latent",
+       "communes": ["@region:13"], "url": "https://ppda.mma.gob.cl/region-metropolitana/ppda-region-metropolitana/"},
+      {"name": "Valle Central O'Higgins", "decree": "DS 7/2009 (MP10), DS 42/2017 (MP2.5) saturated", "pm": "saturated",
+       "communes": ["Graneros", "Rancagua", "Doñihue", "Olivar", "Coltauco", "Coinco", "Quinta de Tilcoco", "San Vicente", "Placilla", "Mostazal", "Codegua", "Machalí", "Malloa", "Rengo", "Requínoa", "San Fernando", "Chimbarongo"],
+       "url": "https://planesynormas.mma.gob.cl/archivos/2018/proyectos/folios_1_a_7_DS_42_DZS_Valle_Central_Region_OHiggins.pdf"},
+      {"name": "Valle Central Curico", "decree": "DS 53/2015 (MP2.5 saturated)", "pm": "saturated",
+       "communes": ["Curicó", "Teno", "Rauco", "Romeral", "Sagrada Familia", "Molina"],
+       "url": "https://ppda.mma.gob.cl/wp-content/uploads/2023/04/Decreto-53_08-MAR-2016.pdf"},
+      {"name": "Talca-Maule", "decree": "MP10 saturated (plan DS 49/2015)", "pm": "saturated",
+       "communes": ["Talca", "Maule"], "url": "https://ppda.mma.gob.cl/maule/pda-para-las-comunas-de-talca-y-maule/"},
+      {"name": "Valle Central Maule", "decree": "DS 7/2021 (MP2.5 saturated)", "pm": "saturated",
+       "communes": ["Talca", "Maule", "San Javier", "Linares"], "provisional": "commune list from the plan documents (Diario Oficial 3 Feb 2023, MMA Maule 2025); check the DS 7/2021 polygon",
+       "url": "https://www.diariooficial.interior.gob.cl/publicaciones/2023/02/03/43468/01/2263808.pdf"},
+      {"name": "Chillan-Chillan Viejo", "decree": "DS 36/2013 (MP10, MP2.5 saturated)", "pm": "saturated",
+       "communes": ["Chillán", "Chillán Viejo"], "url": "https://ppda.mma.gob.cl/biobio/ppda-para-las-comunas-chillan-y-chillan-viejo/"},
+      {"name": "Los Angeles", "decree": "DS 11/2015 (MP10, MP2.5 saturated)", "pm": "saturated",
+       "communes": ["Los Angeles"], "url": "https://ppda.mma.gob.cl/biobio/plan-para-la-comuna-de-los-angeles/"},
+      {"name": "Concepcion Metropolitano", "decree": "DS 15/2015 (MP2.5 saturated), DS 41/2006 (MP10 latent)", "pm": "saturated",
+       "communes": ["Lota", "Coronel", "San Pedro de la Paz", "Hualqui", "Chiguayante", "Concepción", "Penco", "Tomé", "Talcahuano", "Hualpén"],
+       "url": "https://ppda.mma.gob.cl/biobio/plan-para-las-comunas-de-concepcion/"},
+      {"name": "Temuco-Padre Las Casas", "decree": "MP saturated", "pm": "saturated",
+       "communes": ["Temuco", "Padre Las Casas"], "url": "https://ppda.mma.gob.cl/araucania/pda-para-las-comunas-de-temuco-y-padre-las-casas/"},
+      {"name": "Valdivia", "decree": "DS 17/2014 (MP10, MP2.5 saturated)", "pm": "saturated",
+       "communes": ["Valdivia"], "url": "https://ppda.mma.gob.cl/los-rios/pda-para-la-comuna-valdivia/"},
+      {"name": "Osorno", "decree": "DS 27/2012 (MP10, MP2.5 saturated)", "pm": "saturated",
+       "communes": ["Osorno"], "url": "https://ppda.mma.gob.cl/los-lagos/pda-para-la-comuna-de-osorno/"},
+      {"name": "Coyhaique", "decree": "DS 15/2016 (MP2.5 saturated)", "pm": "saturated",
+       "communes": ["Coyhaique"], "url": "https://ppda.mma.gob.cl/aysen/pda-para-la-ciudad-de-coyhaique-y-su-zona-circundante/"}
+    ]
+  },
+  "local_emission_factors": {
+    "description": "EMEP/EEA air pollutant emission inventory guidebook 2023, chapter 1.A.1 Energy industries, Tier 1 default factors for 1.A.1.a public electricity and heat production (Tables 3-2 to 3-9), g per GJ of fuel input (NCV).  pm = TSP (the green tax taxes total particulate matter).  Uncontrolled-average defaults: units with abatement (DS 13/2011 emission standard) emit less.",
+    "source": "EMEP/EEA air pollutant emission inventory guidebook 2023, 1.A.1 Energy industries, https://www.eea.europa.eu/publications/emep-eea-guidebook-2023/part-b-sectoral-guidance-chapters/1-energy/1-a-combustion/1-a-1-energy-industries-2023",
+    "unit": "g/GJ",
+    "groups": {
+      "hard_coal": {"table": "3-2", "nox": 209.0, "so2": 820.0, "pm": 11.4},
+      "brown_coal": {"table": "3-3", "nox": 247.0, "so2": 1680.0, "pm": 11.7},
+      "natural_gas": {"table": "3-4", "nox": 89.0, "so2": 0.281, "pm": 0.14},
+      "heavy_fuel_oil": {"table": "3-6", "nox": 142.0, "so2": 495.0, "pm": 35.4},
+      "gas_oil": {"table": "3-7", "nox": 65.0, "so2": 46.5, "pm": 6.5},
+      "solid_biomass": {"table": "3-8", "nox": 81.0, "so2": 10.8, "pm": 172.0},
+      "biogas": {"table": "3-9", "nox": 198.0, "so2": 10.8, "pm": 0.0}
+    },
+    "fuel_groups": {
+      "coal_bituminous": "hard_coal", "coal_sub_bituminous": "hard_coal",
+      "coal_anthracite": "hard_coal", "coking_coal": "hard_coal",
+      "coal_lignite": "brown_coal",
+      "natural_gas": "natural_gas", "lng": "natural_gas", "lpg": "natural_gas",
+      "fuel_oil": "heavy_fuel_oil", "crude_oil": "heavy_fuel_oil", "petcoke": "heavy_fuel_oil",
+      "diesel": "gas_oil", "kerosene": "gas_oil", "naphtha": "gas_oil",
+      "biomass": "solid_biomass", "biogas": "biogas"
+    }
+  }
+}

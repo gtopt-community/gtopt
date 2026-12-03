@@ -190,3 +190,171 @@ TEST_CASE(
 
   std::filesystem::remove_all(dir);
 }
+
+// ─── Warm-start file vs typed algorithm ─────────────────────────
+
+TEST_CASE("warmstart_pinned_algorithm: per-dialect method keys")  // NOLINT
+{
+  SUBCASE("CPLEX LPMethod")
+  {
+    CHECK(warmstart_pinned_algorithm({{"CPXPARAM_LPMethod", "1"}},
+                                     WarmstartDialect::cplex)
+          == LPAlgo::primal);
+    CHECK(warmstart_pinned_algorithm({{"CPXPARAM_LPMethod", "2"}},
+                                     WarmstartDialect::cplex)
+          == LPAlgo::dual);
+    CHECK(warmstart_pinned_algorithm({{"cpx_param_lpmethod", "4"}},
+                                     WarmstartDialect::cplex)
+          == LPAlgo::barrier);
+    // automatic / concurrent pin no single method
+    CHECK_FALSE(warmstart_pinned_algorithm({{"CPXPARAM_LPMethod", "0"}},
+                                           WarmstartDialect::cplex)
+                    .has_value());
+    CHECK_FALSE(warmstart_pinned_algorithm({{"CPXPARAM_LPMethod", "6"}},
+                                           WarmstartDialect::cplex)
+                    .has_value());
+    CHECK_FALSE(warmstart_pinned_algorithm({{"CPXPARAM_Advance", "1"}},
+                                           WarmstartDialect::cplex)
+                    .has_value());
+    // last occurrence wins, as when the backend applies the file
+    CHECK(warmstart_pinned_algorithm(
+              {
+                  {"CPXPARAM_LPMethod", "1"},
+                  {"CPXPARAM_LPMethod", "2"},
+              },
+              WarmstartDialect::cplex)
+          == LPAlgo::dual);
+    // a non-numeric value pins nothing
+    CHECK_FALSE(warmstart_pinned_algorithm({{"CPXPARAM_LPMethod", "x"}},
+                                           WarmstartDialect::cplex)
+                    .has_value());
+  }
+
+  SUBCASE("Gurobi / MindOpt Method")
+  {
+    for (const auto d : {WarmstartDialect::gurobi, WarmstartDialect::mindopt}) {
+      CHECK(warmstart_pinned_algorithm({{"Method", "0"}}, d) == LPAlgo::primal);
+      CHECK(warmstart_pinned_algorithm({{"method", "1"}}, d) == LPAlgo::dual);
+      CHECK(warmstart_pinned_algorithm({{"Method", "2"}}, d)
+            == LPAlgo::barrier);
+      CHECK_FALSE(warmstart_pinned_algorithm({{"Method", "-1"}}, d));
+      CHECK_FALSE(warmstart_pinned_algorithm({{"Presolve", "0"}}, d));
+    }
+  }
+
+  SUBCASE("HiGHS simplex_strategy / solver")
+  {
+    CHECK(warmstart_pinned_algorithm({{"simplex_strategy", "4"}},
+                                     WarmstartDialect::highs)
+          == LPAlgo::primal);
+    CHECK(warmstart_pinned_algorithm({{"simplex_strategy", "1"}},
+                                     WarmstartDialect::highs)
+          == LPAlgo::dual);
+    CHECK_FALSE(warmstart_pinned_algorithm(
+        {
+            {"solver", "simplex"},
+            {"presolve", "off"},
+        },
+        WarmstartDialect::highs));
+    CHECK(warmstart_pinned_algorithm(
+              {
+                  {"simplex_strategy", "1"},
+                  {"solver", "ipm"},
+              },
+              WarmstartDialect::highs)
+          == LPAlgo::barrier);
+  }
+}
+
+TEST_CASE("warmstart_algorithm_conflicts: typed algorithm decides")  // NOLINT
+{
+  CHECK(warmstart_method_for(LPAlgo::dual) == LPAlgo::dual);
+  CHECK(warmstart_method_for(LPAlgo::primal) == LPAlgo::primal);
+  CHECK(warmstart_method_for(LPAlgo::barrier) == LPAlgo::primal);
+  CHECK(warmstart_method_for(LPAlgo::default_algo) == LPAlgo::primal);
+
+  // the reported case: primal pin vs forward algorithm = dual
+  CHECK(warmstart_algorithm_conflicts(LPAlgo::primal, LPAlgo::dual));
+  CHECK(warmstart_algorithm_conflicts(LPAlgo::dual, LPAlgo::primal));
+  CHECK(warmstart_algorithm_conflicts(LPAlgo::barrier, LPAlgo::dual));
+  CHECK_FALSE(warmstart_algorithm_conflicts(LPAlgo::dual, LPAlgo::dual));
+  CHECK_FALSE(warmstart_algorithm_conflicts(LPAlgo::primal, LPAlgo::primal));
+  // barrier cannot warm-start: gtopt uses primal, a primal pin agrees
+  CHECK_FALSE(warmstart_algorithm_conflicts(LPAlgo::primal, LPAlgo::barrier));
+  // no pin, or no configured algorithm: never a conflict
+  CHECK_FALSE(warmstart_algorithm_conflicts(std::nullopt, LPAlgo::dual));
+  CHECK_FALSE(
+      warmstart_algorithm_conflicts(LPAlgo::dual, LPAlgo::default_algo));
+}
+
+TEST_CASE("check_warmstart_algorithm: siblings next to param_file")  // NOLINT
+{
+  using namespace solver_param_file_test;
+  const auto dir = make_case_dir("warm");
+  const auto prm = (dir / "solvers" / "cplex.prm").string();
+  std::ofstream {dir / "solvers" / "cplex_warmstart.prm"}
+      << "CPLEX Parameter File Version 22.1.1.0\n"
+         "CPXPARAM_LPMethod 1\nCPXPARAM_Advance 1\n";
+  std::ofstream {dir / "solvers" / "gurobi_warmstart.prm"}
+      << "Method 0\nPresolve 0\n";
+  std::ofstream {dir / "solvers" / "highs_warmstart.opts"}
+      << "solver = simplex\npresolve = off\n";
+
+  CHECK(check_warmstart_algorithm(prm, LPAlgo::dual, "test") == 2);
+  CHECK(check_warmstart_algorithm(prm, LPAlgo::primal, "test") == 0);
+  CHECK(check_warmstart_algorithm(prm, LPAlgo::default_algo, "test") == 0);
+  CHECK(check_warmstart_algorithm("", LPAlgo::dual, "test") == 0);
+  // no siblings at all
+  const auto bare = make_case_dir("warm_bare");
+  CHECK(check_warmstart_algorithm(
+            (bare / "solvers" / "cplex.prm").string(), LPAlgo::dual, "test")
+        == 0);
+}
+
+TEST_CASE(  // NOLINT
+    "resolve_solver_param_files: forward dual vs a primal warm-start pin")
+{
+  using namespace solver_param_file_test;
+  const auto dir = make_case_dir("warm_resolve");
+  std::ofstream {dir / "solvers" / "cplex_warmstart.prm"}
+      << "CPXPARAM_LPMethod 1\n";
+  PlanningOptions options;
+  options.input_directory = dir.string();
+  options.solver_options = with_param_file("solvers/cplex.prm");
+  options.sddp_options.forward_solver_options = SolverOptions {
+      .algorithm = LPAlgo::dual,
+  };
+  // the conflict is a warning: the files still resolve
+  CHECK(resolve_solver_param_files(options) == 0);
+  // the forward bundle inherits the global (now absolute) param_file
+  CHECK(
+      check_warmstart_algorithm(
+          options.solver_options.param_file.value_or(""),
+          options.sddp_options.forward_solver_options.value_or(SolverOptions {})
+              .algorithm,
+          "forward")
+      == 1);
+}
+
+#ifdef GTOPT_TEST_SOURCE_ROOT
+TEST_CASE(  // NOLINT
+    "bundled converter warm-start files pin no simplex method")
+{
+  const std::filesystem::path root {GTOPT_TEST_SOURCE_ROOT};
+  for (const auto* conv : {"plp2gtopt", "plexos2gtopt"}) {
+    const auto dir = root / "scripts" / conv / "solvers";
+    if (!std::filesystem::is_directory(dir)) {
+      continue;
+    }
+    for (const auto& sib : warmstart_siblings) {
+      const auto* pairs =
+          cached_solver_param_file(dir / std::string {sib.file});
+      if (pairs == nullptr) {
+        continue;
+      }
+      INFO(conv << "/" << sib.file);
+      CHECK_FALSE(warmstart_pinned_algorithm(*pairs, sib.dialect).has_value());
+    }
+  }
+}
+#endif

@@ -1,0 +1,166 @@
+{
+ "options": {
+  "annual_discount_rate": 0.0,
+  "output_format": "csv",
+  "output_compression": "uncompressed",
+  "model_options": {
+   "use_single_bus": true,
+   "demand_fail_cost": 10000,
+   "scale_objective": 1
+  }
+ },
+ "simulation": {
+  "block_array": [
+   {
+    "uid": 1,
+    "duration": 1
+   },
+   {
+    "uid": 2,
+    "duration": 1
+   },
+   {
+    "uid": 3,
+    "duration": 1
+   },
+   {
+    "uid": 4,
+    "duration": 1
+   },
+   {
+    "uid": 5,
+    "duration": 1
+   },
+   {
+    "uid": 6,
+    "duration": 1
+   },
+   {
+    "uid": 7,
+    "duration": 1
+   },
+   {
+    "uid": 8,
+    "duration": 1
+   }
+  ],
+  "stage_array": [
+   {
+    "uid": 1,
+    "first_block": 0,
+    "count_block": 8,
+    "chronological": true
+   }
+  ],
+  "scenario_array": [
+   {
+    "uid": 1
+   }
+  ]
+ },
+ "system": {
+  "name": "uc_battery_modes",
+  "bus_array": [
+   {
+    "uid": 1,
+    "name": "b1"
+   }
+  ],
+  "demand_array": [
+   {
+    "uid": 1,
+    "name": "load",
+    "bus": 1,
+    "lmax": [
+     [
+      60,
+      60,
+      55,
+      90,
+      135,
+      140,
+      110,
+      70
+     ]
+    ]
+   }
+  ],
+  "generator_array": [
+   {
+    "uid": 1,
+    "name": "base",
+    "bus": 1,
+    "gcost": [
+     [
+      20.0,
+      20.2,
+      20.4,
+      20.6,
+      20.8,
+      21.0,
+      21.2,
+      21.4
+     ]
+    ],
+    "capacity": 100
+   },
+   {
+    "uid": 2,
+    "name": "peaker",
+    "bus": 1,
+    "gcost": [
+     [
+      85.0,
+      85.0,
+      85.0,
+      85.0,
+      86.0,
+      87.0,
+      85.5,
+      85.0
+     ]
+    ],
+    "capacity": 100
+   }
+  ],
+  "battery_array": [
+   {
+    "uid": 1,
+    "name": "bess",
+    "bus": 1,
+    "input_efficiency": 0.95,
+    "output_efficiency": 0.95,
+    "annual_standing_loss": 0.0,
+    "emin": 0,
+    "emax": 60,
+    "eini": 10,
+    "efin": 10,
+    "pmax_charge": 25,
+    "pmax_discharge": 25,
+    "pmin_charge": 10,
+    "pmin_discharge": 8,
+    "daily_cycle": false
+   }
+  ],
+  "commitment_array": [
+   {
+    "uid": 1,
+    "name": "uc_bess_gen",
+    "battery": "bess",
+    "mode": "discharge",
+    "relax": false,
+    "startup_cost": 40,
+    "min_up_time": 2
+   },
+   {
+    "uid": 2,
+    "name": "uc_bess_dem",
+    "battery": "bess",
+    "mode": "charge",
+    "relax": false,
+    "startup_cost": 25,
+    "min_up_time": 3
+   }
+  ]
+ }
+}

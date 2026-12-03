@@ -573,6 +573,110 @@ class TestSddpPerPhaseProvision:
 
 
 # ---------------------------------------------------------------------------
+# plplajam.dat per-stage overrides -> PAMPL stage sets
+# ---------------------------------------------------------------------------
+
+# One manual withdrawal (etapa 3) and one forced El Toro flow (etapa 2).
+# The CEN base file lists none, so the laja template never emitted its
+# ``set ... within stage`` / ``param p{S}`` block in the base fixture.
+_MANUAL_ROW = "3   10.0  5.0  0.0  0.0"
+_FORCED_ROW = "2  40.0"
+
+
+def _add_laja_stage_overrides(src: Path) -> None:
+    path = src / "plplajam.dat"
+    text = path.read_text("latin-1")
+    for header, row in (
+        (r"# Etapa\s+1oReg\s+2oReg\s+Emer\s+Saltos", _MANUAL_ROW),
+        (r"# NEtapa\s+QGxElToro", _FORCED_ROW),
+    ):
+        text, count = re.subn(
+            rf"(# Etapas\s*\n)0(\s*\n{header}[^\n]*\n)",
+            lambda m, row=row: f"{m.group(1)}1{m.group(2)}{row}\n",
+            text,
+            count=1,
+        )
+        assert count == 1, header
+    path.write_text(text, "latin-1")
+
+
+@pytest.fixture(scope="module", name="overrides")
+def _overrides_fixture(gtopt, tmp_path_factory) -> _Results:
+    case = _convert(
+        tmp_path_factory.mktemp("irr_overrides"),
+        "both",
+        patch=_add_laja_stage_overrides,
+    )
+    return _solve(gtopt, case, "--solver", "highs")
+
+
+class TestLajaStageOverrides:
+    """Laja + Maule expanded with the plplajam per-stage overrides.
+
+    The laja template emits ``set FORCED_FLOW_STAGES within stage := 2;``
+    and ``param forced_flow{FORCED_FLOW_STAGES} := 2 40.0;`` (plus the
+    four manual-withdrawal params).  gtopt must parse them, load every
+    constraint of both agreements and solve the case with HiGHS.
+    """
+
+    def test_template_emits_stage_sets(self, overrides):
+        text = (overrides.case / "laja.pampl").read_text("utf-8")
+        assert re.search(r"^set FORCED_FLOW_STAGES within stage := 2 ;", text, re.M)
+        assert re.search(
+            r"^set MANUAL_WITHDRAWAL_STAGES within stage := 3 ;", text, re.M
+        )
+        assert re.search(r"^param forced_flow\{FORCED_FLOW_STAGES\} :=", text, re.M)
+
+    def test_python_checker_accepts_expansion(self, overrides):
+        # pylint: disable-next=import-outside-toplevel
+        from gtopt_check_pampl._checks import Severity, run_all_checks
+
+        for name in ("laja.pampl", "maule.pampl"):
+            source = (overrides.case / name).read_text("utf-8")
+            critical = [
+                f for f in run_all_checks(source) if f.severity == Severity.CRITICAL
+            ]
+            assert not critical, (name, critical)
+
+    def test_optimal(self, overrides):
+        status = pd.read_csv(overrides.root / "solution.csv")
+        assert (status["status_name"] == "optimal").all(), status
+
+    def test_stage_params_reach_the_planning(self, overrides):
+        params = {p["name"]: p for p in overrides.system.get("user_param_array", [])}
+        forced = params["forced_flow"]
+        assert forced["stage_uids"] == [2]
+        assert forced["stage_values"] == pytest.approx([40.0])
+        manual = params["manual_q_1o_reg"]
+        assert manual["stage_uids"] == [3]
+        assert manual["stage_values"] == pytest.approx([10.0])
+
+    def test_every_pampl_constraint_is_assembled(self, gtopt, overrides):
+        case = overrides.case
+        lp_stem = case / "e2e_overrides"
+        res = _run_gtopt(
+            gtopt,
+            case,
+            "--solver",
+            "highs",
+            "--lp-only",
+            "--lp-file",
+            str(lp_stem),
+            "--lp-compression",
+            "none",
+        )
+        assert res.returncode == 0, res.stdout + res.stderr
+        lp_text = "\n".join(
+            p.read_text("utf-8", errors="replace")
+            for p in case.glob("e2e_overrides*.lp")
+        ).lower()
+        names = _pampl_constraints(case)
+        assert names
+        missing = [n for n in names if f"{n.lower()}_constraint" not in lp_text]
+        assert not missing, f"PAMPL constraints without LP rows: {missing}"
+
+
+# ---------------------------------------------------------------------------
 # Broken references fail loudly
 # ---------------------------------------------------------------------------
 

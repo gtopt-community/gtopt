@@ -1,0 +1,236 @@
+{
+ "tri3_base": {
+  "description": "no N-1",
+  "expect": "optimal",
+  "objective": 4500.0,
+  "rtol": 1e-06,
+  "atol": 0.0001,
+  "checks": [
+   {
+    "file": "Generator/generation_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 450.0
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 0.0
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 150.0
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 300.0
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": 150.0
+   }
+  ],
+  "binding": [],
+  "cross_checks": [
+   "copies_gap",
+   "lodf_err"
+  ]
+ },
+ "tri3_n1": {
+  "description": "N-1 all lines, STE",
+  "expect": "optimal",
+  "objective": 10500.0,
+  "rtol": 1e-06,
+  "atol": 0.0001,
+  "checks": [
+   {
+    "file": "Generator/generation_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 300.0
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 150.0
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 50.0
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 250.0
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": 200.0
+   }
+  ],
+  "binding": [
+   "ctg_l1_3|l1_2"
+  ],
+  "cross_checks": [
+   "copies_gap",
+   "lodf_err"
+  ]
+ },
+ "pjm5_base": {
+  "description": "no N-1 (= PowerModels DCP 17479.90)",
+  "expect": "optimal",
+  "objective": 17479.896925,
+  "rtol": 1e-06,
+  "atol": 0.0001,
+  "checks": [
+   {
+    "file": "Generator/generation_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 40.0
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 170.0
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 5,
+    "stage": 1,
+    "value": 466.505154
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 249.716765
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 186.788389
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": -226.505154
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 4,
+    "stage": 1,
+    "value": -50.283235
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 6,
+    "stage": 1,
+    "value": -240.0
+   }
+  ],
+  "cross_checks": [
+   "copies_gap",
+   "lodf_err"
+  ]
+ },
+ "pjm5_n1": {
+  "description": "N-1 all lines (rate A = B = C)",
+  "expect": "optimal",
+  "objective": 22869.59596,
+  "rtol": 1e-06,
+  "atol": 0.0001,
+  "checks": [
+   {
+    "file": "Generator/generation_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 40.0
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 170.0
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": 464.040404
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 4,
+    "stage": 1,
+    "value": 85.959596
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 5,
+    "stage": 1,
+    "value": 240.0
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 164.531659
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 131.870784
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": -86.402443
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 4,
+    "stage": 1,
+    "value": -135.468341
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 5,
+    "stage": 1,
+    "value": 28.572063
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 6,
+    "stage": 1,
+    "value": -153.597557
+   }
+  ],
+  "binding": [
+   "ctg_l1_4|l4_5",
+   "ctg_l1_5|l4_5"
+  ],
+  "cross_checks": [
+   "copies_gap",
+   "lodf_err"
+  ]
+ }
+}

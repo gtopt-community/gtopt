@@ -19,8 +19,8 @@ def get_mermaid_summary(planning: dict[str, Any]) -> str:
             json.dump(planning, tmp)
             tmp_path = tmp.name
 
-        result = subprocess.run(
-            [
+        result = subprocess.run(  # noqa: S603 - argument list, no shell
+            [  # noqa: S607 - tool resolved on PATH
                 "gtopt_diagram",
                 tmp_path,
                 "--format",

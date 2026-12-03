@@ -298,7 +298,7 @@ def _run_one_test(
 
         t0 = time.monotonic()
         try:
-            proc = subprocess.run(
+            proc = subprocess.run(  # noqa: S603 - argument list, no shell
                 cmd,
                 capture_output=True,
                 text=True,
@@ -493,7 +493,7 @@ def run_cpp_solver_tests(
 
     t0 = time.monotonic()
     try:
-        proc = subprocess.run(
+        proc = subprocess.run(  # noqa: S603 - argument list, no shell
             cmd,
             capture_output=True,
             text=True,
@@ -593,22 +593,81 @@ def run_solver_tests(
     return _run_builtin_solver_tests(gtopt_bin, solver, timeout=timeout)
 
 
-def list_available_solvers(gtopt_bin: str, *, timeout: float = 10.0) -> list[str]:
-    """Return the list of available LP solver names reported by gtopt.
+#: Bound on one ``gtopt --solvers`` run.  gtopt itself bounds each plugin
+#: validation probe (a fork child, retried once on a transient failure),
+#: so this administrative limit only guards against a wedged binary.  It is
+#: deliberately generous: a short limit on a loaded host killed the listing
+#: and every solver looked unavailable.
+LIST_SOLVERS_TIMEOUT = 600.0
 
-    Runs ``gtopt --solvers`` and parses the output.  Returns an empty list
-    if the binary is unavailable or reports no solvers.
+#: Section headers of ``gtopt --solvers`` whose indented lines explain why a
+#: plugin or solver is missing from the list.
+_PROBLEM_SECTIONS = ("Plugin load errors:", "Refused plugins:")
+
+#: gtopt log lines (stderr) about a solver dropped by the validation probe.
+_PROBE_LOG_RE = re.compile(
+    r"Validation of solver|failed validation|is unavailable: license"
+)
+
+
+@dataclass
+class SolverListing:
+    """Solvers reported by ``gtopt --solvers`` and why others are missing."""
+
+    solvers: list[str] = field(default_factory=list)
+    #: Reasons a solver/plugin is missing: gtopt's load errors, probe
+    #: warnings, or why the listing itself failed.
+    problems: list[str] = field(default_factory=list)
+
+    def reasons_for(self, solver: str) -> list[str]:
+        """The problems that name *solver* (all of them when none does)."""
+        named = [p for p in self.problems if f"'{solver}'" in p or solver in p]
+        return named or list(self.problems)
+
+
+def _listing_problems(stdout: str, stderr: str) -> list[str]:
+    problems: list[str] = []
+    section = False
+    for line in stdout.splitlines():
+        if line.strip() in _PROBLEM_SECTIONS:
+            section = True
+            continue
+        if section:
+            if line.startswith("  ") and line.strip():
+                problems.append(line.strip())
+                continue
+            section = False
+    for line in stderr.splitlines():
+        if _PROBE_LOG_RE.search(line) and line.strip() not in problems:
+            problems.append(line.strip())
+    return problems
+
+
+def probe_available_solvers(
+    gtopt_bin: str, *, timeout: float = LIST_SOLVERS_TIMEOUT
+) -> SolverListing:
+    """Run ``gtopt --solvers``; return the solvers and the problems seen.
+
+    Unlike :func:`list_available_solvers` nothing is dropped silently: a
+    binary that cannot run, a listing that did not finish, and every
+    solver gtopt removed (with gtopt's own reason, e.g. a failed
+    validation probe) end up in :attr:`SolverListing.problems`.
     """
     try:
-        proc = subprocess.run(
+        proc = subprocess.run(  # noqa: S603 - argument list, no shell
             [gtopt_bin, "--solvers"],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=timeout,
             check=False,
         )
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return []
+    except FileNotFoundError as exc:
+        return SolverListing(problems=[f"cannot run {gtopt_bin}: {exc}"])
+    except subprocess.TimeoutExpired:
+        return SolverListing(
+            problems=[f"'{gtopt_bin} --solvers' did not finish in {timeout:.0f} s"]
+        )
 
     solvers: list[str] = []
     for line in proc.stdout.splitlines():
@@ -618,4 +677,20 @@ def list_available_solvers(gtopt_bin: str, *, timeout: float = 10.0) -> list[str
         m = re.match(r"^\s+(\w[\w\-]*)$", line)
         if m:
             solvers.append(m.group(1))
-    return solvers
+    stderr = proc.stderr if isinstance(proc.stderr, str) else ""
+    problems = _listing_problems(proc.stdout, stderr)
+    if proc.returncode != 0:
+        problems.append(f"'{gtopt_bin} --solvers' exited with code {proc.returncode}")
+    return SolverListing(solvers=solvers, problems=problems)
+
+
+def list_available_solvers(
+    gtopt_bin: str, *, timeout: float = LIST_SOLVERS_TIMEOUT
+) -> list[str]:
+    """Return the list of available LP solver names reported by gtopt.
+
+    Runs ``gtopt --solvers`` and parses the output.  Returns an empty list
+    if the binary is unavailable or reports no solvers; use
+    :func:`probe_available_solvers` to also learn *why*.
+    """
+    return probe_available_solvers(gtopt_bin, timeout=timeout).solvers

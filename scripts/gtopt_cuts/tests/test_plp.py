@@ -1,0 +1,328 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
+"""plp2gtopt writes certified boundary cuts directly."""
+
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+from pathlib import Path
+
+import pytest
+
+from gtopt_cuts.canonical import CutRow, CutTable, read_cut_csv
+from gtopt_cuts.converter import planning_discount_rate, planning_phases
+from gtopt_cuts.manifest import load_manifest, sha256_file, signature_path_for
+from gtopt_cuts.plp import CutValidationError, certify_plp_boundary_cuts
+from gtopt_cuts.splice import (
+    SpliceOverrides,
+    SpliceTarget,
+    discount_factor_at,
+    plan_splice,
+)
+from gtopt_cuts.signing import generate_keypair, load_trusted_keys, write_keypair
+from gtopt_cuts.verify import verify_cut_file
+from plp2gtopt.main import main as plp2gtopt_main
+
+CASE = Path(__file__).resolve().parents[2] / "cases" / "plp_hydro_4b"
+GRADS = "-0.10, -0.20, 0.0, -0.05, -0.01, -0.02, -0.03, -0.04, -0.05, -0.06"
+
+
+@pytest.fixture(name="plp_case")
+def plp_case_dir(tmp_path: Path) -> Path:
+    """plp_hydro_4b with two synthetic boundary planes (stage 3)."""
+    case = tmp_path / "case"
+    shutil.copytree(CASE, case)
+    (case / "plpplem2.dat").write_text(
+        "#IPDNumIte, IEtapa, ISimul, LDPhiPrv, GradX...\n"
+        f"  1,  3,  1,  1000.5, {GRADS}\n"
+        f"  2,  3,  1,  1500.0, {GRADS}\n",
+        encoding="ascii",
+    )
+    return case
+
+
+@pytest.fixture(name="keypair")
+def key_pair(tmp_path: Path) -> tuple[Path, Path]:
+    """A throwaway key pair; the public key alone in a trust dir."""
+    key = generate_keypair()
+    trust = tmp_path / "trust"
+    trust.mkdir()
+    write_keypair(key, tmp_path / "k.key", trust / "k.pub")
+    return tmp_path / "k.key", trust
+
+
+def _convert(case: Path, out: Path, *extra: str) -> Path:
+    try:
+        plp2gtopt_main(["-i", str(case), "-o", str(out), *extra])
+    except SystemExit as exc:
+        assert exc.code in (0, None)
+    return out / "boundary_cuts.csv"
+
+
+def test_signed_import_verifies(plp_case: Path, keypair, tmp_path: Path) -> None:
+    key, trust = keypair
+    csv = _convert(plp_case, tmp_path / "out", "--cut-sign-key", str(key))
+    r = verify_cut_file(csv, load_trusted_keys(trust))
+    assert r.payload_ok and r.trusted, r.problems
+    loaded = load_manifest(csv)
+    assert loaded is not None
+    m, _ = loaded
+    assert m["origin"] == "plp"
+    assert m["status"] == "imported"
+    assert m["certification"]["level"] == "imported"
+    assert m["discount"]["probability_folded"] is False
+    # source hashes are the hashes of the PLP inputs
+    files = {f["name"]: f["sha256"] for f in m["source"]["files"]}
+    assert files["plpplem2.dat"] == sha256_file(plp_case / "plpplem2.dat")
+    assert files["plpplem1.dat"] == sha256_file(plp_case / "plpplem1.dat")
+    # horizon / phases from the generated planning
+    planning = json.loads((tmp_path / "out" / "out.json").read_text(encoding="utf-8"))
+    sim = planning["simulation"]
+    assert m["horizon"]["num_stages"] == len(sim["stage_array"])
+    hours = sum(float(b["duration"]) for b in sim["block_array"])
+    assert m["horizon"]["hours"] == pytest.approx(hours)
+    assert m["representative"]["hours"] == pytest.approx(hours)
+    # per-coefficient identity: one state per PLP embalse, physical units
+    assert [s["name"] for s in m["states"]][:2] == ["LMAULE", "CIPRESES"]
+    assert m["states"][0]["coefficient"]["unit"] == "USD/hm3"
+    assert "$/dam3" in m["states"][0]["source_variable"]
+    # the converter's CSV is kept byte for byte and hashed as written
+    assert m["payload"]["file_sha256"] == sha256_file(csv)
+    assert m["payload"]["num_cuts"] == 2
+
+
+def test_unsigned_import_warns(
+    plp_case: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        csv = _convert(plp_case, tmp_path / "out")
+    assert "UNSIGNED" in caplog.text
+    loaded = load_manifest(csv)
+    assert loaded is not None and loaded[0]["status"] == "uncertified"
+    assert not signature_path_for(csv).exists()
+    assert verify_cut_file(csv, []).payload_ok
+
+
+def test_no_cut_manifest(plp_case: Path, tmp_path: Path) -> None:
+    csv = _convert(plp_case, tmp_path / "out", "--no-cut-manifest")
+    assert csv.is_file()
+    assert load_manifest(csv) is None
+
+
+def test_validate_failure_raises(
+    plp_case: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    csv = _convert(plp_case, tmp_path / "out", "--no-cut-manifest")
+
+    class _Res:
+        ok = False
+        violations = ["cut #0 exceeds the cost-to-go"]
+
+    monkeypatch.setattr("gtopt_cuts.converter.validate_cuts", lambda *a, **k: _Res())
+    planning = json.loads((tmp_path / "out" / "out.json").read_text(encoding="utf-8"))
+    with pytest.raises(CutValidationError, match="invalid cut"):
+        certify_plp_boundary_cuts(
+            csv,
+            planning=planning,
+            input_dir=plp_case,
+            reservoir_names=read_cut_csv(csv).states,
+            name_alias=None,
+            grad_scale=1000.0,
+            mode=None,
+            num_scenarios=None,
+            validate=(tmp_path / "tail.json", "gtopt"),
+        )
+
+
+def test_validate_success_is_validated(
+    plp_case: Path, keypair, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key, _ = keypair
+    csv = _convert(plp_case, tmp_path / "out", "--no-cut-manifest")
+
+    class _Res:
+        ok = True
+        violations: list[str] = []
+
+    monkeypatch.setattr("gtopt_cuts.converter.validate_cuts", lambda *a, **k: _Res())
+    from gtopt_cuts.plp import load_sign_key  # noqa: PLC0415
+
+    planning = json.loads((tmp_path / "out" / "out.json").read_text(encoding="utf-8"))
+    certify_plp_boundary_cuts(
+        csv,
+        planning=planning,
+        input_dir=plp_case,
+        reservoir_names=read_cut_csv(csv).states,
+        name_alias={"LMAULE": "MAULE"},
+        grad_scale=1000.0,
+        mode="combined",
+        num_scenarios=4,
+        sign_key=load_sign_key(key),
+        validate=(tmp_path / "tail.json", "gtopt"),
+    )
+    loaded = load_manifest(csv)
+    assert loaded is not None
+    m = loaded[0]
+    assert m["status"] == "validated"
+    assert m["states"][0]["name"] == "MAULE"
+    assert "/NVarPhi=4" in m["states"][0]["source_variable"]
+
+
+def test_plp_cut_format_parquet(plp_case: Path, keypair, tmp_path: Path) -> None:
+    """``--cut-format parquet``: certified Parquet, same hash and signature."""
+    # pylint: disable-next=import-outside-toplevel
+    from gtopt_cuts.parquet_io import detect_format, load_cut_file
+
+    key, trust = keypair
+    out = tmp_path / "out"
+    csv = _convert(plp_case, out, "--cut-sign-key", str(key), "--cut-format", "parquet")
+    pqf = out / "boundary_cuts.parquet"
+    assert detect_format(pqf) == "parquet"
+    keys = load_trusted_keys(trust)
+    r_pq = verify_cut_file(pqf, keys)
+    assert r_pq.trusted, r_pq.problems
+    assert r_pq.payload_sha256 == verify_cut_file(csv, keys).payload_sha256
+    assert load_cut_file(pqf).manifest_embedded
+    planning = json.loads((out / "out.json").read_text(encoding="utf-8"))
+    (fc,) = planning["system"]["future_cost_array"]
+    assert fc["cuts_file"] == "boundary_cuts.parquet"
+
+
+def test_bad_cut_format_rejected(tmp_path: Path) -> None:
+    # pylint: disable-next=import-outside-toplevel
+    from gtopt_cuts.converter import certify_converted_cuts
+
+    with pytest.raises(ValueError, match="unknown cut format"):
+        certify_converted_cuts(
+            tmp_path / "x.csv",
+            origin="plp",
+            tool="t",
+            version="",
+            planning={},
+            states=[],
+            source={},
+            layout="",
+            cut_format="xml",
+        )
+
+
+def test_manifest_carries_discount_and_phases(plp_case: Path, tmp_path: Path) -> None:
+    """The PV-offset splice needs the source rate, the phase times and the
+    factor the cuts carry; plp2gtopt keeps PLP's discount in the stage
+    ``discount_factor`` (1/FactTasa), so the phase table records it."""
+    out = tmp_path / "out"
+    csv = _convert(plp_case, out, "--discount-rate", "0.07")
+    loaded = load_manifest(csv)
+    assert loaded is not None
+    m, _ = loaded
+    planning = json.loads((out / "out.json").read_text(encoding="utf-8"))
+    sim = planning["simulation"]
+    assert m["discount"]["annual_discount_rate"] == pytest.approx(0.07)
+    assert m["source"]["discount_rate_from"] == "simulation.annual_discount_rate"
+    phases = m["horizon"]["phases"]
+    assert phases, "the phase table must be present"
+    assert phases[-1]["end_hours"] == pytest.approx(m["horizon"]["hours"])
+    assert sum(p["num_stages"] for p in phases) == len(sim["stage_array"])
+    last_df = float(sim["stage_array"][-1].get("discount_factor", 1.0))
+    end = phases[-1]["end_hours"]
+    assert phases[-1]["discount_factor_end"] == pytest.approx(
+        discount_factor_at(0.07, end) * last_df
+    )
+    assert m["discount"]["stage_discount_overrides"] is (
+        any(float(s.get("discount_factor", 1.0)) != 1.0 for s in sim["stage_array"])
+    )
+
+
+def test_planning_discount_rate_precedence() -> None:
+    assert planning_discount_rate(
+        {
+            "simulation": {"annual_discount_rate": 0.1},
+            "options": {"annual_discount_rate": 0.2},
+        }
+    ) == (0.1, "simulation.annual_discount_rate")
+    assert planning_discount_rate({"options": {"annual_discount_rate": 0.2}}) == (
+        0.2,
+        "options.annual_discount_rate",
+    )
+    rate, origin = planning_discount_rate({})
+    assert rate == 0.0 and origin.startswith("default")
+
+
+def _two_phase_planning(overrides: list[float | None]) -> dict:
+    stages = []
+    for i, df in enumerate(overrides):
+        st: dict = {"uid": i + 1, "first_block": i, "count_block": 1}
+        if df is not None:
+            st["discount_factor"] = df
+        stages.append(st)
+    return {
+        "simulation": {
+            "annual_discount_rate": 0.05,
+            "block_array": [
+                {"uid": i + 1, "duration": 8760.0} for i in range(len(stages))
+            ],
+            "stage_array": stages,
+            "phase_array": [
+                {"uid": 1, "first_stage": 0, "count_stage": 2},
+                {"uid": 2, "first_stage": 2, "count_stage": len(stages) - 2},
+            ],
+        }
+    }
+
+
+def test_planning_phases_factors() -> None:
+    # no overrides: the annual factor at each phase end (gtopt's rule)
+    phases, ov = planning_phases(_two_phase_planning([None, None, None]), 0.05)
+    assert not ov
+    assert [p["uid"] for p in phases] == [1, 2]
+    assert [p["end_hours"] for p in phases] == [17520.0, 26280.0]
+    assert phases[0]["discount_factor_end"] == pytest.approx(
+        discount_factor_at(0.05, 17520.0)
+    )
+    # overrides: the first stage after the phase, the last stage at the end
+    phases, ov = planning_phases(_two_phase_planning([1.0, 0.9, 0.8]), 0.05)
+    assert ov
+    assert phases[0]["discount_factor_end"] == pytest.approx(
+        discount_factor_at(0.05, 17520.0) * 0.8
+    )
+    assert phases[1]["discount_factor_end"] == pytest.approx(
+        discount_factor_at(0.05, 26280.0) * 0.8
+    )
+    # default phase (uid 0) and inactive phases / empty phases skipped
+    plan = _two_phase_planning([None, None, None])
+    del plan["simulation"]["phase_array"]
+    phases, _ = planning_phases(plan, 0.0)
+    assert [(p["uid"], p["num_stages"]) for p in phases] == [(0, 3)]
+    plan = _two_phase_planning([None, None, None])
+    plan["simulation"]["phase_array"].append({"uid": 3, "first_stage": 3})
+    plan["simulation"]["phase_array"][0]["active"] = 0
+    phases, _ = planning_phases(plan, 0.0)
+    assert [p["uid"] for p in phases] == [2]
+
+
+def test_pv_offset_splice_uses_recorded_factor() -> None:
+    """A boundary splice of a source that overrides stage discounts takes
+    the factor the cuts carry from the manifest, not from the rate."""
+    table = CutTable(states=[], rows=[CutRow(rhs=1.0, coeffs=[])])
+    manifest = {
+        "horizon": {
+            "hours": 26280.0,
+            "phases": [
+                {"uid": 2, "end_hours": 26280.0, "discount_factor_end": 0.6},
+            ],
+        },
+        "representative": {"hours": 26280.0},
+        "discount": {"annual_discount_rate": 0.0, "stage_discount_overrides": True},
+        "units": {"currency": "USD"},
+        "states": [],
+    }
+    tgt = SpliceTarget(horizon_hours=8760.0, annual_discount_rate=0.05)
+    plan = plan_splice(table, manifest, tgt, SpliceOverrides(pv_offset_hours=17520.0))
+    assert plan.time_factor == pytest.approx(discount_factor_at(0.05, 8760.0) / 0.6)
+    assert any("manifest phase table" in line for line in plan.log)
+    # without the recorded factor: the annual rate (0) with a warning
+    manifest["horizon"]["phases"] = []
+    plan = plan_splice(table, manifest, tgt, SpliceOverrides(pv_offset_hours=17520.0))
+    assert plan.time_factor == pytest.approx(discount_factor_at(0.05, 8760.0))
+    assert any("overrides stage discount" in w for w in plan.warnings)

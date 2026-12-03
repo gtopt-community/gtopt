@@ -230,7 +230,7 @@ def reduce_case(case: Case, config: ReduceConfig) -> ReduceResult:
 
     # 1. Local simplify ----------------------------------------------------
     dc_mask = graph.line_is_dc
-    assert dc_mask is not None
+    assert dc_mask is not None  # noqa: S101 - invariant / type narrowing
     simplified_buses = list(graph.bus_uids)
     surviving_uids = list(graph.line_uids)
     surviving_a_uids = [
@@ -608,7 +608,7 @@ def bus_groups_from_csv(case: Case, path: Path) -> dict[int, str]:
             if ref.lstrip("-").isdigit():
                 ref = int(ref)
             uid = resolve_bus_ref(case, ref)
-            assert uid is not None
+            assert uid is not None  # noqa: S101 - invariant / type narrowing
             out[int(uid)] = row["group"].strip()
     return out
 
@@ -636,7 +636,7 @@ def _ac_only_graph(
     with their original identity later.  All buses are kept.
     """
     mask = graph.line_is_dc
-    assert mask is not None
+    assert mask is not None  # noqa: S101 - invariant / type narrowing
     keep = [
         p
         for p in range(graph.n_lines)
@@ -658,7 +658,7 @@ def _ac_only_graph(
 def _dc_endpoint_bus_uids(graph: LineGraph) -> set[int]:
     """Bus uids hosting a DC-line terminal (converter stations)."""
     mask = graph.line_is_dc
-    assert mask is not None
+    assert mask is not None  # noqa: S101 - invariant / type narrowing
     out: set[int] = set()
     for pos in range(graph.n_lines):
         if mask[pos]:

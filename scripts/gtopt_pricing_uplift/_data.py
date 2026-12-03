@@ -38,6 +38,8 @@ class Period:
     duration: float
     stage_index: int
     block_index: int  #: position of the block inside its stage
+    #: position of the scenario in ``scenario_array`` (3-D schedules)
+    scenario_index: int = 0
 
 
 @dataclass
@@ -112,12 +114,12 @@ def load_case(planning_path: Path, case_dir: Path | None = None) -> Case:
             )
 
     total_p = sum(float(sc.get("probability_factor", 1.0)) for sc in scenarios)
-    for sc in scenarios:
+    for sc_idx, sc in enumerate(scenarios):
         suid = int(sc.get("uid", 1))
         prob = float(sc.get("probability_factor", 1.0))
         case.scenario_weight[suid] = prob / total_p if total_p > 0 else 1.0
         case.periods[suid] = [
-            Period(suid, stage, block, dur, s_idx, b_idx)
+            Period(suid, stage, block, dur, s_idx, b_idx, sc_idx)
             for stage, block, dur, s_idx, b_idx in chrono
         ]
 
@@ -174,6 +176,31 @@ def _read_table(path: Path) -> pd.DataFrame:
     return df
 
 
+def _is_3d(value: list[Any]) -> bool:
+    """True for a ``[scenario][stage][block]`` nested list."""
+    for row in value:
+        if isinstance(row, list):
+            for cell in row:
+                return isinstance(cell, list)
+        else:
+            return False
+    return False
+
+
+def _inline_value(value: list[Any], period: Period) -> float | None:
+    """Value of an inline 1-D / 2-D / 3-D schedule array at ``period``."""
+    if value and _is_3d(value):
+        value = value[min(period.scenario_index, len(value) - 1)]
+    if not value:
+        return None
+    row = value[min(period.stage_index, len(value) - 1)]
+    if isinstance(row, list):
+        if not row:
+            return None
+        return float(row[min(period.block_index, len(row) - 1)])
+    return float(row)
+
+
 def sched_value(
     value: Any,
     period: Period,
@@ -185,22 +212,17 @@ def sched_value(
     """Resolve one ``FieldSched`` value at ``period`` (``None`` if unset).
 
     Scalars broadcast; a 1-D array is per stage, a 2-D array per
-    ``[stage][block]``; a string names an input table
-    ``<input_dir>/<Class>/<name>`` (long or wide layout).
+    ``[stage][block]``, a 3-D array per ``[scenario][stage][block]``
+    (e.g. a scenario-indexed ``Generator.gcost``); a string names an
+    input table ``<input_dir>/<Class>/<name>`` (long or wide layout,
+    optional ``scenario`` column).
     """
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
         return float(value)
     if isinstance(value, list):
-        if not value:
-            return None
-        row = value[min(period.stage_index, len(value) - 1)]
-        if isinstance(row, list):
-            if not row:
-                return None
-            return float(row[min(period.block_index, len(row) - 1)])
-        return float(row)
+        return _inline_value(value, period)
     if isinstance(value, str):
         path = find_table_file(build_table_path(input_dir, class_name, value))
         if path is None:

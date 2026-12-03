@@ -26,14 +26,17 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <format>
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <gtopt/basic_types.hpp>
+#include <gtopt/csv_table_writer.hpp>
 #include <gtopt/enum_option.hpp>
 
 namespace gtopt
@@ -62,9 +65,10 @@ inline constexpr auto pricing_mode_entries =
   return std::span {pricing_mode_entries};
 }
 
-/// Default auto-rule threshold [h] for fast-start classification
-/// (`ModelOptions::fast_start_max_hours`).
-inline constexpr double default_fast_start_max_hours = 1.0;
+// The default auto-rule threshold [h] for fast-start classification
+// (`ModelOptions::fast_start_max_hours`) is `[model] fast-start-max-hours`
+// of share/gtopt/gtopt-defaults.conf (handle
+// `default_fast_start_max_hours`, option_defaults.hpp).
 
 /// Fast-start classification of one commitment.
 ///
@@ -99,12 +103,23 @@ struct PricingOutcome
 };
 
 /// Column layout of `pricing.csv` (one row per solved MIP cell; written
-/// by `PlanningLP::write_out` next to `solution.csv`).  Trailing newline
-/// included.
-[[nodiscard]] constexpr std::string_view pricing_csv_header() noexcept
+/// by `PlanningLP::write_out` next to `solution.csv` through `CsvTable`,
+/// so the CSV structure and the quoting of the free-text `reason` belong
+/// to Arrow).
+[[nodiscard]] inline std::vector<CsvColumn> pricing_csv_columns()
 {
-  return "scene,phase,pricing_mode,applied_mode,fallback,attempted,"
-         "relaxed_columns,pinned_columns,status,reason\n";
+  return {
+      {.name = "scene", .kind = CsvKind::number},
+      {.name = "phase", .kind = CsvKind::number},
+      {.name = "pricing_mode", .kind = CsvKind::text},
+      {.name = "applied_mode", .kind = CsvKind::text},
+      {.name = "fallback", .kind = CsvKind::number},
+      {.name = "attempted", .kind = CsvKind::number},
+      {.name = "relaxed_columns", .kind = CsvKind::number},
+      {.name = "pinned_columns", .kind = CsvKind::number},
+      {.name = "status", .kind = CsvKind::number},
+      {.name = "reason", .kind = CsvKind::text},
+  };
 }
 
 /// True when @p o carries anything worth a `pricing.csv` row (a MIP cell
@@ -115,33 +130,48 @@ struct PricingOutcome
   return o.attempted || o.fallback || o.requested != PricingMode::fixed;
 }
 
-/// One `pricing.csv` line for cell (@p scene_uid, @p phase_uid).  The
-/// free-text reason is double-quoted (embedded quotes doubled).
-[[nodiscard]] inline std::string pricing_csv_line(int scene_uid,
-                                                  int phase_uid,
-                                                  const PricingOutcome& o)
+/// The `reason` of a pricing outcome as confidential market mode may
+/// publish it: the fixed category before the first ':' or '(' (solver
+/// messages after it may quote values), and "<redacted>" when even that
+/// holds a digit.  Unchanged when @p confidential is false.
+[[nodiscard]] inline std::string pricing_reason_text(std::string_view reason,
+                                                     bool confidential)
 {
-  std::string reason;
-  reason.reserve(o.reason.size() + 2);
-  reason.push_back('"');
-  for (const char ch : o.reason) {
-    if (ch == '"') {
-      reason.push_back('"');
-    }
-    reason.push_back(ch);
+  if (!confidential) {
+    return std::string {reason};
   }
-  reason.push_back('"');
-  return std::format("{},{},{},{},{},{},{},{},{},{}\n",
-                     scene_uid,
-                     phase_uid,
-                     enum_name(o.requested),
-                     enum_name(o.applied),
-                     o.fallback ? 1 : 0,
-                     o.attempted ? 1 : 0,
-                     o.relaxed_columns,
-                     o.pinned_columns,
-                     o.status,
-                     reason);
+  auto head = reason.substr(0, reason.find_first_of(":("));
+  while (!head.empty() && head.back() == ' ') {
+    head.remove_suffix(1);
+  }
+  if (std::ranges::any_of(head, [](char ch) { return ch >= '0' && ch <= '9'; }))
+  {
+    return "<redacted>";
+  }
+  return std::string {head};
+}
+
+/// The `pricing.csv` cells of cell (@p scene_uid, @p phase_uid), in
+/// `pricing_csv_columns()` order.  With @p confidential (confidential
+/// market mode) the reason is reduced by pricing_reason_text().
+[[nodiscard]] inline std::vector<std::string> pricing_csv_cells(
+    int scene_uid,
+    int phase_uid,
+    const PricingOutcome& o,
+    bool confidential = false)
+{
+  return {
+      std::format("{}", scene_uid),
+      std::format("{}", phase_uid),
+      std::string {enum_name(o.requested)},
+      std::string {enum_name(o.applied)},
+      o.fallback ? "1" : "0",
+      o.attempted ? "1" : "0",
+      std::format("{}", o.relaxed_columns),
+      std::format("{}", o.pinned_columns),
+      std::format("{}", o.status),
+      pricing_reason_text(o.reason, confidential),
+  };
 }
 
 }  // namespace gtopt

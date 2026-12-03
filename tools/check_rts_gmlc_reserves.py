@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 """Large integration test: RTS-GMLC day with reserves, series and inertia.
 
-Converts one RTS-GMLC day with ``rts_gmlc_to_gtopt --timeseries --reserves
+Converts one RTS-GMLC day with ``rtsgmlc2gtopt --timeseries --reserves
 --inertia`` (sources downloaded into ``--cache-dir`` unless
 ``--no-download``), solves it with gtopt and checks, per hour:
 
@@ -120,7 +120,7 @@ def convert(args: argparse.Namespace, case_path: Path) -> None:
     cmd = [
         sys.executable,
         "-m",
-        "rts_gmlc_to_gtopt",
+        "rtsgmlc2gtopt",
         "--day",
         str(args.day),
         "--cache-dir",

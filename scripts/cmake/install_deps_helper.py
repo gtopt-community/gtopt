@@ -56,7 +56,7 @@ def _pip_install(scripts_dir: str, extra_args: list[str] | None = None) -> int:
         "-e",
         f"{scripts_dir}[dev]",
     ]
-    return subprocess.call(cmd)
+    return subprocess.call(cmd)  # noqa: S603 - argument list, no shell
 
 
 def main() -> int:

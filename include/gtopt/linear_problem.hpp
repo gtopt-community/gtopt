@@ -22,7 +22,9 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -247,6 +249,42 @@ struct FlatLinearProblem
   /// added columns and rows generate labels consistent with the
   /// original names_level configuration.
   LabelMaker label_maker {};
+
+  /// Non-finite entries met by flatten(): a NaN anywhere, or
+  /// ±infinity in a matrix coefficient / objective cost.  Always scanned
+  /// (one `isfinite` per entry).  A NaN coefficient never reaches
+  /// `matval` (the eps filter drops it), so this record is the only
+  /// trace of it.  Consumed by `LinearInterface::note_flat_non_finite`,
+  /// which feeds it into the LP validation stats (and so into
+  /// `LpValidationOptions::non_finite_fatal`).
+  struct NonFinite
+  {
+    static constexpr size_t k_max_entries = 16;
+    struct Entry
+    {
+      std::string kind {};
+      std::string location {};
+      double value {};
+    };
+    size_t count {};  ///< every non-finite entry met
+    std::vector<Entry> entries {};  ///< the first k_max_entries of them
+
+    /// Record one entry; @p make_location is only called (allocating the
+    /// label) while the entry list has room.
+    template<typename MakeLocation>
+    void add(std::string_view kind, double value, MakeLocation&& make_location)
+    {
+      ++count;
+      if (entries.size() < k_max_entries) {
+        entries.push_back(Entry {
+            .kind = std::string {kind},
+            .location = std::forward<MakeLocation>(make_location)(),
+            .value = value,
+        });
+      }
+    }
+  };
+  NonFinite non_finite {};
 };
 
 /// Classify rows by constraint type (the second `_`-delimited token of the
@@ -346,6 +384,17 @@ public:
   [[nodiscard]] constexpr double infinity() const noexcept
   {
     return m_infinity_;
+  }
+
+  /// Name of the LP solver backend this problem is built for (empty =
+  /// the registry default).  Set by the SystemLP flatten path; lets
+  /// element builders adapt to backend capabilities at build time
+  /// (e.g. ``sos2_fallback = binary`` → ``SolverRegistry::
+  /// supports_sos2``).
+  void set_solver_name(std::string name) { m_solver_name_ = std::move(name); }
+  [[nodiscard]] const std::string& solver_name() const noexcept
+  {
+    return m_solver_name_;
   }
 
   /// Accumulate a physical-scale constant into the objective.
@@ -784,6 +833,7 @@ private:
   std::vector<std::vector<index_t>> sos2_sets;
   /// Fast-start commitment columns (see ``add_fast_start_cols``).
   std::vector<index_t> fast_start_cols {};
+  std::string m_solver_name_;  ///< Target backend (empty = default)
   double m_infinity_ {DblMax};  ///< Target infinity for bound normalization
   /// Physical-scale objective constant accumulated via
   /// `add_obj_constant`.  Forwarded into `FlatLinearProblem` by

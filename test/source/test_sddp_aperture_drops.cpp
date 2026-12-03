@@ -23,6 +23,7 @@
 #include <doctest/doctest.h>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/sddp_aperture_drops.hpp>
+#include <gtopt/sddp_enums.hpp>
 #include <gtopt/sddp_method.hpp>
 
 #include "sddp_helpers.hpp"
@@ -220,6 +221,9 @@ auto run_4aperture_fixture(bool soft_efin,
   sddp_opts.enable_api = false;
   sddp_opts.apertures = std::nullopt;  // per-phase aperture lists
   sddp_opts.aperture_solve_mode = ApertureSolveMode::warm;
+  // These tests cover the drop-and-renormalise bookkeeping, which
+  // is no longer the default since feasibility cuts took over.
+  sddp_opts.aperture_infeasibility = ApertureInfeasibilityMode::drop;
   if (max_async_spread > 0) {
     sddp_opts.cut_sharing = CutSharingMode::none;
     sddp_opts.max_async_spread = max_async_spread;

@@ -220,3 +220,75 @@ jobs:
           name: white-paper-pdf
           path: docs/white_paper/main.pdf
           if-no-files-found: warn
+
+  build-manual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+
+      - name: Cache tectonic binary
+        id: cache-tectonic
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.local/bin/tectonic
+          key: tectonic-0.15.0-${{ runner.os }}
+
+      - name: Cache tectonic LaTeX package cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/Tectonic
+          key: tectonic-packages-manual-${{ hashFiles('docs/manual/preamble.tex') }}
+          restore-keys: |
+            tectonic-packages-
+
+      - name: Install tectonic
+        if: steps.cache-tectonic.outputs.cache-hit != 'true'
+        env:
+          TECTONIC_URL: https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.15.0/tectonic-0.15.0-x86_64-unknown-linux-musl.tar.gz
+          TECTONIC_SHA256: dfb82876f2986862996e564fa507a9e576e0c1e3bee63c2c1bd677c2543e6407
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL -o "$RUNNER_TEMP/tectonic.tar.gz" "$TECTONIC_URL"
+          echo "$TECTONIC_SHA256  $RUNNER_TEMP/tectonic.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/tectonic.tar.gz" -C "$HOME/.local/bin" tectonic
+          chmod +x "$HOME/.local/bin/tectonic"
+
+      # A pinned pandoc release checked against its SHA-256.
+      - name: Install pandoc
+        env:
+          PANDOC_URL: https://github.com/jgm/pandoc/releases/download/3.6.4/pandoc-3.6.4-linux-amd64.tar.gz
+          PANDOC_SHA256: 5def6e1ff535e397becce292ee97767a947306150b9fb1488003b67ac3417c5e
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL -o "$RUNNER_TEMP/pandoc.tar.gz" "$PANDOC_URL"
+          echo "$PANDOC_SHA256  $RUNNER_TEMP/pandoc.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/pandoc.tar.gz" -C "$RUNNER_TEMP"
+          install -m 0755 "$RUNNER_TEMP/pandoc-3.6.4/bin/pandoc" "$HOME/.local/bin/pandoc"
+
+      - name: Add tools to PATH
+        run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install cairosvg (SVG figures)
+        run: pip install "cairosvg==2.9.1"
+
+      - name: Check the manual index and public text
+        run: python docs/manual/build_manual.py --check
+
+      - name: Build the user manual PDF
+        run: python docs/manual/build_manual.py
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: user-manual-pdf
+          path: docs/manual/build/gtopt-manual.pdf
+          if-no-files-found: error

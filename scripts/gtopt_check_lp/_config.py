@@ -24,6 +24,7 @@ from gtopt_config import (
 
 from . import _colors as col
 from ._ai import _AI_DEFAULT_MODEL, _AI_DEFAULT_PROVIDER, _AI_PROVIDERS
+from ._timeout import DEFAULT_SOLVER_TIMEOUT, MAX_SOLVER_TIMEOUT
 
 _SECTION = "gtopt_check_lp"
 _OLD_CONFIG_PATH = Path.home() / ".gtopt_check_lp.conf"
@@ -32,7 +33,7 @@ _OLD_CONFIG_PATH = Path.home() / ".gtopt_check_lp.conf"
 _TOOL_DEFAULTS: dict[str, str] = {
     "email": "",
     "solver": "auto",
-    "timeout": "5",
+    "timeout": str(DEFAULT_SOLVER_TIMEOUT),
     "neos_url": "https://neos-server.org:3333",
 }
 
@@ -54,7 +55,7 @@ def read_git_email() -> str:
     if git_bin is None:
         return ""
     try:
-        result = subprocess.run(
+        result = subprocess.run(  # noqa: S603 - argument list, no shell
             [git_bin, "config", "--global", "user.email"],
             capture_output=True,
             text=True,
@@ -288,13 +289,18 @@ def run_interactive_setup(config_path: Path, use_color: bool = True) -> dict[str
     cfg["solver"] = solver
 
     # ── Timeout ────────────────────────────────────────────────────────────
-    current_timeout = cfg.get("timeout", "5")
+    current_timeout = cfg.get("timeout", str(DEFAULT_SOLVER_TIMEOUT))
     timeout_str = _prompt("  Default solver timeout in seconds", current_timeout)
     try:
-        int(timeout_str)
+        seconds = int(timeout_str)
+        if not 1 <= seconds <= MAX_SOLVER_TIMEOUT:
+            raise ValueError(timeout_str)
         cfg["timeout"] = timeout_str
     except ValueError:
-        print(f"  Invalid timeout '{timeout_str}', keeping {current_timeout}")
+        print(
+            f"  Invalid timeout '{timeout_str}' (1..{MAX_SOLVER_TIMEOUT} s), "
+            f"keeping {current_timeout}"
+        )
         cfg["timeout"] = current_timeout
 
     # ── Color ──────────────────────────────────────────────────────────────

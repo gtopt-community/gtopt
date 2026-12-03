@@ -11,7 +11,6 @@
 #include <cmath>
 #include <format>
 #include <ranges>
-#include <stdexcept>
 #include <utility>
 
 #include <gtopt/ampl_variable.hpp>
@@ -27,6 +26,7 @@
 #include <gtopt/sparse_row.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
+#include <gtopt/utils.hpp>
 #include <gtopt/warn_once.hpp>
 #include <spdlog/spdlog.h>
 
@@ -150,8 +150,14 @@ bool GasPipeLP::add_to_lp(SystemContext& sc,
 
   const auto fmax_opt = fmax_.at(stage_uid);
   if (!fmax_opt) {
-    throw std::runtime_error(
-        std::format("GasPipe '{}': fmax is required", pipe.name));
+    fail_lp(*this,
+            scenario,
+            stage,
+            {
+                .field = "fmax",
+                .value = "unset",
+                .expected = "the pipe capacity (required)",
+            });
   }
   // Auto-fix (behaviour kept; validate_planning should reject it): a
   // negative fmax is clamped to 0 — warn once per element.
@@ -166,11 +172,14 @@ bool GasPipeLP::add_to_lp(SystemContext& sc,
   const auto& go = sc.options().gas_options();
   const auto mode = pipe.weymouth_mode_enum();
   if (!mode) {
-    throw std::runtime_error(
-        std::format("GasPipe '{}': unknown weymouth_mode '{}' (radial, "
-                    "linearized, none)",
-                    pipe.name,
-                    pipe.weymouth_mode.value_or("")));
+    fail_lp(*this,
+            scenario,
+            stage,
+            {
+                .field = "weymouth_mode",
+                .value = pipe.weymouth_mode.value_or(""),
+                .expected = "radial, linearized or none",
+            });
   }
   if (*mode == GasWeymouthMode::none) {
     // Capacity-only arc a → b (a transfer through a parallel system):
@@ -203,15 +212,32 @@ bool GasPipeLP::add_to_lp(SystemContext& sc,
       elevation_exponent(node_a.elevation(), node_b.elevation(), go);
   exp_s_ = std::exp(s_elev);
   k_eff_ = weymouth_k(go) * gas::elevation_k_factor(s_elev);
+  // K is written into every Weymouth row: a pipe without weymouth_k and
+  // without diameter / length (or a zero gas constant) gives inf / NaN.
+  // validate_planning rejects the inputs; guarded for the library path.
+  if (!is_finite_positive(k_eff_) || !std::isfinite(exp_s_)) {
+    fail_lp(*this,
+            scenario,
+            stage,
+            {
+                .field = "weymouth_k",
+                .value = std::format("K = {}, e^s = {}", k_eff_, exp_s_),
+                .expected = "a finite K > 0 (set weymouth_k, or diameter and "
+                            "length > 0)",
+            });
+  }
   const double kw = k_eff_;
   linearized_ = *mode == GasWeymouthMode::linearized;
   const auto linearization = pipe.linearization_enum();
   if (!linearization) {
-    throw std::runtime_error(
-        std::format("GasPipe '{}': unknown linearization '{}' (secant, "
-                    "tangent)",
-                    pipe.name,
-                    pipe.linearization.value_or("")));
+    fail_lp(*this,
+            scenario,
+            stage,
+            {
+                .field = "linearization",
+                .value = pipe.linearization.value_or(""),
+                .expected = "secant or tangent",
+            });
   }
   tangent_lin_ = *linearization == GasLinearization::tangent;
   const double fmin = go.slp_min_flow_fraction() * fmax;
@@ -229,13 +255,26 @@ bool GasPipeLP::add_to_lp(SystemContext& sc,
   }
 
   const int nseg = std::max(1, pipe.segments.value_or(kDefaultSegments));
+  if (nseg > GasPipe::max_segments) {
+    fail_lp(*this,
+            scenario,
+            stage,
+            {
+                .field = "segments",
+                .value = std::format("{}", nseg),
+                .expected = "at most GasPipe::max_segments (1000)",
+            });
+  }
   const auto layout = pipe.tangent_layout_enum();
   if (!layout) {
-    throw std::runtime_error(
-        std::format("GasPipe '{}': unknown tangent_layout '{}' (uniform, "
-                    "relative_pressure)",
-                    pipe.name,
-                    pipe.tangent_layout.value_or("")));
+    fail_lp(*this,
+            scenario,
+            stage,
+            {
+                .field = "tangent_layout",
+                .value = pipe.tangent_layout.value_or(""),
+                .expected = "uniform or relative_pressure",
+            });
   }
   const double p_in = node_a.pmax_at(stage_uid).value_or(0.0);
   auto tpts = linearized_ ? std::vector<double> {}

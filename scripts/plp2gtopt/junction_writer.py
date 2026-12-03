@@ -30,6 +30,7 @@ from .cenre_parser import CenreParser
 from .extrac_parser import ExtracParser
 from .aflce_parser import AflceParser
 from .filemb_parser import FilembParser
+from .seepage_fix import DEFAULT_SEEPAGE_FIX, adjust_seepage_segments
 from .manem_parser import ManemParser
 from .ralco_parser import RalcoParser
 from .manem_writer import ManemWriter
@@ -1704,7 +1705,7 @@ class JunctionWriter(BaseWriter):
             # ``drain == False`` is guaranteed (the gen-path drain was gated
             # off and the ``_ver`` arc exists); assert it so a future refactor
             # re-enabling the drain cannot silently double-count the offtake.
-            assert not drain, (
+            assert not drain, (  # noqa: S101 - invariant / type narrowing
                 f"irrigation-diversion central {central_name!r} unexpectedly "
                 "kept drain=True"
             )
@@ -2396,6 +2397,30 @@ class JunctionWriter(BaseWriter):
                 return r
         return None
 
+    def _adjust_seepage_v0(
+        self, rsv: Reservoir, segments: List[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
+        """Apply ``seepage_fix.adjust_seepage_segments``.
+
+        ``emin`` is the reservoir's scalar ``emin`` (0 when it is a
+        schedule), ``emax`` its scalar ``emax``, else ``capacity``.
+        """
+        mode = str(self.options.get("seepage_fix", DEFAULT_SEEPAGE_FIX))
+
+        def scalar(key: str) -> Optional[float]:
+            value = rsv.get(key)
+            return float(value) if isinstance(value, (int, float)) else None
+
+        emin = scalar("emin") or 0.0
+        emax = scalar("emax")
+        if emax is None:
+            emax = scalar("capacity")
+        if emax is None:
+            return segments
+        return adjust_seepage_segments(
+            str(rsv.get("name", "?")), segments, emin, emax, mode=mode
+        )
+
     def _fix_first_seepage_segment(
         self, rsv: Reservoir, segments: List[Dict[str, Any]]
     ) -> List[Dict[str, Any]]:
@@ -2788,6 +2813,8 @@ class JunctionWriter(BaseWriter):
             # Apply the q(vmin)=0 fix to the first segment unless --plp-legacy
             # is set (in which case keep raw PLP coefficients).
             segments = self._fix_first_seepage_segment(rsv, segments)
+            # Remove hidden vmin floors unless --seepage-fix raw.
+            segments = self._adjust_seepage_v0(rsv, segments)
 
             # Use first segment's values as the default slope/constant
             default_slope = segments[0]["slope"] if segments else 0.0

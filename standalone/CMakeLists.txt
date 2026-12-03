@@ -22,6 +22,7 @@ option(ENABLE_TEST_COVERAGE "Enable coverage instrumentation for the gtopt binar
 include(CompilerCheck)
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/tools.cmake")
 include(Hardening)
+include(SealedBuild)
 
 # ---- Dependencies ----
 option(CPM_USE_LOCAL_PACKAGES "Try find_package first" ON)
@@ -41,7 +42,7 @@ file(GLOB sources CONFIGURE_DEPENDS
 add_executable(${PROJECT_NAME} ${sources})
 set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "gtopt")
 # NOTE: the install RPATH (incl. `$ORIGIN/../lib` so bin/gtopt resolves the
-# shipped libspdlog.so.1.15 in <prefix>/lib, plus the non-system Arrow/Parquet
+# shipped libspdlog.so.1.17 in <prefix>/lib, plus the non-system Arrow/Parquet
 # … directories) is set by configure_install_rpath() below — do NOT set
 # INSTALL_RPATH here, it would be overwritten.
 
@@ -49,6 +50,19 @@ target_link_libraries(
   ${PROJECT_NAME}
   gtopt::gtopt
 )
+
+# ---- Sealed build (GTOPT_SEALED / GTOPT_STATIC_BUILD, cmake_local/SealedBuild) ----
+# The built-in solver backends (whole archive: their table is installed by
+# a static initialiser) and a static link.
+if(GTOPT_STATIC_BUILD)
+  include(GtoptPlugin)
+  gtopt_require_solver_plugins(${PROJECT_NAME})
+  gtopt_sealed_link_executable(${PROJECT_NAME})
+elseif(GTOPT_SEALED)
+  # Default sealed variant: dynamic build, verified plugins; link-time
+  # marker only (cmake_local/SealedBuild.cmake).
+  gtopt_sealed_mark_executable(${PROJECT_NAME})
+endif()
 
 # ---- jemalloc (optional) ----
 # Replace glibc malloc with jemalloc on multi-threaded SDDP runs.  IMPORTANT:
@@ -67,7 +81,12 @@ if(GTOPT_USE_JEMALLOC)
   # runtime SONAME `libjemalloc.so.2` so that systems which only ship the
   # runtime (e.g. distroless containers, or boxes where libjemalloc-dev
   # was not installed) still get the benefit.
-  find_library(JEMALLOC_LIB NAMES jemalloc jemalloc.so.2 libjemalloc.so.2)
+  if(GTOPT_STATIC_BUILD)
+    # Position-independent archive (static-pie / PIE executable).
+    find_library(JEMALLOC_LIB NAMES jemalloc_pic jemalloc)
+  else()
+    find_library(JEMALLOC_LIB NAMES jemalloc jemalloc.so.2 libjemalloc.so.2)
+  endif()
   if(JEMALLOC_LIB)
     target_link_libraries(${PROJECT_NAME} ${JEMALLOC_LIB})
     # Enables the `malloc_conf = "background_thread:true"` symbol in main.cpp.
@@ -104,7 +123,7 @@ gtopt_install_with_rpath(${PROJECT_NAME} bin)
 if(CMAKE_READELF AND NOT APPLE AND NOT WIN32)
   set(_elf_plugins "")
   foreach(plugin IN ITEMS osi cplex highs mindopt gurobi scip cuopt)
-    if(TARGET gtopt_solver_${plugin})
+    if(TARGET gtopt_solver_${plugin} AND NOT GTOPT_STATIC_BUILD)
       list(APPEND _elf_plugins "$<TARGET_FILE:gtopt_solver_${plugin}>")
     endif()
   endforeach()
@@ -122,11 +141,189 @@ if(CMAKE_READELF AND NOT APPLE AND NOT WIN32)
       "${CMAKE_CURRENT_LIST_DIR}/../cmake_local/CheckElfSecurity.cmake")
 endif()
 
+# ---- Sealed build licence gate (ctest; script mode, cheap) ----
+# The CMake gate that refuses proprietary solver backends in a sealed
+# static build (cmake_local/SealedLicenceGate.cmake): registered in every
+# build, it runs nothing but `cmake -P`.
+set(_gate "${CMAKE_CURRENT_LIST_DIR}/../cmake_local/SealedLicenceGate.cmake")
+foreach(_case IN ITEMS
+        "open|highs,osi|OFF|sealed licence gate: OK"
+        "proprietary_refused|highs,cplex|OFF|proprietary"
+        "proprietary_refused_gurobi|gurobi|OFF|proprietary"
+        "publish_refuses_proprietary|highs,mindopt|ON|proprietary"
+        "publish_refuses_scip|scip|ON|published"
+        "site_may_build_scip|scip|OFF|sealed licence gate: OK"
+        "unsupported_cuopt|cuopt|OFF|GPU"
+        "empty||OFF|-DGTOPT_SEALED=ON")
+  string(REPLACE "|" ";" _f "${_case}")
+  list(GET _f 0 _name)
+  list(GET _f 1 _solvers)
+  list(GET _f 2 _publish)
+  list(GET _f 3 _expect)
+  add_test(
+    NAME gtopt_sealed_licence_gate_${_name}
+    COMMAND ${CMAKE_COMMAND} "-DSOLVERS=${_solvers}" "-DPUBLISH=${_publish}"
+            -P "${_gate}")
+  set_tests_properties(gtopt_sealed_licence_gate_${_name}
+                       PROPERTIES PASS_REGULAR_EXPRESSION "${_expect}")
+  if(NOT _expect MATCHES "gate: OK")
+    set_tests_properties(gtopt_sealed_licence_gate_${_name}
+                         PROPERTIES FAIL_REGULAR_EXPRESSION "gate: OK")
+  endif()
+endforeach()
+
+# ---- Sealed binary checks (ctest, sealed builds only) ----
+# No dynamic loader / no DT_NEEDED beyond glibc, no RPATH and, in a build
+# marked for publication, no proprietary solver library linked in.
+if(GTOPT_STATIC_BUILD AND CMAKE_READELF)
+  add_test(
+    NAME gtopt_sealed_binary
+    COMMAND
+      ${CMAKE_COMMAND} "-DEXE=$<TARGET_FILE:${PROJECT_NAME}>"
+      "-DREADELF=${CMAKE_READELF}" "-DSTATIC_LIBC=${GTOPT_STATIC_LIBC}"
+      "-DPUBLISH=${GTOPT_SEALED_PUBLISH}" -P
+      "${CMAKE_CURRENT_LIST_DIR}/../cmake_local/CheckSealedBinary.cmake")
+  # The built-in backends answer --solvers; no plugin is searched.
+  add_test(NAME gtopt_sealed_solvers
+           COMMAND $<TARGET_FILE:${PROJECT_NAME}> --solvers)
+  list(JOIN GTOPT_SEALED_SOLVERS "|" _sealed_re)
+  string(REPLACE "osi" "clp" _sealed_re "${_sealed_re}")
+  set_tests_properties(gtopt_sealed_solvers PROPERTIES
+                       PASS_REGULAR_EXPRESSION "(${_sealed_re})"
+                       FAIL_REGULAR_EXPRESSION "libgtopt_solver_")
+  # An external plugin is never looked at, whatever $GTOPT_PLUGIN_DIR
+  # says (the directory holds a would-be plugin file).
+  set(_sealed_plugin_dir "${CMAKE_CURRENT_BINARY_DIR}/sealed_plugin_dir")
+  file(WRITE "${_sealed_plugin_dir}/libgtopt_solver_planted.so"
+       "not a plugin: a sealed build must never open this file\n")
+  add_test(NAME gtopt_sealed_refuses_plugin_dir
+           COMMAND $<TARGET_FILE:${PROJECT_NAME}> --solvers)
+  set_tests_properties(gtopt_sealed_refuses_plugin_dir PROPERTIES
+                       ENVIRONMENT "GTOPT_PLUGIN_DIR=${_sealed_plugin_dir}"
+                       PASS_REGULAR_EXPRESSION "(${_sealed_re})"
+                       FAIL_REGULAR_EXPRESSION "planted|Loaded solver plugin")
+endif()
+
+# Every sealed build (GTOPT_SEALED or static): the binary reports sealed
+# mode, and a plugin planted through $GTOPT_PLUGIN_DIR outside the
+# install is never opened (from the build tree there is no install
+# manifest, so no plugin loads at all; tools/check_sealed_build.sh tests
+# an installed sealed gtopt).
+if(GTOPT_SEALED OR GTOPT_STATIC_BUILD)
+  set(_sealed_mode_dir "${CMAKE_CURRENT_BINARY_DIR}/sealed_mode_plugin_dir")
+  file(WRITE "${_sealed_mode_dir}/libgtopt_solver_planted.so"
+       "not a plugin: a sealed build must never open this file\n")
+  add_test(NAME gtopt_sealed_mode_reported
+           COMMAND $<TARGET_FILE:${PROJECT_NAME}> --solvers)
+  set_tests_properties(gtopt_sealed_mode_reported PROPERTIES
+                       ENVIRONMENT "GTOPT_PLUGIN_DIR=${_sealed_mode_dir}"
+                       PASS_REGULAR_EXPRESSION "Sealed gtopt: plugins load only"
+                       FAIL_REGULAR_EXPRESSION "planted|Loaded solver plugin")
+endif()
+
+# ---- Defaults-file install layout (ctest) ----
+# The binary must read its built-in option defaults only from
+# <prefix>/share/gtopt/gtopt-defaults.conf (never the cwd), verify the
+# hash and refuse an edited or world-writable copy.
+if(DEFINED GTOPT_DEFAULTS_BUILD_FILE AND NOT WIN32)
+  add_test(
+    NAME gtopt_defaults_install_layout
+    COMMAND
+      ${CMAKE_COMMAND} "-DEXE=$<TARGET_FILE:${PROJECT_NAME}>"
+      "-DDEFAULTS=${GTOPT_DEFAULTS_BUILD_FILE}"
+      "-DBUILD_ROOT=${GTOPT_DEFAULTS_BUILD_ROOT}" -P
+      "${CMAKE_CURRENT_LIST_DIR}/../cmake_local/CheckDefaultsInstall.cmake")
+endif()
+
 # ---- Plugin build dependency ----
 # Ensure solver plugins are built alongside the standalone binary so that
 # the binary can discover them at runtime (in the build tree or after install).
-foreach(plugin IN ITEMS osi cplex highs)
-  if(TARGET gtopt_solver_${plugin})
-    add_dependencies(${PROJECT_NAME} gtopt_solver_${plugin})
-  endif()
+# (A sealed build has no plugins: its backends are linked in.)
+if(NOT GTOPT_STATIC_BUILD)
+  foreach(plugin IN ITEMS osi cplex highs)
+    if(TARGET gtopt_solver_${plugin})
+      add_dependencies(${PROJECT_NAME} gtopt_solver_${plugin})
+    endif()
+  endforeach()
+endif()
+
+# ---- Install manifest ----
+# Runs after the binary and the solver plugins are installed (install
+# rules run in add_subdirectory order, CMP0082): writes
+# <datadir>/gtopt/install-manifest.json + install-SHA256SUMS, signed with
+# minisign when GTOPT_INSTALL_SIGN_KEY is set.
+include(GNUInstallDirs)
+# Build provenance: source tree, compiler, flags, dependencies.
+get_filename_component(_gtopt_im_src "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+string(TOUPPER "${CMAKE_BUILD_TYPE}" _gtopt_im_bt)
+string(STRIP "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${_gtopt_im_bt}}"
+       _gtopt_im_flags)
+install(CODE "
+  set(GTOPT_IM_SOURCE_DIR [==[${_gtopt_im_src}]==])
+  set(GTOPT_IM_PROVENANCE_FILE [==[${GTOPT_PROVENANCE_FILE}]==])
+  set(GTOPT_IM_COMPILER [==[${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}]==])
+  set(GTOPT_IM_BUILD_TYPE [==[${CMAKE_BUILD_TYPE}]==])
+  set(GTOPT_IM_CXX_FLAGS [==[${_gtopt_im_flags}]==])
+  set(GTOPT_IM_SYSTEM [==[${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}]==])
+")
+install(CODE "
+  set(GTOPT_IM_BINDIR \"bin\")
+  set(GTOPT_IM_DATADIR \"${CMAKE_INSTALL_DATADIR}\")
+  set(GTOPT_IM_PLUGINDIR \"lib/gtopt/plugins\")
+  set(GTOPT_IM_VERSION \"${GTOPT_INSTALL_MANIFEST_VERSION}\")
+  set(GTOPT_IM_READELF \"${CMAKE_READELF}\")
+  set(GTOPT_INSTALL_SIGN_KEY \"${GTOPT_INSTALL_SIGN_KEY}\")
+")
+# Sealed build: shared libraries a plugin needs that the install must
+# carry and hash (a bundled solver library such as libhighs.so.1; at a
+# site, the licensed vendor library).  Installed next to the plugins and
+# listed in the install manifest, so a sealed gtopt verifies them and
+# loads them before the plugin (include/gtopt/sealed_loader.hpp).
+set(GTOPT_SEALED_EXTRA_LIBS "" CACHE STRING
+    "Sealed install: shared libraries installed to lib/gtopt/plugins and hashed into the install manifest")
+install(CODE "set(GTOPT_IM_EXTRA_FILES \"\")")
+# Name each library by its soname (the DT_NEEDED a plugin asks for, e.g.
+# /opt/highs/lib/libhighs.so.1): the resolved file is installed under it.
+foreach(_lib IN LISTS GTOPT_SEALED_EXTRA_LIBS)
+  get_filename_component(_name "${_lib}" NAME)
+  file(REAL_PATH "${_lib}" _real)
+  install(FILES "${_real}" DESTINATION lib/gtopt/plugins RENAME "${_name}"
+          PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ)
+  install(CODE "list(APPEND GTOPT_IM_EXTRA_FILES \"lib/gtopt/plugins/${_name}\")")
 endforeach()
+# Sealed build: further files already placed in the install prefix (e.g.
+# a lib/libspdlog.so.1.15 the executable finds through $ORIGIN/../lib),
+# prefix-relative, hashed into the install manifest
+# (tools/package_sealed_release.sh).
+set(GTOPT_SEALED_MANIFEST_FILES "" CACHE STRING
+    "Sealed install: prefix-relative files placed in the prefix beforehand and hashed into the install manifest")
+foreach(_rel IN LISTS GTOPT_SEALED_MANIFEST_FILES)
+  install(CODE "list(APPEND GTOPT_IM_EXTRA_FILES \"${_rel}\")")
+endforeach()
+# Sealed build: the CycloneDX SBOM of the static binary (what is linked
+# in, with licences) is installed first and listed in the manifest, so the
+# signed manifest covers it; `finishedOn` = SOURCE_DATE_EPOCH.  A
+# dynamic sealed build (GTOPT_SEALED) installs one too.
+if(GTOPT_STATIC_BUILD OR GTOPT_SEALED)
+  find_package(Python3 COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND)
+    install(CODE "
+      execute_process(
+        COMMAND [==[${Python3_EXECUTABLE}]==] -I
+                [==[${_gtopt_im_src}/tools/generate_sbom.py]==]
+                --build-dir [==[${CMAKE_BINARY_DIR}]==]
+                -o \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATADIR}/gtopt/gtopt.cdx.json\"
+        RESULT_VARIABLE _sbom_rc)
+      if(NOT _sbom_rc EQUAL 0)
+        message(FATAL_ERROR \"tools/generate_sbom.py failed (\${_sbom_rc})\")
+      endif()
+      list(APPEND GTOPT_IM_EXTRA_FILES \"${CMAKE_INSTALL_DATADIR}/gtopt/gtopt.cdx.json\")
+    ")
+  else()
+    message(WARNING "gtopt: no Python 3, the sealed install carries no SBOM")
+  endif()
+  if(DEFINED GTOPT_SOURCE_DATE_EPOCH)
+    install(CODE "set(ENV{SOURCE_DATE_EPOCH} \"${GTOPT_SOURCE_DATE_EPOCH}\")")
+  endif()
+endif()
+install(SCRIPT "${CMAKE_CURRENT_LIST_DIR}/../cmake_local/WriteInstallManifest.cmake")

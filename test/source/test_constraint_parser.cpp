@@ -12,6 +12,7 @@
 
 #include <doctest/doctest.h>
 #include <gtopt/constraint_parser.hpp>
+#include <gtopt/pampl_limits.hpp>
 
 #include "require_value.hpp"
 
@@ -1914,8 +1915,15 @@ TEST_SUITE("ConstraintParser")
     using namespace gtopt;
 
     // 2 * 3 <= 100 folds to 6 <= 100 — a trivially-true constraint with
-    // no variable terms.  The parser accepts it and emits zero terms.
-    const auto expr = ConstraintParser::parse(R"(2 * 3 <= 100)");
+    // no variable terms.  The default limits reject it
+    // (reject_trivial_constraints); with that check off the parser accepts
+    // it and emits zero terms.
+    CHECK_THROWS(static_cast<void>(ConstraintParser::parse(R"(2 * 3 <= 100)")));
+
+    const PamplLimits lenient {
+        .reject_trivial_constraints = false,
+    };
+    const auto expr = ConstraintParser::parse("c", R"(2 * 3 <= 100)", lenient);
     CHECK(expr.terms.empty());
     CHECK(expr.rhs == doctest::Approx(94.0));
   }

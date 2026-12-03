@@ -23,6 +23,9 @@ from gtopt_field_extractor.gtopt_field_extractor import (
     render_markdown,
 )
 
+# scripts/gtopt_field_extractor/tests/<this file> -> repo root
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -620,7 +623,7 @@ class TestMain:
     def test_main_auto_detect_header_dir(self, capsys):
         """main() without header_dir auto-detects include/gtopt from repo."""
         # This test uses the real repo -- only run if the include dir exists.
-        repo_root = Path(__file__).resolve().parents[3]
+        repo_root = _REPO_ROOT
         include_dir = repo_root / "include" / "gtopt"
         if not include_dir.is_dir():
             pytest.skip("Real repo include/gtopt not available")
@@ -643,7 +646,7 @@ class TestMain:
 
     def test_main_real_headers_html(self, capsys):
         """Integration: main() with real headers produces valid HTML."""
-        repo_root = Path(__file__).resolve().parents[3]
+        repo_root = _REPO_ROOT
         include_dir = repo_root / "include" / "gtopt"
         if not include_dir.is_dir():
             pytest.skip("Real repo include/gtopt not available")

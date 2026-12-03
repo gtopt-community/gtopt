@@ -409,7 +409,9 @@ ReserveProvisionLP::ReserveProvisionLP(
          std::move(reserve_provision().drcost),
          std::move(reserve_provision().dr_capacity_factor),
          std::move(reserve_provision().dr_provision_factor))
-    , generator_index(ic.element_index(generator_sid()))
+    , generator_index(reserve_provision().generator
+                          ? ic.element_index(generator_sid())
+                          : ElementIndex<GeneratorLP> {})
     , reserve_zone_indexes(
           make_rzone_indexes(ic, reserve_provision().reserve_zones))
     , shared_headroom_(reserve_provision().shared_headroom.value_or(false))
@@ -458,6 +460,7 @@ ReserveProvisionLP::ReserveProvisionLP(
   up.degradation_cost = sched(rpo.ur_degradation_cost);
   dp.degradation_cost = sched(rpo.dr_degradation_cost);
   up.activation_cost_is_srmc = true;
+  init_ac(ic);
 }
 
 bool ReserveProvisionLP::add_to_lp(const SystemContext& sc,
@@ -470,6 +473,10 @@ bool ReserveProvisionLP::add_to_lp(const SystemContext& sc,
 
   if (!is_active(stage)) {
     return true;
+  }
+
+  if (!has_generator_) {
+    return add_ac_to_lp(sc, scenario, stage, lp);
   }
 
   auto&& generator_lp = sc.element(generator_index);
@@ -556,6 +563,7 @@ bool ReserveProvisionLP::add_to_lp(const SystemContext& sc,
               .class_name = cname,
               .constraint_name = ReserveProvisionLP::UprovisionName,
               .variable_uid = uid(),
+              // cppcheck-suppress accessMoved ; by-value param, moved once
               .context = std::move(context),
           }
               .less_equal(lp.get_col_uppb(gcol));
@@ -586,6 +594,7 @@ bool ReserveProvisionLP::add_to_lp(const SystemContext& sc,
               .class_name = cname,
               .constraint_name = ReserveProvisionLP::DprovisionName,
               .variable_uid = uid(),
+              // cppcheck-suppress accessMoved ; by-value param, moved once
               .context = std::move(context),
           }
               .greater_equal(lp.get_col_lowb(gcol));
@@ -738,6 +747,10 @@ bool ReserveProvisionLP::add_to_lp(const SystemContext& sc,
     }
   }
 
+  if (!add_ac_to_lp(sc, scenario, stage, lp)) {
+    return false;
+  }
+
   // Register PAMPL-visible provision columns under the canonical
   // `up` / `dn` spelling.
   const auto st_key = std::tuple {scenario.uid(), stage.uid()};
@@ -760,6 +773,7 @@ bool ReserveProvisionLP::add_to_output(OutputContext& out) const
   static constexpr std::string_view cname = Element::class_name.full_name();
   const auto pid = id();
 
+  add_ac_output(out);
   out.add_col_sol(cname, UprovisionName, pid, up.provision_cols);
   out.add_col_cost(cname, UprovisionName, pid, up.provision_cols);
   out.add_row_dual(cname, UprovisionName, pid, up.provision_rows);
@@ -822,7 +836,9 @@ void gate_reserve_provisions_by_status(
   for (const auto& rprov : sc.elements<ReserveProvisionLP>()) {
     // Pair by resolved element index: a raw SingleId compare missed
     // `5` vs `"g5"` (same generator) and skipped the u-gating.
-    if (sc.element_index(rprov.generator_sid()) != gen_index) {
+    if (!rprov.has_generator()
+        || sc.element_index(rprov.generator_sid()) != gen_index)
+    {
       continue;
     }
     for (const auto& block : blocks) {
@@ -832,6 +848,7 @@ void gate_reserve_provisions_by_status(
         continue;
       }
       const auto ucol = ucol_it->second;
+      rprov.gate_ac_by_status(scenario, stage, buid, ucol, lp);
 
       // Offline (cold) up reserve, minuta (A.19): offered only while
       // the unit is OFF — `r_up ≤ urmax · (1 − u)`, i.e.

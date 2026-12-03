@@ -35,6 +35,22 @@ def test_sched_value_inline_forms(tmp_path: Path) -> None:
     assert sched_value({"x": 1}, P, 1, **kw) is None
 
 
+def test_sched_value_scenario_indexed(tmp_path: Path) -> None:
+    kw = {"class_name": "Generator", "input_dir": tmp_path}
+    stb = [[[1.0, 2.0], [3.0, 4.0]], [[5.0, 6.0], [7.0, 8.0]]]
+    p0 = Period(1, 2, 5, 1.0, stage_index=1, block_index=0, scenario_index=0)
+    p1 = Period(2, 2, 6, 1.0, stage_index=1, block_index=1, scenario_index=1)
+    assert sched_value(stb, p0, 1, **kw) == 3.0
+    assert sched_value(stb, p1, 1, **kw) == 8.0
+    # Scenario index past the array clamps to the last scenario row.
+    p9 = Period(9, 1, 1, 1.0, stage_index=0, block_index=0, scenario_index=9)
+    assert sched_value(stb, p9, 1, **kw) == 5.0
+    assert sched_value([[], [[1.0]]], p0, 1, **kw) is None  # empty row
+    # Default scenario_index keeps the 2-D semantics untouched.
+    assert P.scenario_index == 0
+    assert sched_value([[1.0, 2.0], [4.0, 5.0]], P, 1, **kw) == 4.0
+
+
 def test_sched_value_tables(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     gdir = tmp_path / "Generator"
     gdir.mkdir()
@@ -106,6 +122,7 @@ def test_load_case_scenario_weights(tmp_path: Path) -> None:
     path.write_text(json.dumps(plan), encoding="utf-8")
     case = load_case(path, case_dir=tmp_path / "case")
     assert case.scenario_weight == {1: 0.75, 2: 0.25}
+    assert [p.scenario_index for p in case.periods[2]] == [1]
     assert case.input_dir == tmp_path / "case" / "inp"
 
 
@@ -127,3 +144,20 @@ def test_read_pricing_csv(tmp_path: Path) -> None:
         "scene,applied_mode\n1,fixed\n", encoding="utf-8"
     )
     assert read_pricing_csv(tmp_path) == [{"scene": "1", "applied_mode": "fixed"}]
+
+
+def test_read_pricing_csv_arrow_quoted(tmp_path: Path) -> None:
+    """The bytes gtopt's Arrow writer emits when a reason needs quoting."""
+    (tmp_path / "pricing.csv").write_text(
+        "scene,phase,pricing_mode,applied_mode,fallback,attempted,"
+        "relaxed_columns,pinned_columns,status,reason\n"
+        '1,2,"relaxed","relaxed",0,1,4,0,0,""\n'
+        '1,1,"fast_start","fixed",1,0,0,0,-1,"LP ""x"" failed, sorry\n'
+        'second line"\n',
+        encoding="utf-8",
+    )
+    rows = read_pricing_csv(tmp_path)
+    assert [r["applied_mode"] for r in rows] == ["relaxed", "fixed"]
+    assert rows[0]["reason"] == ""
+    assert rows[1]["reason"] == 'LP "x" failed, sorry\nsecond line'
+    assert rows[1]["status"] == "-1"

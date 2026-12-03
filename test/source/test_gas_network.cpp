@@ -25,6 +25,7 @@
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/json/json_system.hpp>
 #include <gtopt/linear_interface.hpp>
+#include <gtopt/lp_build_error.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
 
@@ -1157,6 +1158,71 @@ TEST_CASE("gas network - input validation errors")  // NOLINT
     auto sys = gas_parse_system(kGasMini3);
     sys.gas_pipe_array.front().fmax = OptTRealFieldSched {};
     build_throws(sys);
+  }
+}
+
+TEST_CASE("gas network - LP build errors name the field")  // NOLINT
+{
+  // add_to_lp reports through fail_lp (field / value / expected), and
+  // guards the divisors validate_planning checks, for a planning built
+  // without validation.
+  const auto build_error = [](const System& sys)
+  {
+    const auto simulation = gas_make_simulation(1);
+    const PlanningOptions popts;
+    const PlanningOptionsLP options(popts);
+    SimulationLP simulation_lp(simulation, options);
+    try {
+      const SystemLP system_lp(sys, simulation_lp);
+    } catch (const LpBuildError& err) {
+      return err.info();
+    }
+    FAIL("expected an LpBuildError");
+    return LpBuildErrorInfo {};
+  };
+
+  SUBCASE("pipe without weymouth_k nor diameter: K = inf")
+  {
+    auto sys = gas_parse_system(kGasMini3);
+    sys.gas_pipe_array.front().diameter.reset();
+    const auto info = build_error(sys);
+    CHECK(info.class_name == "GasPipe");
+    CHECK(info.field == "weymouth_k");
+  }
+  SUBCASE("pipe with too many segments")
+  {
+    auto sys = gas_parse_system(kGasMini3);
+    sys.gas_pipe_array.front().segments = GasPipe::max_segments + 1;
+    CHECK(build_error(sys).field == "segments");
+  }
+  SUBCASE("unknown fuel_model")
+  {
+    auto sys = gas_parse_system(kGasTinyCompressor);
+    sys.gas_compressor_array.front().fuel_model = Name {"magic"};
+    const auto info = build_error(sys);
+    CHECK(info.class_name == "GasCompressor");
+    CHECK(info.field == "fuel_model");
+    CHECK(info.value == "magic");
+  }
+  SUBCASE("Saldarriaga suction pressure 0")
+  {
+    auto sys = gas_parse_system(kGasTinyPlant);
+    sys.gas_compressor_array.front().op_suction_pressure = 0.0;
+    CHECK(build_error(sys).field == "op_suction_pressure");
+  }
+  SUBCASE("Saldarriaga op_ratio 0")
+  {
+    auto sys = gas_parse_system(kGasTinyPlant);
+    sys.gas_compressor_array.front().op_ratio = {0.0};
+    CHECK(build_error(sys).field == "op_ratio");
+  }
+  SUBCASE("turbine pressure_band 0")
+  {
+    auto sys = gas_parse_system(kGasTinyPlant);
+    sys.gas_turbine_array.front().pressure_band = 0.0;
+    const auto info = build_error(sys);
+    CHECK(info.class_name == "GasTurbine");
+    CHECK(info.field == "pressure_band");
   }
 }
 

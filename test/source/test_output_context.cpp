@@ -12,7 +12,7 @@
 #include <string>
 
 #include <doctest/doctest.h>
-#include <gtopt/array_index_traits.hpp>
+#include <gtopt/csv_table_writer.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/simulation_lp.hpp>
@@ -667,7 +667,9 @@ TEST_CASE("OutputContext - CSV gzip compression produces .csv.gz")  // NOLINT
   std::filesystem::remove_all(tmpdir);
 }
 
-TEST_CASE("OutputContext - CSV gzip output is readable through csv_read_table")
+TEST_CASE(  // NOLINT
+    "OutputContext - CSV gzip output is readable through "
+    "read_csv_output_table")
 {
   auto [system, simulation] = make_csv_system();
   const auto tmpdir =
@@ -687,9 +689,10 @@ TEST_CASE("OutputContext - CSV gzip output is readable through csv_read_table")
   REQUIRE(lp.resolve().has_value());
   system_lp.write_out();
 
-  // Long output drops zero rows, so a field with no non-zero dispatch is a
-  // header-only CSV that the strict `csv_read_table` rejects.  Scan every
-  // gzip CSV shard and confirm at least one round-trips with data rows.
+  // Output is read back with the general `read_csv_output_table` (the
+  // strict `csv_read_table` is for numeric model input).  Long output drops
+  // zero rows, so a field with no non-zero dispatch is header-only: scan
+  // every gzip CSV shard and confirm at least one round-trips with data.
   bool found_readable = false;
   for (const auto& entry :
        std::filesystem::recursive_directory_iterator(tmpdir))
@@ -700,14 +703,10 @@ TEST_CASE("OutputContext - CSV gzip output is readable through csv_read_table")
       continue;
     }
     const std::filesystem::path stem = p.substr(0, p.size() - kSuffix.size());
-    try {
-      const auto table = csv_read_table(stem);
-      if (table.has_value() && (*table)->num_rows() > 0) {
-        found_readable = true;
-        break;
-      }
-    } catch (const std::exception&) {
-      // header-only all-zero field — keep scanning for one with data.
+    const auto table = read_csv_output_table(stem);
+    if (const auto t = table.value_or(nullptr); t && t->num_rows() > 0) {
+      found_readable = true;
+      break;
     }
   }
   CHECK(found_readable);

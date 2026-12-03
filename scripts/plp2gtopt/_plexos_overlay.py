@@ -45,6 +45,23 @@ is stripped from the overlaid Generator even if it leaks through.
 
 Conflict policy: **PLEXOS wins** for the allowlisted fields.  Unmatched
 PLP-only and PLEXOS-only Generators are preserved as-is and reported.
+
+Overlay modes (``--plexos-overlay-mode``)
+-----------------------------------------
+
+* ``full`` (default): every allowlisted field above.  The PLEXOS fuel
+  prices and offtake limits are those of the PLEXOS snapshot (a CEN PCP
+  bundle is one week), and a PLP per-stage ``gcost`` profile is kept
+  next to the fuel price, so the fuel cost of those units is counted
+  twice.  Use it for short horizons built around the PLEXOS week.
+* ``emissions``: only the emission accounting is adopted — ``heat_rate``
+  (or the segments), the ``fuel`` FK, and per Fuel ``heat_content`` and
+  ``emission_factors``.  No fuel ``price``, no offtake limits, no
+  ``gcost`` / ``lossfactor`` / ``cogen_mode``: the PLP costs and the
+  dispatch of the cost-mode case are left as they are, so cost mode
+  stays the PLP case and the emissions of every unit are accounted
+  (and minimized under ``objective_mode = emissions``).  Use it for
+  long-term (multi-year) PLP cases.
 """
 
 from __future__ import annotations
@@ -82,6 +99,16 @@ _FUEL_OVERLAY_FIELDS: tuple[str, ...] = (
     "min_offtake",
     "min_offtake_cost",
 )
+
+#: Fields carried in ``emissions`` overlay mode (emission accounting
+#: only; the PLP cost data stay untouched).
+_GENERATOR_EMISSIONS_FIELDS: frozenset[str] = frozenset(
+    {"heat_rate", "heat_rate_segments", "pmax_segments", "fuel"}
+)
+_FUEL_EMISSIONS_FIELDS: tuple[str, ...] = ("heat_content", "emission_factors")
+
+#: Valid ``--plexos-overlay-mode`` values.
+OVERLAY_MODES: tuple[str, ...] = ("full", "emissions")
 
 #: Fields that MUST NEVER appear on an overlaid Generator — these
 #: turn a continuous LP into a MIP (commitment / startup / UC state).
@@ -136,6 +163,12 @@ class OverlayReport:
     #: planning.  Required so gtopt's ``expand_fuel_emission_sources``
     #: doesn't short-circuit on an empty zone array.
     emission_zones_carried: tuple[str, ...] = ()
+    #: ``emissions`` mode: PLP unit -> PLEXOS sibling whose heat rate and
+    #: fuel it borrowed (same name stem and fuel token, no exact match).
+    sibling_matched: dict[str, str] = field(default_factory=dict)
+    #: ``emissions`` mode: fossil-looking PLP units left without a fuel
+    #: (no exact or sibling match); they emit nothing in the LP.
+    fossil_unaccounted: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable dict view of the report."""
@@ -152,6 +185,8 @@ class OverlayReport:
                 ),
                 "emissions_carried": len(self.emissions_carried),
                 "emission_zones_carried": len(self.emission_zones_carried),
+                "sibling_matched": len(self.sibling_matched),
+                "fossil_unaccounted": len(self.fossil_unaccounted),
             },
             "matched": list(self.matched),
             "unmatched_plp_only": list(self.unmatched_plp_only),
@@ -163,6 +198,8 @@ class OverlayReport:
             },
             "emissions_carried": list(self.emissions_carried),
             "emission_zones_carried": list(self.emission_zones_carried),
+            "sibling_matched": dict(self.sibling_matched),
+            "fossil_unaccounted": list(self.fossil_unaccounted),
         }
 
 
@@ -326,6 +363,83 @@ def _resolve_overlay_path(path: Path) -> Path:
 # ---------------------------------------------------------------------------
 
 
+#: Fuel tokens of CEN unit names (PLP and PLEXOS spell them alike).
+_FUEL_TOKENS: dict[str, str] = {
+    "DIE": "DIE",
+    "DIESEL": "DIE",
+    "IFO": "IFO",
+    "FO": "IFO",
+    "FO6": "IFO",
+    "HFO": "IFO",
+    "GNL": "GNL",
+    "GN": "GN",
+    "GLP": "GLP",
+    "CARBON": "CARBON",
+    "PETCOKE": "PETCOKE",
+}
+
+#: Leading name words shared by unrelated plants (``NUEVA_RENCA`` vs
+#: ``NUEVA_TOCOPILLA``): never enough for a first-token match.
+_GENERIC_NAME_TOKENS: frozenset[str] = frozenset(
+    {"NUEVA", "NUEVO", "SAN", "SANTA", "LOS", "LAS", "EL", "LA", "CENTRAL", "CERRO"}
+)
+
+#: Back-up fuel classes: an aggregate unit takes them only when its
+#: plant has no other fuel.
+_BACKUP_FUEL_CLASSES: frozenset[str] = frozenset({"DIE", "IFO"})
+
+#: Generator.type prefixes that never burn fuel.
+_NON_FOSSIL_TYPES: tuple[str, ...] = (
+    "renewable",
+    "hydro",
+    "solar",
+    "wind",
+    "storage",
+    "battery",
+    "thermal:cogen",
+)
+
+
+def _name_tokens(name: str) -> list[str]:
+    """Split a unit name into upper-case tokens on space, ``_`` and ``-``."""
+    out = name.strip().upper()
+    for sep in (" ", "-"):
+        out = out.replace(sep, "_")
+    return [t for t in out.split("_") if t]
+
+
+def _fuel_token(tokens: list[str]) -> str | None:
+    """Fuel class of the last fuel token of ``tokens`` (``GN`` / ``GNL`` apart)."""
+    for tok in reversed(tokens):
+        if tok in _FUEL_TOKENS:
+            return _FUEL_TOKENS[tok]
+    return None
+
+
+def _common_prefix_len(a: list[str], b: list[str]) -> int:
+    """Length of the common leading token run of ``a`` and ``b``."""
+    n = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        n += 1
+    return n
+
+
+def _median_heat_rate_unit(units: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Return the unit with the median ``heat_rate`` (lower median), or None."""
+    if not units:
+        return None
+    ordered = sorted(units, key=lambda g: (float(g["heat_rate"]), str(g.get("name"))))
+    return ordered[(len(ordered) - 1) // 2]
+
+
+def _looks_fossil(gen: dict[str, Any]) -> bool:
+    """True for a generator whose type may burn fuel (thermal / gas / ...)."""
+    gtype = str(gen.get("type") or "").lower()
+    return not gtype.startswith(_NON_FOSSIL_TYPES)
+
+
 class PlexosOverlay:
     """In-memory view of a plexos2gtopt gtopt-JSON source ready to overlay.
 
@@ -334,9 +448,20 @@ class PlexosOverlay:
     planning dict.
     """
 
-    def __init__(self, source: dict[str, Any], source_path: Path) -> None:
+    def __init__(
+        self,
+        source: dict[str, Any],
+        source_path: Path,
+        *,
+        mode: str = "full",
+    ) -> None:
+        if mode not in OVERLAY_MODES:
+            raise ValueError(
+                f"plexos overlay mode {mode!r} is not one of {OVERLAY_MODES}"
+            )
         self.source = source
         self.source_path = source_path
+        self.mode = mode
         plexos_sys = source.get("system", {}) or {}
         self._plexos_gens_by_name: dict[str, dict[str, Any]] = {
             _normalize(str(g.get("name", ""))): g
@@ -373,11 +498,25 @@ class PlexosOverlay:
             plexos_gen = self._plexos_gens_by_name.get(plp_norm)
             if plexos_gen is None:
                 continue
-            if self._overlay_one_generator(gen, plexos_gen, skipped_fields):
+            if self._overlay_one_generator(
+                gen, plexos_gen, skipped_fields, mode=self.mode
+            ):
                 matched.append(str(gen.get("name", plp_norm)))
             fuel_ref = gen.get("fuel")
             if isinstance(fuel_ref, str):
                 needed_fuel_names.add(_normalize(fuel_ref))
+
+        # 1b) ``emissions`` mode: borrow the heat rate + fuel of a PLEXOS
+        # sibling for fossil PLP units without an exact name match.
+        sibling_matched: dict[str, str] = {}
+        fossil_unaccounted: list[str] = []
+        if self.mode == "emissions":
+            sibling_matched, fossil_unaccounted = self._sibling_overlay(
+                gens, skipped_fields
+            )
+            for gen in gens:
+                if str(gen.get("name")) in sibling_matched:
+                    needed_fuel_names.add(_normalize(str(gen["fuel"])))
 
         # 2) Fuel overlay / synthesis
         existing_fuels_by_norm: dict[str, dict[str, Any]] = {
@@ -400,12 +539,12 @@ class PlexosOverlay:
             plexos_fuel_name = str(plexos_fuel.get("name", ""))
             if need_norm in existing_fuels_by_norm:
                 target = existing_fuels_by_norm[need_norm]
-                self._overlay_one_fuel(target, plexos_fuel)
+                self._overlay_one_fuel(target, plexos_fuel, mode=self.mode)
                 fuels_reused.append(str(target.get("name", plexos_fuel_name)))
                 continue
             max_uid += 1
             new_entry: dict[str, Any] = {"uid": max_uid, "name": plexos_fuel_name}
-            self._overlay_one_fuel(new_entry, plexos_fuel)
+            self._overlay_one_fuel(new_entry, plexos_fuel, mode=self.mode)
             fuels.append(new_entry)
             existing_fuels_by_norm[need_norm] = new_entry
             fuels_added.append(plexos_fuel_name)
@@ -442,7 +581,143 @@ class PlexosOverlay:
             skipped_fields=skipped_fields,
             emissions_carried=emissions_carried,
             emission_zones_carried=zones_carried,
+            sibling_matched=sibling_matched,
+            fossil_unaccounted=tuple(fossil_unaccounted),
         )
+
+    def _co2_intensity(self, pg: dict[str, Any]) -> float:
+        """CO2 combustion rate [t/MWh] of a PLEXOS unit (0 when unknown)."""
+        fuel = self._plexos_fuels_by_name.get(_normalize(str(pg.get("fuel", ""))))
+        if fuel is None:
+            return 0.0
+        co2 = 0.0
+        for ef in fuel.get("emission_factors", []) or []:
+            if isinstance(ef, dict) and str(ef.get("emission", "")).lower() == "co2":
+                co2 = float(ef.get("combustion", 0.0) or 0.0)
+        heat = fuel.get("heat_content")
+        heat_gj = float(heat) if isinstance(heat, (int, float)) else 0.0
+        return float(pg["heat_rate"]) * heat_gj * co2
+
+    def _median_intensity_unit(
+        self, units: list[dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        """The unit with the median CO2 intensity (lower median), or None.
+
+        Back-up fuel units (diesel / fuel oil) are left out when the plant
+        has units on another fuel.
+        """
+        if not units:
+            return None
+        primary = [
+            g
+            for g in units
+            if _fuel_token(_name_tokens(str(g.get("name", ""))))
+            not in _BACKUP_FUEL_CLASSES
+        ]
+        units = primary or units
+        ordered = sorted(
+            units, key=lambda g: (self._co2_intensity(g), str(g.get("name")))
+        )
+        return ordered[(len(ordered) - 1) // 2]
+
+    def _sibling_overlay(
+        self,
+        gens: list[dict[str, Any]],
+        skipped: dict[str, list[str]],
+    ) -> tuple[dict[str, str], list[str]]:
+        """Give unmatched fossil PLP units the heat rate + fuel of a sibling.
+
+        PLP and PLEXOS split the same plant differently (``NUEVA_RENCA-
+        FA_GNL_F`` vs ``NUEVA_RENCA-FA_GNL_A``; ``HUASCO-TG_U1_DIE`` vs
+        ``HUASCO-TG_U3_DIE``).  A sibling is a PLEXOS generator with a
+        scalar heat rate and a fuel that shares the PLP unit's fuel token
+        (``DIE``, ``IFO``, ``GNL``, ``GN``, ``GLP``, ...) and at least its
+        first name token; the longest common token prefix wins (ties: the
+        name that sorts first).  With a fuel token but no sibling, the unit
+        takes the PLEXOS unit of that fuel token with the median heat rate
+        (a fuel-class default).  A unit with no fuel token (an aggregate
+        PLP unit such as ``NEHUENCO_1`` or ``KELAR``) takes, among the
+        PLEXOS units whose name tokens start with its own (else that share
+        its first token, unless that is a generic word such as ``NUEVA``),
+        the one with the median CO2 intensity (heat rate
+        x heat content x CO2 factor), back-up diesel / fuel-oil units
+        left out when the plant has another fuel.
+        Units with no candidate are returned as unaccounted.
+        """
+        candidates: list[tuple[list[str], str, dict[str, Any]]] = []
+        fueled: list[tuple[list[str], dict[str, Any]]] = []
+        for pg in self._plexos_gens_by_name.values():
+            hr = pg.get("heat_rate")
+            if not pg.get("fuel") or not isinstance(hr, (int, float)) or hr <= 0:
+                continue
+            toks = _name_tokens(str(pg.get("name", "")))
+            fueled.append((toks, pg))
+            tok = _fuel_token(toks)
+            if tok is not None:
+                candidates.append((toks, tok, pg))
+        candidates.sort(key=lambda c: str(c[2].get("name", "")))
+        fueled.sort(key=lambda c: str(c[1].get("name", "")))
+
+        matched: dict[str, str] = {}
+        unaccounted: list[str] = []
+        for gen in gens:
+            if not isinstance(gen, dict) or gen.get("fuel"):
+                continue
+            name = str(gen.get("name", ""))
+            if _normalize(name) in self._plexos_gens_by_name:
+                continue
+            if not _looks_fossil(gen):
+                continue
+            toks = _name_tokens(name)
+            tok = _fuel_token(toks)
+            best: dict[str, Any] | None = None
+            best_len = 0
+            if tok is not None:
+                for ctoks, ctok, pg in candidates:
+                    if ctok != tok:
+                        continue
+                    n = _common_prefix_len(toks, ctoks)
+                    if n > best_len:
+                        best, best_len = pg, n
+            if best is None and tok is not None:
+                best = _median_heat_rate_unit(
+                    [pg for _, ctok, pg in candidates if ctok == tok]
+                )
+            if best is None and tok is None:
+                # Aggregate PLP unit (``NEHUENCO_1``, ``KELAR``): the PLEXOS
+                # units whose names extend it, median CO2 intensity.
+                best = self._median_intensity_unit(
+                    [pg for ctoks, pg in fueled if ctoks[: len(toks)] == toks]
+                ) or (
+                    self._median_intensity_unit(
+                        [pg for ctoks, pg in fueled if ctoks[:1] == toks[:1]]
+                    )
+                    if toks and toks[0] not in _GENERIC_NAME_TOKENS
+                    else None
+                )
+            if best is None:
+                unaccounted.append(name)
+                continue
+            gen["heat_rate"] = float(best["heat_rate"])
+            gen["fuel"] = best["fuel"]
+            matched[name] = str(best.get("name", ""))
+            skipped.setdefault(name, []).append(
+                f"heat_rate+fuel (sibling {best.get('name')})"
+            )
+        if matched:
+            logger.info(
+                "PLEXOS overlay (mode emissions): %d PLP units took the "
+                "heat rate and fuel of a PLEXOS sibling",
+                len(matched),
+            )
+        if unaccounted:
+            logger.warning(
+                "PLEXOS overlay (mode emissions): %d fossil-looking PLP units "
+                "have no fuel and emit nothing: %s",
+                len(unaccounted),
+                ", ".join(unaccounted),
+            )
+        return matched, unaccounted
 
     def _merge_emission_array(self, system: dict[str, Any]) -> tuple[str, ...]:
         """Carry the source's ``emission_array`` rows into ``system``.
@@ -528,13 +803,21 @@ class PlexosOverlay:
         plp_gen: dict[str, Any],
         plexos_gen: dict[str, Any],
         skipped: dict[str, list[str]],
+        *,
+        mode: str = "full",
     ) -> bool:
         """Apply the allowlisted fields from ``plexos_gen`` onto ``plp_gen``.
 
-        Returns ``True`` when at least one field was overlaid.
+        ``mode="emissions"`` restricts the fields to
+        ``_GENERATOR_EMISSIONS_FIELDS``.  Returns ``True`` when at least
+        one field was overlaid.
         """
         name = str(plp_gen.get("name", "?"))
         applied = False
+        if mode == "emissions":
+            plexos_gen = {
+                k: v for k, v in plexos_gen.items() if k in _GENERATOR_EMISSIONS_FIELDS
+            }
 
         has_segments = (
             "heat_rate_segments" in plexos_gen and "pmax_segments" in plexos_gen
@@ -607,9 +890,19 @@ class PlexosOverlay:
         return applied
 
     @staticmethod
-    def _overlay_one_fuel(target: dict[str, Any], plexos_fuel: dict[str, Any]) -> None:
-        """Copy allowlisted Fuel fields from ``plexos_fuel`` onto ``target``."""
-        for key in _FUEL_OVERLAY_FIELDS:
+    def _overlay_one_fuel(
+        target: dict[str, Any],
+        plexos_fuel: dict[str, Any],
+        *,
+        mode: str = "full",
+    ) -> None:
+        """Copy allowlisted Fuel fields from ``plexos_fuel`` onto ``target``.
+
+        ``mode="emissions"`` copies only ``heat_content`` and
+        ``emission_factors`` (no price, no offtake limits).
+        """
+        keys = _FUEL_EMISSIONS_FIELDS if mode == "emissions" else _FUEL_OVERLAY_FIELDS
+        for key in keys:
             if key in plexos_fuel:
                 value = plexos_fuel[key]
                 if isinstance(value, list):
@@ -624,7 +917,46 @@ class PlexosOverlay:
 # ---------------------------------------------------------------------------
 
 
-def load_plexos_overlay(path: Path) -> PlexosOverlay:
+def _warn_double_counted_fuel_cost(
+    planning: dict[str, Any], report: OverlayReport
+) -> int:
+    """Warn about units whose fuel cost is counted twice in ``full`` mode.
+
+    A PLP per-stage ``gcost`` profile already holds the fuel cost; when
+    the overlay keeps it and also attaches a priced Fuel, gtopt adds
+    ``fuel.price x heat_rate`` on top.  Returns the number of such units.
+    """
+    system = planning.get("system", {}) or {}
+    priced = {
+        str(f.get("name")): f.get("price")
+        for f in system.get("fuel_array", []) or []
+        if isinstance(f, dict)
+    }
+    kept_profile = {
+        name
+        for name, fields in report.skipped_fields.items()
+        if "gcost (plp profile preserved)" in fields
+    }
+    doubled = sorted(
+        str(g.get("name"))
+        for g in system.get("generator_array", []) or []
+        if isinstance(g, dict)
+        and str(g.get("name")) in kept_profile
+        and priced.get(str(g.get("fuel")))
+    )
+    if doubled:
+        logger.warning(
+            "PLEXOS overlay (mode full): %d generators keep their PLP gcost "
+            "profile AND get a priced fuel, so their fuel cost is counted "
+            "twice (e.g. %s); use --plexos-overlay-mode emissions to keep "
+            "the PLP costs",
+            len(doubled),
+            ", ".join(doubled[:5]),
+        )
+    return len(doubled)
+
+
+def load_plexos_overlay(path: Path, *, mode: str = "full") -> PlexosOverlay:
     """Load the plexos2gtopt gtopt-JSON case from ``path``.
 
     ``path`` may be the JSON file or a directory holding it (see
@@ -638,7 +970,7 @@ def load_plexos_overlay(path: Path) -> PlexosOverlay:
             f"--plexos-overlay {json_path}: expected a JSON object, "
             f"got {type(data).__name__}"
         )
-    return PlexosOverlay(data, json_path)
+    return PlexosOverlay(data, json_path, mode=mode)
 
 
 def apply_plexos_overlay(
@@ -647,6 +979,7 @@ def apply_plexos_overlay(
     *,
     report_path: Path | None = None,
     emissions_fallback_path: Path | None = None,
+    mode: str = "full",
 ) -> OverlayReport:
     """Load + apply the PLEXOS overlay onto ``planning`` in place.
 
@@ -666,11 +999,12 @@ def apply_plexos_overlay(
     :class:`gtopt_shared.emissions.GeneratorOverride` for the data
     contract.
     """
-    overlay = load_plexos_overlay(source_path)
+    overlay = load_plexos_overlay(source_path, mode=mode)
     report = overlay.apply(planning)
     logger.info(
-        "PLEXOS overlay: %d matched, %d plp-only, %d plexos-only, "
+        "PLEXOS overlay (mode %s): %d matched, %d plp-only, %d plexos-only, "
         "%d fuels added, %d fuels reused (source: %s)",
+        mode,
         len(report.matched),
         len(report.unmatched_plp_only),
         len(report.unmatched_plexos_only),
@@ -678,6 +1012,8 @@ def apply_plexos_overlay(
         len(report.fuels_reused),
         report.source_path,
     )
+    if mode == "full":
+        _warn_double_counted_fuel_cost(planning, report)
 
     # Emissions-file fallback for per-generator metadata the PLEXOS
     # overlay couldn't (or shouldn't) supply.  Applied unconditionally

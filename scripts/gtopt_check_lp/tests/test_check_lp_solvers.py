@@ -178,7 +178,7 @@ class TestCoinorErrorPaths:
             mock_ctx.return_value.__exit__ = MagicMock(return_value=False)
             ok, out = run_local_coinor(Path("d.lp"), timeout=5)
         assert ok or not ok  # May succeed or fail depending on mock
-        assert "timed out" in out.lower() or "CLP" in out
+        assert "stopped by timeout" in out.lower() or "CLP" in out
 
     def test_coinor_tolerance_args(self):
         """Tolerance arguments are passed to CLP/CBC."""
@@ -248,7 +248,7 @@ class TestHighsPythonIIS:
         ):
             ok, msg = run_local_highs_binary(Path("d.lp"), timeout=5)
         assert not ok
-        assert "timed out" in msg.lower()
+        assert "stopped by timeout" in msg.lower()
 
     def test_highs_binary_oserror(self):
         """HiGHS binary OSError returns descriptive error."""
@@ -522,7 +522,7 @@ class TestNeosClient:
         client._proxy = mock_proxy  # noqa: SLF001
         ok, msg = client.wait_for_result(1, "pass", poll_interval=0.01)
         assert not ok
-        assert "Timed out" in msg
+        assert "stopped by timeout" in msg
 
     def test_neos_requires_email(self):
         """Without --email, NEOS solver should refuse with a helpful message."""
@@ -541,7 +541,10 @@ class TestNeosClient:
         from gtopt_check_lp.gtopt_check_lp import _NEOS_LP_CPLEX_XML  # noqa: PLC0415
 
         xml = _NEOS_LP_CPLEX_XML.format(
-            email="test@example.com", lp_content="Minimize\n obj: x\nEnd", version="1"
+            email="test@example.com",
+            lp_content="Minimize\n obj: x\nEnd",
+            version="1",
+            presolve_cmd="",
         )
         assert "<post>" in xml
         assert "<commands>" not in xml
@@ -555,8 +558,8 @@ class TestNeosClient:
         """Local CPLEX script must use 'tools conflict' (the interactive command).
 
         The correct command sequence to identify the minimal infeasible subsystem is:
-          1. set preprocessing presolve n  (disable presolve, build LP basis)
-          2. optimize                      (simplex confirms infeasibility)
+          1. optimize                      (presolve ON by default)
+          2. (--no-presolve only) set preprocessing presolve n first
           3. tools conflict                (run the conflict refiner)
           4. display conflict all          (show the minimal conflict set)
         """
@@ -567,8 +570,11 @@ class TestNeosClient:
         script = _cplex_script(lp)
         assert "tools conflict\n" in script
         assert "display conflict all" in script
-        # Presolve must be disabled before optimize so the refiner has a basis
-        assert "set preprocessing presolve n" in script
+        # Presolve stays on by default; --no-presolve disables it before optimize
+        lines = [ln.strip() for ln in script.splitlines()]
+        assert not any(ln.startswith("set preprocessing presolve") for ln in lines)
+        off = [ln.strip() for ln in _cplex_script(lp, presolve=False).splitlines()]
+        assert off.index("set preprocessing presolve n") < off.index("optimize")
 
 
 # ── TestNeosNetworkDiagnostics ────────────────────────────────────────────────

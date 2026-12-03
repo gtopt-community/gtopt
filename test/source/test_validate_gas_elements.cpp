@@ -119,3 +119,91 @@ TEST_CASE("validate_planning - gas elements")  // NOLINT
                         "GasCompressor 'C1' (uid 1): bidirectional"));
   }
 }
+
+TEST_CASE("validate_planning - gas physics divisors")  // NOLINT
+{
+  auto p = vge_gas_planning();
+
+  SUBCASE("pipe without weymouth_k nor diameter")
+  {
+    // K ∝ L / D^5.33: D unset gave K = inf (and L unset 0/0 = NaN).
+    p.system.gas_pipe_array[0].diameter.reset();
+    p.system.gas_pipe_array[0].length.reset();
+    const auto r = validate_planning(p);
+    CHECK(vge_has_error(r, "GasPipe 'S_T' (uid 1): diameter: unset"));
+    CHECK(vge_has_error(r, "GasPipe 'S_T' (uid 1): length: unset"));
+  }
+
+  SUBCASE("explicit weymouth_k replaces the geometry")
+  {
+    p.system.gas_pipe_array[0].diameter.reset();
+    p.system.gas_pipe_array[0].weymouth_k = 0.01;
+    CHECK_FALSE(vge_has_error(validate_planning(p), "GasPipe"));
+    p.system.gas_pipe_array[0].weymouth_k = 0.0;
+    CHECK(vge_has_error(validate_planning(p),
+                        "GasPipe 'S_T' (uid 1): weymouth_k: 0"));
+  }
+
+  SUBCASE("capacity-only pipe needs no K")
+  {
+    p.system.gas_pipe_array[0].diameter.reset();
+    p.system.gas_pipe_array[0].weymouth_mode = Name {"none"};
+    CHECK_FALSE(vge_has_error(validate_planning(p), "GasPipe"));
+  }
+
+  SUBCASE("zero gas constants and too many segments")
+  {
+    p.system.gas_pipe_array[0].z = 0.0;
+    p.system.gas_pipe_array[0].temperature = -1.0;
+    p.system.gas_pipe_array[0].segments = GasPipe::max_segments + 1;
+    p.options.gas_options.compressibility = 0.0;
+    const auto r = validate_planning(p);
+    CHECK(vge_has_error(r, "GasPipe 'S_T' (uid 1): z: 0"));
+    CHECK(vge_has_error(r, "GasPipe 'S_T' (uid 1): temperature: -1"));
+    CHECK(vge_has_error(r, "GasPipe 'S_T' (uid 1): segments: 1001"));
+    CHECK(vge_has_error(r, "gas_options.compressibility (0)"));
+  }
+
+  SUBCASE("compressor operating point and efficiencies")
+  {
+    auto& cs = p.system.gas_compressor_array[0];
+    cs.op_suction_pressure = 0.0;
+    cs.op_ratio = {1.2, 0.0};
+    cs.efficiency = 0.0;
+    const auto r = validate_planning(p);
+    CHECK(vge_has_error(r, "GasCompressor 'C1' (uid 1): op_suction_pressure"));
+    CHECK(vge_has_error(r, "GasCompressor 'C1' (uid 1): op_ratio[1]"));
+    CHECK(vge_has_error(r, "GasCompressor 'C1' (uid 1): efficiency"));
+  }
+
+  SUBCASE("turbine pressure band")
+  {
+    p.system.generator_array = {
+        {.uid = Uid {1}, .name = "G", .capacity = 100.0},
+    };
+    p.system.gas_turbine_array = {
+        {
+            .uid = Uid {1},
+            .name = "GT",
+            .generator = Uid {1},
+            .gas_node = Uid {2},
+            .min_pressure = 30.0,
+            .pressure_band = 0.0,
+        },
+    };
+    CHECK(vge_has_error(validate_planning(p),
+                        "GasTurbine 'GT' (uid 1): pressure_band: 0"));
+    // band = 2 min_pressure: m² − lo² = 0 in the slope denominator.
+    p.system.gas_turbine_array[0].pressure_band = 60.0;
+    CHECK(vge_has_error(validate_planning(p), "GasTurbine 'GT'"));
+    // the default band 0.5 needs min_pressure > 0.25
+    p.system.gas_turbine_array[0].pressure_band.reset();
+    p.system.gas_turbine_array[0].min_pressure = 0.2;
+    CHECK(vge_has_error(validate_planning(p),
+                        "GasTurbine 'GT' (uid 1): pressure_band: 0.5 "
+                        "(default)"));
+    p.system.gas_turbine_array[0].pressure_band = 2.0;
+    p.system.gas_turbine_array[0].min_pressure = 30.0;
+    CHECK_FALSE(vge_has_error(validate_planning(p), "GasTurbine"));
+  }
+}

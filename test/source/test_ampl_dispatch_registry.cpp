@@ -441,15 +441,22 @@ TEST_CASE(  // NOLINT
   const auto fn = sc.find_ampl_param("generator", "gcost");
   REQUIRE(fn != nullptr);
 
-  const auto val = fn(sc, Uid {1}, make_uid<Stage>(1), make_uid<Block>(1));
+  const auto val = fn(sc,
+                      Uid {1},
+                      make_uid<Scenario>(1),
+                      make_uid<Stage>(1),
+                      make_uid<Block>(1));
   REQUIRE(val.has_value());
   CHECK(val.value_or(-1.0) == doctest::Approx(25.0));
 
   // pmax is a soft-bound schedule.  Confirm it surfaces the 100.0 fixture.
   const auto pmax_fn = sc.find_ampl_param("generator", "pmax");
   REQUIRE(pmax_fn != nullptr);
-  const auto pmax_val =
-      pmax_fn(sc, Uid {1}, make_uid<Stage>(1), make_uid<Block>(1));
+  const auto pmax_val = pmax_fn(sc,
+                                Uid {1},
+                                make_uid<Scenario>(1),
+                                make_uid<Stage>(1),
+                                make_uid<Block>(1));
   REQUIRE(pmax_val.has_value());
   CHECK(pmax_val.value_or(-1.0) == doctest::Approx(100.0));
 }
@@ -736,43 +743,43 @@ TEST_CASE(  // NOLINT
   // Turbine per-stage params.
   const AmplParamFn pf = sc.find_ampl_param("turbine", "production_factor");
   REQUIRE(pf != nullptr);
-  CHECK(pf(sc, t_uid, s, b).value_or(0.0)
+  CHECK(pf(sc, t_uid, make_uid<Scenario>(1), s, b).value_or(0.0)
         == doctest::Approx(2.5).epsilon(1e-9));
 
   const AmplParamFn eff = sc.find_ampl_param("turbine", "efficiency");
   REQUIRE(eff != nullptr);
-  CHECK(eff(sc, t_uid, s, b).value_or(0.0)
+  CHECK(eff(sc, t_uid, make_uid<Scenario>(1), s, b).value_or(0.0)
         == doctest::Approx(0.95).epsilon(1e-9));
 
   const AmplParamFn tcap = sc.find_ampl_param("turbine", "capacity");
   REQUIRE(tcap != nullptr);
-  CHECK(tcap(sc, t_uid, s, b).value_or(0.0)
+  CHECK(tcap(sc, t_uid, make_uid<Scenario>(1), s, b).value_or(0.0)
         == doctest::Approx(200.0).epsilon(1e-9));
 
   // Waterway per-(stage, block) and per-stage params.
   const AmplParamFn fmin = sc.find_ampl_param("waterway", "fmin");
   REQUIRE(fmin != nullptr);
-  CHECK(fmin(sc, w_uid, s, b).value_or(0.0)
+  CHECK(fmin(sc, w_uid, make_uid<Scenario>(1), s, b).value_or(0.0)
         == doctest::Approx(5.0).epsilon(1e-9));
 
   const AmplParamFn fmax = sc.find_ampl_param("waterway", "fmax");
   REQUIRE(fmax != nullptr);
-  CHECK(fmax(sc, w_uid, s, b).value_or(0.0)
+  CHECK(fmax(sc, w_uid, make_uid<Scenario>(1), s, b).value_or(0.0)
         == doctest::Approx(50.0).epsilon(1e-9));
 
   const AmplParamFn wcap = sc.find_ampl_param("waterway", "capacity");
   REQUIRE(wcap != nullptr);
-  CHECK(wcap(sc, w_uid, s, b).value_or(0.0)
+  CHECK(wcap(sc, w_uid, make_uid<Scenario>(1), s, b).value_or(0.0)
         == doctest::Approx(75.0).epsilon(1e-9));
 
   const AmplParamFn lossf = sc.find_ampl_param("waterway", "lossfactor");
   REQUIRE(lossf != nullptr);
-  CHECK(lossf(sc, w_uid, s, b).value_or(0.0)
+  CHECK(lossf(sc, w_uid, make_uid<Scenario>(1), s, b).value_or(0.0)
         == doctest::Approx(0.10).epsilon(1e-9));
 
   const AmplParamFn fcost = sc.find_ampl_param("waterway", "fcost");
   REQUIRE(fcost != nullptr);
-  CHECK(fcost(sc, w_uid, s, b).value_or(0.0)
+  CHECK(fcost(sc, w_uid, make_uid<Scenario>(1), s, b).value_or(0.0)
         == doctest::Approx(0.40).epsilon(1e-9));
 
   // ReservoirDischargeLimit appears in the iter table (sum(... (all)) works).

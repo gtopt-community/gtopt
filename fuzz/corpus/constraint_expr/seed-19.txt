@@ -1,0 +1,1 @@
+block.duration * generator('g').generation <= options.scale_objective * 2

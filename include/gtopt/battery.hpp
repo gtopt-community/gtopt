@@ -93,6 +93,7 @@
 
 #pragma once
 
+#include <gtopt/cycle_close.hpp>
 #include <gtopt/lp_class_name.hpp>
 #include <gtopt/object.hpp>
 
@@ -321,6 +322,16 @@ struct Battery
   /// is on (validate_planning warns).
   OptBool daily_cycle {};
 
+  /// Form of the per-stage `storage_close` row of a battery without a
+  /// state variable (`daily_cycle`, or `use_state_variable = false`):
+  /// `equal` (default, `efin == eini`), `le` (`efin <= eini`: the stored
+  /// energy may only decay or be discharged) or `none` (no close).  One
+  /// name for every stage, or an array with one name per active stage
+  /// (empty entry = default).  Unset keeps today's `equal` close, unless
+  /// `model_options.auto_relax_unchargeable_close` relaxes a stage with
+  /// no charging capability (see cycle_close.hpp).
+  OptCycleCloseSched cycle_close {};
+
   /// Point-stage storage integration rule of this element (`block` = `cc` |
   /// `trapezoid` | `lg4` | `lg6` | `lg4_pos` | `lg6_pos`); unset: the
   /// per-type / global model option (see ModelOptions).
@@ -454,6 +465,23 @@ struct Battery
   /// battery candidates).  Leave unset to optimise the two axes
   /// independently, each with its own cost.
   OptReal energy_power_ratio {};
+
+  /// Exogenous energy withdrawn from the state of charge [MW = MWh/h]
+  /// per (stage, block), e.g. the driving consumption of an EV fleet
+  /// (V2G): `e_b = e_{b−1} + η_in·c·Δt − d·Δt/η_out − offtake·Δt`.
+  /// It never passes through the bus.  Unset → none (legacy LP).
+  OptTBRealFieldSched offtake {};
+
+  /// Per-MWh throughput cost ε_b [$/MWh] on both this battery's charge
+  /// and discharge columns.  Unset → the planning-wide
+  /// ``model_options.battery_cost_eps`` (default 0, off; 0.1 $/MWh
+  /// recommended); ``0`` disables it for this battery.
+  OptReal cost_eps {};
+
+  /// Charge/discharge formulation of this battery: `"split"` or
+  /// `"single"` (see `model_options.battery_flow_mode` and
+  /// battery_flow_mode.hpp).  Unset → the planning-wide option.
+  OptName flow_mode {};
 };
 
 }  // namespace gtopt

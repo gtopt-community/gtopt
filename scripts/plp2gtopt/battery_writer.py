@@ -46,7 +46,8 @@ When ``plpmanbat.dat`` or ``plpmaness.dat`` provides per-block overrides:
   shared with the plpmance.dat rows below; plpmaness.dat wins on a block
   listed in both).  ``DCMin`` > 0 has no gtopt counterpart and is warned.
   ``DCMod`` selects the charge coupling (see ``charge_coupling_constraints``).
-  A DCMod=2 regulation tank is a hydro Reservoir: its Emin / Emax become
+  A DCMod=2 regulation tank is a hydro Reservoir: its Emin / Emax (MWh,
+  converted to hm³ through the paired turbine's Rendi) become
   ``Reservoir/ess_emin`` / ``ess_emax`` (``Reservoir/emin`` / ``emax``
   belong to plpmanem.dat).  Nothing is written to ``Generator/pmax`` or
   ``Demand/lmax``, which the central / demand maintenance writers own.
@@ -80,6 +81,9 @@ from .ess_parser import EssParser
 from .maness_parser import ManessParser
 
 _logger = logging.getLogger(__name__)
+
+# 1 m³/s flowing for one hour = 3600 m³ = 0.0036 hm³.
+_M3S_H_TO_HM3 = 0.0036
 
 # Default battery parameters used when only plpcnfce.dat BAT centrals are present
 _DEFAULT_FPC = 0.95
@@ -171,6 +175,8 @@ class BatteryWriter(BaseWriter):
         # Unified maintenance accessor: manbat for battery, maness for ESS
         self._man_parser = manbat_parser or maness_parser
         self._clamped_warnings: list[str] = []
+        # DCMod=2 tank name → hm³ per MWh (set by get_regulation_reservoirs)
+        self._reg_to_hm3: Dict[str, float] = {}
 
     def _bat_centrals(self) -> Dict[str, Dict[str, Any]]:
         """Return BAT-type centrals from plpcnfce.dat keyed by name."""
@@ -564,8 +570,20 @@ class BatteryWriter(BaseWriter):
 
         DCMod=2 ESS elements model small hydro regulation tanks (ERD —
         Embalse de Regulación Diaria) that attach to the paired generator's
-        existing junction.  They have nc=nd≈1.0 (water, no electrical losses)
-        and their emax is in MWh.
+        existing junction.  They have nc=nd≈1.0 (water, no electrical losses).
+
+        Units.  PLP keeps the tank as an *energy* store on the
+        ESS central (``genpdess.f`` GenPDEssBloA): the balance
+        ``ef_b − (1−loss)·ef_{b−1} − bd·nc·dc + bd/nd·gd = 0`` runs on the
+        ESS central's generation columns (``gd``, ``dc`` in MW / CenRen of
+        the ESS central, ``bd = bdur·24/edur`` hours) and ``Emax`` bounds
+        ``ef`` directly (GenPDEssBloFO), so ``Emax`` is in MWh (times
+        1/CenRen of the ESS central, which is 1.0 in the CEN data).  The
+        paired turbine (CenCarga) only enters the DCMod rows through its
+        CenRen.  A gtopt ``Reservoir`` stores water in hm³, so the tank
+        volume is ``Emax · CenRen_ess / CenRen_turbine · 0.0036`` hm³
+        (1 MWh at ``pf`` MW/(m³/s) = 1/pf (m³/s)·h = 0.0036/pf hm³).  The
+        same factor applies to the plpmaness.dat Emin / Emax rows.
 
         The paired generator (cenpc) must be a hydro unit (serie, pasada, or
         embalse) that already has a junction in the gtopt hydro topology.
@@ -574,7 +592,8 @@ class BatteryWriter(BaseWriter):
         (DCMod=2: P_gen + P_ess ≤ Pmax).
 
         Raises:
-            ValueError: If the paired generator is not a hydro central type.
+            ValueError: If the paired generator is not a hydro central type
+                or has no positive production factor (Rendi).
 
         Returns:
             List of reservoir dicts ready for ``reservoir_array``.
@@ -620,14 +639,20 @@ class BatteryWriter(BaseWriter):
             bat_central = batteries.get(name, {})
             uid = bat_central.get("number", 0)
 
+            # PLP Emax is energy (MWh) of the ESS central; the Reservoir
+            # holds water (hm³) turbined by the paired central.
+            to_hm3 = self._regulation_mwh_to_hm3(name, cenpc_central, bat_central)
+            self._reg_to_hm3[name] = to_hm3
+            vmax = emax * to_hm3
+
             reservoirs.append(
                 {
                     "uid": uid,
                     "name": name,
                     "junction": junction_uid,
                     "emin": 0.0,
-                    "emax": emax,
-                    "capacity": emax,
+                    "emax": vmax,
+                    "capacity": vmax,
                     # Regulation tank (hydro): never the battery
                     # default — emit the PLP loss explicitly, 0 if none.
                     "annual_standing_loss": mloss_to_annual_standing_loss(mloss) or 0.0,
@@ -636,6 +661,28 @@ class BatteryWriter(BaseWriter):
             )
 
         return reservoirs
+
+    @staticmethod
+    def _regulation_mwh_to_hm3(
+        name: str, turbine: Dict[str, Any], ess_central: Dict[str, Any]
+    ) -> float:
+        """hm³ of water per MWh of a DCMod=2 tank.
+
+        ``CenRen_ess / CenRen_turbine · 0.0036``: PLP's ESS energy is in
+        units of the ESS central's generation column (MWh when its Rendi
+        is 1.0); one MWh at the turbine's production factor ``pf``
+        MW/(m³/s) is ``1/pf`` (m³/s)·h = ``0.0036/pf`` hm³.
+        """
+        pf = float(turbine.get("efficiency", 0.0) or 0.0)
+        if not (math.isfinite(pf) and pf > 0.0):
+            raise ValueError(
+                f"DCMod=2 ESS '{name}': paired generator "
+                f"'{turbine.get('name', '')}' has production factor "
+                f"(Rendi) {pf:g}; a positive value is needed to convert "
+                f"the tank's Emax (MWh) into a reservoir volume (hm3)"
+            )
+        ess_ren = float(ess_central.get("efficiency", 1.0) or 1.0)
+        return _M3S_H_TO_HM3 * ess_ren / pf
 
     def _mance_rows(self, central: str) -> Optional[Dict[int, tuple[float, float]]]:
         """``{block: (PotMin, PotMax)}`` of ``central`` in plpmance.dat."""
@@ -824,10 +871,15 @@ class BatteryWriter(BaseWriter):
         series: Dict[str, Dict[str, List[float]]] = {"ess_emin": {}, "ess_emax": {}}
         for rsv, man in hits:
             col = self.pcol_name(rsv["name"], rsv["uid"])
+            # plpmaness.dat Emin / Emax are MWh like plpess.dat Emax:
+            # the same MWh → hm³ factor as the nominal volume.
+            to_hm3 = self._reg_to_hm3.get(rsv["name"], 1.0)
             for field in ("emin", "emax"):
                 rows = self._man_rows(man, field)
                 fill = float(rsv[field])
-                series[f"ess_{field}"][col] = [rows.get(b, fill) for b in blocks]
+                series[f"ess_{field}"][col] = [
+                    rows[b] * to_hm3 if b in rows else fill for b in blocks
+                ]
             rsv["emin"] = "ess_emin"
             rsv["emax"] = "ess_emax"
         self._write_block_schedules(output_dir / "Reservoir", blocks, series)

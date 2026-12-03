@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <format>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -78,12 +79,16 @@ void apply_options_to_highs(Highs& highs, const SolverOptions& opts)
   if (const auto feps = opts.feasible_eps; feps && *feps > 0) {
     highs.setOptionValue("primal_feasibility_tolerance", *feps);
   }
-  // Target relative MIP optimality gap.  HiGHS exposes both
-  // `mip_rel_gap` and `mip_abs_gap`; we expose the relative form (the
-  // industry default and what every other backend uses).  Ignored for
-  // continuous LPs.
+  // Target relative / absolute MIP optimality gaps (`mip_rel_gap`,
+  // `mip_abs_gap`).  Ignored for continuous LPs.  `mip_gap_abs`
+  // arrives already in the solver's raw objective units: LinearInterface
+  // divides the physical value by `scale_objective` before
+  // `apply_options` (see `scale_mip_gap_abs_for_objective`).
   if (const auto gap = opts.mip_gap; gap && *gap > 0) {
     highs.setOptionValue("mip_rel_gap", *gap);
+  }
+  if (const auto gap_abs = opts.mip_gap_abs; gap_abs && *gap_abs > 0.0) {
+    highs.setOptionValue("mip_abs_gap", *gap_abs);
   }
   if (const auto sols = opts.mip_solution_limit; sols && *sols > 0) {
     highs.setOptionValue("mip_max_improving_sols", *sols);
@@ -255,6 +260,9 @@ void apply_options_to_highs(Highs& highs, const SolverOptions& opts)
     if (const auto* warm =
             cached_sibling_param_file(opts.param_file, "highs_warmstart.opts"))
     {
+      // A pinned method overrides the typed algorithm: say so.
+      warn_warm_start_method_conflict_once(
+          "highs", *warm, opts.algorithm, "highs_warmstart.opts");
       for (const auto& [name, value] : *warm) {
         highs.setOptionValue(name, value);
       }
@@ -286,6 +294,34 @@ void apply_log_filename_to_highs(Highs& highs,
     highs.setOptionValue("output_flag", true);
     highs.setOptionValue("log_to_console", false);
   }
+}
+
+/// Size the calling thread's HiGHS task scheduler for `highs` before a
+/// run().
+///
+/// HiGHS keeps one task executor per OS thread (despite the name
+/// "resetGlobalScheduler"), built on the thread's first run() with the
+/// `threads` option of that Highs instance (0 = every physical core).
+/// Once built, a run() whose `threads` option differs returns kError
+/// ("the scheduler has already been initialized to use N threads") and
+/// the solve ends with model status 'Not Set'.  So the executor is reset
+/// whenever the option differs from the size this thread last ran with.
+///
+/// This must run on the thread that calls run(), right before it: the
+/// options may have been applied on another thread (SDDP clones), and a
+/// Highs instance that never saw apply_options() (threads = 0, default)
+/// still builds an executor that the next instance must match.
+void sync_thread_scheduler(Highs& highs)
+{
+  static thread_local std::optional<HighsInt> tl_scheduler_threads;
+  HighsInt threads = 0;
+  if (highs.getOptionValue("threads", threads) != HighsStatus::kOk) {
+    return;
+  }
+  if (tl_scheduler_threads.has_value() && *tl_scheduler_threads != threads) {
+    Highs::resetGlobalScheduler(/*blocking=*/true);
+  }
+  tl_scheduler_threads = threads;
 }
 
 }  // namespace
@@ -360,7 +396,9 @@ void HighsSolverBackend::load_problem(int ncols,
   m_highs_->setOptionValue("output_flag", false);
   m_highs_->setOptionValue("log_to_console", false);
   if (m_prep_.options.has_value()) {
-    apply_options_to_highs(*m_highs_, *m_prep_.options);
+    const auto eff_opts = resolved_options(*m_prep_.options);
+    m_threads_ = eff_opts.threads;
+    apply_options_to_highs(*m_highs_, eff_opts);
   }
   const auto reattach_log = [this]
   {
@@ -888,6 +926,8 @@ void HighsSolverBackend::initial_solve()
   }
   // getRunTime() is cumulative; the delta is this solve's wall time.  HiGHS
   // has no deterministic work unit, so ticks repeat the time.
+  refresh_auto_threads();
+  sync_thread_scheduler(*m_highs_);
   const double t0 = m_highs_->getRunTime();
   const auto status = m_highs_->run();
   m_last_effort_.seconds = m_highs_->getRunTime() - t0;
@@ -919,6 +959,8 @@ void HighsSolverBackend::resolve()
     // infeasibility.
     return;
   }
+  refresh_auto_threads();
+  sync_thread_scheduler(*m_highs_);
   const double t0 = m_highs_->getRunTime();
   const auto status = m_highs_->run();
   m_last_effort_.seconds = m_highs_->getRunTime() - t0;
@@ -1108,6 +1150,15 @@ int HighsSolverBackend::get_log_level() const
   return m_log_level_;
 }
 
+std::optional<double> HighsSolverBackend::get_mip_gap_abs() const
+{
+  double value = 0.0;
+  if (m_highs_->getOptionValue("mip_abs_gap", value) != HighsStatus::kOk) {
+    return std::nullopt;
+  }
+  return value;
+}
+
 SolverOptions HighsSolverBackend::optimal_options() const
 {
   return {
@@ -1123,7 +1174,8 @@ SolverOptions HighsSolverBackend::optimal_options() const
   };
 }
 
-void HighsSolverBackend::apply_options(const SolverOptions& opts)
+SolverOptions HighsSolverBackend::resolved_options(
+    const SolverOptions& opts) const
 {
   // threads == 0 (no user value): a MIP gets every physical core, so
   // HiGHS's parallel MIP (on by default since 1.16, one tree-search
@@ -1137,33 +1189,39 @@ void HighsSolverBackend::apply_options(const SolverOptions& opts)
         ? std::max(1, static_cast<int>(physical_concurrency()))
         : kLpDefaultThreads;
   }
+  return eff_opts;
+}
 
-  m_prep_.options = eff_opts;
+void HighsSolverBackend::refresh_auto_threads()
+{
+  // The automatic thread count depends on the model (MIP or LP), which
+  // may change after apply_options (options applied before load_problem,
+  // integers added / relaxed by the MIP-start stage, a clone).  The
+  // caller's value is kept in m_prep_.options and re-resolved here, right
+  // before each run(), so it is never pinned to the model of the moment
+  // the options were applied.
+  if (!m_prep_.options.has_value() || m_prep_.options->threads > 0) {
+    return;
+  }
+  const auto threads = resolved_options(*m_prep_.options).threads;
+  m_highs_->setOptionValue("threads", threads);
+  m_threads_ = threads;
+}
+
+void HighsSolverBackend::apply_options(const SolverOptions& opts)
+{
+  const auto eff_opts = resolved_options(opts);
+
+  // Store the caller's options (threads unresolved): the replays in
+  // load_problem / clone and refresh_auto_threads resolve them again.
+  m_prep_.options = opts;
   m_algorithm_ = eff_opts.algorithm;
   m_threads_ = eff_opts.threads;
   m_presolve_ = opts.presolve;
   m_log_level_ = opts.log_level;
 
-  // HiGHS uses a *thread-local* task executor (despite the name
-  // "resetGlobalScheduler").  Each OS thread that calls run() gets its
-  // own executor with (threads-1) worker threads, auto-initialized on
-  // first run().  Once initialized, changing the thread count requires
-  // resetting the executor first — otherwise run() returns kError.
-  //
-  // This lives outside apply_options_to_highs() because it mutates
-  // thread_local state tied to the *caller's* OS thread, not the Highs
-  // instance.  The helper is side-effect-free w.r.t. thread_local state
-  // so clone() on a different thread does not disturb the scheduler.
-  const int effective = eff_opts.threads;
-  static thread_local int tl_scheduler_threads {0};
-  if (tl_scheduler_threads != 0 && tl_scheduler_threads != effective) {
-    Highs::resetGlobalScheduler(/*blocking=*/true);
-    tl_scheduler_threads = 0;
-  }
-  if (tl_scheduler_threads == 0) {
-    tl_scheduler_threads = effective;
-  }
-
+  // The thread's HiGHS task scheduler is sized right before each run()
+  // (sync_thread_scheduler), on the thread that runs the solve.
   apply_options_to_highs(*m_highs_, eff_opts);
 }
 
@@ -1276,7 +1334,10 @@ std::unique_ptr<SolverBackend> HighsSolverBackend::clone() const
   // instance so the clone actually solves with the same settings as the
   // source.
   if (cloned->m_prep_.options.has_value()) {
-    apply_options_to_highs(*cloned->m_highs_, *cloned->m_prep_.options);
+    // The automatic thread count is re-resolved before the clone's run()
+    // (refresh_auto_threads), once its model is loaded below.
+    apply_options_to_highs(*cloned->m_highs_,
+                           cloned->resolved_options(*cloned->m_prep_.options));
   }
   apply_log_filename_to_highs(*cloned->m_highs_,
                               cloned->m_prep_.log_filename,

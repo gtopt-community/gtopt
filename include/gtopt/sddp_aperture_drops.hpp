@@ -32,11 +32,13 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <string_view>
 #include <tuple>
@@ -65,6 +67,14 @@ struct ApertureDrop
   /// true = proven infeasible; false = other non-optimal outcome (time
   /// limit, abandoned / numerical, non-optimal status).
   bool infeasible {true};
+  /// the aperture was proven infeasible and a feasibility cut
+  /// replaced it — counted in `fcuts`, NOT as a drop (no streak, no
+  /// `apertures_dropped`).
+  bool feasibility_cut {false};
+  /// a feasibility cut was attempted but could not be built;
+  /// the aperture is dropped as usual and also counted in
+  /// `fcut_fallbacks`.
+  bool fcut_fallback {false};
 };
 
 /// One (scene, phase, aperture) triple that just crossed the
@@ -76,8 +86,19 @@ struct PersistentApertureDrop
 };
 
 /// What `ApertureDropTracker::record` learned from one cell's drops.
+/// A (scene, phase, aperture) triple that switched from drop-and-rescale
+/// to feasibility cuts (`aperture_fcut_after_drops`).
+struct HardApertureSwitch
+{
+  Uid aperture_uid {unknown_uid};
+  int drops {};  ///< proven-infeasible drops of the triple before the switch
+};
+
 struct ApertureDropRecord
 {
+  /// Triples that switched to feasibility cuts with this record (each one
+  /// is reported exactly once over the tracker's lifetime).
+  std::vector<HardApertureSwitch> newly_hard {};
   /// Triples that crossed the threshold with this record (each one is
   /// reported exactly once over the tracker's lifetime).
   std::vector<PersistentApertureDrop> newly_persistent {};
@@ -94,6 +115,11 @@ struct ApertureIterationCounts
   std::int64_t solves {};  ///< aperture LPs solved (feasible + dropped)
   std::int64_t infeasible {};  ///< dropped: proven infeasible
   std::int64_t failed {};  ///< dropped: time limit / numerical / other
+  /// Infeasible apertures replaced by a feasibility cut (not dropped).
+  std::int64_t fcuts {};
+  /// Dropped infeasible apertures whose feasibility cut could not be
+  /// built (a subset of `infeasible`).
+  std::int64_t fcut_fallbacks {};
 
   [[nodiscard]] constexpr auto dropped() const noexcept -> std::int64_t
   {
@@ -114,6 +140,14 @@ struct ApertureSummary
   std::int64_t solves {};  ///< aperture LPs solved over the whole solve
   std::int64_t infeasible {};  ///< dropped as proven infeasible
   std::int64_t failed {};  ///< dropped for another non-optimal status
+  /// Infeasible apertures replaced by a feasibility cut.
+  std::int64_t fcuts {};
+  /// Dropped infeasible apertures whose feasibility cut could not be
+  /// built (subset of `infeasible`).
+  std::int64_t fcut_fallbacks {};
+  /// Distinct (scene, phase, aperture) triples switched from
+  /// drop-and-rescale to feasibility cuts (`aperture_fcut_after_drops`).
+  int switched_to_hard {};
   int iterations {};  ///< iterations with at least one aperture solve
   /// Distinct (scene, phase, aperture) triples ever dropped.
   int distinct_dropped {};
@@ -179,9 +213,47 @@ public:
   /// over every (scene, phase) cell.
   [[nodiscard]] int drops_in_iteration(IterationIndex iteration_index) const;
 
+  /// Number of infeasible apertures replaced by a feasibility cut at
+  /// `iteration_index`, summed over every cell.
+  [[nodiscard]] int fcuts_in_iteration(IterationIndex iteration_index) const;
+
   /// Number of aperture drops recorded for one scene at
   /// `iteration_index`.
   [[nodiscard]] int scene_drops_in_iteration(
+      SceneUid scene_uid, IterationIndex iteration_index) const;
+
+  /// Configure the soft→hard switch of `aperture_infeasibility =
+  /// feasibility_cut`: a triple becomes "hard" (gets
+  /// feasibility cuts) once it has been dropped as proven infeasible
+  /// @p after_drops times; 0 (or less) → hard from its first
+  /// infeasibility.  nullopt (`drop` mode) → never hard.  Survives
+  /// `reset()`.
+  void set_hard_after_drops(std::optional<int> after_drops) noexcept
+  {
+    m_hard_after_ = after_drops.has_value()
+        ? std::optional<int> {std::max(0, *after_drops)}
+        : std::nullopt;
+  }
+
+  /// The configured threshold (nullopt → never hard).
+  [[nodiscard]] constexpr auto hard_after_drops() const noexcept
+      -> std::optional<int>
+  {
+    return m_hard_after_;
+  }
+
+  /// Apertures of (scene, phase) already switched to feasibility cuts.
+  [[nodiscard]] std::vector<Uid> hard_apertures(SceneUid scene_uid,
+                                                PhaseUid phase_uid) const;
+
+  /// Proven-infeasible drops recorded for one (scene, phase, aperture).
+  [[nodiscard]] int infeasible_drops(SceneUid scene_uid,
+                                     PhaseUid phase_uid,
+                                     Uid aperture_uid) const;
+
+  /// Infeasible apertures of one scene replaced by a feasibility cut at
+  /// `iteration_index` (async per-scene convergence gate).
+  [[nodiscard]] int scene_fcuts_in_iteration(
       SceneUid scene_uid, IterationIndex iteration_index) const;
 
   /// Number of (scene, phase, aperture) triples escalated as persistent.
@@ -218,10 +290,15 @@ private:
   std::map<TripleKey, Streak> m_streaks_;
   std::map<int, ApertureIterationCounts> m_iteration_counts_;
   std::map<SceneIterKey, int> m_scene_iteration_drops_;
+  std::map<SceneIterKey, int> m_scene_iteration_fcuts_;
   std::map<uid_t, std::int64_t> m_phase_drops_;
   std::map<uid_t, std::int64_t> m_aperture_drops_;
   int m_persistent_count_ {0};
   int m_total_drops_ {0};
+  // Soft→hard switch.
+  std::optional<int> m_hard_after_ {};
+  std::map<TripleKey, int> m_infeasible_drops_;
+  std::set<TripleKey> m_hard_;
 };
 
 /// Log `summary` as a compact INFO block (nothing when no aperture was

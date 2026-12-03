@@ -144,7 +144,12 @@ void NamesRegistry::build_from_json(std::string_view json_content)
   using names_registry_detail::NamesFile;
   NamesFile file;
   try {
-    file = daw::json::from_json<NamesFile>(json_content, StrictParsePolicy);
+    // Own, NUL-backed copy: daw's number scanner may read one byte past
+    // the end of a view that is not (audit D-02); json_document() adds the
+    // comment sentinel (D-13) and keeps the bounded (runtime) scanner.
+    std::string text {json_content};
+    file =
+        daw::json::from_json<NamesFile>(json_document(text), StrictParsePolicy);
   } catch (const std::exception& ex) {
     throw std::runtime_error(
         std::format("naming_dialects.json: parse error: {}", ex.what()));

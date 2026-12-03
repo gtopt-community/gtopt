@@ -51,13 +51,13 @@ def mdb_table_source(accdb: Path) -> TableSource:
     """``TableSource`` that runs ``mdb-export`` on ``accdb`` per table."""
 
     def _read(table: str) -> Iterator[dict[str, str]]:
-        with subprocess.Popen(
-            ["mdb-export", str(accdb), table],
+        with subprocess.Popen(  # noqa: S603 - argument list, no shell
+            ["mdb-export", "--", str(accdb), table],  # noqa: S607 - tool resolved on PATH
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
         ) as proc:
-            assert proc.stdout is not None
+            assert proc.stdout is not None  # noqa: S101 - invariant / type narrowing
             yield from csv.DictReader(proc.stdout)
             rc = proc.wait()
         if rc != 0:

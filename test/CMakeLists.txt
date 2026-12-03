@@ -75,6 +75,35 @@ target_include_directories(doctest::doctest INTERFACE "${doctest_SOURCE_DIR}")
 target_compile_definitions(doctest::doctest INTERFACE "DOCTEST_COUNTER=__COUNTER__")
 message(STATUS "Using doctest ${CPM_PACKAGE_doctest_VERSION}")
 
+# LLNL/units: TEST-ONLY independent oracle for share/gtopt/units_catalog.json
+# (internal units-library evaluation).  Every catalog
+# entry's explicit `llnl` expression must give the catalog factor and
+# dimension.  Not linked into the library or the gtopt binary.  LLNL's
+# top-level namespace `units` would be ambiguous with `gtopt::units`
+# under `using namespace gtopt;`, so its only user,
+# source/test_units_llnl_oracle.cpp, is kept out of the unity batches
+# (UNITS_NAMESPACE renaming is broken in v0.13.1: hard-coded `units::`).
+option(GTOPT_TEST_UNITS_ORACLE
+       "Cross-check the unit catalog against LLNL/units in gtoptTests" ON)
+if(GTOPT_TEST_UNITS_ORACLE)
+  CPMAddPackage(
+    NAME llnl_units
+    GITHUB_REPOSITORY LLNL/units
+    VERSION 0.13.1
+    GIT_TAG 491c6e5a9f8d8725b82f32f3d5498a58c9544a13 # v0.13.1
+    OPTIONS "UNITS_ENABLE_TESTS OFF"
+            "UNITS_BUILD_STATIC_LIBRARY ON"
+            "UNITS_BUILD_SHARED_LIBRARY OFF"
+            "UNITS_BUILD_OBJECT_LIBRARY OFF"
+            "UNITS_BUILD_CONVERTER_APP OFF"
+            "UNITS_BUILD_WEBSERVER OFF"
+            "UNITS_INSTALL OFF"
+            "UNITS_CMAKE_PROJECT_NAME LLNLUNITS"
+    SYSTEM YES
+    EXCLUDE_FROM_ALL YES
+  )
+endif()
+
 include(ClangFormat)
 
 # ---- Test executable ----
@@ -105,6 +134,11 @@ list(REMOVE_ITEM sources "${_priority_src}")
 list(PREPEND sources "${_priority_src}")
 
 add_executable(${PROJECT_NAME} ${sources})
+# The plugin-identity tests read the test executable's GNU build-id; most
+# toolchains emit it by default, a self-built clang/lld does not.
+if(NOT APPLE AND NOT WIN32)
+  target_link_options(${PROJECT_NAME} PRIVATE "LINKER:--build-id=sha1")
+endif()
 
 target_link_libraries(
   ${PROJECT_NAME}
@@ -164,11 +198,26 @@ target_compile_definitions(
   PRIVATE GTOPT_TEST_SHARE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../share/gtopt"
 )
 
+if(GTOPT_TEST_UNITS_ORACLE AND TARGET llnlunits::units)
+  target_link_libraries(${PROJECT_NAME} llnlunits::units)
+  set_source_files_properties(
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/test_units_llnl_oracle.cpp"
+    PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
+               COMPILE_DEFINITIONS "GTOPT_HAVE_LLNL_UNITS=1")
+endif()
+
 # In-tree `cases/` for tests that build the canonical cases directly
 # (test_numerical_stability.cpp).
 target_compile_definitions(
   ${PROJECT_NAME}
   PRIVATE GTOPT_TEST_CASES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../cases"
+)
+
+# Committed test fixtures (minisign test key / signatures made by the
+# stock minisign tool: test_minisign.cpp, test_run_policy.cpp).
+target_compile_definitions(
+  ${PROJECT_NAME}
+  PRIVATE GTOPT_TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
 )
 
 # The configured GTOPT_PLUGIN_CHECK_DEFAULT (cache option of the library),
@@ -228,6 +277,30 @@ add_test(
 )
 set_tests_properties(gtoptTests.test_names_no_semicolon PROPERTIES TIMEOUT 120)
 
+# Arrow/Parquet pin (cmake_local/ArrowPin.cmake, tools/dep_audit.lock):
+# configure against fake Arrow packages -- another major fails, the
+# opt-out only warns, the pinned version passes.  No build needed.
+add_test(
+  NAME cmake.arrow_pin
+  COMMAND ${CMAKE_COMMAND} "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/.."
+          "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/arrow_pin_check"
+          "-DGENERATOR=${CMAKE_GENERATOR}"
+          "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+          "-DPYTHON=${GTOPT_DEP_AUDIT_PYTHON}"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/check_arrow_pin.cmake"
+)
+set_tests_properties(cmake.arrow_pin PROPERTIES TIMEOUT 300)
+
+# Build revision (cmake_local/GitRevision.cmake): only v* release tags name
+# it, never a newer backup/* tag.  Scratch git repo, no build needed.
+add_test(
+  NAME cmake.git_revision_vtags
+  COMMAND ${CMAKE_COMMAND} "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/.."
+          "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/git_revision_check"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/check_git_revision.cmake"
+)
+set_tests_properties(cmake.git_revision_vtags PROPERTIES TIMEOUT 120)
+
 # $GTOPT_PLUGIN_DIR is read once, when the SolverRegistry singleton is
 # built, so its search-order canary needs the variable set at process
 # start: run that one test case in its own process with a canary dir.
@@ -257,13 +330,54 @@ if(GTOPT_TEST_PRIVATE_TMPDIR)
                        PROPERTIES TIMEOUT 300)
 endif()
 
+# ---- Plugin trust: --plugin-trust strict and --plugin-allowlist ----
+# check_plugin_trust.cmake runs the real gtopt with a copy of the HiGHS
+# plugin in the pinned directory (docs/security.md).
+# (Plugin tests: not in a sealed static build, which has no plugins.)
+if(TARGET gtopt_solver_highs AND TARGET gtoptStandalone AND NOT APPLE
+   AND NOT WIN32 AND NOT GTOPT_STATIC_BUILD)
+  add_test(
+    NAME gtopt.plugin_trust
+    COMMAND ${CMAKE_COMMAND} "-DGTOPT=$<TARGET_FILE:gtoptStandalone>"
+            "-DPLUGIN=$<TARGET_FILE:gtopt_solver_highs>"
+            "-DCASE=${CMAKE_CURRENT_SOURCE_DIR}/../cases/ieee_4b_ori/ieee_4b_ori.json"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/plugin_trust_run"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/check_plugin_trust.cmake"
+  )
+  set_tests_properties(gtopt.plugin_trust
+                       PROPERTIES TIMEOUT 300 LABELS plugin_integrity)
+
+  # Strict trust: every failed plugin check is a hard error (exit code 2).
+  # TEST_HOOKS mirrors GTOPT_TEST_HOOKS (AUTO = all but Release/MinSizeRel)
+  # for the probe-failure hook.
+  string(TOUPPER "${GTOPT_TEST_HOOKS}" _strict_hooks_mode)
+  if(_strict_hooks_mode STREQUAL "" OR _strict_hooks_mode STREQUAL "AUTO")
+    set(_strict_hooks "$<IF:$<CONFIG:Release,MinSizeRel>,OFF,ON>")
+  elseif(_strict_hooks_mode)
+    set(_strict_hooks ON)
+  else()
+    set(_strict_hooks OFF)
+  endif()
+  add_test(
+    NAME gtopt.plugin_trust_strict
+    COMMAND ${CMAKE_COMMAND} "-DGTOPT=$<TARGET_FILE:gtoptStandalone>"
+            "-DPLUGIN=$<TARGET_FILE:gtopt_solver_highs>"
+            "-DCASE=${CMAKE_CURRENT_SOURCE_DIR}/../cases/ieee_4b_ori/ieee_4b_ori.json"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/plugin_trust_strict_run"
+            "-DTEST_HOOKS=${_strict_hooks}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/check_plugin_trust_strict.cmake"
+  )
+  set_tests_properties(gtopt.plugin_trust_strict
+                       PROPERTIES TIMEOUT 300 LABELS plugin_integrity)
+endif()
+
 # ---- Fake solver library: the identity check refuses it ----
 # A fake HiGHS that reports the pinned version (LD_PRELOAD interposer and a
 # libhighs.so.1 replacement for LD_LIBRARY_PATH), built only here, in the
 # build tree.  check_fake_solver_library.cmake runs the real gtopt with it
 # and requires exit code 3 with the solver-library identity refusal.
 if(TARGET gtopt_solver_highs AND TARGET gtoptStandalone AND NOT APPLE
-   AND NOT WIN32 AND GTOPT_HIGHS_PIN_VERSION MATCHES
+   AND NOT WIN32 AND NOT GTOPT_STATIC_BUILD AND GTOPT_HIGHS_PIN_VERSION MATCHES
                      "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$")
   set(_fake_defs GTOPT_FAKE_HIGHS_MAJOR=${CMAKE_MATCH_1}
                  GTOPT_FAKE_HIGHS_MINOR=${CMAKE_MATCH_2}
@@ -282,6 +396,17 @@ if(TARGET gtopt_solver_highs AND TARGET gtoptStandalone AND NOT APPLE
                       "LINKER:--no-as-needed")
   target_link_libraries(gtopt_fake_highs_libhighs
                         PRIVATE gtopt_fake_highs_real_stub)
+  # The fakes stand in for an uninstrumented third-party library and are
+  # LD_PRELOADed into every process of the check, cmake itself included:
+  # sanitizer instrumentation would leave them with undefined
+  # __tsan_* / __asan_* references there (symbol lookup error, exit 127).
+  if(USE_SANITIZER)
+    foreach(_t gtopt_fake_highs_preload gtopt_fake_highs_real_stub
+               gtopt_fake_highs_libhighs)
+      target_compile_options(${_t} PRIVATE -fno-sanitize=all)
+      target_link_options(${_t} PRIVATE -fno-sanitize=all)
+    endforeach()
+  endif()
   foreach(_t gtopt_fake_highs_preload gtopt_fake_highs_libhighs)
     target_compile_definitions(${_t} PRIVATE ${_fake_defs})
     target_include_directories(${_t} SYSTEM PRIVATE

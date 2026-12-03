@@ -200,6 +200,14 @@ struct Line
   /// for that block — the line is a true open circuit and its two buses
   /// are decoupled.  Absent (default) = in service in every block.
   OptTBIntBoolFieldSched in_service {};
+  /// Per-(scenario, stage, block) in-service flag: ``0`` opens the line
+  /// in that scenario and block only (a contingency / outage scenario),
+  /// with the same true-open-circuit semantics as ``in_service`` (no flow
+  /// column, loss, balance, KVL or LinDistFlow row).  The line is in
+  /// service in (s, t, b) only when neither ``in_service`` nor this flag
+  /// resolves to ``0``.  Investment (capacity) columns stay shared across
+  /// scenarios.  Absent (default) = no scenario-specific outage.
+  OptSTBIntBoolFieldSched scenario_in_service {};
   /// Thermal-limit enforcement mode, mirroring PLEXOS's
   /// ``Line.Enforce Limits`` property:
   ///
@@ -407,6 +415,28 @@ struct Line
   /// `model_options.line_thermal_limit_mode` (default `"flow"`).
   OptName line_thermal_limit_mode {};
 
+  /// PWL shape of the `tangent_signed_flow` loss rows: `"tangent"`
+  /// (outer approximation: K tangents of `c·f²`, underestimates by at
+  /// most `c·(F/K)²`) or `"secant"` (inner approximation: ⌈K/2⌉ secants
+  /// per direction, overestimates by at most `c·F²/(4m²)`; exact at 0,
+  /// at the nodes and at the rating) or `"centered"` (the secants lowered
+  /// by `c·w²/8`, error `±c·F²/(8m²)`).  All are `ℓ ≥` rows; ℓ is
+  /// minimized so it equals the chosen PWL.  Deprecated alias:
+  /// `line_losses_lower_bound`.  K = `loss_segments` counts
+  /// pieces over the whole signed range.  See `LineLossPwl`
+  /// (line_enums.hpp).  Unset → `model_options.line_losses_pwl`
+  /// (default `"tangent"`).
+  OptName line_losses_pwl {};
+
+  /// Tangent points of the `tangent_signed_flow` tangent PWL (only with
+  /// `line_losses_pwl = "tangent"`):
+  /// `"midpoint"` (`t_k = F·(2k − K − 1)/K`), `"rating"` (`±j·F/m`,
+  /// exact at 0 and at F) or `"minimax"` (`±j·F/(m + ½)`, max
+  /// underestimate `c·F²/(2m + 1)²`).  See `LineLossTangentPoints`.
+  /// Unset → `model_options.line_losses_tangent_points` (default
+  /// `"midpoint"`).
+  OptName line_losses_tangent_points {};
+
   /// Allowed flow direction: `"both"`, `"ab"`, `"ba"` or `"auto"` (see
   /// `LineFlowDirection`, line_enums.hpp).  `"ab"` / `"ba"` declare a
   /// one-way line (the opposite direction gets a zero limit, so its flow
@@ -483,6 +513,23 @@ struct Line
   OptTBRealFieldSched security_limit_ab {};
   OptTBRealFieldSched security_limit_ba {};
 
+  // ── Post-contingency ratings (`model_options.contingency_mode`) ───
+  /// Short-term emergency rating [MW]: the post-contingency limit before
+  /// any corrective action (NTSyCS Art. 5-30: at most 15 min).  Used by
+  /// `contingency_rating = "ste"` (the default); unset falls back to the
+  /// LTE rating, then to the normal limit.  Never limits the base case.
+  OptTBRealFieldSched ste_rating_ab {};
+  OptTBRealFieldSched ste_rating_ba {};
+  /// Long-term emergency rating [MW]: the post-contingency limit without
+  /// corrective action.  Used by `contingency_rating = "lte"` and as the
+  /// fallback of `"ste"`; unset falls back to the normal limit.
+  OptTBRealFieldSched lte_rating_ab {};
+  OptTBRealFieldSched lte_rating_ba {};
+  /// Monitored element of the contingency check: unset / `true` = monitored
+  /// when the line has a finite post-contingency limit; `false` = never
+  /// checked (its post-contingency flow is not limited).
+  OptBool monitored {};
+
   /// Range of an optimised (on-load) tap ratio [p.u.] under
   /// `network_model = "lindistflow"`: the LP picks `t ∈ [tap_ratio_min,
   /// tap_ratio_max]` per block through the exact linear change of
@@ -491,6 +538,95 @@ struct Line
   /// `tap_ratio`.  Ignored by the DC model.
   OptReal tap_ratio_min {};
   OptReal tap_ratio_max {};
+  /// Discrete taps: the ratio takes one of the `tap_steps + 1` evenly
+  /// spaced positions of `[tap_ratio_min, tap_ratio_max]` per block
+  /// (one binary per position; `|y − w_a/t_k²| ≤ M·(1 − δ_k)`,
+  /// `Σ δ_k = 1`).  Unset or 0: continuous tap.
+  OptInt tap_steps {};
+
+  /// Reconductoring / replacement alternative (`network_model =
+  /// "lindistflow"`): this candidate line (no installed capacity, an
+  /// expansion column C) REPLACES the existing line named here.  With
+  /// α = C/C_max, the existing line keeps its voltage-drop law only for
+  /// α = 0 (disjunctive rows) and its MVA polygon shrinks to
+  /// rating·(1 − Σα); the alternatives of one line satisfy Σα ≤ 1.  So
+  /// a built alternative swaps the impedance and rating of the section
+  /// (a new conductor, voltage class or a regulating transformer)
+  /// instead of adding a parallel circuit.  The replaced line must be
+  /// listed earlier in `line_array` and have a finite rating.  Unset:
+  /// an ordinary (parallel) line.
+  OptSingleId replaces {};
+  /// Reconfiguration switch (`network_model = "lindistflow"`): a
+  /// binary status per (scenario, stage) opens or closes this existing
+  /// line (finite rating, not expandable, not replaced): closed, its
+  /// rows hold; open, no flow and its voltage drop is relaxed.  Pair
+  /// with `model_options.ldf_radiality` to keep the feeder radial.
+  OptBool switchable {};
+  /// Voltage magnitude [p.u.] of the linearisation point of the
+  /// LinDistFlow angle drop, `(x·P − r·Q)/(V²·v0²)` (default 1; e.g.
+  /// the previous successive-LP iterate).  Used only by the loop rows
+  /// (`model_options.ldf_loop_rows`).
+  OptReal ldf_v0_pu {};
+  /// Big-M [rad] of the disjunctive KVL row of a CANDIDATE line
+  /// (`model_options.candidate_line_kvl_disjunctive`): a bound on
+  /// `|θ_b − θ_a + φ|` while the line is unbuilt.  Unset: the shortest
+  /// existing-line path bound `Σ (x_τ·F_max + |φ|)` capped by the angle
+  /// bounds.  Must be > 0 when set.  Ignored on non-candidate lines.
+  OptReal kvl_big_m {};
+
+  /// @name AC correction terms of the LinDistFlow rows
+  /// Constants a sequential-LP loop (`gtopt2opendss slp`) feeds back
+  /// from an AC power flow of the previous iterate, per (stage, block).
+  /// All unset (the default): the rows are exactly the plain LinDistFlow
+  /// ones.  Ignored outside `network_model = "lindistflow"`.
+  /// @{
+  /// Voltage-drop offset [p.u.²]: the drop row becomes
+  /// `w_b = w_a/t² − (2r/V²)·P − (2x/V²)·Q + ldf_drop_offset`, i.e. the
+  /// full-DistFlow term `±(r² + x²)·ℓ/V²` (ℓ = 3|I|² [kA²], `+` when
+  /// the flow columns hold the bus-A end, `−` the bus-B end) LinDistFlow
+  /// drops, evaluated at the AC point.
+  OptTBRealFieldSched ldf_drop_offset {};
+  /// Fixed series losses [MW] withdrawn at `bus_a` / `bus_b` (the AC
+  /// `r·ℓ`, booked at the receiving end, or its difference to the
+  /// loss model's own loss).  May be negative (an injection).
+  OptTBRealFieldSched ldf_ploss_a {};
+  OptTBRealFieldSched ldf_ploss_b {};
+  /// Fixed reactive series losses [MVAr] (the AC `x·ℓ`) withdrawn at
+  /// `bus_a` / `bus_b` in the reactive balance.
+  OptTBRealFieldSched ldf_qloss_a {};
+  OptTBRealFieldSched ldf_qloss_b {};
+  /// @}
+
+  /// @name AC data (optional; unset → the LP and outputs are unchanged)
+  /// Read by the AC checks (`model_options.ac_check`,
+  /// `model_options.ldf_ac_check`) and, where noted, by the LinDistFlow
+  /// rows.  A to-side tap is given at the from side: ratio t → 1/t and
+  /// the impedance × t² (converters normalise it).  Series capacitors
+  /// (compensation) are a negative `reactance`.
+  /// @{
+  /// Total line charging [MVAr at nominal voltage] of the π model,
+  /// half at each end (MATPOWER `BR_B` × base MVA).  AC power flow:
+  /// `b = shunt_q` [p.u. on 1 MVA]; LinDistFlow: the reactive balance
+  /// of each end bus adds `(shunt_q/2)·w`.
+  OptReal shunt_q {};
+  /// Apparent-power rating [MVA] (MATPOWER `RATE_A`), separate from the
+  /// active-power limits `tmax_ab` / `tmax_ba`.  The AC check flags
+  /// terminal flows above it; with `model_options.ldf_use_smax` it is
+  /// the LinDistFlow MVA polygon's radius instead of `tmax`.
+  OptReal smax {};
+  /// Max voltage-angle difference |θ_a − θ_b| [degrees] of the
+  /// corridor (MATPOWER `ANGMAX`; a stability / ampacity-equivalent
+  /// limit, Garcia et al. 2019).  The DC model caps the flow at
+  /// V²·δ/(x·tap) [MW] in both directions (a `stability` limit part);
+  /// its dual prices parallel capacity.  Unset or ≤ 0: no limit.
+  OptReal angle_max_deg {};
+  /// @}
+  /// Per-block thermal derate of the LinDistFlow MVA rating [p.u.]: the
+  /// polygon becomes `S ≤ factor_b · rating` (the capacity column of an
+  /// expandable line, so the derate scales with the installed capacity;
+  /// else the flow limit).  Ambient-temperature derating of every
+  /// conductor in a warming scenario.  LinDistFlow only; unset = 1.
+  OptTBRealFieldSched ldf_rating_factor {};
 
   /// True when any rating / classified limit beyond the plain flow limit
   /// is set (these lines report per-component limit duals).
@@ -501,7 +637,8 @@ struct Line
         || outage_max_rating.has_value() || outage_min_rating.has_value()
         || conductor_rating_ab.has_value() || conductor_rating_ba.has_value()
         || equipment_rating_ab.has_value() || equipment_rating_ba.has_value()
-        || security_limit_ab.has_value() || security_limit_ba.has_value();
+        || security_limit_ab.has_value() || security_limit_ba.has_value()
+        || angle_max_deg.value_or(0.0) > 0.0;
   }
 
   /// Parse overload_slack_bound (nullopt = inherit from global).
@@ -530,6 +667,26 @@ struct Line
   {
     if (line_thermal_limit_mode.has_value()) {
       return enum_from_name<LineThermalLimitMode>(*line_thermal_limit_mode);
+    }
+    return std::nullopt;
+  }
+
+  /// Parse line_losses_pwl (nullopt = inherit from global).
+  [[nodiscard]] constexpr std::optional<LineLossPwl> line_losses_pwl_enum()
+      const noexcept
+  {
+    if (line_losses_pwl.has_value()) {
+      return enum_from_name<LineLossPwl>(*line_losses_pwl);
+    }
+    return std::nullopt;
+  }
+
+  /// Parse line_losses_tangent_points (nullopt = inherit from global).
+  [[nodiscard]] constexpr std::optional<LineLossTangentPoints>
+  line_losses_tangent_points_enum() const noexcept
+  {
+    if (line_losses_tangent_points.has_value()) {
+      return enum_from_name<LineLossTangentPoints>(*line_losses_tangent_points);
     }
     return std::nullopt;
   }

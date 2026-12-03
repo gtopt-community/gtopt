@@ -75,6 +75,17 @@ DEFAULT_STREAM_OF: dict[str, str] = {
     # network charges
     "transmission_injection": "charges",
     "withdrawal_charges": "charges",
+    # supply contract (markets.cl ``supply_contract``): the contract
+    # price is contracted; the withdrawals bought at CMg / node price
+    # are the merchant / capacity exposure
+    "contract_energy": "contract",
+    "contract_capacity": "contract",
+    "contract_withdrawals_cmg": "energy",
+    "contract_capacity_withdrawals": "capacity",
+    # lifecycle investments: known amounts, discounted with the capital
+    "augmentation": "capital",
+    "overhaul": "capital",
+    "decommissioning": "capital",
 }
 
 METHODS = ("rate", "certainty_equivalent")
@@ -185,7 +196,11 @@ def evaluate_streams(
         return res.streams[stream]
 
     for row in cash.years:
-        for sign, items in ((1.0, row.revenues), (-1.0, row.costs)):
+        for sign, items in (
+            (1.0, row.revenues),
+            (-1.0, row.costs),
+            (-1.0, row.investment),
+        ):
             for comp, value in items.items():
                 e = entry(classify(comp, cfg, hedged, market_map))
                 if comp not in e["components"]:

@@ -22,18 +22,26 @@
 #   --with-julia     Also install Julia (juliaup) + the packages of the
 #                    tools/*.jl golden generators (optional; CPLEX.jl not
 #                    installed -- it needs a licensed CPLEX)
+#   --with-sparse-lu Also install the optional sparse LU backends of the
+#                    AC power flow: KLU, SuperLU, Eigen (the builtin LU
+#                    needs nothing).  They are opt-in at configure time:
+#                    with --configure/--build this also passes
+#                    -DGTOPT_SPARSE_LU_{KLU,SUPERLU,EIGEN}=ON
+#   --with-ipopt     Also install Ipopt (coinor-libipopt-dev, EPL-2.0) for
+#                    the optional NLP plugin of the AC-OPF (ac_opf_solver
+#                    = ipopt; docs/methods/ac-opf.md)
 #
 # Dependency groups (see also BUILDING.md):
 #   required  compilers (Clang 22 / GCC 14 fallback), clang-format-22,
 #             clang-tidy-22, ccache,
 #             lld, ninja, COIN-OR CBC/CLP, Arrow/Parquet, Boost, spdlog,
-#             LAPACK/BLAS, jemalloc, zlib/zstd/lz4/snappy, lcov,
+#             LAPACK/BLAS, jemalloc, zlib/zstd/lz4/snappy, libsodium, lcov,
 #             Graphviz (dot/neato: gtopt_diagram tests), cairo
 #             (cairosvg), mdbtools (cen2gtopt / plexos2gtopt .accdb),
 #             uv, Python scripts[dev,lint] (ruff, pylint, mypy, ty,
 #             pytest-cov, pytest-xdist, actionlint, shellcheck,
 #             pre-commit), ctcache (tools/install_ctcache.sh)
-#   optional  --with-docs, --with-julia; commercial / GPU LP solvers
+#   optional  --with-docs, --with-julia, --with-sparse-lu, --with-ipopt; commercial / GPU LP solvers
 #             (CPLEX, Gurobi, MindOpt, cuOpt) and SCIP/HiGHS plugins are
 #             never auto-installed -- see BUILDING.md.
 #
@@ -86,6 +94,8 @@ INSTALL_PYTHON=true
 CHECK_ONLY=false
 WITH_DOCS=false
 WITH_JULIA=false
+WITH_SPARSE_LU=false
+WITH_IPOPT=false
 DO_CONFIGURE=false
 DO_BUILD=false
 BUILD_TYPE=CIFast
@@ -97,6 +107,9 @@ LLVM_KEY_FPR=6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
 SANDBOX_TMP=$(mktemp -d "${TMPDIR:-/tmp}/gtopt-sandbox-XXXXXX")
 trap 'rm -rf "$SANDBOX_TMP"' EXIT
 TIDY_DB=true
+# The sparse LU backends are opt-in at configure time (default OFF).
+SPARSE_LU_CMAKE_ARGS=(-DGTOPT_SPARSE_LU_KLU=ON -DGTOPT_SPARSE_LU_SUPERLU=ON
+                      -DGTOPT_SPARSE_LU_EIGEN=ON)
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
 while [[ $# -gt 0 ]]; do
@@ -104,6 +117,8 @@ while [[ $# -gt 0 ]]; do
     --check)        CHECK_ONLY=true ;;
     --with-docs)    WITH_DOCS=true ;;
     --with-julia)   WITH_JULIA=true ;;
+    --with-sparse-lu) WITH_SPARSE_LU=true ;;
+    --with-ipopt)   WITH_IPOPT=true ;;
     --no-python)    INSTALL_PYTHON=false ;;
     --configure)    DO_CONFIGURE=true ;;
     --build)        DO_CONFIGURE=true; DO_BUILD=true ;;
@@ -123,6 +138,43 @@ log()  { echo "▶ $*"; }
 ok()   { echo "✓ $*"; }
 warn() { echo "⚠ $*" >&2; }
 
+# Arrow/Parquet pin: the audited version in tools/dep_audit.lock (the same
+# rows cmake_local/ArrowPin.cmake reads; configure refuses another major).
+ARROW_PIN=$(awk '$1 == "pkg-config:arrow" {print $2}' \
+              "${REPO_ROOT}/tools/dep_audit.lock" 2>/dev/null || true)
+ARROW_PIN=${ARROW_PIN:-unknown}
+ARROW_MAJOR=${ARROW_PIN%%.*}
+# arrow_installs: one "<version> <ArrowConfigVersion.cmake dir>" line per
+# Arrow CMake package in the usual prefixes (APT, /usr/local, ~/.local,
+# conda base, $CONDA_PREFIX, $CMAKE_PREFIX_PATH).
+arrow_installs() {
+  # Runs under set -euo pipefail: every probe must tolerate "not there".
+  local prefixes=(/usr /usr/local "${HOME}/.local")
+  local p d
+  if command -v conda &>/dev/null; then
+    p=$(conda info --base 2>/dev/null || true)
+    if [[ -n "$p" ]]; then prefixes+=("$p"); fi
+  fi
+  if [[ -n "${CONDA_PREFIX:-}" ]]; then prefixes+=("$CONDA_PREFIX"); fi
+  local -a extra=()
+  IFS=':;' read -r -a extra <<< "${CMAKE_PREFIX_PATH:-}" || true
+  prefixes+=("${extra[@]}")
+  for p in "${prefixes[@]}"; do
+    for d in "$p/lib" "$p/lib64" "$p/lib/$(uname -m)-linux-gnu"; do
+      if [[ -d "$d" ]]; then
+        find "$d" -maxdepth 3 \
+          -path '*/cmake/Arrow/ArrowConfigVersion.cmake' 2>/dev/null || true
+      fi
+    done
+  done | sort -u | while read -r f; do
+    local v
+    v=$(sed -n 's/^set(PACKAGE_VERSION "\([0-9][0-9.]*\)")$/\1/p' "$f" | head -1)
+    echo "${v:-?} $(dirname "$f")"
+  done
+}
+ARROW_CONDA_SPEC=("libarrow=${ARROW_MAJOR}.*" "libparquet=${ARROW_MAJOR}.*")
+ARROW_APT_SPEC=("libarrow-dev=${ARROW_PIN}-*" "libparquet-dev=${ARROW_PIN}-*")
+
 # ── Detect OS codename (needed for LLVM APT) ──────────────────────────────────
 CODENAME=$(lsb_release --codename --short 2>/dev/null || \
            awk -F= '/^VERSION_CODENAME/{gsub(/["[:space:]]/, "", $2); print $2}' \
@@ -141,7 +193,7 @@ APT_BASE=(
   libboost-container-dev libspdlog-dev
   liblapack-dev libblas-dev
   libjemalloc-dev
-  zlib1g-dev libzstd-dev zstd liblz4-dev lz4 libsnappy-dev
+  zlib1g-dev libzstd-dev zstd liblz4-dev lz4 libsnappy-dev libsodium-dev
   lcov
   graphviz libcairo2-dev
   mdbtools
@@ -164,6 +216,9 @@ if apt-cache show libgvplugin-neato-layout8 &>/dev/null; then
   APT_BASE+=(libgvplugin-neato-layout8)
 fi
 PIP_DOCS=(Pygments jinja2)
+# Optional sparse LU backends of the AC power flow (the builtin LU needs
+# nothing): KLU (LGPL, dlopen'd plugin), SuperLU (plugin), Eigen (headers).
+APT_SPARSE_LU=(libsuitesparse-dev libsuperlu-dev libeigen3-dev)
 # Standalone Python CLIs: `uv tool install` (one isolated env per tool,
 # shims in ~/.local/bin -- works where the system Python has no pip).
 UV_TOOLS=(ruff ty==0.0.107 actionlint-py shellcheck-py pre-commit)
@@ -188,14 +243,23 @@ if $CHECK_ONLY; then
   for p in "${APT_BASE[@]}"; do
     apt_ok "$p" || { missing_apt+=("$p"); req_missing=1; }
   done
-  if apt_ok libarrow-dev && apt_ok libparquet-dev; then
-    ok "Arrow/Parquet (APT)"
-  elif command -v conda &>/dev/null && \
-       find "$(conda info --base)" -name ArrowConfig.cmake -print -quit \
-         2>/dev/null | grep -q .; then
-    ok "Arrow/Parquet (conda)"
-  else
-    missing_other+=("Arrow/Parquet: APT (BUILDING.md) or conda install -c conda-forge libarrow libparquet")
+  echo "== Arrow/Parquet (pinned ${ARROW_PIN}, tools/dep_audit.lock)"
+  arrow_pinned=0
+  while read -r v dir; do
+    [[ -z "$v" ]] && continue
+    if [[ "${v%%.*}" == "$ARROW_MAJOR" ]]; then
+      if [[ "$v" == "$ARROW_PIN" ]]; then
+        ok "Arrow $v at $dir"
+      else
+        warn "Arrow $v at $dir: pinned major, but not the audited $ARROW_PIN (configure fails; run the input-parser audit or install $ARROW_PIN)"
+      fi
+      arrow_pinned=1
+    else
+      warn "Arrow $v at $dir: NOT the pinned major ${ARROW_MAJOR} (configure skips it; remove it so no binary links it by accident)"
+    fi
+  done < <(arrow_installs)
+  if (( ! arrow_pinned )); then
+    missing_other+=("Arrow/Parquet ${ARROW_PIN}: APT apt-get install ${ARROW_APT_SPEC[*]} (Apache Arrow repo, BUILDING.md) or conda install -c conda-forge ${ARROW_CONDA_SPEC[*]}")
     req_missing=1
   fi
   echo "== Tools (required)"
@@ -240,8 +304,13 @@ if $CHECK_ONLY; then
   echo "== Optional: --with-docs"
   for p in "${APT_DOCS[@]}"; do apt_ok "$p" || warn "missing (optional docs): $p"; done
   command -v tectonic &>/dev/null && ok "tectonic (white paper, CI engine)"
+  echo "== Optional: --with-sparse-lu"
+  for p in "${APT_SPARSE_LU[@]}"; do apt_ok "$p" || warn "missing (optional sparse LU): $p"; done
   echo "== Optional: --with-julia"
   need_cmd optional julia "bash tools/setup_sandbox.sh --with-julia"
+  echo "== Optional: --with-ipopt"
+  apt_ok coinor-libipopt-dev || pkg-config --exists ipopt \
+    || warn "missing (optional AC-OPF NLP plugin): coinor-libipopt-dev"
   echo "== Optional: LP solvers (never auto-installed)"
   for t in highs cbc clp cplex gurobi_cl scip; do
     command -v "$t" &>/dev/null && ok "$t" || echo "  - $t not on PATH"
@@ -303,25 +372,34 @@ install_arrow() {
     fi
   fi
 
-  # Check that the *real* Arrow library is installed (not just the dummy
-  # arrow-cpp transitional package v0.2.post).
-  local CONDA_PREFIX_DIR
+  # Check that the *real* Arrow library at the pinned major is installed
+  # (not just the dummy arrow-cpp transitional package v0.2.post, nor
+  # another major: configure refuses it).
+  local CONDA_PREFIX_DIR found_ver=""
   CONDA_PREFIX_DIR="$(conda info --base 2>/dev/null || echo "")"
-  if [[ -n "$CONDA_PREFIX_DIR" ]] && \
-     find "$CONDA_PREFIX_DIR" -name "ArrowConfig.cmake" -print -quit 2>/dev/null | grep -q .; then
-    ok "Arrow/Parquet already installed via conda (ArrowConfig.cmake found)"
+  if [[ -n "$CONDA_PREFIX_DIR" ]]; then
+    local cfg="$CONDA_PREFIX_DIR/lib/cmake/Arrow/ArrowConfigVersion.cmake"
+    [[ -f "$cfg" ]] && found_ver=$(sed -n \
+      's/^set(PACKAGE_VERSION "\([0-9][0-9.]*\)")$/\1/p' "$cfg" | head -1)
+  fi
+  if [[ "${found_ver%%.*}" == "$ARROW_MAJOR" ]]; then
+    ok "Arrow/Parquet ${found_ver} already installed via conda (pin ${ARROW_PIN})"
+    [[ "$found_ver" == "$ARROW_PIN" ]] || \
+      warn "conda Arrow ${found_ver} is not the audited ${ARROW_PIN}: configure will fail until it is audited or replaced"
     return 0
   fi
+  [[ -n "$found_ver" ]] && \
+    warn "conda Arrow ${found_ver} is not the pinned major ${ARROW_MAJOR}: replacing it"
 
   if ! command -v conda &>/dev/null; then
     echo "ERROR: conda not found.  Install Miniconda/Anaconda first." >&2
     return 1
   fi
-  log "Installing real Arrow/Parquet libraries via conda-forge..."
+  log "Installing Arrow/Parquet ${ARROW_MAJOR}.x via conda-forge..."
   conda remove -y --force arrow-cpp parquet-cpp 2>/dev/null || true
-  if ! conda install -y -c conda-forge libarrow libparquet boost-cpp 2>/dev/null; then
+  if ! conda install -y -c conda-forge "${ARROW_CONDA_SPEC[@]}" boost-cpp 2>/dev/null; then
     warn "conda install failed with default solver -- retrying with classic solver..."
-    conda install -y --solver=classic -c conda-forge libarrow libparquet boost-cpp
+    conda install -y --solver=classic -c conda-forge "${ARROW_CONDA_SPEC[@]}" boost-cpp
   fi
   ok "Arrow/Parquet installed via conda-forge"
 }
@@ -481,6 +559,19 @@ if $WITH_DOCS; then
   ok "docs toolchain installed (white paper: cmake --build build --target white_paper)"
 fi
 
+if $WITH_SPARSE_LU; then
+  log "Installing the optional sparse LU backends (KLU, SuperLU, Eigen)..."
+  sudo apt-get install -y --no-install-recommends "${APT_SPARSE_LU[@]}"
+  ok "sparse LU backends installed; they are opt-in: configure with ${SPARSE_LU_CMAKE_ARGS[*]} (--configure/--build pass them; gtopt --list-linear-solvers)"
+fi
+
+if $WITH_IPOPT; then
+  log "Installing Ipopt (NLP plugin of the AC-OPF)..."
+  sudo apt-get install -y --no-install-recommends coinor-libipopt-dev \
+    && ok "Ipopt installed (reconfigure: plugin libgtopt_nlp_ipopt.so)" \
+    || warn "coinor-libipopt-dev unavailable; see BUILDING.md (Ipopt)"
+fi
+
 if $WITH_JULIA; then
   if ! command -v julia &>/dev/null && [[ ! -x "$HOME/.juliaup/bin/julia" ]]; then
     log "Installing Julia via juliaup..."
@@ -516,6 +607,11 @@ if $DO_CONFIGURE; then
   if [[ -n "${CMAKE_PREFIX_ARG}" ]]; then
     CMAKE_ARGS+=("${CMAKE_PREFIX_ARG}")
   fi
+  TIDY_SPARSE_LU=""
+  if $WITH_SPARSE_LU; then
+    CMAKE_ARGS+=("${SPARSE_LU_CMAKE_ARGS[@]}")
+    TIDY_SPARSE_LU="${SPARSE_LU_CMAKE_ARGS[*]}"
+  fi
   cmake "${CMAKE_ARGS[@]}"
   ok "cmake configure done"
 
@@ -524,7 +620,7 @@ if $DO_CONFIGURE; then
   if $TIDY_DB && $CLANG_INSTALLED; then
     log "Configuring the clang-tidy compile DB (build-tidy/)..."
     CXX="${CXX}" CC="${CC}" \
-      GTOPT_TIDY_CMAKE_ARGS="${CMAKE_PREFIX_ARG} -DCPM_SOURCE_CACHE=${CPM_CACHE}" \
+      GTOPT_TIDY_CMAKE_ARGS="${CMAKE_PREFIX_ARG} -DCPM_SOURCE_CACHE=${CPM_CACHE} ${TIDY_SPARSE_LU}" \
       bash tools/run_tidy.sh --configure "${REPO_ROOT}/build-tidy" \
       && ok "clang-tidy DB ready: tools/run_tidy.sh [files]" \
       || warn "clang-tidy DB configure failed (tools/run_tidy.sh --configure)"
@@ -591,4 +687,7 @@ if ! $DO_CONFIGURE; then
   fi
   echo "  cmake --build build -j\$(nproc)"
   echo "  cd build && ctest --output-on-failure"
+  if $WITH_SPARSE_LU; then
+    echo "  (sparse LU backends are opt-in: add ${SPARSE_LU_CMAKE_ARGS[*]})"
+  fi
 fi

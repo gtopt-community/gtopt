@@ -243,6 +243,15 @@ TEST_SUITE("cast_to_int32_array")
     CHECK(result->Value(2) == 300);
   }
 
+  TEST_CASE("cast int64 outside int32 returns nullptr, never truncates")
+  {
+    arrow::Int64Builder builder;
+    REQUIRE(builder.AppendValues({1, 4294967297}).ok());
+    std::shared_ptr<arrow::Array> array;
+    REQUIRE(builder.Finish(&array).ok());
+    CHECK(cast_to_int32_array(array) == nullptr);
+  }
+
   TEST_CASE("cast incompatible type returns nullptr")
   {
     arrow::DoubleBuilder builder;

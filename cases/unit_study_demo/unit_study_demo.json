@@ -1,0 +1,1886 @@
+{
+ "options": {
+  "method": "sddp",
+  "output_format": "parquet",
+  "output_compression": "zstd",
+  "write_out": "sol,dual,rc:Generator,Line",
+  "model_options": {
+   "use_single_bus": false,
+   "use_kirchhoff": true,
+   "demand_fail_cost": 1000.0,
+   "scale_objective": 1.0
+  },
+  "sddp_options": {
+   "max_iterations": 40,
+   "convergence_tol": 0.0001,
+   "apertures": [],
+   "cut_sharing_mode": "none"
+  }
+ },
+ "simulation": {
+  "block_array": [
+   {
+    "uid": 1,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 2,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 3,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 4,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 5,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 6,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 7,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 8,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 9,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 10,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 11,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 12,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 13,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 14,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 15,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 16,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 17,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 18,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 19,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 20,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 21,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 22,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 23,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 24,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 25,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 26,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 27,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 28,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 29,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 30,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 31,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 32,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 33,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 34,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 35,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 36,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 37,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 38,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 39,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 40,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 41,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 42,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 43,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 44,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 45,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 46,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 47,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 48,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 49,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 50,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 51,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 52,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 53,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 54,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 55,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 56,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 57,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 58,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 59,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 60,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 61,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 62,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 63,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 64,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 65,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 66,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 67,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 68,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 69,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 70,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 71,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 72,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 73,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 74,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 75,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 76,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 77,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 78,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 79,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 80,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 81,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 82,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 83,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 84,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 85,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 86,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 87,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 88,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 89,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 90,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 91,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 92,
+    "name": "evening",
+    "duration": 120.0
+   },
+   {
+    "uid": 93,
+    "name": "night",
+    "duration": 240.0
+   },
+   {
+    "uid": 94,
+    "name": "morning",
+    "duration": 180.0
+   },
+   {
+    "uid": 95,
+    "name": "midday",
+    "duration": 180.0
+   },
+   {
+    "uid": 96,
+    "name": "evening",
+    "duration": 120.0
+   }
+  ],
+  "stage_array": [
+   {
+    "uid": 1,
+    "first_block": 0,
+    "count_block": 4,
+    "month": "january",
+    "discount_factor": 1.0
+   },
+   {
+    "uid": 2,
+    "first_block": 4,
+    "count_block": 4,
+    "month": "february",
+    "discount_factor": 0.994378
+   },
+   {
+    "uid": 3,
+    "first_block": 8,
+    "count_block": 4,
+    "month": "march",
+    "discount_factor": 0.988787
+   },
+   {
+    "uid": 4,
+    "first_block": 12,
+    "count_block": 4,
+    "month": "april",
+    "discount_factor": 0.983228
+   },
+   {
+    "uid": 5,
+    "first_block": 16,
+    "count_block": 4,
+    "month": "may",
+    "discount_factor": 0.9777
+   },
+   {
+    "uid": 6,
+    "first_block": 20,
+    "count_block": 4,
+    "month": "june",
+    "discount_factor": 0.972203
+   },
+   {
+    "uid": 7,
+    "first_block": 24,
+    "count_block": 4,
+    "month": "july",
+    "discount_factor": 0.966736
+   },
+   {
+    "uid": 8,
+    "first_block": 28,
+    "count_block": 4,
+    "month": "august",
+    "discount_factor": 0.961301
+   },
+   {
+    "uid": 9,
+    "first_block": 32,
+    "count_block": 4,
+    "month": "september",
+    "discount_factor": 0.955896
+   },
+   {
+    "uid": 10,
+    "first_block": 36,
+    "count_block": 4,
+    "month": "october",
+    "discount_factor": 0.950522
+   },
+   {
+    "uid": 11,
+    "first_block": 40,
+    "count_block": 4,
+    "month": "november",
+    "discount_factor": 0.945178
+   },
+   {
+    "uid": 12,
+    "first_block": 44,
+    "count_block": 4,
+    "month": "december",
+    "discount_factor": 0.939864
+   },
+   {
+    "uid": 13,
+    "first_block": 48,
+    "count_block": 4,
+    "month": "january",
+    "discount_factor": 0.934579
+   },
+   {
+    "uid": 14,
+    "first_block": 52,
+    "count_block": 4,
+    "month": "february",
+    "discount_factor": 0.929325
+   },
+   {
+    "uid": 15,
+    "first_block": 56,
+    "count_block": 4,
+    "month": "march",
+    "discount_factor": 0.9241
+   },
+   {
+    "uid": 16,
+    "first_block": 60,
+    "count_block": 4,
+    "month": "april",
+    "discount_factor": 0.918904
+   },
+   {
+    "uid": 17,
+    "first_block": 64,
+    "count_block": 4,
+    "month": "may",
+    "discount_factor": 0.913738
+   },
+   {
+    "uid": 18,
+    "first_block": 68,
+    "count_block": 4,
+    "month": "june",
+    "discount_factor": 0.908601
+   },
+   {
+    "uid": 19,
+    "first_block": 72,
+    "count_block": 4,
+    "month": "july",
+    "discount_factor": 0.903492
+   },
+   {
+    "uid": 20,
+    "first_block": 76,
+    "count_block": 4,
+    "month": "august",
+    "discount_factor": 0.898412
+   },
+   {
+    "uid": 21,
+    "first_block": 80,
+    "count_block": 4,
+    "month": "september",
+    "discount_factor": 0.893361
+   },
+   {
+    "uid": 22,
+    "first_block": 84,
+    "count_block": 4,
+    "month": "october",
+    "discount_factor": 0.888338
+   },
+   {
+    "uid": 23,
+    "first_block": 88,
+    "count_block": 4,
+    "month": "november",
+    "discount_factor": 0.883344
+   },
+   {
+    "uid": 24,
+    "first_block": 92,
+    "count_block": 4,
+    "month": "december",
+    "discount_factor": 0.878377
+   }
+  ],
+  "phase_array": [
+   {
+    "uid": 1,
+    "first_stage": 0,
+    "count_stage": 1
+   },
+   {
+    "uid": 2,
+    "first_stage": 1,
+    "count_stage": 1
+   },
+   {
+    "uid": 3,
+    "first_stage": 2,
+    "count_stage": 1
+   },
+   {
+    "uid": 4,
+    "first_stage": 3,
+    "count_stage": 1
+   },
+   {
+    "uid": 5,
+    "first_stage": 4,
+    "count_stage": 1
+   },
+   {
+    "uid": 6,
+    "first_stage": 5,
+    "count_stage": 1
+   },
+   {
+    "uid": 7,
+    "first_stage": 6,
+    "count_stage": 1
+   },
+   {
+    "uid": 8,
+    "first_stage": 7,
+    "count_stage": 1
+   },
+   {
+    "uid": 9,
+    "first_stage": 8,
+    "count_stage": 1
+   },
+   {
+    "uid": 10,
+    "first_stage": 9,
+    "count_stage": 1
+   },
+   {
+    "uid": 11,
+    "first_stage": 10,
+    "count_stage": 1
+   },
+   {
+    "uid": 12,
+    "first_stage": 11,
+    "count_stage": 1
+   },
+   {
+    "uid": 13,
+    "first_stage": 12,
+    "count_stage": 1
+   },
+   {
+    "uid": 14,
+    "first_stage": 13,
+    "count_stage": 1
+   },
+   {
+    "uid": 15,
+    "first_stage": 14,
+    "count_stage": 1
+   },
+   {
+    "uid": 16,
+    "first_stage": 15,
+    "count_stage": 1
+   },
+   {
+    "uid": 17,
+    "first_stage": 16,
+    "count_stage": 1
+   },
+   {
+    "uid": 18,
+    "first_stage": 17,
+    "count_stage": 1
+   },
+   {
+    "uid": 19,
+    "first_stage": 18,
+    "count_stage": 1
+   },
+   {
+    "uid": 20,
+    "first_stage": 19,
+    "count_stage": 1
+   },
+   {
+    "uid": 21,
+    "first_stage": 20,
+    "count_stage": 1
+   },
+   {
+    "uid": 22,
+    "first_stage": 21,
+    "count_stage": 1
+   },
+   {
+    "uid": 23,
+    "first_stage": 22,
+    "count_stage": 1
+   },
+   {
+    "uid": 24,
+    "first_stage": 23,
+    "count_stage": 1
+   }
+  ],
+  "scenario_array": [
+   {
+    "uid": 1,
+    "name": "wet",
+    "probability_factor": 0.3333333333333333,
+    "hydrology": 1
+   },
+   {
+    "uid": 2,
+    "name": "normal",
+    "probability_factor": 0.3333333333333333,
+    "hydrology": 2
+   },
+   {
+    "uid": 3,
+    "name": "dry",
+    "probability_factor": 0.3333333333333333,
+    "hydrology": 3
+   }
+  ],
+  "scene_array": [
+   {
+    "uid": 1,
+    "first_scenario": 0,
+    "count_scenario": 1
+   },
+   {
+    "uid": 2,
+    "first_scenario": 1,
+    "count_scenario": 1
+   },
+   {
+    "uid": 3,
+    "first_scenario": 2,
+    "count_scenario": 1
+   }
+  ]
+ },
+ "system": {
+  "name": "unit_study_demo",
+  "bus_array": [
+   {
+    "uid": 1,
+    "name": "b1",
+    "reference_theta": 0.0
+   },
+   {
+    "uid": 2,
+    "name": "b2"
+   },
+   {
+    "uid": 3,
+    "name": "b3"
+   },
+   {
+    "uid": 4,
+    "name": "b4"
+   }
+  ],
+  "line_array": [
+   {
+    "uid": 1,
+    "name": "l1_2",
+    "bus_a": 1,
+    "bus_b": 2,
+    "reactance": 0.05,
+    "tmax_ab": 200.0,
+    "tmax_ba": 200.0
+   },
+   {
+    "uid": 2,
+    "name": "l1_3",
+    "bus_a": 1,
+    "bus_b": 3,
+    "reactance": 0.08,
+    "tmax_ab": 160.0,
+    "tmax_ba": 160.0
+   },
+   {
+    "uid": 3,
+    "name": "l2_3",
+    "bus_a": 2,
+    "bus_b": 3,
+    "reactance": 0.06,
+    "tmax_ab": 150.0,
+    "tmax_ba": 150.0
+   },
+   {
+    "uid": 4,
+    "name": "l2_4",
+    "bus_a": 2,
+    "bus_b": 4,
+    "reactance": 0.07,
+    "tmax_ab": 110.0,
+    "tmax_ba": 110.0
+   },
+   {
+    "uid": 5,
+    "name": "l3_4",
+    "bus_a": 3,
+    "bus_b": 4,
+    "reactance": 0.09,
+    "tmax_ab": 90.0,
+    "tmax_ba": 90.0
+   }
+  ],
+  "generator_array": [
+   {
+    "uid": 1,
+    "name": "hydro",
+    "bus": 1,
+    "gcost": 0.0,
+    "capacity": 150.0,
+    "type": "hydro_reservoir"
+   },
+   {
+    "uid": 2,
+    "name": "coal",
+    "bus": 2,
+    "gcost": 40.0,
+    "capacity": 160.0,
+    "type": "thermal"
+   },
+   {
+    "uid": 3,
+    "name": "ccgt",
+    "bus": 4,
+    "gcost": 70.0,
+    "capacity": 120.0,
+    "type": "gas"
+   },
+   {
+    "uid": 4,
+    "name": "diesel",
+    "bus": 3,
+    "gcost": 180.0,
+    "capacity": 80.0,
+    "type": "thermal"
+   },
+   {
+    "uid": 5,
+    "name": "solar_b1",
+    "bus": 1,
+    "gcost": 0.0,
+    "capacity": 100.0,
+    "pmax": [
+     [
+      0.0,
+      38.5,
+      93.5,
+      8.8
+     ],
+     [
+      0.0,
+      36.75,
+      89.25,
+      8.4
+     ],
+     [
+      0.0,
+      35.0,
+      85.0,
+      8.0
+     ],
+     [
+      0.0,
+      31.5,
+      76.5,
+      7.2
+     ],
+     [
+      0.0,
+      28.0,
+      68.0,
+      6.4
+     ],
+     [
+      0.0,
+      24.5,
+      59.5,
+      5.6
+     ],
+     [
+      0.0,
+      24.5,
+      59.5,
+      5.6
+     ],
+     [
+      0.0,
+      28.0,
+      68.0,
+      6.4
+     ],
+     [
+      0.0,
+      31.5,
+      76.5,
+      7.2
+     ],
+     [
+      0.0,
+      35.0,
+      85.0,
+      8.0
+     ],
+     [
+      0.0,
+      36.75,
+      89.25,
+      8.4
+     ],
+     [
+      0.0,
+      38.5,
+      93.5,
+      8.8
+     ],
+     [
+      0.0,
+      38.5,
+      93.5,
+      8.8
+     ],
+     [
+      0.0,
+      36.75,
+      89.25,
+      8.4
+     ],
+     [
+      0.0,
+      35.0,
+      85.0,
+      8.0
+     ],
+     [
+      0.0,
+      31.5,
+      76.5,
+      7.2
+     ],
+     [
+      0.0,
+      28.0,
+      68.0,
+      6.4
+     ],
+     [
+      0.0,
+      24.5,
+      59.5,
+      5.6
+     ],
+     [
+      0.0,
+      24.5,
+      59.5,
+      5.6
+     ],
+     [
+      0.0,
+      28.0,
+      68.0,
+      6.4
+     ],
+     [
+      0.0,
+      31.5,
+      76.5,
+      7.2
+     ],
+     [
+      0.0,
+      35.0,
+      85.0,
+      8.0
+     ],
+     [
+      0.0,
+      36.75,
+      89.25,
+      8.4
+     ],
+     [
+      0.0,
+      38.5,
+      93.5,
+      8.8
+     ]
+    ],
+    "type": "solar"
+   }
+  ],
+  "demand_array": [
+   {
+    "uid": 1,
+    "name": "load_b3",
+    "bus": 3,
+    "lmax": [
+     [
+      172.5,
+      218.5,
+      230.0,
+      253.0
+     ],
+     [
+      172.5,
+      218.5,
+      230.0,
+      253.0
+     ],
+     [
+      172.5,
+      218.5,
+      230.0,
+      253.0
+     ],
+     [
+      172.5,
+      218.5,
+      230.0,
+      253.0
+     ],
+     [
+      172.5,
+      218.5,
+      230.0,
+      253.0
+     ],
+     [
+      172.5,
+      218.5,
+      230.0,
+      253.0
+     ],
+     [
+      172.5,
+      218.5,
+      230.0,
+      253.0
+     ],
+     [
+      172.5,
+      218.5,
+      230.0,
+      253.0
+     ],
+     [
+      172.5,
+      218.5,
+      230.0,
+      253.0
+     ],
+     [
+      172.5,
+      218.5,
+      230.0,
+      253.0
+     ],
+     [
+      172.5,
+      218.5,
+      230.0,
+      253.0
+     ],
+     [
+      172.5,
+      218.5,
+      230.0,
+      253.0
+     ],
+     [
+      177.675,
+      225.055,
+      236.9,
+      260.59
+     ],
+     [
+      177.675,
+      225.055,
+      236.9,
+      260.59
+     ],
+     [
+      177.675,
+      225.055,
+      236.9,
+      260.59
+     ],
+     [
+      177.675,
+      225.055,
+      236.9,
+      260.59
+     ],
+     [
+      177.675,
+      225.055,
+      236.9,
+      260.59
+     ],
+     [
+      177.675,
+      225.055,
+      236.9,
+      260.59
+     ],
+     [
+      177.675,
+      225.055,
+      236.9,
+      260.59
+     ],
+     [
+      177.675,
+      225.055,
+      236.9,
+      260.59
+     ],
+     [
+      177.675,
+      225.055,
+      236.9,
+      260.59
+     ],
+     [
+      177.675,
+      225.055,
+      236.9,
+      260.59
+     ],
+     [
+      177.675,
+      225.055,
+      236.9,
+      260.59
+     ],
+     [
+      177.675,
+      225.055,
+      236.9,
+      260.59
+     ]
+    ]
+   },
+   {
+    "uid": 2,
+    "name": "load_b4",
+    "bus": 4,
+    "lmax": [
+     [
+      112.5,
+      142.5,
+      150.0,
+      165.0
+     ],
+     [
+      112.5,
+      142.5,
+      150.0,
+      165.0
+     ],
+     [
+      112.5,
+      142.5,
+      150.0,
+      165.0
+     ],
+     [
+      112.5,
+      142.5,
+      150.0,
+      165.0
+     ],
+     [
+      112.5,
+      142.5,
+      150.0,
+      165.0
+     ],
+     [
+      112.5,
+      142.5,
+      150.0,
+      165.0
+     ],
+     [
+      112.5,
+      142.5,
+      150.0,
+      165.0
+     ],
+     [
+      112.5,
+      142.5,
+      150.0,
+      165.0
+     ],
+     [
+      112.5,
+      142.5,
+      150.0,
+      165.0
+     ],
+     [
+      112.5,
+      142.5,
+      150.0,
+      165.0
+     ],
+     [
+      112.5,
+      142.5,
+      150.0,
+      165.0
+     ],
+     [
+      112.5,
+      142.5,
+      150.0,
+      165.0
+     ],
+     [
+      115.875,
+      146.775,
+      154.5,
+      169.95
+     ],
+     [
+      115.875,
+      146.775,
+      154.5,
+      169.95
+     ],
+     [
+      115.875,
+      146.775,
+      154.5,
+      169.95
+     ],
+     [
+      115.875,
+      146.775,
+      154.5,
+      169.95
+     ],
+     [
+      115.875,
+      146.775,
+      154.5,
+      169.95
+     ],
+     [
+      115.875,
+      146.775,
+      154.5,
+      169.95
+     ],
+     [
+      115.875,
+      146.775,
+      154.5,
+      169.95
+     ],
+     [
+      115.875,
+      146.775,
+      154.5,
+      169.95
+     ],
+     [
+      115.875,
+      146.775,
+      154.5,
+      169.95
+     ],
+     [
+      115.875,
+      146.775,
+      154.5,
+      169.95
+     ],
+     [
+      115.875,
+      146.775,
+      154.5,
+      169.95
+     ],
+     [
+      115.875,
+      146.775,
+      154.5,
+      169.95
+     ]
+    ]
+   }
+  ],
+  "junction_array": [
+   {
+    "uid": 1,
+    "name": "j_res"
+   },
+   {
+    "uid": 2,
+    "name": "j_sea",
+    "drain": true
+   }
+  ],
+  "waterway_array": [
+   {
+    "uid": 1,
+    "name": "ww",
+    "junction_a": 1,
+    "junction_b": 2,
+    "fmin": 0.0,
+    "fmax": 1000.0
+   }
+  ],
+  "reservoir_array": [
+   {
+    "uid": 1,
+    "name": "lake",
+    "junction": 1,
+    "capacity": 120000.0,
+    "emin": 5000.0,
+    "emax": 120000.0,
+    "eini": 60000.0,
+    "fmin": -10000.0,
+    "fmax": 10000.0,
+    "flow_conversion_rate": 1.0
+   }
+  ],
+  "flow_array": [
+   {
+    "uid": 1,
+    "name": "inflow",
+    "direction": 1,
+    "junction": 1,
+    "discharge": [
+     [
+      [
+       88.2,
+       88.2,
+       88.2,
+       88.2
+      ],
+      [
+       68.6,
+       68.6,
+       68.6,
+       68.6
+      ],
+      [
+       49.0,
+       49.0,
+       49.0,
+       49.0
+      ],
+      [
+       49.0,
+       49.0,
+       49.0,
+       49.0
+      ],
+      [
+       78.4,
+       78.4,
+       78.4,
+       78.4
+      ],
+      [
+       117.6,
+       117.6,
+       117.6,
+       117.6
+      ],
+      [
+       137.2,
+       137.2,
+       137.2,
+       137.2
+      ],
+      [
+       127.4,
+       127.4,
+       127.4,
+       127.4
+      ],
+      [
+       98.0,
+       98.0,
+       98.0,
+       98.0
+      ],
+      [
+       98.0,
+       98.0,
+       98.0,
+       98.0
+      ],
+      [
+       107.8,
+       107.8,
+       107.8,
+       107.8
+      ],
+      [
+       98.0,
+       98.0,
+       98.0,
+       98.0
+      ],
+      [
+       88.2,
+       88.2,
+       88.2,
+       88.2
+      ],
+      [
+       68.6,
+       68.6,
+       68.6,
+       68.6
+      ],
+      [
+       49.0,
+       49.0,
+       49.0,
+       49.0
+      ],
+      [
+       49.0,
+       49.0,
+       49.0,
+       49.0
+      ],
+      [
+       78.4,
+       78.4,
+       78.4,
+       78.4
+      ],
+      [
+       117.6,
+       117.6,
+       117.6,
+       117.6
+      ],
+      [
+       137.2,
+       137.2,
+       137.2,
+       137.2
+      ],
+      [
+       127.4,
+       127.4,
+       127.4,
+       127.4
+      ],
+      [
+       98.0,
+       98.0,
+       98.0,
+       98.0
+      ],
+      [
+       98.0,
+       98.0,
+       98.0,
+       98.0
+      ],
+      [
+       107.8,
+       107.8,
+       107.8,
+       107.8
+      ],
+      [
+       98.0,
+       98.0,
+       98.0,
+       98.0
+      ]
+     ],
+     [
+      [
+       63.0,
+       63.0,
+       63.0,
+       63.0
+      ],
+      [
+       49.0,
+       49.0,
+       49.0,
+       49.0
+      ],
+      [
+       35.0,
+       35.0,
+       35.0,
+       35.0
+      ],
+      [
+       35.0,
+       35.0,
+       35.0,
+       35.0
+      ],
+      [
+       56.0,
+       56.0,
+       56.0,
+       56.0
+      ],
+      [
+       84.0,
+       84.0,
+       84.0,
+       84.0
+      ],
+      [
+       98.0,
+       98.0,
+       98.0,
+       98.0
+      ],
+      [
+       91.0,
+       91.0,
+       91.0,
+       91.0
+      ],
+      [
+       70.0,
+       70.0,
+       70.0,
+       70.0
+      ],
+      [
+       70.0,
+       70.0,
+       70.0,
+       70.0
+      ],
+      [
+       77.0,
+       77.0,
+       77.0,
+       77.0
+      ],
+      [
+       70.0,
+       70.0,
+       70.0,
+       70.0
+      ],
+      [
+       63.0,
+       63.0,
+       63.0,
+       63.0
+      ],
+      [
+       49.0,
+       49.0,
+       49.0,
+       49.0
+      ],
+      [
+       35.0,
+       35.0,
+       35.0,
+       35.0
+      ],
+      [
+       35.0,
+       35.0,
+       35.0,
+       35.0
+      ],
+      [
+       56.0,
+       56.0,
+       56.0,
+       56.0
+      ],
+      [
+       84.0,
+       84.0,
+       84.0,
+       84.0
+      ],
+      [
+       98.0,
+       98.0,
+       98.0,
+       98.0
+      ],
+      [
+       91.0,
+       91.0,
+       91.0,
+       91.0
+      ],
+      [
+       70.0,
+       70.0,
+       70.0,
+       70.0
+      ],
+      [
+       70.0,
+       70.0,
+       70.0,
+       70.0
+      ],
+      [
+       77.0,
+       77.0,
+       77.0,
+       77.0
+      ],
+      [
+       70.0,
+       70.0,
+       70.0,
+       70.0
+      ]
+     ],
+     [
+      [
+       34.65,
+       34.65,
+       34.65,
+       34.65
+      ],
+      [
+       26.95,
+       26.95,
+       26.95,
+       26.95
+      ],
+      [
+       19.25,
+       19.25,
+       19.25,
+       19.25
+      ],
+      [
+       19.25,
+       19.25,
+       19.25,
+       19.25
+      ],
+      [
+       30.8,
+       30.8,
+       30.8,
+       30.8
+      ],
+      [
+       46.2,
+       46.2,
+       46.2,
+       46.2
+      ],
+      [
+       53.9,
+       53.9,
+       53.9,
+       53.9
+      ],
+      [
+       50.05,
+       50.05,
+       50.05,
+       50.05
+      ],
+      [
+       38.5,
+       38.5,
+       38.5,
+       38.5
+      ],
+      [
+       38.5,
+       38.5,
+       38.5,
+       38.5
+      ],
+      [
+       42.35,
+       42.35,
+       42.35,
+       42.35
+      ],
+      [
+       38.5,
+       38.5,
+       38.5,
+       38.5
+      ],
+      [
+       34.65,
+       34.65,
+       34.65,
+       34.65
+      ],
+      [
+       26.95,
+       26.95,
+       26.95,
+       26.95
+      ],
+      [
+       19.25,
+       19.25,
+       19.25,
+       19.25
+      ],
+      [
+       19.25,
+       19.25,
+       19.25,
+       19.25
+      ],
+      [
+       30.8,
+       30.8,
+       30.8,
+       30.8
+      ],
+      [
+       46.2,
+       46.2,
+       46.2,
+       46.2
+      ],
+      [
+       53.9,
+       53.9,
+       53.9,
+       53.9
+      ],
+      [
+       50.05,
+       50.05,
+       50.05,
+       50.05
+      ],
+      [
+       38.5,
+       38.5,
+       38.5,
+       38.5
+      ],
+      [
+       38.5,
+       38.5,
+       38.5,
+       38.5
+      ],
+      [
+       42.35,
+       42.35,
+       42.35,
+       42.35
+      ],
+      [
+       38.5,
+       38.5,
+       38.5,
+       38.5
+      ]
+     ]
+    ]
+   }
+  ],
+  "turbine_array": [
+   {
+    "uid": 1,
+    "name": "turb",
+    "waterway": 1,
+    "generator": 1,
+    "production_factor": 1.0
+   }
+  ]
+ }
+}

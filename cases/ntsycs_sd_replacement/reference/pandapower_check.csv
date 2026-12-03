@@ -1,0 +1,7 @@
+variant,max_abs_flow_diff_mw,within_1e-6
+sd_op1_sd,5.7e-14,1
+sd_op1_n1,1.1e-13,1
+sd_op2_pv_m_sd,1.1e-13,1
+sd_op2_pv_m_n1,1.1e-13,1
+sd_op3_reinforced_sd,5.7e-14,1
+sd_op3_reinforced_n1,0.0e+00,1

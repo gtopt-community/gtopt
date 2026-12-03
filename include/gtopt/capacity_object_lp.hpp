@@ -176,6 +176,19 @@ struct CapacityObjectBase
    * @return The capacity at given stage or default if not specified
    */
 
+  /// True when the element is marked for expansion (expcap·expmod > 0
+  /// in some stage); known once `add_to_lp` ran for a stage.
+  [[nodiscard]] constexpr bool expansion_marked() const noexcept
+  {
+    return m_expansion_marked_;
+  }
+
+  /// True when `capacity` is unset at @p stage.
+  [[nodiscard]] constexpr bool capacity_unset(const StageLP& stage) const
+  {
+    return !m_capacity_.at(stage.uid()).has_value();
+  }
+
   [[nodiscard]] constexpr double capacity_at(
       const StageLP& stage,
       const double def_capacity = std::numeric_limits<double>::max()) const
@@ -206,7 +219,13 @@ struct CapacityObjectBase
     if (auto col = capacity_col_at(stage)) {
       return {lp.get_col_uppb(*col), col};
     }
-    return {m_capacity_.at(stage.uid()), {}};
+    // Marked for expansion, capacity unset, no column yet (a stage
+    // before the first expansion stage): nothing is installed.
+    const auto cap = m_capacity_.at(stage.uid());
+    if (!cap && m_expansion_marked_) {
+      return {0.0, {}};
+    }
+    return {cap, {}};
   }
 
   /**
@@ -268,6 +287,9 @@ private:
   OptTRealSched m_annual_capcost_;
   OptTRealSched m_annual_derating_;
   bool m_integer_expmod_ {false};
+  /// expcap·expmod > 0 in some stage (set by `add_to_lp`): an unset
+  /// `capacity` then means "no fixed capacity, only what is built".
+  bool m_expansion_marked_ {false};
   /// Annuity inputs (`overnight_capcost` / `economic_life` / `wacc`):
   /// read only where `annual_capcost` is unset.  Empty by default.
   OptTRealSched m_overnight_capcost_ {};

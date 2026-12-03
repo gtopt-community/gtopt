@@ -44,11 +44,17 @@
  *   * **S5.**  `set_codec(c)` only changes the codec used by future
  *              `compress_if_uncompressed()` calls.  An already-
  *              compressed snapshot keeps its original codec.
+ *   * **S6.**  `set_checksum(b)` likewise only affects future first
+ *              compressions (default on: XXH3-64 header v2).  A
+ *              compressed snapshot is verified iff it carries a
+ *              checksum, whatever the current setting.
  */
 
 #pragma once
 
+#include <format>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -95,6 +101,19 @@ public:
 
   void set_codec(CompressionCodec c) noexcept { m_codec_ = c; }
 
+  /// **S6** — store an integrity checksum in future first compressions
+  /// (`sddp_options.memory_checksum`).
+  void set_checksum(bool enable) noexcept { m_checksum_ = enable; }
+  [[nodiscard]] auto checksum() const noexcept -> bool { return m_checksum_; }
+
+  /// Human-readable cell label ("scene 1 phase 3 ...") prefixed to
+  /// decompression errors so a corrupt snapshot names its cell.
+  void set_label(std::string label) noexcept { m_label_ = std::move(label); }
+  [[nodiscard]] auto label() const noexcept -> const std::string&
+  {
+    return m_label_;
+  }
+
   /// Attach the cross-cell dedup registry and this cell's key (see
   /// `FlatLpDedupRegistry`).  Used by the next first-compress only.
   void set_dedup(std::shared_ptr<FlatLpDedupRegistry> registry,
@@ -120,7 +139,26 @@ public:
 
   /// **S3** — re-hydrate the flat LP from the compressed buffer.
   /// No-op when the snapshot is not compressed.
-  void decompress_if_compressed() { m_snapshot_.decompress(); }
+  /// @throws MemoryChecksumError / std::runtime_error (prefixed with the
+  ///         cell label when one is set) on a corrupt snapshot.
+  void decompress_if_compressed()
+  {
+    try {
+      m_snapshot_.decompress();
+    } catch (const MemoryChecksumError& e) {
+      if (m_label_.empty()) {
+        throw;
+      }
+      throw MemoryChecksumError(
+          std::format("LP snapshot of {}: {}", m_label_, e.what()));
+    } catch (const std::runtime_error& e) {
+      if (m_label_.empty()) {
+        throw;
+      }
+      throw std::runtime_error(
+          std::format("LP snapshot of {}: {}", m_label_, e.what()));
+    }
+  }
 
   /// **S4** — compress the flat LP buffer using `codec()`.
   /// @returns ``true`` iff this call performed the first compression
@@ -131,7 +169,8 @@ public:
   [[nodiscard]] auto compress_if_uncompressed() -> bool
   {
     const bool was_first_compress = !m_snapshot_.is_compressed();
-    m_snapshot_.compress(m_codec_, m_dedup_registry_.get(), m_dedup_key_);
+    m_snapshot_.compress(
+        m_codec_, m_dedup_registry_.get(), m_dedup_key_, m_checksum_);
     return was_first_compress && m_snapshot_.is_compressed();
   }
 
@@ -147,6 +186,8 @@ public:
 private:
   LowMemorySnapshot m_snapshot_ {};
   CompressionCodec m_codec_ {CompressionCodec::zstd};
+  bool m_checksum_ {true};
+  std::string m_label_ {};
   std::shared_ptr<FlatLpDedupRegistry> m_dedup_registry_ {};
   std::string m_dedup_key_ {};
 };

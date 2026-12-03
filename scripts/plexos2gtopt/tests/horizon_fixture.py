@@ -26,6 +26,7 @@ from __future__ import annotations
 import importlib.util
 import re
 from pathlib import Path
+from collections.abc import Callable
 from types import ModuleType
 
 from plexos2gtopt.plexos_xml import PlexosDb
@@ -48,8 +49,8 @@ def _native_fixture() -> ModuleType:
     return mod
 
 
-def build() -> PlexosDb:
-    """The mini database."""
+def build(extra: Callable[[DbKit], None] | None = None) -> PlexosDb:
+    """The mini database; ``extra(kit)`` adds rows before the indexes."""
     k = DbKit()
     k.obj("Horizon", "Horizon")
     bus1 = k.obj("Node", "BUS1")
@@ -91,14 +92,20 @@ def build() -> PlexosDb:
         ):
             k.sysprop("Battery", bat, pname, val)
         k.rel("Battery", bat, "Node", node, coll_name="Nodes")
+    if extra is not None:
+        extra(k)
     return k.reset_indexes()
 
 
-def write_bundle(root: Path) -> Path:
-    """Write the bundle (XML + CSVs) into ``root``; returns ``root``."""
+def write_bundle(root: Path, db: PlexosDb | None = None) -> Path:
+    """Write the bundle (XML + CSVs) into ``root``; returns ``root``.
+
+    ``db`` replaces :func:`build` (a test that adds rows to the mini
+    database first).
+    """
     root.mkdir(parents=True, exist_ok=True)
     xml = root / "DBSEN_PRGDIARIO.xml"
-    _native_fixture().to_xml(build(), xml)
+    _native_fixture().to_xml(db if db is not None else build(), xml)
     text = xml.read_text(encoding="utf-8")
     # Rename the Horizon OBJECT (not the class) to carry the day count.
     text = re.sub(

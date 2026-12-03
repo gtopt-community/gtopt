@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "doc": "gtopt unit registry. Each entry annotates the canonical attribute of a class with the physical unit expected by a given dialect. Used for diagnostics (--list-dialects --units), the LP scales sidecar (dialect 'lp': physical unit of an LP column, keyed by the snake_case LP class and the LP variable name), input-warn under --naming-dialect when an alias's unit differs from the canonical unit, and (eventually) auto-conversion at parse time. Composite units use the standard slash + caret notation: 'USD/MWh', 'MW/h', 'm3/s', 'kV', 'Mm3' (= 1e6 m3 = hm3), 'tCO2/MWh'. Unitless entries use the empty string ''.",
+  "doc": "gtopt unit registry. Each entry annotates the canonical attribute of a class with the physical unit expected by a given dialect. Used for diagnostics (--list-dialects --units), the LP scales sidecar (dialect 'lp': physical unit of an LP column, keyed by the snake_case LP class and the LP variable name), input-warn under --naming-dialect when an alias's unit differs from the canonical unit, and (eventually) auto-conversion at parse time. Every unit string must be a strict-mode expression of the SI unit catalog share/gtopt/units_catalog.json (validated by the test suite): 'USD/MWh', 'MW/h', 'm3/s', 'kV', 'Mm3' (= 1e6 m3 = hm3), 'tCO2e/MWh'. Unitless entries use the empty string ''.",
 
   "units": [
     {"class": "generator", "canonical": "pmin",           "dialect": "gtopt",  "unit": "MW"},
@@ -23,8 +23,8 @@
     {"class": "generator", "canonical": "heat_rate",      "dialect": "gtopt",  "unit": "MMBtu/MWh"},
     {"class": "generator", "canonical": "heat_rate",      "dialect": "plexos", "unit": "MMBtu/MWh"},
 
-    {"class": "generator", "canonical": "emission_rate",  "dialect": "gtopt",  "unit": "tCO2/MWh"},
-    {"class": "generator", "canonical": "emission_rate",  "dialect": "plexos", "unit": "kg/MMBtu"},
+    {"class": "generator", "canonical": "emission_rate",  "dialect": "gtopt",  "unit": "tCO2e/MWh"},
+    {"class": "generator", "canonical": "emission_rate",  "dialect": "plexos", "unit": "kgCO2e/MMBtu"},
 
     {"class": "commitment", "canonical": "ramp_up",        "dialect": "gtopt",  "unit": "MW/h"},
     {"class": "commitment", "canonical": "ramp_up",        "dialect": "plexos", "unit": "MW/min"},
@@ -97,7 +97,7 @@
     {"class": "turbine",   "canonical": "discharge_efficiency", "dialect": "gtopt", "unit": "MWh/Mm3"},
     {"class": "turbine",   "canonical": "fmax",           "dialect": "gtopt",  "unit": "m3/s"},
 
-    {"class": "emission_zone", "canonical": "limit",      "dialect": "gtopt",  "unit": "tCO2"},
+    {"class": "emission_zone", "canonical": "limit",      "dialect": "gtopt",  "unit": "tCO2e"},
     {"class": "fuel",      "canonical": "fcost",          "dialect": "gtopt",  "unit": "USD/MMBtu"},
     {"class": "fuel",      "canonical": "fcost",          "dialect": "plexos", "unit": "USD/MMBtu"},
 
@@ -134,15 +134,15 @@
     {"class": "commitment", "canonical": "warm_start_cost", "dialect": "plexos","unit": "USD"},
     {"class": "commitment", "canonical": "hot_start_cost",  "dialect": "plexos","unit": "USD"},
 
-    {"class": "emission_source", "canonical": "rate",     "dialect": "gtopt",   "unit": "tCO2/MWh"},
-    {"class": "emission_source", "canonical": "rate",     "dialect": "plexos",  "unit": "kg/MMBtu"},
-    {"class": "emission_source", "canonical": "rate",     "dialect": "sddp",    "unit": "tCO2/MWh"},
-    {"class": "emission",        "canonical": "cap",      "dialect": "plexos",  "unit": "tCO2"},
-    {"class": "emission",        "canonical": "cap_cost", "dialect": "plexos",  "unit": "USD/tCO2"},
+    {"class": "emission_source", "canonical": "rate",     "dialect": "gtopt",   "unit": "tCO2e/MWh"},
+    {"class": "emission_source", "canonical": "rate",     "dialect": "plexos",  "unit": "kgCO2e/MMBtu"},
+    {"class": "emission_source", "canonical": "rate",     "dialect": "sddp",    "unit": "tCO2e/MWh"},
+    {"class": "emission",        "canonical": "cap",      "dialect": "plexos",  "unit": "tCO2e"},
+    {"class": "emission",        "canonical": "cap_cost", "dialect": "plexos",  "unit": "USD/tCO2e"},
     {"class": "emission",        "canonical": "weight",   "dialect": "gtopt",   "unit": ""},
 
     {"class": "fuel",      "canonical": "annual_capcost",          "dialect": "gtopt", "unit": "USD/MWh"},
-    {"class": "fuel",      "canonical": "upstream_emission_factor","dialect": "gtopt", "unit": "tCO2/MMBtu"},
+    {"class": "fuel",      "canonical": "upstream_emission_factor","dialect": "gtopt", "unit": "tCO2e/MMBtu"},
 
     {"class": "demand",    "canonical": "annual_capcost", "dialect": "gtopt",  "unit": "USD/MW/year"},
 

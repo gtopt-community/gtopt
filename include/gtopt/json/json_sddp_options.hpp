@@ -21,6 +21,7 @@
 namespace daw::json
 {
 using gtopt::ApertureChunkMode;
+using gtopt::ApertureInfeasibilityMode;
 using gtopt::ApertureSolveMode;
 using gtopt::BasisCrossMode;
 using gtopt::BoundaryCutSharingMode;
@@ -30,6 +31,7 @@ using gtopt::ConvergenceMode;
 using gtopt::CutDrainMode;
 using gtopt::CutSharingMode;
 using gtopt::ElasticFilterMode;
+using gtopt::FeasibilityCutLinks;
 using gtopt::ForwardSamplingMode;
 using gtopt::HotStartMode;
 using gtopt::IntegerCutsMode;
@@ -39,6 +41,7 @@ using gtopt::RecoveryMode;
 using gtopt::SddpOptions;
 using gtopt::SolverOptions;
 using gtopt::StateVariableLookupMode;
+using gtopt::StationaryBound;
 
 /// Custom constructor: converts JSON strings → typed enums
 struct SddpOptionsConstructor
@@ -47,6 +50,7 @@ struct SddpOptionsConstructor
       OptName cut_sharing_mode_str,
       OptName forward_sampling_mode_str,
       OptName integer_cuts_mode_str,
+      OptReal strengthened_mip_time_limit,
       OptName cut_drain_mode_str,
       OptName cut_directory,
       OptBool api_enabled,
@@ -82,6 +86,10 @@ struct SddpOptionsConstructor
       OptName aperture_solve_mode_str,
       OptInt aperture_screen_count,
       OptBool aperture_seed_basis,
+      OptName aperture_infeasibility_str,
+      OptBool aperture_fcut_sharing,
+      OptInt aperture_fcut_after_drops,
+      OptName feasibility_cut_links_str,
       OptName basis_cross_mode_str,
       OptName boundary_cuts_file,
       OptName boundary_cuts_mode_str,
@@ -97,6 +105,7 @@ struct SddpOptionsConstructor
       OptBool simulation_mode,
       OptName low_memory_str,
       OptName memory_codec_str,
+      OptBool memory_checksum,
       OptReal cut_coeff_eps,
       OptName convergence_mode_str,
       OptName state_variable_lookup_mode_str,
@@ -104,6 +113,8 @@ struct SddpOptionsConstructor
       OptInt stationary_window,
       OptReal convergence_confidence,
       OptReal stationary_gap_ceiling,
+      OptReal stationary_gap_floor,
+      OptName stationary_bound_str,
       OptInt terminal_failure_threshold,
       OptInt forward_max_fallbacks,
       OptBool forward_fail_stop,
@@ -143,6 +154,7 @@ struct SddpOptionsConstructor
       opts.integer_cuts_mode = gtopt::require_enum<IntegerCutsMode>(
           "integer_cuts_mode", *integer_cuts_mode_str);
     }
+    opts.strengthened_mip_time_limit = strengthened_mip_time_limit;
     if (cut_drain_mode_str) {
       opts.cut_drain_mode = gtopt::require_enum<CutDrainMode>(
           "cut_drain_mode", *cut_drain_mode_str);
@@ -196,6 +208,17 @@ struct SddpOptionsConstructor
     }
     opts.aperture_screen_count = aperture_screen_count;
     opts.aperture_seed_basis = aperture_seed_basis;
+    if (aperture_infeasibility_str) {
+      opts.aperture_infeasibility =
+          gtopt::require_enum<ApertureInfeasibilityMode>(
+              "aperture_infeasibility", *aperture_infeasibility_str);
+    }
+    opts.aperture_fcut_sharing = aperture_fcut_sharing;
+    opts.aperture_fcut_after_drops = aperture_fcut_after_drops;
+    if (feasibility_cut_links_str) {
+      opts.feasibility_cut_links = gtopt::require_enum<FeasibilityCutLinks>(
+          "feasibility_cut_links", *feasibility_cut_links_str);
+    }
     if (basis_cross_mode_str) {
       opts.basis_cross_mode = gtopt::require_enum<BasisCrossMode>(
           "basis_cross_mode", *basis_cross_mode_str);
@@ -230,6 +253,7 @@ struct SddpOptionsConstructor
       opts.memory_codec = gtopt::require_enum<CompressionCodec>(
           "memory_codec", *memory_codec_str);
     }
+    opts.memory_checksum = memory_checksum;
     opts.cut_coeff_eps = cut_coeff_eps;
     if (convergence_mode_str) {
       opts.convergence_mode = gtopt::require_enum<ConvergenceMode>(
@@ -244,6 +268,11 @@ struct SddpOptionsConstructor
     opts.stationary_window = stationary_window;
     opts.convergence_confidence = convergence_confidence;
     opts.stationary_gap_ceiling = stationary_gap_ceiling;
+    opts.stationary_gap_floor = stationary_gap_floor;
+    if (stationary_bound_str) {
+      opts.stationary_bound = gtopt::require_enum<StationaryBound>(
+          "stationary_bound", *stationary_bound_str);
+    }
     opts.terminal_failure_threshold = terminal_failure_threshold;
     opts.forward_max_fallbacks = forward_max_fallbacks;
     opts.forward_fail_stop = forward_fail_stop;
@@ -274,6 +303,7 @@ struct json_data_contract<SddpOptions>
       json_string_null<"cut_sharing_mode", OptName>,
       json_string_null<"forward_sampling_mode", OptName>,
       json_string_null<"integer_cuts_mode", OptName>,
+      json_number_null<"strengthened_mip_time_limit", OptReal>,
       json_string_null<"cut_drain_mode", OptName>,
       json_string_null<"cut_directory", OptName>,
       json_bool_null<"api_enabled", OptBool>,
@@ -311,6 +341,10 @@ struct json_data_contract<SddpOptions>
       json_string_null<"aperture_solve_mode", OptName>,
       json_number_null<"aperture_screen_count", OptInt>,
       json_bool_null<"aperture_seed_basis", OptBool>,
+      json_string_null<"aperture_infeasibility", OptName>,
+      json_bool_null<"aperture_fcut_sharing", OptBool>,
+      json_number_null<"aperture_fcut_after_drops", OptInt>,
+      json_string_null<"feasibility_cut_links", OptName>,
       json_string_null<"basis_cross_mode", OptName>,
       json_string_null<"boundary_cuts_file", OptName>,
       json_string_null<"boundary_cuts_mode", OptName>,
@@ -326,6 +360,7 @@ struct json_data_contract<SddpOptions>
       json_bool_null<"simulation_mode", OptBool>,
       json_string_null<"low_memory_mode", OptName>,
       json_string_null<"memory_codec", OptName>,
+      json_bool_null<"memory_checksum", OptBool>,
       json_number_null<"cut_coeff_eps", OptReal>,
       json_string_null<"convergence_mode", OptName>,
       json_string_null<"state_variable_lookup_mode", OptName>,
@@ -333,6 +368,8 @@ struct json_data_contract<SddpOptions>
       json_number_null<"stationary_window", OptInt>,
       json_number_null<"convergence_confidence", OptReal>,
       json_number_null<"stationary_gap_ceiling", OptReal>,
+      json_number_null<"stationary_gap_floor", OptReal>,
+      json_string_null<"stationary_bound", OptName>,
       json_number_null<"terminal_failure_threshold", OptInt>,
       json_number_null<"forward_max_fallbacks", OptInt>,
       json_bool_null<"forward_fail_stop", OptBool>,
@@ -361,6 +398,7 @@ struct json_data_contract<SddpOptions>
         detail::enum_to_opt_name(opt.cut_sharing_mode),
         detail::enum_to_opt_name(opt.forward_sampling_mode),
         detail::enum_to_opt_name(opt.integer_cuts_mode),
+        opt.strengthened_mip_time_limit,
         detail::enum_to_opt_name(opt.cut_drain_mode),
         opt.cut_directory,
         opt.api_enabled,
@@ -396,6 +434,10 @@ struct json_data_contract<SddpOptions>
         detail::enum_to_opt_name(opt.aperture_solve_mode),
         opt.aperture_screen_count,
         opt.aperture_seed_basis,
+        detail::enum_to_opt_name(opt.aperture_infeasibility),
+        opt.aperture_fcut_sharing,
+        opt.aperture_fcut_after_drops,
+        detail::enum_to_opt_name(opt.feasibility_cut_links),
         detail::enum_to_opt_name(opt.basis_cross_mode),
         opt.boundary_cuts_file,
         detail::enum_to_opt_name(opt.boundary_cuts_mode),
@@ -411,6 +453,7 @@ struct json_data_contract<SddpOptions>
         opt.simulation_mode,
         detail::enum_to_opt_name(opt.low_memory_mode),
         detail::enum_to_opt_name(opt.memory_codec),
+        opt.memory_checksum,
         opt.cut_coeff_eps,
         detail::enum_to_opt_name(opt.convergence_mode),
         detail::enum_to_opt_name(opt.state_variable_lookup_mode),
@@ -418,6 +461,8 @@ struct json_data_contract<SddpOptions>
         opt.stationary_window,
         opt.convergence_confidence,
         opt.stationary_gap_ceiling,
+        opt.stationary_gap_floor,
+        detail::enum_to_opt_name(opt.stationary_bound),
         opt.terminal_failure_threshold,
         opt.forward_max_fallbacks,
         opt.forward_fail_stop,

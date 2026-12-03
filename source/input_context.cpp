@@ -49,5 +49,7 @@ template auto InputContext::element_index(
     const ObjectSingleId<InertiaZoneLP>&) const -> ElementIndex<InertiaZoneLP>;
 template auto InputContext::element_index(const ObjectSingleId<LineLP>&) const
     -> ElementIndex<LineLP>;
+template auto InputContext::element_index(
+    const ObjectSingleId<CapacitorLP>&) const -> ElementIndex<CapacitorLP>;
 
 }  // namespace gtopt

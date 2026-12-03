@@ -68,7 +68,7 @@ def cascade_run(
     if extra_gtopt_args:
         cmd.extend(extra_gtopt_args)
     logger.info("running gtopt on reduced case: %s", " ".join(cmd))
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True)  # noqa: S603 - argument list, no shell
 
     projected_outdir = out / "projected_out"
     project_results(
@@ -92,7 +92,7 @@ def cascade_run(
         if extra_gtopt_args:
             full_cmd.extend(extra_gtopt_args)
         logger.info("running gtopt on full case: %s", " ".join(full_cmd))
-        subprocess.run(full_cmd, check=True)
+        subprocess.run(full_cmd, check=True)  # noqa: S603 - argument list, no shell
         paths["full_dir"] = full_outdir
 
     return paths

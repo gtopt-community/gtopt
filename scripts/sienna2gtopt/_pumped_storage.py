@@ -69,7 +69,7 @@ def _make_simulation_two_block() -> dict[str, Any]:
             {"uid": 2, "duration": PEAK_BLOCK_HOURS},
         ],
         "stage_array": [{"uid": 1, "first_block": 0, "count_block": HORIZON_BLOCKS}],
-        "scenario_array": [{"uid": 0, "probability_factor": 1.0}],
+        "scenario_array": [{"uid": 1, "probability_factor": 1.0}],
     }
 
 

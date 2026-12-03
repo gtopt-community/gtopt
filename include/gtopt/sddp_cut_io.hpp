@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <expected>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -31,16 +32,13 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/simulation_lp.hpp>
 
+namespace arrow
+{
+class Table;
+}  // namespace arrow
+
 namespace gtopt
 {
-
-/// Strip trailing carriage-return left by std::getline on DOS text files.
-inline void strip_cr(std::string& s) noexcept
-{
-  if (!s.empty() && s.back() == '\r') {
-    s.pop_back();
-  }
-}
 
 // Forward declarations
 class PlanningLP;
@@ -147,6 +145,16 @@ struct BoundaryCutCoeffStats
   double avg {};  ///< mean coefficient over all cut rows
   double max {};  ///< maximum coefficient seen for this state column
 };
+
+/// Read a boundary-cut file as an Arrow table: a CSV through the Arrow CSV
+/// reader (iteration / scene int32, rhs float64, states inferred), a
+/// Parquet cut file (certified or internal SDDP layout, detected by its
+/// magic) through the Parquet cut reader (`cuts::read_cut_file`) — same
+/// `[phase,][iteration,][scene,]rhs,<states>` columns either way.  The
+/// one reader of `load_boundary_cuts_csv`, `boundary_cut_coeff_stats` and
+/// `boundary_cut_scene_count`.
+[[nodiscard]] auto read_boundary_cuts_table(const std::string& filepath)
+    -> std::expected<std::shared_ptr<arrow::Table>, std::string>;
 
 /// Extract the per-state-variable coefficient statistics from a boundary-cut
 /// CSV: ``{state_var_name → {min, avg, max}}`` over every cut row, read
@@ -256,11 +264,25 @@ struct BoundaryCutCoeffStats
 // globs all sibling parquet files to reconstruct the full cut set, since
 // Parquet has no row-level append primitive.
 
+class CutSealKey;
+
+/// Optional extras of a Parquet cut file (part 2).
+struct CutParquetWriteOptions
+{
+  /// Cut provenance manifest JSON, embedded as `gtopt.cut_manifest`
+  /// (empty = none).
+  std::string manifest_json {};
+  /// Seal the file for a cascade hand-off (`gtopt.cut_seal.*`: run id,
+  /// row digest, HMAC); nullptr = unsealed.
+  const CutSealKey* seal {nullptr};
+};
+
 /// Save accumulated cuts to a Parquet file with typed schema.
 [[nodiscard]] auto save_cuts_parquet(std::span<const StoredCut> cuts,
                                      const PlanningLP& planning_lp,
                                      const std::string& filepath,
-                                     bool append_mode = false)
+                                     bool append_mode = false,
+                                     const CutParquetWriteOptions& extras = {})
     -> std::expected<void, Error>;
 
 /// Save cuts for a single scene to a per-scene Parquet file.
@@ -292,6 +314,11 @@ struct BoundaryCutCoeffStats
 ///        wrong rows from the LP — root cause of the cascade
 ///        ``forget_first_cuts`` + ``low_memory=compress`` crash observed
 ///        on the large hydrothermal case when ``inherit_optimality_cuts > 0``.
+/// @param expect_seal  When non-null, every file must carry a seal of this
+///        run (`gtopt.cut_seal.run_id` = the key's run id, a valid HMAC):
+///        a stale file from another run or a forged / edited one is an
+///        error.  Independently of it, a file that carries
+///        `gtopt.cut_seal.digest` always has its row digest checked.
 /// @return CutLoadResult with count and max iteration, or an error
 [[nodiscard]] auto load_cuts_parquet(
     PlanningLP& planning_lp,
@@ -301,7 +328,28 @@ struct BoundaryCutCoeffStats
     const StrongIndexVector<SceneIndex,
                             StrongIndexVector<PhaseIndex, PhaseStateInfo>>*
         scene_phase_states = nullptr,
-    SDDPCutManager* cut_store = nullptr) -> std::expected<CutLoadResult, Error>;
+    SDDPCutManager* cut_store = nullptr,
+    const CutLoadOptions& load_opts = {},
+    const CutSealKey* expect_seal = nullptr)
+    -> std::expected<CutLoadResult, Error>;
+
+/// Multi-line transfer report of a load: rows read / installed / lost
+/// (unresolved keys, unknown phases, unknown scenes) and how every
+/// coefficient resolved (uid, name, state map, unmapped), α re-routes,
+/// reused-uid mismatches and legacy files.
+[[nodiscard]] auto format_cut_transfer_report(const CutLoadResult& result)
+    -> std::string;
+
+/// True when the load lost, re-resolved or re-routed anything — i.e. the
+/// transfer was not a plain identity copy and deserves a report.
+[[nodiscard]] auto cut_transfer_needs_report(
+    const CutLoadResult& result) noexcept -> bool;
+
+/// One-line summary of the unresolved cut keys of a load (empty when
+/// every key resolved), e.g. "3 of 8 cuts reference 2 unresolved state
+/// keys (Line:capainst:7, …): dropped 3 coefficients".
+[[nodiscard]] auto format_missing_key_summary(const CutLoadResult& result)
+    -> std::string;
 
 /// Load all per-scene Parquet cut files from a directory.
 ///

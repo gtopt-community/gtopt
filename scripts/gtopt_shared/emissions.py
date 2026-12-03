@@ -48,6 +48,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.heat_content_check import check_heat_content
+
 logger = logging.getLogger(__name__)
 
 
@@ -62,6 +64,73 @@ DEFAULT_EMISSIONS_FILE: Path = (
 #: against ``emission_array[].name``.  Lower-case is the project
 #: convention (see ``plexos2gtopt.gtopt_writer.build_fuel_array``).
 _CO2_POLLUTANT: str = "co2"
+
+#: ``--ghg-weights`` modes for the synthesised GHG zone.
+#: ``gwp100``: CO2-equivalent weights (IPCC AR6 GWP-100, the values in
+#: docs/emissions.md); ``unit``: every pollutant at weight 1.0 (the
+#: earlier mass-sum behaviour).
+GHG_WEIGHT_MODES: tuple[str, ...] = ("gwp100", "unit")
+GHG_WEIGHTS_DEFAULT = "gwp100"
+#: IPCC AR6 GWP-100 [tCO2-eq / t of the gas].
+GWP100: dict[str, float] = {"co2": 1.0, "ch4": 27.9, "n2o": 273.0}
+#: Zone names this module synthesises (and may re-weight).
+_DEFAULT_GHG_ZONE_NAMES = frozenset({"global_ghg", "global_co2"})
+
+
+def ghg_weight(pollutant: str, mode: str = GHG_WEIGHTS_DEFAULT) -> float:
+    """Zone weight of ``pollutant`` under ``mode`` (see GHG_WEIGHT_MODES)."""
+    if mode not in GHG_WEIGHT_MODES:
+        raise ValueError(f"ghg_weights must be one of {GHG_WEIGHT_MODES}, got {mode!r}")
+    if mode == "unit":
+        return 1.0
+    return GWP100.get(str(pollutant).strip().lower(), 1.0)
+
+
+def apply_ghg_weights(
+    planning: dict[str, Any], mode: str = GHG_WEIGHTS_DEFAULT
+) -> list[str]:
+    """Re-weight the synthesised GHG zones of ``planning`` to ``mode``.
+
+    For conversion paths that carry an emission zone without running
+    :func:`apply_emission_defaults` (plp2gtopt cost mode with
+    ``--plexos-overlay``).  See :func:`_reweight_default_zones`.
+    """
+    if mode not in GHG_WEIGHT_MODES:
+        raise ValueError(f"ghg_weights must be one of {GHG_WEIGHT_MODES}, got {mode!r}")
+    zones = planning.get("system", {}).get("emission_zone_array", []) or []
+    changed = _reweight_default_zones(zones, mode)
+    if changed:
+        logger.info("Emission zones: %s re-weighted to %s", ", ".join(changed), mode)
+    return changed
+
+
+def _reweight_default_zones(zones: list[Any], mode: str) -> list[str]:
+    """Apply ``mode`` weights to unit-weight entries of synthesised zones.
+
+    A ``global_ghg`` zone carried from another conversion (e.g. the
+    plp2gtopt PLEXOS overlay of a plexos2gtopt case) may hold the
+    earlier unit weights.  Only entries still at weight 1.0 in a zone
+    named like the synthesised ones are touched, so user-set weights
+    survive.  Returns ``"<zone>:<pollutant>"`` for every change.
+    """
+    changed: list[str] = []
+    if mode == "unit":
+        return changed
+    for zone in zones:
+        if (
+            not isinstance(zone, dict)
+            or zone.get("name") not in _DEFAULT_GHG_ZONE_NAMES
+        ):
+            continue
+        for ef in zone.get("emissions", []) or []:
+            if not isinstance(ef, dict):
+                continue
+            w = ghg_weight(str(ef.get("emission", "")), mode)
+            if w != 1.0 and float(ef.get("weight", 1.0) or 1.0) == 1.0:
+                ef["weight"] = w
+                changed.append(f"{zone['name']}:{ef.get('emission')}")
+    return changed
+
 
 #: Default :class:`EmissionZone` name synthesized when the converter
 #: produces emission_factors but no zone yet covers them.  Inert
@@ -325,6 +394,19 @@ class EmissionReport:
     #: Sourced from the optional ``generator_overrides`` top-level
     #: section of the emissions JSON file.
     generator_overrides_applied: tuple[str, ...] = ()
+    #: ``--ghg-weights`` mode and the ``"<zone>:<pollutant>"`` entries
+    #: of a synthesised zone it re-weighted.
+    ghg_weights: str = GHG_WEIGHTS_DEFAULT
+    ghg_reweighted: tuple[str, ...] = ()
+    #: Generators whose thermal heat rate ``heat_rate x heat_content``
+    #: [GJ/MWh] is outside :data:`HEAT_RATE_PLAUSIBLE_GJ_PER_MWH`:
+    #: ``(generator, fuel, GJ/MWh)``.  Reported and warned about only;
+    #: the value is kept (a source-data error has no defensible fix).
+    implausible_heat_rates: tuple[tuple[str, str, float], ...] = ()
+    #: Implausible implied efficiencies ``3.6 / (heat_rate ×
+    #: heat_content)``, see
+    #: :mod:`gtopt_shared.heat_content_check`.
+    heat_content_findings: tuple[dict[str, Any], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable dict view of the report."""
@@ -345,7 +427,66 @@ class EmissionReport:
             "fuels_zero_emission": list(self.fuels_zero_emission),
             "fuels_unknown": list(self.fuels_unknown),
             "generator_overrides_applied": list(self.generator_overrides_applied),
+            "ghg_weights": self.ghg_weights,
+            "ghg_reweighted": list(self.ghg_reweighted),
+            "implausible_heat_rates": [
+                {"generator": g, "fuel": f, "gj_per_mwh": round(v, 3)}
+                for g, f, v in self.implausible_heat_rates
+            ],
+            "heat_content_findings": list(self.heat_content_findings),
         }
+
+
+#: Plausible thermal heat rates [GJ/MWh]: 3.6 is 100 % efficiency; 50 is
+#: 7.2 %.  Open-cycle diesel is ~10-14, but biomass cogeneration charges
+#: the steam fuel to the MWh and reaches ~40 (CEN PCP: CMPC_BUCALEMU_1
+#: 41.5, SANTA_FE_BL1 35.8), so the band only catches units errors.
+HEAT_RATE_PLAUSIBLE_GJ_PER_MWH: tuple[float, float] = (3.6, 50.0)
+
+
+def _heat_rate_values(value: Any) -> list[float]:
+    """Numeric values of a scalar or (nested) list heat rate; [] otherwise."""
+    if isinstance(value, bool):
+        return []
+    if isinstance(value, (int, float)):
+        return [float(value)]
+    if isinstance(value, list):
+        return [v for item in value for v in _heat_rate_values(item)]
+    return []
+
+
+def implausible_heat_rates(
+    planning: dict[str, Any],
+    bounds: tuple[float, float] = HEAT_RATE_PLAUSIBLE_GJ_PER_MWH,
+) -> list[tuple[str, str, float]]:
+    """Generators whose ``heat_rate x fuel heat_content`` leaves @p bounds.
+
+    Inline scalar / list heat rates of fuels with a ``heat_content`` only
+    (file-backed schedules and piecewise segments are not read).  Zero
+    heat rates (no fuel burn) are skipped.  Returns ``(generator, fuel,
+    GJ/MWh)`` with the value farthest from the band per generator.
+    """
+    system = planning.get("system", {}) or {}
+    fuels = {
+        f.get("name"): f
+        for f in system.get("fuel_array", []) or []
+        if isinstance(f, dict)
+    }
+    low, high = bounds
+    out: list[tuple[str, str, float]] = []
+    for gen in system.get("generator_array", []) or []:
+        if not isinstance(gen, dict) or not isinstance(gen.get("fuel"), str):
+            continue
+        fuel = fuels.get(gen["fuel"])
+        hc = (fuel or {}).get("heat_content")
+        if fuel is None or isinstance(hc, bool) or not isinstance(hc, (int, float)):
+            continue
+        values = [v * float(hc) for v in _heat_rate_values(gen.get("heat_rate"))]
+        bad = [v for v in values if v > 0.0 and not low <= v <= high]
+        if bad:
+            worst = max(bad, key=lambda v: max(v / high, low / v))
+            out.append((str(gen.get("name", gen.get("uid"))), str(fuel["name"]), worst))
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -575,6 +716,7 @@ def apply_emission_defaults(
     report_path: Path | None = None,
     only_emissions: bool = False,
     carbon_price: float | None = None,
+    ghg_weights: str = GHG_WEIGHTS_DEFAULT,
 ) -> EmissionReport:
     """Fill in missing CO2 factors on ``planning['system']['fuel_array']``.
 
@@ -593,7 +735,17 @@ def apply_emission_defaults(
     an empty zone array — without it the per-generator
     ``EmissionSource`` rows never land in the LP even when every
     other ingredient is in place.
+
+    ``ghg_weights`` sets the pollutant weights of the
+    synthesised zone, and of unit-weight entries of an existing
+    ``global_ghg`` / ``global_co2`` zone: ``gwp100`` (default, AR6
+    GWP-100, so the zone total is tCO2-eq) or ``unit`` (mass sum, the
+    earlier behaviour).
     """
+    if ghg_weights not in GHG_WEIGHT_MODES:
+        raise ValueError(
+            f"ghg_weights must be one of {GHG_WEIGHT_MODES}, got {ghg_weights!r}"
+        )
     system = planning.setdefault("system", {})
     fuels: list[dict[str, Any]] = system.setdefault("fuel_array", [])
 
@@ -770,7 +922,10 @@ def apply_emission_defaults(
         zone_entry: dict[str, Any] = {
             "uid": max_zone_uid + 1,
             "name": zone_name,
-            "emissions": [{"emission": p, "weight": 1.0} for p in uncovered_pollutants],
+            "emissions": [
+                {"emission": p, "weight": ghg_weight(p, ghg_weights)}
+                for p in uncovered_pollutants
+            ],
         }
         if only_emissions:
             zone_entry["price"] = float(
@@ -778,6 +933,7 @@ def apply_emission_defaults(
             )
         zone_array.append(zone_entry)
         emission_zone_created = True
+    ghg_reweighted = _reweight_default_zones(zone_array, ghg_weights)
 
     # ── Generator overrides (cogen / geothermal / waste-heat) ─────────
     #
@@ -869,6 +1025,20 @@ def apply_emission_defaults(
 
         apply_emission_overrides(planning)
 
+    implausible = implausible_heat_rates(planning)
+    if implausible:
+        low, high = HEAT_RATE_PLAUSIBLE_GJ_PER_MWH
+        logger.warning(
+            "Heat rate x fuel heat content outside %.1f-%.1f GJ/MWh for %d "
+            "generator(s), likely a units error in the source data (kept "
+            "as is; emissions scale with it): %s",
+            low,
+            high,
+            len(implausible),
+            ", ".join(f"{g} ({f}: {v:.1f} GJ/MWh)" for g, f, v in implausible[:20]),
+        )
+
+    heat_findings = check_heat_content(planning)
     report = EmissionReport(
         source_path=defaults.source_path,
         fuels_factor_added=tuple(added),
@@ -880,7 +1050,17 @@ def apply_emission_defaults(
         emission_zone_created=emission_zone_created,
         emission_zone_already_present=has_co2_zone,
         generator_overrides_applied=tuple(overrides_applied),
+        ghg_weights=ghg_weights,
+        ghg_reweighted=tuple(ghg_reweighted),
+        implausible_heat_rates=tuple(implausible),
+        heat_content_findings=tuple(f.to_dict() for f in heat_findings),
     )
+    if ghg_reweighted:
+        logger.info(
+            "Emission zones: %s re-weighted to %s",
+            ", ".join(ghg_reweighted),
+            ghg_weights,
+        )
     logger.info(
         "Emission defaults: %d added, %d preserved, %d unknown "
         "(co2 pollutant row: %s, co2 zone: %s) — source %s",
@@ -909,6 +1089,7 @@ def apply_emission_defaults_from_file(
     report_path: Path | None = None,
     only_emissions: bool = False,
     carbon_price: float | None = None,
+    ghg_weights: str = GHG_WEIGHTS_DEFAULT,
 ) -> EmissionReport:
     """Load ``source_path`` and apply it in one call.
 
@@ -927,6 +1108,7 @@ def apply_emission_defaults_from_file(
         report_path=report_path,
         only_emissions=only_emissions,
         carbon_price=carbon_price,
+        ghg_weights=ghg_weights,
     )
 
 

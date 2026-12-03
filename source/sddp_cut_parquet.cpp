@@ -41,7 +41,12 @@
  * context), but those are an LP-display concern and never serialised
  * back to the cut file.
  *
- * File metadata: KeyValueMetadata{version = "3", scale_objective = "<.17g>"}.
+ * File metadata: KeyValueMetadata{version = "4", scale_objective = "<.17g>",
+ * gtopt_fingerprint = <CutFingerprint::encode()>}.  The fingerprint records
+ * the element name behind every state key, the scene / phase layout and
+ * the cut space (physical), so a load can detect a reused uid, re-route a
+ * multicut α by scene uid and resolve a renumbered element by name (see
+ * `sddp_cut_transfer.hpp`).
  *
  * Append mode: Parquet has no row-level append, so `save_cuts_parquet(...,
  * append_mode=true)` writes a sibling file `<stem>.append-<stamp>.parquet`
@@ -50,24 +55,34 @@
  */
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <format>
+#include <functional>
+#include <iterator>
+#include <map>
 #include <memory>
 #include <set>
+#include <span>
 #include <utility>
 #include <vector>
 
 #include <arrow/api.h>
 #include <arrow/io/api.h>
 #include <gtopt/arrow_input_guards.hpp>
+#include <gtopt/cut_seal.hpp>
 #include <gtopt/fmap.hpp>
 #include <gtopt/lp_context.hpp>
+#include <gtopt/path_sandbox_arrow.hpp>
 #include <gtopt/planning_lp.hpp>
+#include <gtopt/run_manifest.hpp>
 #include <gtopt/sddp_cut_io.hpp>
 #include <gtopt/sddp_cut_io_internal.hpp>
+#include <gtopt/sddp_cut_transfer.hpp>
 #include <gtopt/sddp_types.hpp>
+#include <gtopt/sha256.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/utils.hpp>
 #include <parquet/arrow/reader.h>
@@ -119,12 +134,19 @@ auto make_coeff_struct_type() -> std::shared_ptr<arrow::DataType>
 
 /// Build the Arrow schema for an SDDP cut file (with `scale_objective`
 /// recorded in the file-level key-value metadata).
-auto make_cuts_schema(double scale_objective) -> std::shared_ptr<arrow::Schema>
+auto make_cuts_schema(const CutFingerprint& fingerprint)
+    -> std::shared_ptr<arrow::Schema>
 {
   auto coeff_struct_type = make_coeff_struct_type();
   auto kv = arrow::KeyValueMetadata::Make(
-      {"version", "scale_objective"},
-      {"4", std::format("{:.17g}", scale_objective)});
+      {"version", "scale_objective", std::string {cut_fingerprint_meta_key}},
+      {"4",
+       std::format("{:.17g}", fingerprint.scale_objective),
+       fingerprint.encode()});
+  // Run manifest: tie the cut file to the run that wrote it.
+  if (const auto id = active_manifest_id(); !id.empty()) {
+    kv->Append(std::string {RunManifest::metadata_key}, id);
+  }
   // Schema v3 (post-2026-05):
   //  * Drop the legacy ``name`` column — the 4-tuple
   //    ``(scene, phase, iteration, type)`` uniquely identifies every
@@ -161,14 +183,272 @@ auto make_cuts_schema(double scale_objective) -> std::shared_ptr<arrow::Schema>
       kv);
 }
 
+/// Hash chain over the cuts of one file, in file order (run manifest
+/// only): `head_0 = SHA-256("gtopt-cut-chain-v1" NUL manifest_id)`,
+/// `head_i = SHA-256(head_{i-1} || row_i)` with the canonical row
+/// `type|scene|phase|iteration|extra|<rhs bits>|cls:var:uid=<bits>;...LF`
+/// (IEEE-754 bits as 16 hex digits).  Cut files are rewritten in append
+/// order, so the chain of an earlier save is a prefix of a later one:
+/// recomputing it from the Parquet rows (gtopt_check_fingerprint) shows
+/// that no cut was edited, dropped or inserted after the fact.
+class CutChain
+{
+public:
+  explicit CutChain(const std::string& manifest_id)
+      : m_on_(!manifest_id.empty())
+  {
+    if (m_on_) {
+      m_head_ =
+          sha256_hex(std::string {"gtopt-cut-chain-v1"} + '\0' + manifest_id);
+    }
+  }
+
+  [[nodiscard]] bool on() const noexcept { return m_on_; }
+
+  void begin(
+      int type, int scene, int phase, int iteration, int extra, double rhs)
+  {
+    m_row_ = std::format("{}|{}|{}|{}|{}|{:016x}|",
+                         type,
+                         scene,
+                         phase,
+                         iteration,
+                         extra,
+                         std::bit_cast<std::uint64_t>(rhs));
+  }
+  void coeff(std::string_view cls, std::string_view var, int uid, double v)
+  {
+    m_row_ += std::format(
+        "{}:{}:{}={:016x};", cls, var, uid, std::bit_cast<std::uint64_t>(v));
+  }
+  void end()
+  {
+    m_row_ += '\n';
+    m_head_ = sha256_hex(m_head_ + m_row_);
+    ++m_count_;
+  }
+
+  [[nodiscard]] const std::string& head() const noexcept { return m_head_; }
+  [[nodiscard]] std::size_t count() const noexcept { return m_count_; }
+
+private:
+  bool m_on_ {false};
+  std::string m_head_;
+  std::string m_row_;
+  std::size_t m_count_ {0};
+};
+
+/// Fingerprint of the LP a cut file is written from: layout, sharing
+/// mode and the element name behind every state key.
+auto make_cut_fingerprint(
+    const PlanningLP& planning_lp,
+    double scale_objective,
+    const flat_map<PhaseUid, PhaseIndex>& phase_map,
+    const std::unordered_map<PhaseIndex, ColKeyMap>& phase_col_keys)
+    -> CutFingerprint
+{
+  const auto& sim = planning_lp.simulation();
+  CutFingerprint fp;
+  fp.scale_objective = scale_objective;
+  fp.sharing_mode = std::string {
+      enum_name(planning_lp.options().sddp_cut_sharing_mode_enum())};
+  for (const auto si : iota_range<SceneIndex>(0, sim.scene_count())) {
+    fp.scene_uids.push_back(static_cast<Uid>(sim.uid_of(si)));
+  }
+  std::vector<std::pair<PhaseIndex, PhaseUid>> phases;
+  for (const auto& [uid, pi] : phase_map) {
+    phases.emplace_back(pi, uid);
+  }
+  std::ranges::sort(phases);
+  for (const auto& [pi, uid] : phases) {
+    fp.phase_uids.push_back(static_cast<Uid>(uid));
+  }
+  // One pass over the name registry: (snake_case class, uid) → name.
+  std::map<std::pair<std::string_view, Uid>, std::string_view> by_uid;
+  for (const auto& [name_key, uid] : sim.ampl_element_names()) {
+    by_uid.try_emplace({name_key.first, uid}, name_key.second);
+  }
+  for (const auto& [pi, col_keys] : phase_col_keys) {
+    for (const auto& [col, info] : col_keys) {
+      if (info.class_name == sddp_alpha_class_name) {
+        continue;
+      }
+      auto key = std::pair {std::string {info.class_name}, info.uid};
+      if (fp.names.contains(key)) {
+        continue;
+      }
+      const LPClassName cls {info.class_name};
+      const auto it = by_uid.find({cls.snake_case(), info.uid});
+      if (it != by_uid.end() && !it->second.empty()) {
+        fp.names.emplace(std::move(key), std::string {it->second});
+      }
+    }
+  }
+  return fp;
+}
+
+/// `gtopt.cut_seal.digest`: SHA-256 over `seal_digest_prefix` and one
+/// canonical line per row (the `gtopt.cut_chain` row form,
+/// `type|scene|phase|iteration|extra|<rhs bits>|cls:var:uid=<bits>;...`
+/// with IEEE-754 bits as 16 hex digits).  Computed from the Arrow table on
+/// both sides (writer and loader), so it is independent of how the rows
+/// were built.  Returns the digest and the row count, or an error for an
+/// unexpected layout.
+auto cut_rows_digest(const arrow::Table& table)
+    -> std::expected<std::pair<std::string, std::uint64_t>, std::string>
+{
+  Sha256 h;
+  h.update(seal_digest_prefix);
+  std::uint64_t count = 0;
+  arrow::TableBatchReader reader {table};
+  std::shared_ptr<arrow::RecordBatch> batch;
+  std::string line;
+  while (true) {
+    if (auto st = reader.ReadNext(&batch); !st.ok()) {
+      return std::unexpected(st.ToString());
+    }
+    if (!batch) {
+      break;
+    }
+    const auto type = std::dynamic_pointer_cast<arrow::Int8Array>(
+        batch->GetColumnByName("type"));
+    const auto phase = std::dynamic_pointer_cast<arrow::Int32Array>(
+        batch->GetColumnByName("phase"));
+    const auto scene = std::dynamic_pointer_cast<arrow::Int32Array>(
+        batch->GetColumnByName("scene"));
+    const auto iter = std::dynamic_pointer_cast<arrow::Int32Array>(
+        batch->GetColumnByName("iteration"));
+    const auto extra = std::dynamic_pointer_cast<arrow::Int32Array>(
+        batch->GetColumnByName("extra"));
+    const auto rhs = std::dynamic_pointer_cast<arrow::DoubleArray>(
+        batch->GetColumnByName("rhs"));
+    const auto coeffs = std::dynamic_pointer_cast<arrow::ListArray>(
+        batch->GetColumnByName("coeffs"));
+    if (!type || !phase || !scene || !iter || !extra || !rhs || !coeffs) {
+      return std::unexpected("unexpected cut file layout (schema v4)");
+    }
+    const auto st =
+        std::dynamic_pointer_cast<arrow::StructArray>(coeffs->values());
+    if (!st) {
+      return std::unexpected("coeffs column is not list<struct>");
+    }
+    const auto cls = std::dynamic_pointer_cast<arrow::StringArray>(
+        st->GetFieldByName("cls"));
+    const auto var = std::dynamic_pointer_cast<arrow::StringArray>(
+        st->GetFieldByName("var"));
+    const auto uid =
+        std::dynamic_pointer_cast<arrow::Int32Array>(st->GetFieldByName("uid"));
+    const auto val = std::dynamic_pointer_cast<arrow::DoubleArray>(
+        st->GetFieldByName("val"));
+    if (!cls || !var || !uid || !val) {
+      return std::unexpected("coeffs struct missing cls/var/uid/val");
+    }
+    for (std::int64_t i = 0; i < batch->num_rows(); ++i) {
+      line = std::format("{}|{}|{}|{}|{}|{:016x}|",
+                         static_cast<int>(type->Value(i)),
+                         scene->Value(i),
+                         phase->Value(i),
+                         iter->Value(i),
+                         extra->Value(i),
+                         std::bit_cast<std::uint64_t>(rhs->Value(i)));
+      const auto b = coeffs->value_offset(i);
+      const auto e = coeffs->value_offset(i + 1);
+      if (b < 0 || e < b || e > st->length()) {
+        return std::unexpected(std::format("bad list offsets at row {}", i));
+      }
+      for (auto k = b; k < e; ++k) {
+        std::format_to(std::back_inserter(line),
+                       "{}:{}:{}={:016x};",
+                       cls->GetView(k),
+                       var->GetView(k),
+                       uid->Value(k),
+                       std::bit_cast<std::uint64_t>(val->Value(k)));
+      }
+      line.push_back('\n');
+      h.update(line);
+      ++count;
+    }
+  }
+  return std::pair {h.hex_digest(), count};
+}
+
+/// Check the seal of one loaded cut file: the row digest whenever the
+/// file carries one, and the run id + HMAC when @p expect is set.
+auto check_cut_seal(const arrow::Table& table,
+                    const std::string& fname,
+                    const CutSealKey* expect) -> std::expected<void, Error>
+{
+  const auto kv = table.schema()->metadata();
+  auto get = [&](std::string_view key) -> std::optional<std::string>
+  {
+    if (!kv) {
+      return std::nullopt;
+    }
+    const auto i = kv->FindKey(std::string {key});
+    return i < 0 ? std::nullopt : std::optional {kv->value(i)};
+  };
+  const auto digest = get(kv_seal_digest);
+  if (!digest && expect == nullptr) {
+    return {};
+  }
+  auto fail = [&](std::string msg) -> std::expected<void, Error>
+  {
+    return std::unexpected(Error {
+        .code = ErrorCode::InvalidInput,
+        .message =
+            std::format("cut seal: cut file {}: {}", fname, std::move(msg)),
+    });
+  };
+  if (!digest) {
+    return fail(
+        "unsealed file where a sealed cascade hand-off was expected "
+        "(no gtopt.cut_seal metadata)");
+  }
+  auto actual = cut_rows_digest(table);
+  if (!actual) {
+    return fail(
+        std::format("cannot compute the row digest: {}", actual.error()));
+  }
+  if (actual->first != *digest) {
+    return fail(std::format(
+        "row digest mismatch: the metadata pins {} but the rows hash to {} "
+        "(a cut was edited, added or removed)",
+        *digest,
+        actual->first));
+  }
+  const auto count = get(kv_seal_count);
+  if (count && *count != std::format("{}", actual->second)) {
+    return fail(std::format(
+        "row count mismatch: {} declared, {} found", *count, actual->second));
+  }
+  if (expect == nullptr) {
+    return {};
+  }
+  const auto run_id = get(kv_seal_run_id).value_or("");
+  if (run_id != expect->run_id()) {
+    return fail(std::format(
+        "stale cut file from another run (run id '{}', this run '{}'): "
+        "refused",
+        run_id,
+        expect->run_id()));
+  }
+  const auto hmac = get(kv_seal_hmac).value_or("");
+  if (!expect->verify(seal_message(run_id, *digest, actual->second), hmac)) {
+    return fail(
+        "HMAC authentication failed: the file was not written by this run's "
+        "cascade (forged or re-sealed)");
+  }
+  return {};
+}
+
 /// Build an Arrow Table from a span of StoredCut + a phase→ColKeyMap.
-/// Returns the table or an Error.  The caller passes the precomputed
-/// scale_objective so it can be stamped into the schema metadata.
+/// Returns the table or an Error.  The caller passes the fingerprint
+/// so it can be stamped into the schema metadata.
 auto build_cuts_table(
     std::span<const StoredCut> cuts,
     const flat_map<PhaseUid, PhaseIndex>& phase_map,
     const std::unordered_map<PhaseIndex, ColKeyMap>& phase_col_keys,
-    double scale_objective,
+    const CutFingerprint& fingerprint,
     const std::string& filepath_for_error)
     -> std::expected<std::shared_ptr<arrow::Table>, Error>
 {
@@ -226,7 +506,17 @@ auto build_cuts_table(
     return std::unexpected(e.error());
   }
 
+  CutChain chain {active_manifest_id()};
+
   for (const auto& cut : cuts) {
+    if (chain.on()) {
+      chain.begin(static_cast<int>(static_cast<std::uint8_t>(cut.type)),
+                  static_cast<int>(cut.scene_uid),
+                  static_cast<int>(cut.phase_uid),
+                  static_cast<int>(uid_of(cut.iteration_index)),
+                  cut.extra,
+                  cut.rhs);
+    }
     // Store the CutType enum directly as its underlying uint8_t
     // (matches the ``int8`` schema field); see
     // :enum:`gtopt::CutType`.
@@ -266,8 +556,7 @@ auto build_cuts_table(
       // the loader can surface the issue.  Empty `cls`/`var` never match
       // a registered state variable, so the loader skips (and warns on)
       // these — the same "surface the issue" semantics as the legacy
-      // ``"{col}"`` packed key, now expressed in typed columns.  Same
-      // fallback as `write_cut_coefficients_unscaled` in the CSV path.
+      // ``"{col}"`` packed key, now expressed in typed columns.
       for (const auto& [col, coeff] : cut.coefficients) {
         if (auto s = coeff_struct_b->Append(); !s.ok()) {
           return std::unexpected(
@@ -291,6 +580,12 @@ auto build_cuts_table(
           return std::unexpected(
               make_io_error(filepath_for_error, s.ToString()));
         }
+        if (chain.on()) {
+          chain.coeff({}, {}, static_cast<int>(col.value_of()), coeff);
+        }
+      }
+      if (chain.on()) {
+        chain.end();
       }
       continue;
     }
@@ -327,6 +622,12 @@ auto build_cuts_table(
       if (auto s = coeff_val_b->Append(coeff); !s.ok()) {
         return std::unexpected(make_io_error(filepath_for_error, s.ToString()));
       }
+      if (chain.on()) {
+        chain.coeff(cls, var, static_cast<int>(uid), coeff);
+      }
+    }
+    if (chain.on()) {
+      chain.end();
     }
   }
 
@@ -359,7 +660,13 @@ auto build_cuts_table(
     return std::unexpected(make_io_error(filepath_for_error, s.ToString()));
   }
 
-  auto schema = make_cuts_schema(scale_objective);
+  auto schema = make_cuts_schema(fingerprint);
+  if (chain.on()) {
+    auto kv = schema->metadata()->Copy();
+    kv->Append("gtopt.cut_chain", chain.head());
+    kv->Append("gtopt.cut_count", std::format("{}", chain.count()));
+    schema = schema->WithMetadata(kv);
+  }
   return arrow::Table::Make(
       std::move(schema),
       {type_a, phase_a, scene_a, iter_a, extra_a, rhs_a, coeffs_a});
@@ -387,13 +694,14 @@ auto resolve_save_path(const std::string& filepath, bool append_mode)
 [[nodiscard]] auto save_cuts_parquet(std::span<const StoredCut> cuts,
                                      const PlanningLP& planning_lp,
                                      const std::string& filepath,
-                                     bool append_mode)
+                                     bool append_mode,
+                                     const CutParquetWriteOptions& extras)
     -> std::expected<void, Error>
 {
   try {
     const auto parent = std::filesystem::path(filepath).parent_path();
     if (!parent.empty()) {
-      std::filesystem::create_directories(parent);
+      sandbox_create_directories_or_throw(parent);
     }
 
     const auto& rep_li =
@@ -410,16 +718,49 @@ auto resolve_save_path(const std::string& filepath, bool append_mode)
           pi, build_col_key_map(sim, first_scene_index(), pi));
     }
 
-    auto table_result =
-        build_cuts_table(cuts, phase_map, phase_col_keys, scale_obj, filepath);
+    auto table_result = build_cuts_table(
+        cuts,
+        phase_map,
+        phase_col_keys,
+        make_cut_fingerprint(planning_lp, scale_obj, phase_map, phase_col_keys),
+        filepath);
     if (!table_result.has_value()) {
       return std::unexpected(table_result.error());
     }
-    const auto& table = *table_result;
+    auto table = *table_result;
+    if (extras.seal != nullptr && extras.seal->digest() != CutSealDigest::rows)
+    {
+      // The `file` seal covers the written bytes, so it is applied around
+      // the writer (sealed_private_write), never inside it.
+      return std::unexpected(make_io_error(
+          filepath,
+          "a 'file' cut seal is applied by sealed_private_write, not by the "
+          "Parquet writer (pass the key there)"));
+    }
+    if (!extras.manifest_json.empty() || extras.seal != nullptr) {
+      auto kv = table->schema()->metadata()->Copy();
+      if (!extras.manifest_json.empty()) {
+        kv->Append("gtopt.cut_manifest", extras.manifest_json);
+      }
+      if (extras.seal != nullptr) {
+        auto digest = cut_rows_digest(*table);
+        if (!digest) {
+          return std::unexpected(make_io_error(filepath, digest.error()));
+        }
+        kv->Append(std::string {kv_seal_run_id}, extras.seal->run_id());
+        kv->Append(std::string {kv_seal_digest}, digest->first);
+        kv->Append(std::string {kv_seal_count},
+                   std::format("{}", digest->second));
+        kv->Append(std::string {kv_seal_hmac},
+                   extras.seal->hmac_hex(seal_message(
+                       extras.seal->run_id(), digest->first, digest->second)));
+      }
+      table = table->ReplaceSchemaMetadata(kv);
+    }
 
     const auto out_path = resolve_save_path(filepath, append_mode);
 
-    auto open_result = arrow::io::FileOutputStream::Open(out_path);
+    auto open_result = sandbox_open_output(out_path);
     if (!open_result.ok()) {
       return std::unexpected(
           make_io_error(out_path, open_result.status().ToString()));
@@ -439,6 +780,13 @@ auto resolve_save_path(const std::string& filepath, bool append_mode)
     // parquets metadata-light by default.
     props_builder.disable_statistics();
     props_builder.disable_write_page_index();
+    // Page CRC32 (`integrity_options.cut_page_checksum`, default on): the
+    // loader verifies it, so a corrupted data page is reported as such.
+    if (planning_lp.planning()
+            .options.integrity_options.effective_cut_page_checksum())
+    {
+      props_builder.enable_page_checksum();
+    }
     const auto props = props_builder.build();
 
     // `store_schema()` writes the Arrow schema (including its
@@ -483,7 +831,7 @@ auto resolve_save_path(const std::string& filepath, bool append_mode)
     -> std::expected<void, Error>
 {
   try {
-    std::filesystem::create_directories(directory);
+    sandbox_create_directories_or_throw(directory);
 
     const auto filepath = (std::filesystem::path(directory)
                            / std::format(sddp_file::scene_cuts_fmt, scene_uid))
@@ -501,14 +849,18 @@ auto resolve_save_path(const std::string& filepath, bool append_mode)
       phase_col_keys.try_emplace(pi, build_col_key_map(sim, scene_index, pi));
     }
 
-    auto table_result =
-        build_cuts_table(cuts, phase_map, phase_col_keys, scale_obj, filepath);
+    auto table_result = build_cuts_table(
+        cuts,
+        phase_map,
+        phase_col_keys,
+        make_cut_fingerprint(planning_lp, scale_obj, phase_map, phase_col_keys),
+        filepath);
     if (!table_result.has_value()) {
       return std::unexpected(table_result.error());
     }
     const auto& table = *table_result;
 
-    auto open_result = arrow::io::FileOutputStream::Open(filepath);
+    auto open_result = sandbox_open_output(filepath);
     if (!open_result.ok()) {
       return std::unexpected(
           make_io_error(filepath, open_result.status().ToString()));
@@ -523,12 +875,22 @@ auto resolve_save_path(const std::string& filepath, bool append_mode)
     props_builder.compression(parquet::Compression::UNCOMPRESSED);
     props_builder.disable_statistics();  // see rationale at first writer above
     props_builder.disable_write_page_index();
+    if (planning_lp.planning()
+            .options.integrity_options.effective_cut_page_checksum())
+    {
+      props_builder.enable_page_checksum();
+    }
     const auto props = props_builder.build();
+    // Keep the schema metadata (version, scale_objective, fingerprint).
+    parquet::ArrowWriterProperties::Builder arrow_props_builder;
+    arrow_props_builder.store_schema();
+    const auto arrow_props = arrow_props_builder.build();
     if (auto s = parquet::arrow::WriteTable(*table,
                                             arrow::default_memory_pool(),
                                             out,
                                             /*chunk_size=*/1024UL * 1024UL,
-                                            props);
+                                            props,
+                                            arrow_props);
         !s.ok())
     {
       return std::unexpected(make_io_error(filepath, s.ToString()));
@@ -558,35 +920,94 @@ auto resolve_save_path(const std::string& filepath, bool append_mode)
 namespace
 {
 
+/// A load error of a cut seal (`cut seal: ` prefix: the cascade never
+/// downgrades it to a warning).
+auto seal_error(const std::string& fname, std::string_view detail) -> Error
+{
+  return Error {
+      .code = ErrorCode::InvalidInput,
+      .message = std::format("cut seal: cut file {}: {}", fname, detail),
+  };
+}
+
 /// Open one Parquet file and return the materialised arrow::Table.
-auto read_parquet_table(const std::string& filepath)
+///
+/// @param verify_crc  verify the Parquet page CRC32 of every page that
+///        carries one (`integrity_options.cut_page_checksum`); a mismatch
+///        is reported as "Parquet page CRC32 mismatch".
+/// @param file_seal   when non-null (a `file` seal key), the file is read
+///        once into memory, its `<file>.seal` MAC is checked over those
+///        bytes and only then are the SAME bytes parsed.
+auto read_parquet_table(const std::string& filepath,
+                        bool verify_crc,
+                        const CutSealKey* file_seal)
     -> std::expected<std::shared_ptr<arrow::Table>, Error>
 {
-  auto open_result = arrow::io::ReadableFile::Open(filepath);
+  auto open_result = sandbox_open_readable(filepath);
   if (!open_result.ok()) {
     return std::unexpected(
         make_io_error(filepath, open_result.status().ToString()));
   }
-  const std::shared_ptr<arrow::io::RandomAccessFile> input = *open_result;
+  record_input_file(manifest_role::cuts, filepath, "parquet");
+  std::shared_ptr<arrow::io::RandomAccessFile> input = *open_result;
 
+  if (file_seal != nullptr) {
+    auto size = input->GetSize();
+    if (!size.ok()) {
+      return std::unexpected(make_io_error(filepath, size.status().ToString()));
+    }
+    auto buffer = input->ReadAt(0, *size);
+    if (!buffer.ok()) {
+      return std::unexpected(
+          make_io_error(filepath, buffer.status().ToString()));
+    }
+    const auto& buf = *buffer;
+    const std::span<const std::uint8_t> bytes {
+        buf->data(), static_cast<std::size_t>(buf->size())};
+    if (auto ok = verify_file_seal(filepath, bytes, *file_seal); !ok) {
+      return std::unexpected(seal_error(filepath, ok.error()));
+    }
+    input = std::make_shared<arrow::io::BufferReader>(buf);
+  }
+
+  auto reader_props = parquet::default_reader_properties();
+  reader_props.set_page_checksum_verification(verify_crc);
+  const auto crc_error = [&](const std::string& detail) -> Error
+  {
+    if (detail.contains("CRC")) {
+      return Error {
+          .code = ErrorCode::InvalidInput,
+          .message = std::format(
+              "Parquet page CRC32 mismatch in cut file {}: a data page is "
+              "corrupted ({})",
+              filepath,
+              detail),
+      };
+    }
+    return make_io_error(filepath, detail);
+  };
+
+  parquet::arrow::FileReaderBuilder builder;
+  if (auto st = builder.Open(input, reader_props); !st.ok()) {
+    return std::unexpected(crc_error(st.ToString()));
+  }
   std::unique_ptr<parquet::arrow::FileReader> reader;
-#if ARROW_VERSION_MAJOR >= 19
-  auto ofile = parquet::arrow::OpenFile(input, arrow::default_memory_pool());
-  if (!ofile.ok()) {
-    return std::unexpected(make_io_error(filepath, ofile.status().ToString()));
+  if (auto st =
+          builder.memory_pool(arrow::default_memory_pool())->Build(&reader);
+      !st.ok())
+  {
+    return std::unexpected(crc_error(st.ToString()));
   }
-  reader = std::move(ofile).ValueUnsafe();
-#else
-  auto st =
-      parquet::arrow::OpenFile(input, arrow::default_memory_pool(), &reader);
-  if (!st.ok()) {
-    return std::unexpected(make_io_error(filepath, st.ToString()));
-  }
-#endif
 
   std::shared_ptr<arrow::Table> table;
-  if (auto s = reader->ReadTable(&table); !s.ok()) {
-    return std::unexpected(make_io_error(filepath, s.ToString()));
+  try {
+    auto otable = reader->ReadTable();
+    if (!otable.ok()) {
+      return std::unexpected(crc_error(otable.status().ToString()));
+    }
+    table = std::move(otable).ValueUnsafe();
+  } catch (const std::exception& e) {
+    return std::unexpected(crc_error(e.what()));
   }
   reject_nan_in_float_columns(*table, filepath);
   return table;
@@ -622,6 +1043,19 @@ auto collect_parquet_files(const std::string& filepath)
   return files;
 }
 
+/// `"a, b, c"`.
+auto join_keys(const std::vector<std::string>& keys) -> std::string
+{
+  std::string out;
+  for (const auto& key : keys) {
+    if (!out.empty()) {
+      out += ", ";
+    }
+    out += key;
+  }
+  return out;
+}
+
 /// Add one cut row to the per-cell accumulator (matches the CSV loader's
 /// pass-1 staging).
 struct CellKey
@@ -646,8 +1080,11 @@ struct CellCuts
     [[maybe_unused]] const StrongIndexVector<
         SceneIndex,
         StrongIndexVector<PhaseIndex, PhaseStateInfo>>* scene_phase_states,
-    SDDPCutManager* cut_store) -> std::expected<CutLoadResult, Error>
+    SDDPCutManager* cut_store,
+    const CutLoadOptions& load_opts,
+    const CutSealKey* expect_seal) -> std::expected<CutLoadResult, Error>
 {
+  const auto missing_key_mode = load_opts.missing_key_mode;
   try {
     const auto files = collect_parquet_files(filepath);
     if (files.empty()) {
@@ -661,6 +1098,53 @@ struct CellCuts
     const auto& sim = planning_lp.simulation();
     const auto num_scenes = sim.scene_count();
     const auto phase_uid_to_index = build_phase_uid_map(planning_lp);
+
+    // ── Key resolution in this LP (shared by every file) ──
+    // Phase-state column of a key, memoised per (phase, key): the
+    // registry scan is linear in the phase's state variables.
+    std::map<std::pair<PhaseIndex, StateKey>, std::optional<int>> col_cache;
+    const auto find_col = [&](PhaseIndex phase_index,
+                              const StateKey& key) -> std::optional<int>
+    {
+      auto cache_key = std::pair {phase_index, key};
+      if (const auto it = col_cache.find(cache_key); it != col_cache.end()) {
+        return it->second;
+      }
+      const auto col = find_phase_state_col(sim,
+                                            first_scene_index(),
+                                            phase_index,
+                                            key.cls,
+                                            Uid {key.uid},
+                                            [&key](std::string_view c)
+                                            { return c == key.var; });
+      const auto value = col
+          ? std::optional<int> {static_cast<int>(col->value_of())}
+          : std::nullopt;
+      col_cache.emplace(std::move(cache_key), value);
+      return value;
+    };
+    std::map<std::pair<std::string, Uid>, std::string> name_cache;
+    const auto element_name_of = [&](std::string_view cls,
+                                     Uid uid) -> std::string
+    {
+      auto key = std::pair {std::string {cls}, uid};
+      if (const auto it = name_cache.find(key); it != name_cache.end()) {
+        return it->second;
+      }
+      auto name =
+          std::string {sim.lookup_ampl_element_name(LPClassName {cls}, uid)};
+      name_cache.emplace(std::move(key), name);
+      return name;
+    };
+    const auto element_uid_of = [&](std::string_view cls,
+                                    std::string_view name) -> std::optional<Uid>
+    {
+      return sim.lookup_ampl_element_uid(LPClassName {cls}.snake_case(), name);
+    };
+    const auto current_sharing = std::string {
+        enum_name(planning_lp.options().sddp_cut_sharing_mode_enum())};
+    const auto multicut_name =
+        std::string {enum_name(CutSharingMode::multicut)};
 
     // Per (scene, phase, type) accumulator — mirrors the CSV loader.
     flat_map<CellKey, CellCuts> accum;
@@ -716,12 +1200,109 @@ struct CellCuts
     // into one on load).
     std::set<CutKey> loaded_keys;
 
+    // `file` seal: MAC of the bytes in `<file>.seal`, checked before the
+    // file is parsed; `rows` seal: the metadata digest + HMAC, checked
+    // after.  The digest kind is the key's: a sidecar of another or an
+    // unknown kind is refused.
+    const CutSealKey* file_seal =
+        expect_seal != nullptr && expect_seal->digest() == CutSealDigest::file
+        ? expect_seal
+        : nullptr;
+    const CutSealKey* rows_seal = file_seal == nullptr ? expect_seal : nullptr;
+    const bool verify_crc =
+        planning_lp.planning()
+            .options.integrity_options.effective_cut_page_checksum();
     for (const auto& fname : files) {
-      auto table_result = read_parquet_table(fname);
+      if (rows_seal != nullptr) {
+        auto sidecar = read_seal_sidecar(fname);
+        if (!sidecar) {
+          return std::unexpected(seal_error(fname, sidecar.error()));
+        }
+        if (sidecar->has_value()) {
+          return std::unexpected(seal_error(
+              fname,
+              std::format("digest kind mismatch: a seal sidecar records "
+                          "'{}', this run seals with '{}': refused",
+                          (*sidecar)->kind,
+                          seal_kind_tag(CutSealDigest::rows))));
+        }
+      }
+      auto table_result = read_parquet_table(fname, verify_crc, file_seal);
       if (!table_result.has_value()) {
         return std::unexpected(table_result.error());
       }
       auto& table = *table_result;
+      if (auto sealed = check_cut_seal(*table, fname, rows_seal); !sealed) {
+        return std::unexpected(std::move(sealed.error()));
+      }
+
+      // Fingerprint of the writer (absent in files from older binaries:
+      // then uid-only matching, no name check, no α re-routing).
+      std::optional<CutFingerprint> fingerprint;
+      if (const auto& meta = table->schema()->metadata()) {
+        const auto idx = meta->FindKey(std::string {cut_fingerprint_meta_key});
+        if (idx >= 0) {
+          auto decoded = CutFingerprint::decode(meta->value(idx));
+          if (!decoded) {
+            return std::unexpected(Error {
+                .code = ErrorCode::InvalidInput,
+                .message = std::format(
+                    "{}: corrupt cut fingerprint: {}", fname, decoded.error()),
+                .status = cut_transfer_refused_status,
+            });
+          }
+          fingerprint = std::move(*decoded);
+        }
+      }
+      if (fingerprint) {
+        result.fingerprinted = true;
+        // Coefficients and rhs must be physical: then neither the
+        // writer's `scale_objective` nor its column scales enter, and a
+        // level with another scaling reads them exactly (no rescale).
+        if (fingerprint->cut_space != CutFingerprint::physical_space) {
+          return std::unexpected(Error {
+              .code = ErrorCode::InvalidInput,
+              .message = std::format(
+                  "{}: cuts are in '{}' space, only '{}' cuts can be "
+                  "loaded",
+                  fname,
+                  fingerprint->cut_space,
+                  CutFingerprint::physical_space),
+              .status = cut_transfer_refused_status,
+          });
+        }
+      } else {
+        ++result.legacy_files;
+      }
+      // Multicut α columns are keyed by the writer's scene INDEX
+      // (`sddp_alpha_uid + i`): re-route each by its scene UID so a
+      // reordered or reduced scene array keeps every cut on its scene.
+      std::function<std::optional<Uid>(Uid)> remap_alpha;
+      if (fingerprint && fingerprint->sharing_mode == multicut_name
+          && current_sharing == multicut_name)
+      {
+        remap_alpha = [&sim, &fp = *fingerprint, num_scenes](
+                          Uid file_uid) -> std::optional<Uid>
+        {
+          const auto offset = file_uid - sddp_alpha_uid;
+          if (offset < 0
+              || std::cmp_greater_equal(offset, fp.scene_uids.size()))
+          {
+            return std::nullopt;
+          }
+          const auto scene_uid =
+              fp.scene_uids[static_cast<std::size_t>(offset)];
+          for (const auto si : iota_range<SceneIndex>(0, num_scenes)) {
+            if (static_cast<Uid>(sim.uid_of(si)) == scene_uid) {
+              return static_cast<Uid>(sddp_alpha_uid
+                                      + static_cast<Uid>(to_size(si)));
+            }
+          }
+          return std::nullopt;
+        };
+      }
+      const CutFingerprint* const fp_ptr =
+          fingerprint ? &*fingerprint : nullptr;
 
       auto type_col = table->GetColumnByName("type");
       auto phase_col = table->GetColumnByName("phase");
@@ -742,40 +1323,57 @@ struct CellCuts
       // ``iteration`` replaces the dropped ``name`` column.  Legacy
       // ``name`` column (when present) is silently ignored.
 
-      for (int chunk_i = 0; chunk_i < type_col->num_chunks(); ++chunk_i) {
+      // Walk the rows in record batches: `TableBatchReader` re-slices every
+      // column to common batch boundaries, so all arrays of a batch have
+      // its length even when the columns are chunked differently (a
+      // foreign / hand-made file, or a column Arrow split in one row
+      // group).  Indexing every column with the `type` column's chunks
+      // read out of range on such files.
+      arrow::TableBatchReader batch_reader {*table};
+      std::shared_ptr<arrow::RecordBatch> batch;
+      int64_t row_base = 0;
+      while (true) {
+        if (auto st = batch_reader.ReadNext(&batch); !st.ok()) {
+          return std::unexpected(make_io_error(fname, st.ToString()));
+        }
+        if (!batch) {
+          break;
+        }
         // Schema v3 stores ``type`` as int8 (CutType enum's underlying
         // uint8_t); legacy files used a 1-char utf8 string ("f"/"o").
         // Detect both at runtime so old parquet files still load.
-        auto type_int_arr = std::dynamic_pointer_cast<arrow::Int8Array>(
-            type_col->chunk(chunk_i));
+        const auto type_batch_col = batch->GetColumnByName("type");
+        auto type_int_arr =
+            std::dynamic_pointer_cast<arrow::Int8Array>(type_batch_col);
         std::shared_ptr<arrow::StringArray> type_str_arr;
         if (!type_int_arr) {
-          type_str_arr = std::dynamic_pointer_cast<arrow::StringArray>(
-              type_col->chunk(chunk_i));
+          type_str_arr =
+              std::dynamic_pointer_cast<arrow::StringArray>(type_batch_col);
         }
         auto phase_arr = std::dynamic_pointer_cast<arrow::Int32Array>(
-            phase_col->chunk(chunk_i));
+            batch->GetColumnByName("phase"));
         std::shared_ptr<arrow::Int32Array> scene_arr;
         if (scene_col) {
           scene_arr = std::dynamic_pointer_cast<arrow::Int32Array>(
-              scene_col->chunk(chunk_i));
+              batch->GetColumnByName("scene"));
         }
         std::shared_ptr<arrow::Int32Array> iter_arr;
         if (iter_col) {
           iter_arr = std::dynamic_pointer_cast<arrow::Int32Array>(
-              iter_col->chunk(chunk_i));
+              batch->GetColumnByName("iteration"));
         }
         std::shared_ptr<arrow::Int32Array> extra_arr;
         if (extra_col) {
           extra_arr = std::dynamic_pointer_cast<arrow::Int32Array>(
-              extra_col->chunk(chunk_i));
+              batch->GetColumnByName("extra"));
         }
         auto rhs_arr = std::dynamic_pointer_cast<arrow::DoubleArray>(
-            rhs_col->chunk(chunk_i));
+            batch->GetColumnByName("rhs"));
         auto coeffs_arr = std::dynamic_pointer_cast<arrow::ListArray>(
-            coeffs_col->chunk(chunk_i));
+            batch->GetColumnByName("coeffs"));
         if ((!type_int_arr && !type_str_arr) || !phase_arr || !rhs_arr
-            || !coeffs_arr)
+            || !coeffs_arr || (scene_col && !scene_arr)
+            || (iter_col && !iter_arr) || (extra_col && !extra_arr))
         {
           return std::unexpected(make_io_error(
               fname, "unexpected column types — schema mismatch"));
@@ -804,35 +1402,59 @@ struct CellCuts
               fname, "coeffs struct missing cls/var/uid/val fields"));
         }
 
-        const auto nrows =
-            type_int_arr ? type_int_arr->length() : type_str_arr->length();
+        const auto nrows = batch->num_rows();
+        const auto coeff_len = coeff_val_arr->length();
+        if (coeff_cls_arr->length() != coeff_len
+            || coeff_var_arr->length() != coeff_len
+            || coeff_uid_arr->length() != coeff_len)
+        {
+          return std::unexpected(make_io_error(
+              fname, "coeffs struct fields have different lengths"));
+        }
+        const auto batch_base = row_base;
+        row_base += nrows;
         for (int64_t i = 0; i < nrows; ++i) {
-          // Schema v3 (int8): direct cast from CutType's underlying
-          // uint8_t.  Legacy schema (utf8): map "f" → Feasibility,
-          // anything else → Optimality.
-          const CutType cut_type = [&]
-          {
-            if (type_int_arr) {
-              return static_cast<CutType>(
-                  static_cast<std::uint8_t>(type_int_arr->Value(i)));
+          // Schema v3 (int8): the CutType enumerator value; any other
+          // byte is a corrupt file.  Legacy schema (utf8): map "f" →
+          // Feasibility, anything else → Optimality.
+          CutType cut_type = CutType::Optimality;
+          if (type_int_arr) {
+            const auto raw = type_int_arr->Value(i);
+            if (std::cmp_equal(raw, std::to_underlying(CutType::Optimality))) {
+              cut_type = CutType::Optimality;
+            } else if (std::cmp_equal(raw,
+                                      std::to_underlying(CutType::Feasibility)))
+            {
+              cut_type = CutType::Feasibility;
+            } else {
+              return std::unexpected(make_io_error(
+                  fname,
+                  std::format("row {}: invalid cut type {} (expected {} = "
+                              "optimality or {} = feasibility)",
+                              batch_base + i,
+                              static_cast<int>(raw),
+                              std::to_underlying(CutType::Optimality),
+                              std::to_underlying(CutType::Feasibility))));
             }
-            return type_str_arr->GetView(i) == "f" ? CutType::Feasibility
-                                                   : CutType::Optimality;
-          }();
+          } else if (type_str_arr->GetView(i) == "f") {
+            cut_type = CutType::Feasibility;
+          }
+          // The coefficient list of this row must lie inside the struct
+          // children (checked here, before the row is routed anywhere).
+          const auto list_start = coeffs_arr->value_offset(i);
+          const auto list_end = coeffs_arr->value_offset(i + 1);
+          if (list_start < 0 || list_end < list_start || list_end > coeff_len) {
+            return std::unexpected(make_io_error(
+                fname,
+                std::format("row {}: coeffs list offsets [{}, {}) outside "
+                            "the {} stored coefficients",
+                            batch_base + i,
+                            list_start,
+                            list_end,
+                            coeff_len)));
+          }
           const auto phase_uid = make_uid<Phase>(phase_arr->Value(i));
           const auto rhs = rhs_arr->Value(i);
-
-          auto pit = phase_uid_to_index.find(phase_uid);
-          if (pit == phase_uid_to_index.end()) {
-            SPDLOG_WARN(
-                "SDDP load_cuts_parquet: unknown phase UID {} in {} at row "
-                "{}, skipping",
-                phase_uid,
-                fname,
-                i);
-            continue;
-          }
-          const auto phase_index = pit->second;
 
           // Read scene_uid (sentinel 0 if column absent → legacy file).
           const auto row_scene_uid =
@@ -870,53 +1492,114 @@ struct CellCuts
           if (!loaded_keys.insert(row_key).second) {
             continue;  // already seen (combined + append duplicate)
           }
+          ++result.rows_read;
+
+          auto pit = phase_uid_to_index.find(phase_uid);
+          if (pit == phase_uid_to_index.end()) {
+            // Counted and reported by the caller's transfer report.
+            ++result.cuts_phase_lost;
+            if (result.lost_phase_uids.size()
+                    < CutLoadResult::max_reported_missing_keys
+                && std::ranges::find(result.lost_phase_uids, phase_uid)
+                    == result.lost_phase_uids.end())
+            {
+              result.lost_phase_uids.push_back(phase_uid);
+            }
+            SPDLOG_DEBUG(
+                "SDDP load_cuts_parquet: unknown phase UID {} in {} at row "
+                "{}, skipping",
+                phase_uid,
+                fname,
+                i);
+            continue;
+          }
+          const auto phase_index = pit->second;
 
           result.max_iteration = std::max(result.max_iteration, cut_iter_idx);
 
-          // Resolve coefficient list for this row.
-          const auto list_start = coeffs_arr->value_offset(i);
-          const auto list_end = coeffs_arr->value_offset(i + 1);
-
+          // Resolve coefficient list for this row: by uid, by element
+          // name, then through the transition's state map
+          // (`transform_cut_coefficients`).
+          std::vector<std::pair<StateKey, double>> file_coeffs;
+          file_coeffs.reserve(static_cast<size_t>(list_end - list_start));
+          for (int64_t k = list_start; k < list_end; ++k) {
+            // Schema v4 — the typed (class, var, uid) identity.  All three
+            // are needed: ``uid`` is namespaced by (class, var), not
+            // globally unique (``Reservoir:efin:1`` and ``Sddp:alpha:1``
+            // coexist).
+            file_coeffs.emplace_back(
+                StateKey {
+                    .cls = std::string {coeff_cls_arr->GetView(k)},
+                    .var = std::string {coeff_var_arr->GetView(k)},
+                    .uid = coeff_uid_arr->Value(k),
+                },
+                coeff_val_arr->Value(k));
+          }
+          const CutKeyResolver resolver {
+              .find_col = [&find_col, phase_index](const StateKey& key)
+              { return find_col(phase_index, key); },
+              .name_of = element_name_of,
+              .uid_of = element_uid_of,
+              .remap_alpha = remap_alpha,
+          };
+          auto transformed = transform_cut_coefficients(
+              file_coeffs, fp_ptr, load_opts, resolver);
+          result.coeffs_total += transformed.total;
+          result.coeffs_identity += transformed.identity;
+          result.coeffs_by_name += transformed.by_name;
+          result.coeffs_mapped += transformed.mapped;
+          result.coeffs_unmapped += transformed.unmapped;
+          result.alpha_remapped += transformed.alpha_remapped;
+          if (transformed.mapped > 0 || transformed.by_name > 0) {
+            ++result.cuts_transformed;
+          }
+          for (auto& key : transformed.mismatch_keys) {
+            ++result.key_mismatches;
+            if (result.mismatch_keys.size()
+                < CutLoadResult::max_reported_missing_keys)
+            {
+              result.mismatch_keys.push_back(std::move(key));
+            }
+          }
+          for (auto& key : transformed.unmapped_keys) {
+            if (result.missing_keys.size()
+                    < CutLoadResult::max_reported_missing_keys
+                && std::ranges::find(result.missing_keys, key)
+                    == result.missing_keys.end())
+            {
+              result.missing_keys.push_back(std::move(key));
+            }
+          }
+          // A key mismatch (reused uid) under `key_mismatch = error` is
+          // never installed; under `warn` it was re-resolved by name or
+          // counted as unmapped.
+          const int row_mismatched =
+              load_opts.key_mismatch == CutKeyMismatchMode::error
+              ? transformed.mismatched
+              : 0;
+          const int row_missing = transformed.unmapped + row_mismatched;
+          if (row_missing > 0) {
+            ++result.cuts_with_missing_keys;
+            if (missing_key_mode != CutMissingKeyMode::drop
+                || row_mismatched > 0)
+            {
+              // skip_cut: leaving the cut out keeps the inherited set a
+              // valid relaxation.  error (and every key mismatch): counted
+              // here, reported after the scan (nothing is installed).
+              ++result.cuts_skipped;
+              continue;
+            }
+            result.coeffs_dropped += row_missing;
+          }
           struct ResolvedCoeff
           {
             ColIndex col;
             double coeff;
           };
           std::vector<ResolvedCoeff> resolved_coeffs;
-          resolved_coeffs.reserve(static_cast<size_t>(list_end - list_start));
-
-          for (int64_t k = list_start; k < list_end; ++k) {
-            const auto coeff = coeff_val_arr->Value(k);
-
-            // Schema v4 — read the typed (class, var, uid) identity
-            // directly.  All three are needed: ``uid`` is namespaced by
-            // (class, var), not globally unique (e.g. ``Reservoir:efin:1``
-            // and ``Sddp:alpha:1`` coexist).
-            const auto cls = coeff_cls_arr->GetView(k);
-            const auto var = coeff_var_arr->GetView(k);
-            const auto uid_val = coeff_uid_arr->Value(k);
-
-            // The phase-state column: in a multi-stage phase every stage
-            // registers the same (class, var, uid) — the cut was written
-            // on the LAST stage's column (see `find_phase_state_col`).
-            const auto col = find_phase_state_col(sim,
-                                                  first_scene_index(),
-                                                  phase_index,
-                                                  cls,
-                                                  Uid {uid_val},
-                                                  [var](std::string_view c)
-                                                  { return c == var; });
-            if (col) {
-              resolved_coeffs.push_back({.col = *col, .coeff = coeff});
-            } else {
-              SPDLOG_WARN(
-                  "SDDP load_cuts_parquet: coeff ({}:{}:{}) not found in "
-                  "state variables at iter {}; ignoring coefficient",
-                  cls,
-                  var,
-                  uid_val,
-                  cut_iter_idx);
-            }
+          resolved_coeffs.reserve(transformed.cols.size());
+          for (const auto& [col, coeff] : transformed.cols) {
+            resolved_coeffs.push_back({.col = ColIndex {col}, .coeff = coeff});
           }
 
           // Apply the loader-side noise filter (same logic as CSV path).
@@ -1008,7 +1691,9 @@ struct CellCuts
               }
             }
             if (!scene_found) {
-              SPDLOG_WARN(
+              // Counted and reported by the caller's transfer report.
+              ++result.cuts_scene_lost;
+              SPDLOG_DEBUG(
                   "SDDP load_cuts_parquet: unknown scene UID {} in {}, "
                   "skipping cut at iter {}",
                   scene_uid_val,
@@ -1047,6 +1732,44 @@ struct CellCuts
           ++result.count;
         }
       }
+    }
+
+    if (load_opts.key_mismatch == CutKeyMismatchMode::error
+        && result.key_mismatches > 0)
+    {
+      return std::unexpected(Error {
+          .code = ErrorCode::InvalidInput,
+          .message = std::format(
+              "cuts in {} name state keys whose uid now belongs to a "
+              "DIFFERENT element ({} coefficient(s): {}{}); the cuts would "
+              "be applied to the wrong element.  Keep element uids stable "
+              "across the transition, or set inherit_cuts_key_mismatch = "
+              "warn to re-resolve them by name",
+              filepath,
+              result.key_mismatches,
+              join_keys(result.mismatch_keys),
+              std::cmp_greater(result.key_mismatches,
+                               result.mismatch_keys.size())
+                  ? ", ..."
+                  : ""),
+          .status = cut_transfer_refused_status,
+      });
+    }
+
+    if (missing_key_mode == CutMissingKeyMode::error
+        && result.cuts_with_missing_keys > 0)
+    {
+      result.cuts_skipped = 0;
+      return std::unexpected(Error {
+          .code = ErrorCode::InvalidInput,
+          .message = std::format(
+              "cuts in {} reference state keys that do not resolve in this "
+              "LP ({}); set inherit_cuts_missing_key = skip_cut or drop to "
+              "load them anyway",
+              filepath,
+              format_missing_key_summary(result)),
+          .status = cut_transfer_refused_status,
+      });
     }
 
     // Bulk install per cell (mirrors the CSV loader's pass 2).
@@ -1151,6 +1874,95 @@ struct CellCuts
   }
 }
 
+auto format_missing_key_summary(const CutLoadResult& result) -> std::string
+{
+  if (result.cuts_with_missing_keys == 0) {
+    return {};
+  }
+  auto keys = join_keys(result.missing_keys);
+  if (result.missing_keys.size() >= CutLoadResult::max_reported_missing_keys) {
+    keys += ", ...";
+  }
+  return std::format(
+      "{} cut(s) reference unresolved state keys [{}]: {} coefficient(s) "
+      "dropped, {} cut(s) skipped",
+      result.cuts_with_missing_keys,
+      keys,
+      result.coeffs_dropped,
+      result.cuts_skipped);
+}
+
+auto format_cut_transfer_report(const CutLoadResult& result) -> std::string
+{
+  const auto pct = [](int part, int whole)
+  { return whole > 0 ? 100.0 * part / whole : 0.0; };
+  const int lost = result.cuts_lost();
+  std::string out = std::format(
+      "{} cut row(s) read, {} installed, {} LOST ({:.1f}%: {} skipped for "
+      "unresolved keys, {} unknown phase, {} unknown scene)",
+      result.rows_read,
+      result.count,
+      lost,
+      pct(lost, result.rows_read),
+      result.cuts_skipped,
+      result.cuts_phase_lost,
+      result.cuts_scene_lost);
+  out += std::format(
+      "\n    coefficients: {} = {} by uid + {} by name + {} through the "
+      "state map + {} UNMAPPED ({:.1f}%){}",
+      result.coeffs_total,
+      result.coeffs_identity,
+      result.coeffs_by_name,
+      result.coeffs_mapped,
+      result.coeffs_unmapped,
+      pct(result.coeffs_unmapped, result.coeffs_total),
+      result.coeffs_dropped > 0
+          ? std::format(", {} dropped from kept cuts (drop mode)",
+                        result.coeffs_dropped)
+          : std::string {});
+  if (result.alpha_remapped > 0) {
+    out +=
+        std::format("\n    {} multicut α coefficient(s) re-routed by scene uid",
+                    result.alpha_remapped);
+  }
+  if (!result.missing_keys.empty()) {
+    out += std::format(
+        "\n    first unresolved keys: {}{}",
+        join_keys(result.missing_keys),
+        result.missing_keys.size() >= CutLoadResult::max_reported_missing_keys
+            ? ", ..."
+            : "");
+  }
+  if (result.key_mismatches > 0) {
+    out +=
+        std::format("\n    {} key(s) whose uid names a DIFFERENT element: {}",
+                    result.key_mismatches,
+                    join_keys(result.mismatch_keys));
+  }
+  if (!result.lost_phase_uids.empty()) {
+    std::string phases;
+    for (const auto uid : result.lost_phase_uids) {
+      phases += phases.empty() ? "" : ", ";
+      phases += std::to_string(static_cast<Uid>(uid));
+    }
+    out += std::format("\n    phase uid(s) not in this LP: {}", phases);
+  }
+  if (result.legacy_files > 0) {
+    out += std::format(
+        "\n    {} file(s) without a fingerprint: uid-only matching, no "
+        "element-name check",
+        result.legacy_files);
+  }
+  return out;
+}
+
+auto cut_transfer_needs_report(const CutLoadResult& result) noexcept -> bool
+{
+  return result.cuts_lost() > 0 || result.coeffs_unmapped > 0
+      || result.coeffs_by_name > 0 || result.coeffs_mapped > 0
+      || result.key_mismatches > 0 || result.alpha_remapped > 0;
+}
+
 [[nodiscard]] auto load_scene_cuts_from_directory_parquet(
     PlanningLP& planning_lp,
     const std::string& directory,
@@ -1199,6 +2011,11 @@ struct CellCuts
                                     label_maker,
                                     scene_phase_states);
     if (result.has_value()) {
+      if (cut_transfer_needs_report(*result)) {
+        SPDLOG_WARN("SDDP hot-start: {}: inherited-cut transfer\n    {}",
+                    filename,
+                    format_cut_transfer_report(*result));
+      }
       total.count += result->count;
       total.max_iteration =
           std::max(total.max_iteration, result->max_iteration);

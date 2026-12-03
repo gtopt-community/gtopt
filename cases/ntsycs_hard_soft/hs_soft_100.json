@@ -1,0 +1,128 @@
+{
+ "options": {
+  "annual_discount_rate": 0.0,
+  "output_format": "csv",
+  "output_compression": "uncompressed",
+  "model_options": {
+   "use_single_bus": false,
+   "use_kirchhoff": true,
+   "line_losses_mode": "none",
+   "scale_objective": 1,
+   "demand_fail_cost": 1000.0,
+   "contingency_mode": "preventive",
+   "contingency_rating": "ste",
+   "contingency_penalty": 100.0
+  }
+ },
+ "simulation": {
+  "block_array": [
+   {
+    "uid": 1,
+    "duration": 1.0
+   }
+  ],
+  "stage_array": [
+   {
+    "uid": 1,
+    "first_block": 0,
+    "count_block": 1
+   }
+  ],
+  "scenario_array": [
+   {
+    "uid": 1,
+    "probability_factor": 1
+   }
+  ]
+ },
+ "system": {
+  "name": "hs_soft_100",
+  "bus_array": [
+   {
+    "uid": 1,
+    "name": "n",
+    "reference_theta": 0
+   },
+   {
+    "uid": 2,
+    "name": "s"
+   }
+  ],
+  "generator_array": [
+   {
+    "uid": 1,
+    "name": "g_mr",
+    "bus": "n",
+    "pmin": 300.0,
+    "pmax": 400.0,
+    "gcost": 10.0,
+    "capacity": 400.0
+   },
+   {
+    "uid": 2,
+    "name": "g_s",
+    "bus": "s",
+    "pmin": 0.0,
+    "pmax": 200.0,
+    "gcost": 50.0,
+    "capacity": 200.0
+   }
+  ],
+  "demand_array": [
+   {
+    "uid": 1,
+    "name": "d_s",
+    "bus": "s",
+    "lmax": [
+     [
+      400.0
+     ]
+    ]
+   }
+  ],
+  "line_array": [
+   {
+    "uid": 1,
+    "name": "c1_n_s",
+    "bus_a": "n",
+    "bus_b": "s",
+    "reactance": 0.05,
+    "tmax_ab": 200.0,
+    "tmax_ba": 200.0,
+    "lte_rating_ab": 225.0,
+    "lte_rating_ba": 225.0,
+    "ste_rating_ab": 250.0,
+    "ste_rating_ba": 250.0
+   },
+   {
+    "uid": 2,
+    "name": "c2_n_s",
+    "bus_a": "n",
+    "bus_b": "s",
+    "reactance": 0.05,
+    "tmax_ab": 200.0,
+    "tmax_ba": 200.0,
+    "lte_rating_ab": 225.0,
+    "lte_rating_ba": 225.0,
+    "ste_rating_ab": 250.0,
+    "ste_rating_ba": 250.0
+   }
+  ],
+  "contingency_array": [
+   {
+    "uid": 1,
+    "name": "ctg_c1_n_s",
+    "lines": [
+     "c1_n_s"
+    ]
+   },
+   {
+    "uid": 2,
+    "name": "ctg_c2_n_s",
+    "lines": [
+     "c2_n_s"
+    ]
+   }
+  ]
+ }
+}

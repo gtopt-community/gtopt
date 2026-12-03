@@ -68,7 +68,7 @@ std::filesystem::path& gtopt_tmpdir_storage()
 /// True when `name` is set to a non-empty value other than 0/off/false/no.
 bool gtopt_tmpdir_env_flag(const char* name, bool fallback)
 {
-  const char* const value = std::getenv(name);  // NOLINT(concurrency-mt-unsafe)
+  const char* const value = std::getenv(name);
   if (value == nullptr || *value == '\0') {
     return fallback;
   }
@@ -142,7 +142,6 @@ std::filesystem::path gtopt_make_private_tmpdir(int argc, char** argv)
 
   std::error_code ec;
   fs::path base;
-  // NOLINTNEXTLINE(concurrency-mt-unsafe)
   if (const char* b = std::getenv("GTOPT_TEST_TMPDIR_BASE");
       b != nullptr && *b != '\0')
   {
@@ -170,7 +169,6 @@ std::filesystem::path gtopt_make_private_tmpdir(int argc, char** argv)
         base / std::format("gtoptTests-{}-{}-{:08x}", tag, ::getpid(), rd());
     // create_directory is atomic: true only for the process that made it.
     if (fs::create_directory(dir, ec) && !ec) {
-      // NOLINTNEXTLINE(concurrency-mt-unsafe)
       if (::setenv("TMPDIR", dir.c_str(), 1) != 0) {
         fs::remove(dir, ec);
         return {};

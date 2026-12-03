@@ -29,6 +29,7 @@
 #include <vector>
 
 #include <gtopt/as_label.hpp>
+#include <gtopt/cut_audit_lp.hpp>
 #include <gtopt/decision_variable_lp.hpp>
 #include <gtopt/future_cost_lp.hpp>
 #include <gtopt/lp_context.hpp>
@@ -284,16 +285,11 @@ CutSharingMode parse_cut_sharing_mode(std::string_view name)
 
 ElasticFilterMode parse_elastic_filter_mode(std::string_view name)
 {
-  // Unrecognised name falls back to the engine default (farkas_recursive,
-  // the canonical SDDP feasibility cut).  The static_assert keeps this
-  // fallback in lockstep with the option default: if the default ever
-  // changes, this line must change with it (compile error otherwise).
-  static_assert(PlanningOptionsLP::default_sddp_elastic_mode
-                    == ElasticFilterMode::farkas_recursive,
-                "parse_elastic_filter_mode fallback must match "
-                "PlanningOptionsLP::default_sddp_elastic_mode");
+  // Unrecognised name falls back to the option default
+  // (`[sddp] elastic-mode` of the defaults file), so the fallback can never
+  // drift from it.
   return enum_from_name<ElasticFilterMode>(name).value_or(
-      ElasticFilterMode::farkas_recursive);
+      PlanningOptionsLP::default_sddp_elastic_mode);
 }
 
 // ─── Free utility functions ──────────────────────────────────────────────────
@@ -966,11 +962,39 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
         "(docs/formulation/sddp-markov.md §5)");
   }
 
+  // aperture feasibility-cut option sanity.
+  if (m_options_.aperture_fcut_sharing
+      && m_options_.aperture_infeasibility
+          != ApertureInfeasibilityMode::feasibility_cut)
+  {
+    SPDLOG_WARN(
+        "SDDP: aperture_fcut_sharing is ignored unless "
+        "aperture_infeasibility = feasibility_cut");
+  } else if (m_options_.aperture_fcut_sharing
+             && m_options_.cut_sharing == CutSharingMode::none
+             && m_options_.max_async_spread > 0 && num_scenes > 1)
+  {
+    SPDLOG_WARN(
+        "SDDP: aperture_fcut_sharing is ignored on the async path "
+        "(max_async_spread > 0): each scene's aperture feasibility cuts "
+        "are installed on that scene only");
+  }
+
+  if (m_options_.aperture_fcut_after_drops < 0) {
+    SPDLOG_WARN(
+        "SDDP: aperture_fcut_after_drops = {} < 0 treated as 0 "
+        "(feasibility cut from an aperture's first infeasibility)",
+        m_options_.aperture_fcut_after_drops);
+  }
+
   m_scene_phase_states_.resize(num_scenes);
+  m_pending_afcuts_.clear();
+  m_pending_afcuts_.resize(num_scenes);
   m_cut_store_.resize_scenes(num_scenes);
   m_infeasibility_counter_.resize(num_scenes);
   m_max_kappa_.resize(num_scenes);
   m_max_kappa_iter_.resize(num_scenes);
+  m_iter_max_kappa_.resize(num_scenes);
   m_kappa_enabled_ = planning_lp().options().kappa_enabled();
   // Reset on every solve() — `forward_infeas_rollback` semantics start
   // fresh per call (`SceneRetryState{}` clears the
@@ -980,6 +1004,7 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
     m_infeasibility_counter_[scene_index].resize(num_phases, 0);
     m_max_kappa_[scene_index].resize(num_phases, -1.0);
     m_max_kappa_iter_[scene_index].resize(num_phases, IterationIndex {});
+    m_iter_max_kappa_[scene_index].resize(num_phases, -1.0);
   }
 
   // ── Resolve the backward-pass aperture grouping ───────────────────────
@@ -1068,9 +1093,10 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
     // ~30 MB wrappers (the dominant compress-mode floor on large models).
     // Off when no limit — keeps the P3 keep-resident speed default.
     const bool drop_collections = m_options_.pool_memory_limit_mb > 0.0;
-    SPDLOG_INFO("SDDP: low_memory mode {} (codec: {}){}",
+    SPDLOG_INFO("SDDP: low_memory mode {} (codec: {}, checksum: {}){}",
                 enum_name(m_options_.low_memory_mode),
                 codec_name(codec),
+                m_options_.memory_checksum ? "xxh3" : "off",
                 drop_collections
                     ? " + drop-collections-on-release (memory limit set)"
                     : "");
@@ -1078,6 +1104,7 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
       for (const auto phase_index : iota_range<PhaseIndex>(0, num_phases)) {
         auto& sys = planning_lp().system(scene_index, phase_index);
         sys.set_low_memory(m_options_.low_memory_mode, codec);
+        sys.set_memory_checksum(m_options_.memory_checksum);
         sys.set_drop_collections_on_release(drop_collections);
       }
     }
@@ -1105,6 +1132,25 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
   // `cuts_file` authored on the element.
   if (const auto* fc = active_future_cost(planning_lp()); fc != nullptr) {
     apply_future_cost_config(*fc, m_options_);
+  }
+
+  // ── Cut audit + splice: verify the boundary-cut file
+  // (`integrity_options.cut_verify`) and re-reference it onto this run
+  // (`FutureCost.cut_splice`).  Every later reader (phi pre-scan, α scale,
+  // loader) sees the prepared file, so they all agree by construction.
+  if (!m_options_.boundary_cuts_file.empty()
+      && m_options_.boundary_cuts_mode != BoundaryCutsMode::noload
+      && !has_active_use_user_alpha(planning_lp()))
+  {
+    const auto bc_path = resolve_input(m_options_.boundary_cuts_file);
+    if (std::filesystem::exists(bc_path)) {
+      auto prepared = cuts::prepare_boundary_cuts_file(planning_lp(), bc_path);
+      if (!prepared) {
+        return std::unexpected(std::move(prepared.error()));
+      }
+      m_options_.boundary_cuts_file =
+          std::filesystem::absolute(*prepared).lexically_normal().string();
+    }
   }
 
   // ── phi_expectation pre-scan (PLP-literal terminal FCF) ────────────────
@@ -1316,7 +1362,18 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
 
   if (m_options_.recovery_mode >= RecoveryMode::cuts) {
     if (!m_options_.cuts_input_file.empty()) {
-      const auto cuts_path = resolve_input(m_options_.cuts_input_file);
+      auto cuts_path = resolve_input(m_options_.cuts_input_file);
+      // Certified / manifest-carrying hot-start files:
+      // verify, splice per phase and convert to the internal layout.  An
+      // internal file without a manifest comes back unchanged.
+      if (std::filesystem::exists(cuts_path)) {
+        auto prepared =
+            cuts::prepare_hot_start_cuts_file(planning_lp(), cuts_path);
+        if (!prepared) {
+          return std::unexpected(std::move(prepared.error()));
+        }
+        cuts_path = std::move(*prepared);
+      }
       auto result = load_cuts(cuts_path);
       if (result.has_value()) {
         // load_cuts() already updated m_iteration_offset_ via next() so
@@ -1778,6 +1835,8 @@ auto SDDPPlanningMethod::solve(PlanningLP& planning_lp,
         .aperture_infeasible = apertures.infeasible,
         .aperture_failed = apertures.failed,
         .aperture_dropped_last_iteration = apertures.dropped_in_last_iteration,
+        .aperture_fcuts = apertures.fcuts,
+        .aperture_fcut_fallbacks = apertures.fcut_fallbacks,
     });
   }
 
@@ -1792,15 +1851,20 @@ auto SDDPPlanningMethod::solve(PlanningLP& planning_lp,
     } else {
       // Name the criterion that was live and its value so the operator
       // sees WHY the run did not stop.  Only one criterion is active:
-      // ΔUB stationarity when enabled, else the primary gap test.
+      // bound stationarity when enabled, else the primary gap test.
       if (m_sddp_opts_.stationarity_enabled()) {
         SPDLOG_WARN(
             "SDDP: max_iterations reached without convergence "
-            "(ΔUB={:.3e} not < stationary_tol={:.3e} over "
-            "stationary_window={}; gap={:.3e} is not a stop criterion "
-            "while stationarity is enabled — set stationary_tol=0 to "
-            "stop on convergence_tol), returning best solution",
+            "(stationary_bound={}: ΔUB={:.3e}, ΔLB={:.3e}, "
+            "Δbest_UB={:.3e} vs "
+            "stationary_tol={:.3e} over stationary_window={}; gap={:.3e} "
+            "is not a stop criterion while stationarity is enabled — set "
+            "stationary_tol=0 to stop on convergence_tol), returning best "
+            "solution",
+            enum_name(m_sddp_opts_.stationary_bound),
             last.gap_change,
+            last.lb_change,
+            last.ub_best_change,
             m_sddp_opts_.stationary_tol,
             m_sddp_opts_.stationary_window,
             last.gap);
@@ -1808,7 +1872,7 @@ auto SDDPPlanningMethod::solve(PlanningLP& planning_lp,
         SPDLOG_WARN(
             "SDDP: max_iterations reached without convergence "
             "(gap={:.3e} not in (-{:.0e}, convergence_tol={:.3e}); "
-            "ΔUB stationarity disabled), returning best solution",
+            "bound stationarity disabled), returning best solution",
             last.gap,
             kSddpGapFpEpsilon,
             m_sddp_opts_.convergence_tol);

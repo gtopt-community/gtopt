@@ -52,7 +52,7 @@ search does not have to be repeated.
 
 > **Net**: 12 sources tried; 6 reachable; only 2 (sources 9 and 10) added
 > any numerical content over what is already documented in the converter
-> README at `scripts/nrel118_to_gtopt/README.md`. **No** raw per-scenario
+> README at `scripts/nrel2gtopt/README.md`. **No** raw per-scenario
 > solution file was located in any public NREL repo or supplementary archive.
 
 ### Source-10 evidence snippet (the only direct quote of the result number)
@@ -148,7 +148,7 @@ window without flaking.
                               data_118bus.jl, Hydro/, Wind/, Solar/, Load/)
 
 [3] IPCC AR6 WG3 Annex III, Table A.III.2 — combustion CO₂ factors used
-    by `scripts/nrel118_to_gtopt/_converter.py` (coal 0.0946 tCO₂/GJ,
+    by `scripts/nrel2gtopt/_converter.py` (coal 0.0946 tCO₂/GJ,
     natural gas 0.0561 tCO₂/GJ, oil 0.0741 tCO₂/GJ, biomass 0.0
     biogenic-zero).
 ```

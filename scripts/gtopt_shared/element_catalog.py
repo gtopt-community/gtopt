@@ -1,0 +1,709 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
+"""Field tables of the element reference (``docs/elements/*.md``).
+
+The element reference has one guide per domain (network, generation,
+hydro, ...) and one section per ``System`` element array.  The prose,
+the JSON example and the formulation of each section are written by
+hand; the field table between the markers ::
+
+    <!-- BEGIN generated-fields bus_array -->
+    <!-- END generated-fields bus_array -->
+
+is generated here from the JSON contract snapshot
+(``gtopt_shared/data/json_contracts.json``, the field list) and
+:mod:`gtopt_shared.field_meta` (type, description, default).  Units
+come from the ``[unit]`` tag of the field description, else from the
+field's row in ``docs/input-data.md``.
+
+``python -m gtopt_shared.element_catalog --update`` rewrites the tables,
+``--check`` (the default) exits 1 when one is stale.  The drift test
+``gtopt_shared/tests/test_element_catalog_sync.py`` also checks that
+every element array has a section and a valid JSON example.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+from gtopt_shared import field_meta, json_contracts
+
+#: Element guides, relative to the repository root.
+ELEMENTS_DIR = ("docs", "elements")
+#: Input data reference, relative to the repository root.
+INPUT_DATA = ("docs", "input-data.md")
+
+
+@dataclass(frozen=True)
+class Domain:
+    """One element guide: ``docs/elements/<slug>.md``."""
+
+    slug: str
+    title: str
+    arrays: tuple[str, ...]
+
+
+#: Domain of every ``System`` element array, in guide order.
+DOMAINS: tuple[Domain, ...] = (
+    Domain(
+        "network",
+        "Network",
+        (
+            "bus_array",
+            "line_array",
+            "line_commitment_array",
+            "capacitor_array",
+            "contingency_array",
+        ),
+    ),
+    Domain(
+        "generation",
+        "Generation",
+        (
+            "generator_array",
+            "generator_profile_array",
+            "capacity_profile_array",
+            "commitment_array",
+            "simple_commitment_array",
+            "plant_array",
+            "fuel_array",
+        ),
+    ),
+    Domain("demand", "Demand", ("demand_array", "demand_profile_array")),
+    Domain("storage", "Storage", ("battery_array", "converter_array")),
+    Domain(
+        "hydro",
+        "Hydro",
+        (
+            "junction_array",
+            "waterway_array",
+            "flow_array",
+            "reservoir_array",
+            "turbine_array",
+            "pump_array",
+            "reservoir_seepage_array",
+            "reservoir_production_factor_array",
+            "reservoir_discharge_limit_array",
+            "flow_right_array",
+            "volume_right_array",
+        ),
+    ),
+    Domain(
+        "reserves",
+        "Reserves and inertia",
+        (
+            "reserve_zone_array",
+            "reserve_provision_array",
+            "reserve_market_array",
+            "inertia_zone_array",
+            "inertia_provision_array",
+        ),
+    ),
+    Domain(
+        "emissions",
+        "Emissions",
+        (
+            "emission_array",
+            "emission_zone_array",
+            "emission_source_array",
+            "allowance_pool_array",
+        ),
+    ),
+    Domain(
+        "gas",
+        "Gas network and LNG",
+        (
+            "gas_node_array",
+            "gas_supply_array",
+            "gas_demand_array",
+            "gas_pipe_array",
+            "gas_compressor_array",
+            "gas_turbine_array",
+            "lng_terminal_array",
+        ),
+    ),
+    Domain(
+        "carriers",
+        "Energy carriers",
+        (
+            "thermal_node_array",
+            "thermal_storage_array",
+            "hydrogen_node_array",
+            "hydrogen_storage_array",
+            "hydrogen_demand_array",
+            "ammonia_node_array",
+            "ammonia_storage_array",
+            "carrier_converter_array",
+        ),
+    ),
+    Domain(
+        "constraints",
+        "User constraints and coupling",
+        (
+            "user_param_array",
+            "decision_variable_array",
+            "user_constraint_array",
+            "user_model_array",
+            "future_cost_array",
+        ),
+    ),
+)
+
+#: Input reference of every array: (guide under docs/, heading text).  The
+#: heading also scopes the unit lookup in ``docs/input-data.md``.
+INPUT_SECTIONS: dict[str, tuple[str, str]] = {
+    "bus_array": ("input-data.md", "3.1 Bus"),
+    "line_array": ("input-data.md", "3.4 Line"),
+    "line_commitment_array": ("input-data.md", "3.31 Line Commitment"),
+    "contingency_array": ("input-data.md", "3.37 Contingency"),
+    "capacitor_array": (
+        "input-data.md",
+        "Capacitor banks (`capacitor_array`, LinDistFlow)",
+    ),
+    "generator_array": ("input-data.md", "3.2 Generator"),
+    "generator_profile_array": ("input-data.md", "3.15 Generator Profile"),
+    "capacity_profile_array": (
+        "input-data.md",
+        "Capacity Profile (`capacity_profile_array`)",
+    ),
+    "commitment_array": ("input-data.md", "3.23 Commitment"),
+    "simple_commitment_array": ("input-data.md", "3.23 Commitment"),
+    "plant_array": ("input-data.md", "3.30 Plant"),
+    "fuel_array": ("input-data.md", "3.29 Fuel"),
+    "demand_array": ("input-data.md", "3.3 Demand"),
+    "demand_profile_array": ("input-data.md", "3.16 Demand Profile"),
+    "battery_array": ("input-data.md", "3.5 Battery"),
+    "converter_array": ("input-data.md", "3.6 Converter"),
+    "junction_array": ("input-data.md", "3.7 Junction"),
+    "waterway_array": ("input-data.md", "3.8 Waterway"),
+    "flow_array": ("input-data.md", "3.11 Flow (Inflow)"),
+    "reservoir_array": ("input-data.md", "3.9 Reservoir"),
+    "turbine_array": ("input-data.md", "3.10 Turbine"),
+    "pump_array": ("input-data.md", "3.33 Pump"),
+    "reservoir_seepage_array": (
+        "input-data.md",
+        "3.12 Reservoir Seepage (formerly Filtration)",
+    ),
+    "reservoir_production_factor_array": (
+        "input-data.md",
+        "3.13 Reservoir Production Factor",
+    ),
+    "reservoir_discharge_limit_array": (
+        "input-data.md",
+        "3.14 Reservoir Discharge Limit",
+    ),
+    "flow_right_array": ("input-data.md", "3.20 Flow Right"),
+    "volume_right_array": ("input-data.md", "3.21 Volume Right"),
+    "reserve_zone_array": ("input-data.md", "3.17 Reserve Zone"),
+    "reserve_provision_array": ("input-data.md", "3.18 Reserve Provision"),
+    "reserve_market_array": ("input-data.md", "3.36 Reserve Market"),
+    "inertia_zone_array": (
+        "input-data.md",
+        "3.18 bis Inertia Zone (commitment-dependent requirement)",
+    ),
+    "inertia_provision_array": ("input-data.md", "3.32 Inertia Provision"),
+    "emission_array": ("input-data.md", "3.25 Emissions"),
+    "emission_zone_array": ("input-data.md", "3.25 Emissions"),
+    "emission_source_array": ("input-data.md", "3.25 Emissions"),
+    "allowance_pool_array": ("input-data.md", "3.25 Emissions"),
+    "gas_node_array": ("input-data.md", "3.27 Gas Network"),
+    "gas_supply_array": ("input-data.md", "3.27 Gas Network"),
+    "gas_demand_array": ("input-data.md", "3.27 Gas Network"),
+    "gas_pipe_array": ("input-data.md", "3.27 Gas Network"),
+    "gas_compressor_array": ("input-data.md", "3.27 Gas Network"),
+    "gas_turbine_array": ("input-data.md", "3.27 Gas Network"),
+    "lng_terminal_array": ("input-data.md", "3.35 LNG Terminal"),
+    "thermal_node_array": (
+        "input-data.md",
+        "3.28 Multi-carrier nodes and storage (hydrogen, ammonia, thermal)",
+    ),
+    "thermal_storage_array": (
+        "input-data.md",
+        "3.28 Multi-carrier nodes and storage (hydrogen, ammonia, thermal)",
+    ),
+    "hydrogen_node_array": (
+        "input-data.md",
+        "3.28 Multi-carrier nodes and storage (hydrogen, ammonia, thermal)",
+    ),
+    "hydrogen_storage_array": (
+        "input-data.md",
+        "3.28 Multi-carrier nodes and storage (hydrogen, ammonia, thermal)",
+    ),
+    "hydrogen_demand_array": (
+        "input-data.md",
+        "3.28 Multi-carrier nodes and storage (hydrogen, ammonia, thermal)",
+    ),
+    "ammonia_node_array": (
+        "input-data.md",
+        "3.28 Multi-carrier nodes and storage (hydrogen, ammonia, thermal)",
+    ),
+    "ammonia_storage_array": (
+        "input-data.md",
+        "3.28 Multi-carrier nodes and storage (hydrogen, ammonia, thermal)",
+    ),
+    "carrier_converter_array": (
+        "input-data.md",
+        "3.28 Multi-carrier nodes and storage (hydrogen, ammonia, thermal)",
+    ),
+    "user_param_array": ("input-data.md", "3.22 User Parameter"),
+    "decision_variable_array": (
+        "input-data.md",
+        "3.34 Decision variables and user models",
+    ),
+    "user_constraint_array": ("input-data.md", "3.19 User Constraint"),
+    "user_model_array": (
+        "input-data.md",
+        "3.34 Decision variables and user models",
+    ),
+    "future_cost_array": ("input-data.md", "3.26 Future Cost"),
+}
+
+#: Field metadata of the arrays that :data:`field_meta.FIELD_META` does not
+#: cover.  ``FIELD_META`` is the igtopt worksheet set: these two arrays hold
+#: nested blocks that do not flatten into a sheet, so igtopt excludes them
+#: (``TEMPLATE_EXCLUDED_ARRAYS``) and ``test_json_contracts_sync`` requires
+#: them to stay out of ``FIELD_META``.
+#: Same tuple layout: ``(field, json_type, required, description, example)``.
+EXTRA_FIELD_META: dict[str, list[tuple[str, str, bool, str, object]]] = {
+    "reserve_market_array": [
+        ("uid", "integer", True, "Unique market identifier", 1),
+        ("name", "string", True, "Market name", "daily"),
+        (
+            "active",
+            "integer | array | filename",
+            False,
+            "1 = active (default: 1)",
+            None,
+        ),
+        ("type", "string", False, "Element type tag (free-form metadata)", None),
+        ("description", "string", False, "Optional free-text description", None),
+        (
+            "rules",
+            "string",
+            False,
+            "Operator rule profile: generic or cen (default: generic)",
+            None,
+        ),
+        ("auction_day", "string", False, "Auction day (provenance header)", None),
+        (
+            "bases_version",
+            "string",
+            False,
+            "Version of the auction rules (provenance header)",
+            None,
+        ),
+        (
+            "resolution_ids",
+            "JSON array",
+            False,
+            "Resolution identifiers (provenance header)",
+            None,
+        ),
+        (
+            "start_hour",
+            "number",
+            False,
+            "Clock hour of the first block of the horizon [h] (default: 0)",
+            None,
+        ),
+        (
+            "block_array",
+            "JSON array",
+            False,
+            "Offer blocks {name, start_hour, end_hour} (generic: one block ALL; cen: five)",
+            None,
+        ),
+        (
+            "service_array",
+            "JSON array",
+            False,
+            "Services {name, reserve_zone, direction, gamma, min_mw}: "
+            "one direction of one ReserveZone",
+            None,
+        ),
+        (
+            "participant_array",
+            "JSON array",
+            False,
+            "Participants {name, group} and their business group",
+            None,
+        ),
+        (
+            "configuration_array",
+            "JSON array",
+            False,
+            "Bidding units {name, participant, generator, reserve_provision, "
+            "technology, status, nominal_capacity}",
+            None,
+        ),
+        (
+            "capacity_array",
+            "JSON array",
+            False,
+            "Offered capacity {configuration, service, enabled, max_mw, "
+            "limitation, available, day}",
+            None,
+        ),
+        (
+            "theta_array",
+            "JSON array",
+            False,
+            "Caps per technology and service {technology, service, theta}",
+            None,
+        ),
+        (
+            "offer_array",
+            "JSON array",
+            False,
+            "Price-only offers {configuration, service, block, price, day}",
+            None,
+        ),
+        (
+            "pivotal_array",
+            "JSON array",
+            False,
+            "Optional pivotal flags {service, block, group, day}",
+            None,
+        ),
+        (
+            "participant_table",
+            "string",
+            False,
+            "Input table with more participant rows",
+            None,
+        ),
+        (
+            "configuration_table",
+            "string",
+            False,
+            "Input table with more configuration rows",
+            None,
+        ),
+        (
+            "capacity_table",
+            "string",
+            False,
+            "Input table with more capacity rows",
+            None,
+        ),
+        ("theta_table", "string", False, "Input table with more theta rows", None),
+        ("offer_table", "string", False, "Input table with more offer rows", None),
+        ("pivotal_table", "string", False, "Input table with more pivotal rows", None),
+    ],
+    "user_model_array": [
+        ("uid", "integer", True, "Unique model identifier", 1),
+        ("name", "string", True, "Model name", "m1"),
+        (
+            "active",
+            "integer | array | filename",
+            False,
+            "1 = active (default: 1)",
+            None,
+        ),
+        ("description", "string", False, "Optional free-text description", None),
+        (
+            "tag",
+            "string",
+            False,
+            "Tag shared by the bundled variables and constraints",
+            None,
+        ),
+        (
+            "variable_array",
+            "JSON array",
+            False,
+            "DecisionVariable entries of the model",
+            None,
+        ),
+        (
+            "constraint_array",
+            "JSON array",
+            False,
+            "UserConstraint entries of the model",
+            None,
+        ),
+    ],
+}
+
+_BEGIN_RE = re.compile(
+    r"<!-- BEGIN generated-fields (\w+) -->\n.*?<!-- END generated-fields \1 -->",
+    re.DOTALL,
+)
+_UNIT_TAG_RE = re.compile(r"\[([^\]\[{}\"=,]{1,24})\]")
+_DEFAULT_RE = re.compile(r"\bdefault[:=]?\s+([^;,)]+)", re.IGNORECASE)
+_TICK_RE = re.compile(r"`([a-z_][a-z0-9_]*)`")
+_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*$")
+
+
+def github_anchor(heading: str) -> str:
+    """GitHub heading anchor of ``heading``."""
+    text = heading.strip().lower()
+    text = re.sub(r"[^\w\- ]", "", text)
+    return text.replace(" ", "-")
+
+
+def element_type(array: str) -> str:
+    """Contract type of the ``System`` array ``array``."""
+    return json_contracts.array_types()[array]
+
+
+def all_arrays() -> list[str]:
+    """Every ``*_array`` of the ``System`` contract, in contract order."""
+    return list(json_contracts.array_types())
+
+
+def domain_of(array: str) -> Domain | None:
+    """Domain whose guide documents ``array``."""
+    return next((d for d in DOMAINS if array in d.arrays), None)
+
+
+# ── unit lookup in docs/input-data.md ────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class _Row:
+    """One field row of an input-data table."""
+
+    fields: tuple[str, ...]
+    units: str
+    description: str
+    context: str  # text since the heading, before the table
+
+
+def _split_row(line: str) -> list[str]:
+    cells = re.split(r"(?<!\\)\|", line.strip())
+    return [c.strip() for c in cells[1:-1]]
+
+
+def _input_rows(text: str) -> dict[str, list[_Row]]:
+    """``{level-3 heading: rows}`` of every table with a Units column."""
+    out: dict[str, list[_Row]] = {}
+    heading = ""
+    sub = ""
+    context: list[str] = []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        m = _HEADING_RE.match(line)
+        if m:
+            if len(m.group(1)) <= 3:
+                heading = m.group(2)
+            sub = m.group(2)
+            context = []
+            i += 1
+            continue
+        if line.startswith("|") and i + 1 < len(lines) and "---" in lines[i + 1]:
+            header = [c.lower() for c in _split_row(line)]
+            i += 2
+            rows: list[list[str]] = []
+            while i < len(lines) and lines[i].startswith("|"):
+                rows.append(_split_row(lines[i]))
+                i += 1
+            if "units" in header:
+                u_col = header.index("units")
+                d_col = header.index("description") if "description" in header else -1
+                ctx = sub + "\n" + "\n".join(context[-6:])
+                for row in rows:
+                    if len(row) <= u_col:
+                        continue
+                    names = tuple(_TICK_RE.findall(row[0]))
+                    desc = row[d_col] if 0 <= d_col < len(row) else ""
+                    for key in sorted({heading, sub}):
+                        out.setdefault(key, []).append(
+                            _Row(names, row[u_col], desc, ctx)
+                        )
+            context = []
+            continue
+        if line.strip():
+            context.append(line)
+        i += 1
+    return out
+
+
+def _lookup(rows: list[_Row], array: str, field: str) -> _Row | None:
+    """Row of ``field``, preferring a table introduced by ``array``."""
+    hits = [r for r in rows if field in r.fields]
+    for row in hits:
+        if f"`{array}`" in row.context or f"**`{array}`**" in row.context:
+            return row
+    if not hits or (array in _SHARED_SECTIONS and len(hits) > 1):
+        return None
+    return hits[0]
+
+
+#: Arrays whose input-data section documents several elements: a field
+#: matches only in the table introduced by the array's own name.
+_SHARED_SECTIONS = frozenset(
+    a
+    for a, (doc, head) in INPUT_SECTIONS.items()
+    if sum(1 for v in INPUT_SECTIONS.values() if v == (doc, head)) > 1
+)
+
+
+# ── table rendering ──────────────────────────────────────────────────────
+
+
+#: Development-tracker references (``(issue #504)``, ``gtopt-dev#12``,
+#: ``#741``) carried by some field descriptions: not public text.
+_ISSUE_PAREN_RE = re.compile(r"\s*\([^()]*#\d+[^()]*\)")
+_ISSUE_RE = re.compile(
+    r"\s*(?:\bissue\s+)?(?<![(\w-])[\w-]*#\d+(?![\w-])", re.IGNORECASE
+)
+
+
+def _public(text: str) -> str:
+    """``text`` without development-tracker references."""
+    return _ISSUE_RE.sub("", _ISSUE_PAREN_RE.sub("", text))
+
+
+def _cell(text: str) -> str:
+    text = " ".join(_public(str(text)).split())
+    text = text.replace("|", "\\|")
+    return re.sub(r"(?<!\\)\$", r"\\$", text)
+
+
+def _clean_units(units: str) -> str:
+    units = units.strip().strip("`")
+    return "" if units in {"—", "-", ""} else units
+
+
+def _default(required: bool, description: str) -> str:
+    if required:
+        return "required"
+    m = _DEFAULT_RE.search(description)
+    if not m:
+        return "—"
+    value = m.group(1).strip().rstrip(".").strip()
+    return value if len(value) <= 24 else "—"
+
+
+def field_rows(array: str, input_rows: dict[str, list[_Row]]) -> list[list[str]]:
+    """``[field, type, units, default, meaning]`` of every contract field."""
+    contract = element_type(array)
+    info = json_contracts.load_snapshot()["types"][contract]
+    meta = {
+        m[0]: m
+        for m in field_meta.FIELD_META.get(array, EXTRA_FIELD_META.get(array, []))
+    }
+    doc, head = INPUT_SECTIONS[array]
+    rows = input_rows.get(head, []) if doc == "input-data.md" else []
+    required = set(info.get("required", ()))
+    out = []
+    for name in info["fields"]:
+        entry = meta.get(name)
+        row = _lookup(rows, array, name)
+        if entry is not None:
+            jtype, req, desc = entry[1], entry[2], entry[3]
+        else:
+            jtype = info["kinds"].get(name, "")
+            req = name in required
+            desc = row.description if row else ""
+        tag = _UNIT_TAG_RE.search(desc)
+        units = tag.group(1) if tag else (_clean_units(row.units) if row else "")
+        out.append(
+            [
+                f"`{name}`",
+                _cell(jtype),
+                _cell(units) or "—",
+                _cell(_default(req, desc)),
+                _cell(desc) or "—",
+            ]
+        )
+    return out
+
+
+def input_link(array: str, from_dir: str = "elements") -> str:
+    """Relative Markdown link of the array's input reference."""
+    doc, head = INPUT_SECTIONS[array]
+    prefix = "../" if from_dir else ""
+    anchor = f"#{github_anchor(head)}" if head else ""
+    label = f"§{head.split(' ', 1)[0]}" if head[:1].isdigit() else doc
+    if doc == "input-data.md":
+        label = f"input data {label}" if head[:1].isdigit() else "input data"
+    return f"[{label}]({prefix}{doc}{anchor})"
+
+
+def render_block(array: str, input_rows: dict[str, list[_Row]]) -> str:
+    """Generated block (markers included) of ``array``."""
+    lines = [
+        f"<!-- BEGIN generated-fields {array} -->",
+        "<!-- generated by python -m gtopt_shared.element_catalog --update -->",
+        "",
+        f"Contract type `{element_type(array)}`;",
+        f"input reference: {input_link(array)}.",
+        "",
+        "| Field | Type | Units | Default | Meaning |",
+        "|-------|------|-------|---------|---------|",
+    ]
+    lines += ["| " + " | ".join(r) + " |" for r in field_rows(array, input_rows)]
+    lines += ["", f"<!-- END generated-fields {array} -->"]
+    return "\n".join(lines)
+
+
+def guide_path(root: Path, domain: Domain) -> Path:
+    """Path of ``domain``'s guide."""
+    return root.joinpath(*ELEMENTS_DIR, f"{domain.slug}.md")
+
+
+def regenerate(text: str, input_rows: dict[str, list[_Row]]) -> str:
+    """``text`` with every generated block refreshed."""
+    return _BEGIN_RE.sub(lambda m: render_block(m.group(1), input_rows), text)
+
+
+def load_input_rows(root: Path) -> dict[str, list[_Row]]:
+    """Unit rows of ``docs/input-data.md``."""
+    return _input_rows(root.joinpath(*INPUT_DATA).read_text(encoding="utf-8"))
+
+
+def stale_guides(root: Path, update: bool = False) -> list[Path]:
+    """Guides whose generated blocks are out of date (rewritten if ``update``)."""
+    rows = load_input_rows(root)
+    stale = []
+    for domain in DOMAINS:
+        path = guide_path(root, domain)
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        fresh = regenerate(text, rows)
+        if fresh != text:
+            stale.append(path)
+            if update:
+                path.write_text(fresh, encoding="utf-8")
+    return stale
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Regenerate (``--update``) or verify (``--check``) the field tables."""
+    parser = argparse.ArgumentParser(
+        prog="python -m gtopt_shared.element_catalog",
+        description=__doc__.split("\n\n", 1)[0] if __doc__ else None,
+    )
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--update", action="store_true", help="rewrite the tables")
+    group.add_argument(
+        "--check", action="store_true", help="exit 1 when a table is stale (default)"
+    )
+    parser.add_argument(
+        "--repo-root", type=Path, default=None, help="gtopt source checkout"
+    )
+    args = parser.parse_args(argv)
+    root = args.repo_root or json_contracts.find_repo_root()
+    if root is None:
+        print("error: gtopt source checkout not found", file=sys.stderr)
+        return 2
+    stale = stale_guides(root, update=args.update)
+    for path in stale:
+        verb = "updated" if args.update else "stale"
+        print(f"{verb}: {path}", file=sys.stderr if not args.update else sys.stdout)
+    if stale and not args.update:
+        print("run `python -m gtopt_shared.element_catalog --update`", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

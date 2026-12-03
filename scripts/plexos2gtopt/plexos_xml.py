@@ -27,7 +27,8 @@ from __future__ import annotations
 import logging
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from collections.abc import Iterable, Sequence
+from datetime import datetime, time, timedelta
 from functools import lru_cache
 from pathlib import Path
 from gtopt_shared import safe_xml
@@ -38,6 +39,37 @@ logger = logging.getLogger(__name__)
 
 #: PLEXOS MasterDataSet XML namespace.
 NS = "{http://tempuri.org/MasterDataSet.xsd}"
+
+#: ``--plexos-row-resolution`` choices; the first is the default.
+#:
+#: * ``plexos``: PLEXOS data-row semantics (see :meth:`PlexosDb.resolve_rows`):
+#:   Scenario tags gate rows, active-Scenario rows replace the base,
+#:   date windows and bands are respected, Data File / Variable tags never
+#:   deactivate a row.
+#: * ``legacy``: the pre-fix picks (lowest ``data_id`` for static
+#:   properties, tag-blind constraint coefficients, any tag outside the
+#:   active Scenarios read as an inactive Scenario).
+ROW_RESOLUTION_MODES: tuple[str, ...] = ("plexos", "legacy")
+
+#: PLEXOS infinity sentinel magnitude (``|v| >= 1e20`` = unset / unbounded).
+_SENTINEL = 1.0e20
+
+#: At most this many object names are listed per kind in the summary.
+_NOTE_EXAMPLES = 8
+
+
+@dataclass(frozen=True)
+class RowResolution:
+    """Outcome of :meth:`PlexosDb.resolve_rows` for one property group."""
+
+    #: The row PLEXOS applies (``None``: no row applies -> property default).
+    winner: PlexosDataRow | None
+    #: Rows of the top precedence (several = a tie; sorted by ``data_id``,
+    #: the winner first).
+    candidates: tuple[PlexosDataRow, ...] = ()
+    #: True when no row applied at ``when`` and an expired / undated row was
+    #: taken instead (only with ``expired_fallback=True``).
+    fallback: bool = False
 
 
 @dataclass
@@ -170,6 +202,9 @@ class PlexosDb:
     #: the ``Data File.Filename`` paths (``Traces\\solar\\X.csv``) and the
     #: month-pattern text of ``Timeslice.Include`` rows (``M4-10``).
     text_for_data: dict[int, str] = field(default_factory=dict)
+    #: Data-row resolution mode, one of :data:`ROW_RESOLUTION_MODES`
+    #: (``--plexos-row-resolution``).
+    row_resolution: str = ROW_RESOLUTION_MODES[0]
 
     # ----- precomputed lookup indexes ---------------------------------------
     #
@@ -191,6 +226,14 @@ class PlexosDb:
     _prop_index: dict[tuple[int, str], int] | None = field(
         default=None, init=False, repr=False
     )
+    # Active Scenario ids of the run Model (cached ``active_scenario_ids()``).
+    _active_scenarios: set[int] | None = field(default=None, init=False, repr=False)
+    # ``object_id -> class name`` for the tag classification.
+    _obj_class_name: dict[int, str] | None = field(default=None, init=False, repr=False)
+    _obj_name: dict[int, str] | None = field(default=None, init=False, repr=False)
+    # Resolution notes for :meth:`log_row_resolution_summary`:
+    # ``{kind -> {label, ...}}``.
+    _notes: dict[str, set[str]] = field(default_factory=dict, init=False, repr=False)
 
     # ----- basic accessors ---------------------------------------------------
 
@@ -310,8 +353,9 @@ class PlexosDb:
     ) -> list[tuple[int, float]]:
         """``[(band, value), ...]`` of a System-collection property, by band.
 
-        One value per band (lowest ``data_id`` when a band repeats);
-        empty when the property is undefined for the object.
+        One value per band, each band resolved with :meth:`resolve_rows`
+        at the horizon start (``legacy``: lowest ``data_id`` when a band
+        repeats); empty when the property is undefined for the object.
         """
         coll = self.collection_for("System", child_class)
         if coll is None:
@@ -320,12 +364,21 @@ class PlexosDb:
         mid = self.system_membership_id(child_class, child_object_id)
         if prop_id is None or mid is None:
             return []
-        by_band: dict[int, PlexosDataRow] = {}
-        for row in self.data_for(mid, prop_id):
-            cur = by_band.get(row.band)
-            if cur is None or row.data_id < cur.data_id:
-                by_band[row.band] = row
-        return [(b, by_band[b].value) for b in sorted(by_band)]
+        rows = self.data_for(mid, prop_id)
+        if self.row_resolution == "legacy":
+            by_band: dict[int, PlexosDataRow] = {}
+            for row in rows:
+                cur = by_band.get(row.band)
+                if cur is None or row.data_id < cur.data_id:
+                    by_band[row.band] = row
+            return [(b, by_band[b].value) for b in sorted(by_band)]
+        out: list[tuple[int, float]] = []
+        for band in sorted({r.band for r in rows}):
+            res = self.resolve_rows(rows, when=self.horizon_start, band=band)
+            if res.winner is not None:
+                self._note_ties(res, child_class, child_object_id, property_name)
+                out.append((band, res.winner.value))
+        return out
 
     def active_scenario_ids(self, model_name: str | None = None) -> set[int]:
         """Return the set of Scenario ``object_id``s enabled by a Model.
@@ -421,8 +474,9 @@ class PlexosDb:
 
         Returns ``default`` when the property is undefined for this
         object (the System collection ships the class-wide default,
-        which we treat as "no override"). Multi-band rows collapse to
-        the lowest ``data_id`` (smallest band index by convention).
+        which we treat as "no override").  The row is chosen by
+        :meth:`resolve_rows` at the horizon start, band 1 (``legacy``: the
+        lowest ``data_id`` of every row, tags / dates / bands ignored).
 
         PLEXOS ``±1E+30`` sentinel handling: a magnitude ≥ 1e20 means
         "unbounded / unset" in PLEXOS (the value ``1.0E+30`` is hard-
@@ -452,12 +506,270 @@ class PlexosDb:
         rows = self.data_for(mid, prop_id)
         if not rows:
             return default
-        rows.sort(key=lambda r: r.data_id)
-        raw = rows[0].value
+        res = self.resolve_rows(rows, when=self.horizon_start, band=1)
+        if res.winner is None:
+            self._note(
+                "no row applies (inactive Scenario / out-of-window) -> default",
+                child_class,
+                child_object_id,
+                property_name,
+            )
+            return default
+        self._note_ties(res, child_class, child_object_id, property_name)
+        raw = res.winner.value
         # PLEXOS infinity sentinel: |v| ≥ 1e20 means "unset / unbounded".
-        if not keep_sentinel and abs(raw) >= 1.0e20:
+        if not keep_sentinel and abs(raw) >= _SENTINEL:
+            self._note(
+                "+-1e30 sentinel -> caller default",
+                child_class,
+                child_object_id,
+                property_name,
+            )
             return default
         return raw
+
+    def static_property_profile(  # pylint: disable=too-many-arguments
+        self,
+        child_class: str,
+        child_object_id: int,
+        property_name: str,
+        n_hours: int,
+        *,
+        default: float = 0.0,
+    ) -> tuple[float, ...]:
+        """Hourly values of a System-collection property over the horizon.
+
+        Resolves the rows with :meth:`resolve_rows` at the start of each
+        hour from :attr:`horizon_start`, so a dated override covering only
+        part of the horizon (a ``Max Cycles Day`` raised from day 2, a
+        maintenance ``Capacity``) shows up on the hours it covers.
+        ``+-1e30`` and "no row" hours read ``default``.  Returns ``()``
+        when the value is constant over the horizon (use
+        :meth:`static_property`), in ``legacy`` mode, or without a horizon
+        start.
+        """
+        if (
+            self.row_resolution == "legacy"
+            or self.horizon_start is None
+            or n_hours <= 0
+        ):
+            return ()
+        coll = self.collection_for("System", child_class)
+        prop_id = (
+            self.property_by_name(coll.collection_id, property_name)
+            if coll is not None
+            else None
+        )
+        mid = self.system_membership_id(child_class, child_object_id)
+        if prop_id is None or mid is None:
+            return ()
+        rows = self.data_for(mid, prop_id)
+        if not any(r.date_from is not None or r.date_to is not None for r in rows):
+            return ()
+        out: list[float] = []
+        for h in range(n_hours):
+            res = self.resolve_rows(
+                rows, when=self.horizon_start + timedelta(hours=h), band=1
+            )
+            v = res.winner.value if res.winner is not None else default
+            out.append(default if abs(v) >= _SENTINEL else v)
+        if all(v == out[0] for v in out):
+            return ()
+        return tuple(out)
+
+    # ----- data-row resolution ----------------------------------------------
+
+    @property
+    def active_scenarios(self) -> set[int]:
+        """Scenario ids of the run Model (cached :meth:`active_scenario_ids`)."""
+        if self._active_scenarios is None:
+            self._active_scenarios = self.active_scenario_ids()
+        return self._active_scenarios
+
+    def _class_of_object(self, object_id: int) -> str:
+        if self._obj_class_name is None:
+            self._obj_class_name = {
+                o.object_id: self.classes_by_id.get(o.class_id, "")
+                for o in self.objects
+            }
+        return self._obj_class_name.get(object_id, "")
+
+    def _is_source_tag(self, object_id: int) -> bool:
+        """True for a tag object of a known non-``Scenario`` class.
+
+        A tag whose object is not in ``t_object`` (class unknown) is read
+        as a Scenario -- the conservative, pre-fix reading.
+        """
+        cls = self._class_of_object(object_id)
+        return bool(cls) and cls != "Scenario"
+
+    def scenario_tags(self, data_id: int) -> list[int]:
+        """Tags of ``data_id`` that are ``Scenario`` objects (or unknown)."""
+        return [
+            t for t in self.tag_for_data.get(data_id, []) if not self._is_source_tag(t)
+        ]
+
+    def source_tags(self, data_id: int) -> list[int]:
+        """Non-Scenario tags of ``data_id`` (``Data File`` / ``Variable`` ...).
+
+        They say where the value comes from; they never deactivate a row.
+        """
+        return [t for t in self.tag_for_data.get(data_id, []) if self._is_source_tag(t)]
+
+    def row_tier(
+        self, row: PlexosDataRow, active_scenarios: Iterable[int] | None = None
+    ) -> int:
+        """Scenario tier of ``row``: 0 active-Scenario, 1 base, 2 inactive.
+
+        ``plexos``: only ``Scenario`` tags count -- a row with no Scenario
+        tag is a base row (tier 1) whatever its ``Data File`` / ``Variable``
+        tags; a row tagged only with Scenarios outside the Model does not
+        exist (tier 2).  ``legacy``: every tag counts as a Scenario (a
+        ``Data File``-tagged row is tier 2), the pre-fix classification.
+        """
+        active = (
+            self.active_scenarios if active_scenarios is None else set(active_scenarios)
+        )
+        if self.row_resolution == "legacy":
+            tags = self.tag_for_data.get(row.data_id, [])
+        else:
+            tags = self.scenario_tags(row.data_id)
+        if not tags:
+            return 1
+        return 0 if any(t in active for t in tags) else 2
+
+    @staticmethod
+    def row_in_window(row: PlexosDataRow, when: datetime) -> bool:
+        """True when ``when`` lies inside the row's ``[date_from, date_to]``.
+
+        A ``date_to`` at midnight covers that whole day (PLEXOS dates are
+        day-granular unless they carry a time; same rule as
+        :mod:`.plexos_model`).
+        """
+        if row.date_from is not None and when < row.date_from:
+            return False
+        dt = row.date_to
+        if dt is None or when <= dt:
+            return True
+        return dt.time() == time(0, 0) and when.date() <= dt.date()
+
+    def resolve_rows(  # pylint: disable=too-many-arguments
+        self,
+        rows: Sequence[PlexosDataRow],
+        *,
+        when: datetime | None,
+        band: int | None = None,
+        expired_fallback: bool = False,
+        active_scenarios: Iterable[int] | None = None,
+    ) -> RowResolution:
+        """The row PLEXOS applies among ``rows`` (one membership/property).
+
+        ``plexos`` mode:
+
+        1. ``band`` (when given) keeps only that band's rows;
+        2. rows tagged only with Scenarios outside the Model do not exist
+           (:meth:`row_tier`); ``Data File`` / ``Variable`` tags never
+           deactivate a row;
+        3. only rows whose date window holds ``when`` apply
+           (:meth:`row_in_window`; without ``when``, the undated rows, else
+           all);
+        4. precedence: a row tagged with an ACTIVE Scenario replaces the
+           base rows (timeslice rows excepted: they hold only part of the
+           day), then a dated row beats an undated one, then the latest
+           ``date_from`` wins; ties -> lowest ``data_id`` (all tied rows
+           are returned in :attr:`RowResolution.candidates`).
+
+        ``expired_fallback=True`` keeps the converter's RHS / coefficient
+        convention: when no row applies at ``when``, take the undated rows,
+        else every live-scenario row, and flag
+        :attr:`RowResolution.fallback`.
+
+        ``legacy`` mode: the lowest ``data_id`` of ``rows`` (the pre-fix
+        :meth:`static_property` pick).
+        """
+        if not rows:
+            return RowResolution(winner=None)
+        if self.row_resolution == "legacy":
+            low = min(rows, key=lambda r: r.data_id)
+            return RowResolution(winner=low, candidates=(low,))
+        pool = [
+            r
+            for r in rows
+            if (band is None or r.band == band)
+            and self.row_tier(r, active_scenarios) < 2
+        ]
+        fallback = False
+        if when is None:
+            live = [r for r in pool if r.date_from is None and r.date_to is None]
+            live = live or pool
+        else:
+            live = [r for r in pool if self.row_in_window(r, when)]
+            if not live and expired_fallback and pool:
+                live = [
+                    r for r in pool if r.date_from is None and r.date_to is None
+                ] or pool
+                fallback = True
+        if not live:
+            return RowResolution(winner=None)
+
+        def _key(r: PlexosDataRow) -> tuple[bool, bool, datetime]:
+            dated = r.date_from is not None or r.date_to is not None
+            return (
+                self.row_tier(r, active_scenarios) == 0 and not r.timeslice,
+                dated,
+                r.date_from or datetime.min,
+            )
+
+        top = max(_key(r) for r in live)
+        cands = tuple(
+            sorted((r for r in live if _key(r) == top), key=lambda r: r.data_id)
+        )
+        return RowResolution(winner=cands[0], candidates=cands, fallback=fallback)
+
+    # ----- resolution notes -------------------------------------------------
+
+    def _label(self, child_class: str, child_object_id: int, prop: str) -> str:
+        if self._obj_name is None:
+            self._obj_name = {o.object_id: o.name for o in self.objects}
+        name = self._obj_name.get(child_object_id, str(child_object_id))
+        return f"{child_class}.{name}.{prop}"
+
+    def _note(
+        self, kind: str, child_class: str, child_object_id: int, prop: str
+    ) -> None:
+        self.note_resolution(kind, self._label(child_class, child_object_id, prop))
+
+    def _note_ties(
+        self,
+        res: RowResolution,
+        child_class: str,
+        child_object_id: int,
+        prop: str,
+    ) -> None:
+        if len({r.value for r in res.candidates}) > 1:
+            self._note(
+                "several live rows tie (lowest data_id taken)",
+                child_class,
+                child_object_id,
+                prop,
+            )
+
+    def note_resolution(self, kind: str, label: str) -> None:
+        """Record one resolution event for :meth:`log_row_resolution_summary`."""
+        self._notes.setdefault(kind, set()).add(label)
+
+    def log_row_resolution_summary(self) -> None:
+        """One WARNING per kind of data-row fallback / tie seen so far."""
+        for kind in sorted(self._notes):
+            labels = sorted(self._notes[kind])
+            logger.warning(
+                "PLEXOS row resolution (%s): %s: %d case(s): %s%s",
+                self.row_resolution,
+                kind,
+                len(labels),
+                ", ".join(labels[:_NOTE_EXAMPLES]),
+                " ..." if len(labels) > _NOTE_EXAMPLES else "",
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -838,6 +1150,8 @@ def load_xml(path: Path | str) -> PlexosDb:
 
 
 __all__ = [
+    "ROW_RESOLUTION_MODES",
+    "RowResolution",
     "PlexosCollection",
     "PlexosDataRow",
     "PlexosDb",

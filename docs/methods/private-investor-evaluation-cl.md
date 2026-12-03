@@ -9,8 +9,9 @@ interface) is in
 
 Data rule: regulator / operator values appear here only as a few cited
 reference parameters with their source (link, not embed); nothing is
-downloaded into the repository.  Values were checked on 2026-11-27;
-items marked *(unverified)* come from secondary sources.
+downloaded into the repository.  Values were checked on 2026-11-27
+(supply contracts and tax: 2026-12-01); items marked *(unverified)*
+come from secondary sources.
 
 ## 1. The revenue streams of a Chilean project
 
@@ -26,6 +27,7 @@ items marked *(unverified)* come from secondary sources.
 | CEN budget | LGSE art. 212-11/13 | *cargo por servicio público* | final customers only (REX 722/2025: 0.855 CLP/kWh) [C16] | not a generator cost |
 | CEN payment guarantee | DS 125 art. 156–162 as replaced by DS 32/2025; NT de Coordinación y Operación art. 3-64…3-69 [C31, C32] | annual *cálculo de garantías* [C33] | companies with contracts (withdrawals for final customers) post ≥ 3 months of their balance deficit | `cen_payment_guarantee` = amount × fee |
 | Supply-contract bonds | bases of the *licitaciones de suministro* [C35] | — | the bidder / supplier posts *seriedad* and *fiel cumplimiento* bonds | `supply_contract_bond` on the PPA share |
+| Supply contracts (PPA / *licitación*) | LGSE; bases of the *licitaciones* [C35, C46] | contract billing + *balance de transferencias* [C9] | customer pays the contract price for its withdrawals; the supplier buys them at CMg in the balance | `contract_energy`, `contract_withdrawals_cmg`, `contract_capacity*` (§1.8; off by default) |
 | Insurance, warranties | private | — | owner | `insurance`, `warranty` (generic §1.2) |
 
 A **new merchant generator or battery** therefore receives energy at
@@ -418,6 +420,115 @@ policy).  The CNE ICTGA fixed O&M (1–3 % of capex) does not itemise
 insurance [C23]; the tool keeps them as separate lines (risk of a small
 double count, flagged).
 
+### 1.8 Supply contracts (PPA / *licitación*)
+
+A Chilean generator sells most of its energy under contracts: regulated
+supply contracts awarded in the CNE *licitaciones de suministro* to the
+distributors, or bilateral PPAs with free customers.  The contract and
+the CEN balance are two separate cash flows [C9, C35, C46]:
+
+1. **The contract** — the customer pays the supplier the contract price
+   for its *withdrawals*.  A regulated contract bills the energy the
+   distributor actually consumes ("el total de la energía … que se
+   deberá facturar … será igual a los valores efectivamente demandados",
+   bases 2025/01 §3.7 a) at the awarded price, and capacity at the
+   *precio de nudo de la potencia* of the offer point (DS 1T/2025:
+   8.5554 US\$/kW-month at Alto Jahuel 220 kV), indexed by US CPI
+   (§3.7 b, Anexo 9 B) [C35].  The 2025/01 tender was awarded at
+   **64.499 US\$/MWh** for 2027–2030, indexed 70 % Henry Hub and 30 %
+   US CPI [C45].
+2. **The transfer balance** — the CEN assigns those withdrawals to the
+   supplier and values them at the hourly CMg of the withdrawal bus;
+   the supplier's own injections are valued at the CMg of its bus.  It
+   is paid its net position (injections − contract withdrawals) at CMg
+   [C9]; the capacity balance likewise charges the customers' peak
+   demand at the node price and pays the supplier's definitive
+   sufficiency [C10].
+
+So the generator's energy result is
+
+$$
+\underbrace{\sum_t \mathrm{CMg}_t\ g_t\ h_t}_{\texttt{energy}} +
+\underbrace{p_E(y) \sum_t w_t\ h_t}_{\texttt{contract\_energy}} -
+\underbrace{\sum_t \mathrm{CMg}_t\ w_t\ h_t}_
+  {\texttt{contract\_withdrawals\_cmg}},
+$$
+
+the first term already in `energy`: the contract hedges the volume
+$w$ (the generator earns $p_E - \mathrm{CMg}$ on it) and leaves the
+generation−withdrawal difference at CMg.  With a capacity price
+$p_P$, `contract_capacity` $= p_P(y)\ D_c \cdot 12 \cdot 1000$ and
+`contract_capacity_withdrawals`
+$= -P_{\text{nudo,pot}}\ D_c \cdot 12 \cdot 1000$ — zero net for a
+regulated contract (`"node"`: the node price both ways); the
+`sufficiency` line stays the generator's own.
+
+**In `cl`** (`supply_contract`, default off; `enabled: true`):
+
+| Key | Meaning | Default |
+|---|---|---|
+| `energy_price_usd_mwh` | contract energy price $p_E$ | 64.499 (2025/01 award [C45]) |
+| `capacity_price_usd_kw_month` | `null` (energy-only PPA), a number, or `"node"` (the `cl` capacity price) | `null` |
+| `profile` | withdrawal shape: `load` (the case's load: a distributor's customers), `flat` (baseload), `generation` (pay-as-produced) | `load` |
+| `share` / `volume_mwh_year` / `contract_mw` | contracted volume: share × the project's energy (default `ppa_withdrawal_share`), an annual MWh, or a mean MW | share |
+| `contract_peak_mw` | peak withdrawal $D_c$ for the capacity balance; else $q$ (flat), $q\ D_{\text{peak}}/\bar L$ (load), share × definitive sufficiency (generation) | derived |
+| `years` | contract term; after it the project is merchant | life |
+| `indexation_pct` | yearly escalator of $p_E$, $p_P$: $p(y) = p\ (1+g)^{y-1}$ | 0 |
+
+The withdrawals are $w_t = q\ L_t/\bar L$ (`load`; $q$ = volume /
+hours, $\bar L$ the mean load of the case), $q$ (`flat`) or
+$(\text{volume}/E)\ g_t$ (`generation`).  The CMg of the withdrawals is
+capped like the energy (§1.1, `scarcity_cap`), and with the fuel
+trajectory (§1.5 of the generic page) it follows the same yearly scaling
+as `energy`.  The volume is fixed once per project, over all
+hydrologies: in a dry scenario the supplier buys more at CMg (the risk
+measure of the generic page §2.4 sees it).
+
+*Indexation.*  The evaluation is in real terms (constant USD, real
+WACC).  US-CPI indexation keeps a price constant in real USD, so its
+`indexation_pct` is 0; a Henry Hub share moves the price with the gas
+market (a real drift, positive or negative — use the IEA scenario of
+§1.5 of the generic page for a consistent number).  In a nominal model
+set the nominal escalator and a nominal WACC together.
+
+With `supply_contract` on, the contracted volume also drives the
+final-customer charges (`withdrawal_charges` = rate × volume), the
+supply-contract bond and the CEN payment guarantee (its monthly energy
+deficit uses the profile $w_t$ instead of a baseload $q$); with it off
+those keep the `ppa_withdrawal_share` × energy of §1.6.  The contract
+lines are in the `contract` stream (contract prices) and the `energy` /
+`capacity` streams (the purchases at CMg / node price) of the
+stream-specific discounting.
+
+Worked numbers on `invest_cl_bat_1b` (50 % of the battery's
+99.2 GWh/yr discharge contracted at 64.499 \$/MWh, load profile,
+capacity at the node price): `contract_energy` 3.20 M\$/yr,
+`contract_withdrawals_cmg` −2.42 M\$/yr in year 1 (load-weighted CMg
+48.8 \$/MWh), capacity ±1.13 M\$/yr, `withdrawal_charges` 0.18 M\$/yr,
+bond fee 0.01 M\$/yr; NPV 41.70 → 49.78 M\$, IRR 17.9 → 19.5 % (the
+purchase CMg falls with the STEPS gas price while the contract price
+stays):
+
+```bash
+cd scripts
+python -m gtopt_private_eval ../cases/invest_cl_bat_1b/golden/lp \
+  --market cl --config gtopt_private_eval/configs/invest_bat.json \
+  --set markets.cl.supply_contract.enabled=true \
+  --set markets.cl.ppa_withdrawal_share=0.5 \
+  --set 'markets.cl.supply_contract.capacity_price_usd_kw_month="node"'
+```
+
+### 1.9 Corporate tax and debt
+
+The pre-tax headline compares directly with the planning annuities.
+The optional after-tax view (generic page §1.6) uses the Chilean
+defaults: 27 % *impuesto de primera categoría* [C22], tax lives of the
+SII table (generation equipment 10 y, lines 20 y) [C43], *depreciación
+acelerada* = a third of the normal life (LIR art. 31 N°5) and losses
+carried forward without a time limit (LIR art. 31 N°3) [C44].  Debt,
+DSCR and equity IRR: generic page §1.7; worked example on the battery:
+generic page §3.3.
+
 ## 2. Reference values
 
 | Parameter | Value | Source |
@@ -620,8 +731,9 @@ years.
    peaker MW at its annuity (4.24 US\$/kW-month in the case); CNE pays
    10.28.  The payment is right on average only if the reference peak
    unit's cost is the system's marginal capacity cost.
-3. **Fixed O&M, insurance, warranties, green tax, SSCC, guarantees and
-   pro-rata charges** are not in the LP.
+3. **Insurance, warranties, green tax, SSCC, guarantees and pro-rata
+   charges** are not in the LP; fixed O&M is only when the case sets
+   `fixed_om_cost` on its candidates (the Chile cases above do not).
 4. **Rates.**  CNE uses 10 % real for the peak unit; transmission is
    paid at 7 % after tax; private developers use their own WACC.
 5. **Lumpiness** (MIP) shows up as missing money in both views.
@@ -631,8 +743,10 @@ expansion LP (it is meant to pay the investment; in the LP it would pay
 twice) and check it *ex post* with this tool, project by project.
 (b) Plan Chilean cases with the CNE costo de falla as failure cost and
 enough candidate capacity for zero unserved energy in every scenario.
-(c) Fixed O&M goes into the LP (being implemented); the tool then reads
-it from the case.  (d) Keep the transitory DS 70 storage table in mind:
+(c) Charge fixed O&M in the LP (`fixed_om_cost`, battery
+`power_fixed_om_cost`); the tool then reads it from the case instead of
+adding its 2 % (generic
+[§1.2](private-investor-evaluation.md#12-fixed-costs-om-insurance-warranties-guarantees)).  (d) Keep the transitory DS 70 storage table in mind:
 it expires in 2034, so long-life batteries should be evaluated with a
 falling factor after year 10.  (e) For contracted projects, set
 `ppa_withdrawal_share` / `contract_mw` to price the CEN guarantee and
@@ -731,7 +845,8 @@ the supply bonds.
   servicios* §2.1 (boleta de garantía: fee up to 1 %, min UF 3).
   <https://www.internacional.cl/files/TarifasProductos/Otros/GARANTIAS_ESTATALES_Y_OTROS_SERVICIOS_4.0.pdf>
 * [C35] CNE RE 221/2025, *Bases definitivas Licitación de Suministro
-  2025/01*, §4.4.6 and §8.3.
+  2025/01*, §3.7 (contract billing: energy actually consumed, capacity
+  at the node price), §4.4.6, §8.3 and Anexo 9 (indexation).
   <https://www.cne.cl/wp-content/uploads/2025/04/RE-N221_Aprueba-Bases-Definitivas-2025-01.pdf>
 * [C36] CNE Res. Ex. 432/2026, *costo de falla de corta y larga
   duración* SEN (DO 21-Aug-2026).
@@ -765,3 +880,17 @@ the supply bonds.
   <https://energiaabierta.cl/datasets-estadistica/numero-de-barcos-de-gnl-recibidos/>;
   spot share: GIIGNL annual reports,
   <https://giignl-documents.s3.fr-par.scw.cloud/public/ar-2025-annual-report.pdf>.
+* [C43] SII Res. Ex. 43/2002, *Nueva tabla de vida útil de los bienes
+  físicos del activo inmovilizado* (in force 1-Jan-2003): E.1 *empresas
+  eléctricas* — generation equipment 10 y (accelerated 3), transmission
+  lines and cables 20 (6), dams 50 (16), tunnels and penstocks 20 (6).
+  <https://www.sii.cl/documentos/resoluciones/2002/reso43.htm>
+* [C44] DL 824, *Ley sobre Impuesto a la Renta*, art. 31 N°3 (tax
+  losses) and N°5 (accelerated depreciation: a third of the normal
+  life). <https://www.bcn.cl/leychile/navegar?idNorma=6368>
+* [C45] CNE, "CNE adjudica Licitación de Suministro 2025/01 …"
+  (11-Dec-2025): 64.499 US\$/MWh, indexed 70 % Henry Hub / 30 % CPI,
+  3,360 GWh/yr from 2027 for four years.
+  <https://www.cne.cl/prensa/prensa-2025/12-diciembre-2025/cne-adjudica-licitacion-de-suministro-2025-01-con-alta-participacion-y-oferta-economicamente-mas-conveniente/>
+* [C46] DFL 4/2006, *Ley General de Servicios Eléctricos* (LGSE).
+  <https://www.bcn.cl/leychile/navegar?idNorma=258171>

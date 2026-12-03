@@ -39,6 +39,21 @@ struct json_data_contract<HourBlockEntry>
 };
 
 template<>
+struct json_data_contract<gtopt::Provenance>
+{
+  using type = json_member_list<json_string_null<"manifest_id", OptName>,
+                                json_string_null<"model_input_hash", OptName>,
+                                json_string_null<"gtopt_version", OptName>,
+                                json_string_null<"created_at", OptName>>;
+
+  [[nodiscard]] constexpr static auto to_json_data(gtopt::Provenance const& p)
+  {
+    return std::forward_as_tuple(
+        p.manifest_id, p.model_input_hash, p.gtopt_version, p.created_at);
+  }
+};
+
+template<>
 struct json_data_contract<Planning>
 {
   using type = json_member_list<
@@ -47,14 +62,16 @@ struct json_data_contract<Planning>
       json_class_null<"system", System>,
       json_array_null<"hour_block_map",
                       std::optional<gtopt::Array<HourBlockEntry>>,
-                      HourBlockEntry>>;
+                      HourBlockEntry>,
+      json_class_null<"provenance", std::optional<gtopt::Provenance>>>;
 
   [[nodiscard]] constexpr static auto to_json_data(Planning const& planning)
   {
     return std::forward_as_tuple(planning.options,
                                  planning.simulation,
                                  planning.system,
-                                 planning.hour_block_map);
+                                 planning.hour_block_map,
+                                 planning.provenance);
   }
 };
 }  // namespace daw::json

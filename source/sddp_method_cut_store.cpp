@@ -29,6 +29,7 @@
 #include <vector>
 
 #include <gtopt/as_label.hpp>
+#include <gtopt/cut_audit_lp.hpp>
 #include <gtopt/lp_context.hpp>
 #include <gtopt/lp_debug_writer.hpp>
 #include <gtopt/memory_compress.hpp>
@@ -131,7 +132,35 @@ auto SDDPMethod::save_cuts(const std::string& filepath) const
   // bearing for storage (only per-scene vectors exist); kept in the
   // options struct for backward compatibility.
   const auto combined = m_cut_store_.build_combined_cuts(planning_lp());
-  return save_cuts_parquet(combined, planning_lp(), filepath);
+  // Provenance manifest embedded in the Parquet file
+  // (`integrity_options.cut_parquet_manifest`, unset = cut_text_output):
+  // the same format-independent payload hash as the text twin.
+  const auto& integrity = planning_lp().planning().options.integrity_options;
+  CutParquetWriteOptions extras;
+  if (integrity.cut_parquet_manifest.value_or(
+          integrity.cut_text_output.value_or(false)))
+  {
+    extras.manifest_json = cuts::parquet_cut_manifest_json(
+        combined, planning_lp(), filepath, "sddp");
+  }
+  auto saved = save_cuts_parquet(
+      combined, planning_lp(), filepath, /*append_mode=*/false, extras);
+  // Auditable text twin (`integrity_options.cut_text_output`):
+  // `<stem>.csv` + `<stem>.csv.manifest.json` next to the Parquet file.
+  if (saved
+      && planning_lp()
+             .planning()
+             .options.integrity_options.cut_text_output.value_or(false))
+  {
+    auto csv = std::filesystem::path {filepath};
+    csv.replace_extension(".csv");
+    if (auto r = cuts::export_text_cuts(combined, planning_lp(), csv, "sddp");
+        !r)
+    {
+      return std::unexpected(std::move(r.error()));
+    }
+  }
+  return saved;
 }
 
 auto SDDPMethod::save_scene_cuts(SceneIndex scene_index,
@@ -159,7 +188,10 @@ auto SDDPMethod::save_all_scene_cuts(const std::string& directory) const
   return {};
 }
 
-auto SDDPMethod::load_cuts(const std::string& filepath)
+auto SDDPMethod::load_cuts(const std::string& filepath,
+                           const CutLoadOptions& load_opts,
+                           std::string_view log_context,
+                           const CutSealKey* expect_seal)
     -> std::expected<CutLoadResult, Error>
 {
   if (auto err = nonanticipative_cut_load_error(
@@ -192,7 +224,38 @@ auto SDDPMethod::load_cuts(const std::string& filepath)
                                   m_options_.scale_alpha,
                                   m_label_maker_,
                                   &m_scene_phase_states_,
-                                  &m_cut_store_);
+                                  &m_cut_store_,
+                                  load_opts,
+                                  expect_seal);
+  if (result.has_value() && cut_transfer_needs_report(*result)) {
+    // One prominent block per load.  Escalates to ERROR when more than
+    // `max_lost_fraction` of the cuts did not transfer: the receiving
+    // LP then inherits almost nothing (and a missing-key `drop` mode
+    // may be over-tightening what it kept).
+    const auto report = format_cut_transfer_report(*result);
+    if (result->lost_fraction() > load_opts.max_lost_fraction) {
+      SPDLOG_ERROR(
+          "{}: ======== {:.0f}% OF THE INHERITED CUTS ARE LOST (limit "
+          "{:.0f}%): this LP inherits almost nothing ========\n    {}\n    "
+          "{} (from {})\n    fix the state keys (stable uids / names) or "
+          "give the transition a state map",
+          log_context,
+          100.0 * result->lost_fraction(),
+          100.0 * load_opts.max_lost_fraction,
+          report,
+          format_missing_key_summary(*result),
+          filepath);
+    } else {
+      SPDLOG_WARN(
+          "{}: inherited-cut transfer (from {})\n    {}{}",
+          log_context,
+          filepath,
+          report,
+          result->cuts_with_missing_keys > 0
+              ? std::format("\n    {}", format_missing_key_summary(*result))
+              : std::string {});
+    }
+  }
   // Keep m_iteration_offset_ coherent with whatever was just loaded: the
   // first newly-generated cut must have an iteration_index strictly
   // greater than every loaded one, otherwise save_cuts_for_iteration

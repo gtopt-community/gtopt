@@ -4,11 +4,15 @@
 from __future__ import annotations
 
 import json
+import ssl
+import urllib.request
 from pathlib import Path
+from urllib.error import URLError
 
 import pytest
 
 from dlr2gtopt import _towers as tw
+from gtopt_operators.tls import TlsVerificationError
 
 # Excel-export layout of a CEN structure list (made-up coordinates): the
 # COORD_X block is printed for all rows, then the COORD_Y block.
@@ -412,3 +416,64 @@ def test_structure_rows_type_column() -> None:
     ]
     t = tw.parse_structure_rows(rows, "L")
     assert t[0].structure_type == "22AD+3" and t[1].structure_type is None
+
+
+def test_read_kml_refuses_doctype(tmp_path: Path) -> None:
+    """KML files go through gtopt_shared.safe_xml: no DOCTYPE / entities."""
+    from gtopt_shared.safe_xml import UnsafeXMLError  # pylint: disable=C0415
+
+    kml = tmp_path / "evil.kml"
+    kml.write_text(
+        '<?xml version="1.0"?>\n'
+        '<!DOCTYPE kml [<!ENTITY a "aaaaaaaaaa">]>\n'
+        "<kml><Document><name>&a;</name></Document></kml>\n"
+    )
+    with pytest.raises(UnsafeXMLError):
+        tw.read_kml(kml, "L")
+
+
+class _Body:
+    def __init__(self, payload: bytes) -> None:
+        self.payload = payload
+
+    def __enter__(self) -> _Body:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def read(self) -> bytes:
+        return self.payload
+
+
+def test_urllib_get_verifies_tls(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict = {}
+
+    def fake_urlopen(req, timeout, context):
+        seen["ua"] = req.get_header("User-agent")
+        seen["verify"] = context.verify_mode == ssl.CERT_REQUIRED
+        seen["hostname"] = context.check_hostname
+        return _Body(b"ok")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    assert tw.urllib_get("https://api.invalid/v1/x") == b"ok"
+    assert seen == {"ua": tw.USER_AGENT, "verify": True, "hostname": True}
+    with pytest.raises(ValueError, match="non-http"):
+        tw.urllib_get("file:///etc/passwd")
+
+
+def test_urllib_get_tls_failure_names_the_fix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def tls_fail(req, timeout, context):
+        raise URLError(ssl.SSLCertVerificationError(1, "unable to get issuer"))
+
+    def refused(req, timeout, context):
+        raise URLError("refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", tls_fail)
+    with pytest.raises(TlsVerificationError, match="api.invalid.*--ca-bundle"):
+        tw.urllib_get("https://api.invalid/v1/x?key=k")
+    monkeypatch.setattr(urllib.request, "urlopen", refused)
+    with pytest.raises(URLError, match="refused"):
+        tw.urllib_get("https://api.invalid/v1/x")

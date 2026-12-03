@@ -9,11 +9,14 @@
  * Companion to `names_registry.hpp`.  Loads
  * `share/gtopt/unit_dialects.json` (or an embedded fallback) and
  * exposes a `(class, canonical, dialect) → unit` accessor.  The unit
- * strings are free-form physical-unit literals like "MW", "USD/MWh",
- * "m3/s", "Mm3" — they are *not* parsed into a unit algebra; downstream
- * code uses them only for diagnostics (`--list-dialects --units`),
- * mismatch warnings under `--naming-dialect`, and (eventually)
- * auto-conversion by a separate unit engine.
+ * strings ("MW", "USD/MWh", "m3/s", "Mm3", …) are unit expressions of
+ * the SI unit catalog (`share/gtopt/units_catalog.json`):
+ * `resolve()` parses them through `gtopt::units::UnitCatalog`, and
+ * `validate()` reports every entry that is not a valid strict-mode
+ * catalog expression (the test suite requires none).  They drive
+ * `--list-dialects --units`, the LP scales sidecar and the unit
+ * mismatch check under `--naming-dialect` (which now reports the
+ * conversion factor, or a dimension mismatch).
  *
  * Resolution order mirrors `find_names_file()`:
  *
@@ -39,8 +42,10 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <gtopt/fmap.hpp>
+#include <gtopt/units.hpp>
 
 namespace gtopt
 {
@@ -89,6 +94,24 @@ public:
   /// error so the rewrite path stays robust.
   [[nodiscard]] std::optional<std::string_view> class_agnostic_unit_for(
       std::string_view canonical, std::string_view dialect) const noexcept;
+
+  /// `unit_for()` resolved through the SI unit catalog.  nullopt when
+  /// the entry is not registered or its unit string does not parse in
+  /// `mode` (see `validate()`).
+  [[nodiscard]] std::optional<units::Unit> resolve(
+      std::string_view class_name,
+      std::string_view canonical,
+      std::string_view dialect,
+      units::UnitMode mode = units::UnitMode::strict) const;
+
+  /// One message per entry whose unit string is not a valid catalog
+  /// expression in `mode` (empty = every unit string validates).
+  [[nodiscard]] std::vector<std::string> validate(
+      const units::UnitCatalog& catalog,
+      units::UnitMode mode = units::UnitMode::strict) const;
+
+  /// Every (class, canonical, dialect) → unit entry, in key order.
+  [[nodiscard]] const auto& entries() const noexcept { return m_units_; }
 
   /// Number of (class, canonical, dialect) entries the registry holds.
   [[nodiscard]] std::size_t size() const noexcept { return m_units_.size(); }

@@ -18,9 +18,14 @@
  *
  *   * cap row (if `EmissionZone.cap` set):
  *         cap_row[gen_col] += α_{s,b}
+ *   * cumulative-emissions row (if `EmissionZone.cap_window` set)
+ *     instead of the cap row:
+ *         cum_row[gen_col] −= α_{s,b}
  *   * carbon tax (if `EmissionZone.price` set OR
  *     `objective_mode = "emissions"`):
  *         gen_col.cost += block_ecost(price · α_rate)
+ *     (in the emissions objective `price` is the zone weight
+ *     `emission_objective_weight`)
  *     (where `α_rate = α / dur` is the dur-free $/MWh form; block_ecost
  *     adds the per-block duration · probability · discount factors.)
  *   * allowance-pool drawdown (if `EmissionZone.allowance_pool` set):
@@ -37,6 +42,8 @@
  */
 
 #include <algorithm>
+#include <format>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -64,31 +71,23 @@ namespace
 /// Resolve an `OptTRealFieldSched` to a scalar.  Handles the scalar
 /// and per-stage-vector cases (0 past the end of the vector).  A
 /// FileSched needs the InputContext machinery, which is not threaded
-/// through here for `Generator.emission_captures[].rate/cost`: it
-/// resolves to 0 and logs a one-time warning.
-[[nodiscard]] double resolve_stage_scalar(const OptTRealFieldSched& field,
-                                          std::size_t stage_index)
+/// through here for `Generator.emission_captures[].rate/cost`: it yields
+/// `nullopt` and the caller rejects it (validate_planning rejects it up
+/// front; a capture silently read as 0 would overstate the emissions).
+[[nodiscard]] std::optional<double> resolve_stage_scalar(
+    const OptTRealFieldSched& field, std::size_t stage_index) noexcept
 {
   if (!field.has_value()) {
     return 0.0;
   }
   const auto& val = *field;
-  // get_if: the alternatives are already discriminated.  (Not noexcept:
-  // the one-time FileSched warning formats a string.)
   if (const auto* r = std::get_if<Real>(&val)) {
     return *r;
   }
   if (const auto* vec = std::get_if<std::vector<Real>>(&val)) {
     return stage_index < vec->size() ? (*vec)[stage_index] : 0.0;
   }
-  if (const auto* file = std::get_if<FileSched>(&val)) {
-    static WarnOnceFlag warned_file_sched;
-    warn_once(warned_file_sched,
-              "Generator.emission_captures[].rate/cost given as a file "
-              "schedule ('{}') is not supported; it is treated as 0",
-              *file);
-  }
-  return 0.0;
+  return std::nullopt;  // FileSched
 }
 }  // namespace
 
@@ -194,8 +193,25 @@ bool EmissionSourceLP::add_to_lp(const SystemContext& sc,
   const auto stage_index = to_size(stage.stage_index());
   for (const auto& cap : gen.generator().emission_captures) {
     if (same_emission(cap.emission, src.emission, emissions, as_emission)) {
-      capture_rate = resolve_stage_scalar(cap.rate, stage_index);
-      capture_cost = resolve_stage_scalar(cap.cost, stage_index);
+      const auto rate_v = resolve_stage_scalar(cap.rate, stage_index);
+      const auto cost_v = resolve_stage_scalar(cap.cost, stage_index);
+      if (!rate_v || !cost_v) {
+        fail_lp(*this,
+                scenario,
+                stage,
+                {
+                    .field = !rate_v ? "emission_captures[].rate"
+                                     : "emission_captures[].cost",
+                    .value = "a file schedule",
+                    .expected = "a scalar or a per-stage array",
+                    .detail = std::format(
+                        "generator '{}': file schedules are not supported "
+                        "for emission captures",
+                        gen.generator().name),
+                });
+      }
+      capture_rate = *rate_v;
+      capture_cost = *cost_v;
       break;
     }
   }
@@ -219,19 +235,28 @@ bool EmissionSourceLP::add_to_lp(const SystemContext& sc,
   //   * effective_price > 0  ⇒ add `block_ecost(price · α_rate)` to the
   //                            leg column cost
   //   * pool_fk set          ⇒ stamp `+α` per leg onto pool.energy_row
-  const auto& cap_rows_map = zone.cap_rows();
-  const auto cap_it = cap_rows_map.find(st_key);
-  const RowIndex* cap_row_idx =
-      (cap_it != cap_rows_map.end()) ? &cap_it->second : nullptr;
+  //   * cum_row exists       ⇒ stamp `−α` per leg onto the zone's
+  //                            cumulative-emissions balance row
+  //                            (`cap_window`) — its cap
+  //                            row then holds only the state column.
+  const auto find_row = [&](const STIndexHolder<RowIndex>& rows)
+  {
+    const auto it = rows.find(st_key);
+    return it != rows.end() ? &it->second : nullptr;
+  };
+  const bool windowed = zone.has_cap_window();
+  const RowIndex* cap_row_idx = windowed ? nullptr : find_row(zone.cap_rows());
+  const RowIndex* cum_row_idx =
+      windowed ? find_row(zone.cumulative_rows()) : nullptr;
 
+  // Cost mode: the zone's absolute price (no tax when unset).  Emissions
+  // objective: the zone weight relative to the reference zone
+  // (1 when the zone has no price).
   const bool emissions_mode = sc.options().is_emissions_objective();
   const auto stage_price = zone.param_price(stage.uid());
-  double effective_price = 0.0;
-  if (stage_price) {
-    effective_price = *stage_price;
-  } else if (emissions_mode) {
-    effective_price = 1.0;
-  }
+  const double effective_price = emissions_mode
+      ? emission_objective_weight(sc, zone, stage.uid())
+      : stage_price.value_or(0.0);
   const bool has_tax = (effective_price != 0.0);
 
   const auto pool_fk = zone.emission_zone().allowance_pool;
@@ -325,6 +350,10 @@ bool EmissionSourceLP::add_to_lp(const SystemContext& sc,
       if (cap_row_idx != nullptr) {
         const auto existing = lp.get_coeff(*cap_row_idx, col);
         lp.set_coeff(*cap_row_idx, col, existing + alpha_block);
+      }
+      if (cum_row_idx != nullptr) {
+        const auto existing = lp.get_coeff(*cum_row_idx, col);
+        lp.set_coeff(*cum_row_idx, col, existing - alpha_block);
       }
 
       // ── Carbon tax (price or emissions_mode) ──────────────────────

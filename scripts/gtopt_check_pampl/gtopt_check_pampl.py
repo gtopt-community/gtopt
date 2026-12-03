@@ -35,6 +35,7 @@ from gtopt_check_pampl._checks import (
     compute_stats,
     run_all_checks,
 )
+from gtopt_check_pampl._limits import check_bytes
 from gtopt_check_pampl._config import (
     CHECK_DEFAULTS,
     _AI_DEFAULT_PROVIDER,
@@ -130,12 +131,29 @@ def check_pampl(
             return 2
 
         try:
-            source = p.read_text(encoding="utf-8")
+            data = p.read_bytes()
         except OSError as exc:
             print(f"Error: cannot read file: {exc}", file=sys.stderr)
             return 2
 
         filename = str(p)
+        # Size and encoding first (gtopt's pampl_limits): a file that is
+        # not UTF-8 used to crash the checker with UnicodeDecodeError.
+        decoded, issues = check_bytes(data)
+        if decoded is None:
+            all_findings.extend(
+                Finding(
+                    check_id="limits",
+                    severity=Severity.CRITICAL,
+                    message=issue.message,
+                    action=issue.action,
+                    line=issue.line,
+                    file=filename,
+                )
+                for issue in issues
+            )
+            continue
+        source = decoded
 
         if info_only:
             stats = compute_stats(source, filename)

@@ -380,7 +380,7 @@ def test_solution_reader_skips_foreign_keys() -> None:
 def test_mdb_table_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     script = tmp_path / "mdb-export"
     script.write_text(
-        '#!/bin/sh\nif [ "$2" = bad ]; then exit 3; fi\nprintf "a,b\\n1,2\\n"\n'
+        '#!/bin/sh\nif [ "$3" = bad ]; then exit 3; fi\nprintf "a,b\\n1,2\\n"\n'
     )
     script.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")

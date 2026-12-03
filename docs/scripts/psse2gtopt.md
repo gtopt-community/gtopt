@@ -105,7 +105,7 @@ gtopt --lp-only -s gtopt_case/gtopt_case.json
 | `--ldm PATH`                  | —        | LDM (Lista de Mérito) `.xlsx` → rank-based merit-order gcost   |
 | `--gen-costs CSV`             | —        | Per-unit cost overlay (`bus,id[,pmax],mw1,cost1,…`), see below |
 | `--line-limits CSV`           | —        | Per-branch rating overlay (`from,to,ckt,tmax`), see below      |
-| `--demand-fail-cost $/MWh`    | `1000`   | Unserved-energy penalty                                       |
+| `--demand-fail-cost $/MWh`    | unset    | Unserved-energy penalty; unset, gtopt's default (1000)       |
 | `--scale-objective N`         | `1000`   | Objective scaling divisor for numerics                        |
 | `--single-bus`                | off      | Copper-plate single-bus planning (no lines)                   |
 | `--info`                      | off      | Print case summary and exit                                   |

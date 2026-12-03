@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from gtopt_shared.time_grid import TimeGrid
+
 from sienna2gtopt._reader import SiennaBus, SiennaGen
 
 
@@ -20,11 +22,8 @@ DEFAULT_HORIZON_HOURS = 24
 
 
 def make_simulation(hours: int = DEFAULT_HORIZON_HOURS) -> dict[str, Any]:
-    return {
-        "block_array": [{"uid": h + 1, "duration": 1.0} for h in range(hours)],
-        "stage_array": [{"uid": 1, "first_block": 0, "count_block": hours}],
-        "scenario_array": [{"uid": 0, "probability_factor": 1.0}],
-    }
+    """One stage of ``hours`` 1-hour blocks, one scenario (uid 1)."""
+    return TimeGrid(hours).simulation()
 
 
 def make_bus_array(buses: list[SiennaBus]) -> list[dict[str, Any]]:

@@ -8,6 +8,8 @@
  */
 
 #include <filesystem>
+#include <string_view>
+#include <utility>
 
 #include <gtopt/cascade_method.hpp>
 #include <gtopt/monolithic_method.hpp>
@@ -46,6 +48,8 @@ namespace
   sddp_opts.stationary_window = options.sddp_stationary_window();
   sddp_opts.convergence_confidence = options.sddp_convergence_confidence();
   sddp_opts.stationary_gap_ceiling = options.sddp_stationary_gap_ceiling();
+  sddp_opts.stationary_gap_floor = options.sddp_stationary_gap_floor();
+  sddp_opts.stationary_bound = options.sddp_stationary_bound();
   sddp_opts.terminal_failure_threshold =
       options.sddp_terminal_failure_threshold();
   sddp_opts.forward_fail_stop = options.sddp_forward_fail_stop();
@@ -85,6 +89,11 @@ namespace
   sddp_opts.aperture_solve_mode = options.sddp_aperture_solve_mode();
   sddp_opts.aperture_screen_count = options.sddp_aperture_screen_count();
   sddp_opts.aperture_seed_basis = options.sddp_aperture_seed_basis();
+  sddp_opts.aperture_infeasibility = options.sddp_aperture_infeasibility();
+  sddp_opts.aperture_fcut_sharing = options.sddp_aperture_fcut_sharing();
+  sddp_opts.aperture_fcut_after_drops =
+      options.sddp_aperture_fcut_after_drops();
+  sddp_opts.feasibility_cut_links = options.sddp_feasibility_cut_links();
   sddp_opts.basis_cross_mode = options.sddp_basis_cross_mode();
   sddp_opts.max_cuts_per_phase = options.sddp_max_cuts_per_phase();
   sddp_opts.cut_prune_interval = options.sddp_cut_prune_interval();
@@ -93,6 +102,7 @@ namespace
   sddp_opts.max_stored_cuts = options.sddp_max_stored_cuts();
   sddp_opts.low_memory_mode = options.sddp_low_memory();
   sddp_opts.memory_codec = options.sddp_memory_codec();
+  sddp_opts.memory_checksum = options.sddp_memory_checksum();
   sddp_opts.scale_alpha = options.sddp_scale_alpha();
 
   // Cut sharing and files.  Place the cuts directory inside the output
@@ -100,6 +110,8 @@ namespace
   sddp_opts.cut_sharing = options.sddp_cut_sharing_mode_enum();
   sddp_opts.forward_sampling = options.sddp_forward_sampling_mode_enum();
   sddp_opts.integer_cuts = options.sddp_integer_cuts_mode_enum();
+  sddp_opts.strengthened_mip_time_limit =
+      options.sddp_strengthened_mip_time_limit();
   // Markov-chain configuration (consulted only under
   // cut_sharing = markov; validated by SDDPMethod::initialize_solver).
   sddp_opts.markov = make_markov_config(options.sddp_markov_states(),
@@ -195,6 +207,27 @@ std::unique_ptr<PlanningMethod> make_planning_method(
     SPDLOG_WARN("Options: {}", w);
   }
 
+  // The in-process AC checks run after each monolithic (scene, phase)
+  // solve only (`PlanningLP::resolve_scene_phases`); the SDDP / cascade
+  // solve paths do not call them, so say so instead of a silent no-op.
+  const auto warn_ac_monolithic_only = [&](std::string_view method)
+  {
+    const auto& mo = options.model_options();
+    for (const auto& [key, value] :
+         {std::pair {std::string_view {"ac_check"}, mo.ac_check},
+          std::pair {std::string_view {"ldf_ac_check"}, mo.ldf_ac_check}})
+    {
+      if (value && *value != "off") {
+        SPDLOG_WARN(
+            "model_options.{} = {} is monolithic-only; method = {} skips "
+            "it (no AC check, no derate / SLP)",
+            key,
+            *value,
+            method);
+      }
+    }
+  };
+
   if (options.method_type_enum() == MethodType::sddp) {
     // SDDP requires at least 2 phases; fall back to monolithic for 0 or 1.
     if (num_phases > 0 && num_phases < 2) {
@@ -202,6 +235,7 @@ std::unique_ptr<PlanningMethod> make_planning_method(
           "SDDP requested but only {} phase(s); using monolithic solver",
           num_phases);
     } else {
+      warn_ac_monolithic_only("sddp");
       return std::make_unique<SDDPPlanningMethod>(build_sddp_options(options));
     }
   }
@@ -212,6 +246,7 @@ std::unique_ptr<PlanningMethod> make_planning_method(
           "Cascade requested but only {} phase(s); using monolithic solver",
           num_phases);
     } else {
+      warn_ac_monolithic_only("cascade");
       auto sddp_opts = build_sddp_options(options);
 
       // Per-cascade extension: gather cascade-level options.

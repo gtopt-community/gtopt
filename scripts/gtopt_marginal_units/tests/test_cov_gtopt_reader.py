@@ -289,6 +289,17 @@ def test_is_cogen_layers(gen: dict[str, Any], expected: bool):
         ({"fuel": {"uid": 1}}, "hydro"),
         ({"fuel": {"uid": 9}}, "thermal"),
         ({"fuel": 2.5}, "thermal"),
+        # Flat plp2gtopt / PLP technology tags.
+        ({"type": "solar"}, "profile"),
+        ({"type": "wind"}, "profile"),
+        ({"type": "geothermal"}, "profile"),
+        ({"type": "hydro_ror"}, "hydro"),
+        ({"type": "hydro_reservoir"}, "hydro"),
+        ({"type": "embalse"}, "hydro"),
+        ({"type": "serie"}, "hydro"),
+        ({"type": "bateria"}, "battery"),
+        ({"type": "gas"}, "thermal"),
+        ({"type": "coal", "fuel": {"uid": 1}}, "hydro"),
     ],
 )
 def test_classify_kind(gen: dict[str, Any], expected: str):

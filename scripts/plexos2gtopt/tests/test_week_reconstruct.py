@@ -21,7 +21,7 @@ from plexos2gtopt.week_reconstruct import (
     revenue_check,
     to_month,
 )
-from plexos2gtopt.week_sampler import ChebyshevSampler, UniformSampler
+from gtopt_shared.week_sampler import ChebyshevSampler, UniformSampler
 
 
 def _cheb_grid(n: int, kind: str = "lobatto") -> NodeGrid:
@@ -180,7 +180,7 @@ def test_masked_solar_reconstruction_and_duality():
     from plexos2gtopt.week_reconstruct import (  # pylint: disable=import-outside-toplevel
         masked_reconstruction_matrix,
     )
-    from plexos2gtopt.week_sampler import (  # pylint: disable=import-outside-toplevel
+    from gtopt_shared.week_sampler import (  # pylint: disable=import-outside-toplevel
         night_nodes,
     )
 
@@ -447,3 +447,12 @@ def test_bounded_generation_rebuild_revenue_gap(n, tol):
     cells = rebuild_energy(gv, grid, 0.5, bounds=(0.0, 100.0))
     assert cells.min() >= 0.0
     assert cells.sum() * 0.5 == pytest.approx(gv @ g.durations, rel=1e-10)
+
+
+def test_week_sampler_alias_is_the_shared_module() -> None:
+    """``plexos2gtopt.week_sampler`` aliases the shared module."""
+    # pylint: disable-next=import-outside-toplevel
+    import gtopt_shared.week_sampler as shared
+    import plexos2gtopt.week_sampler as alias  # pylint: disable=C0415
+
+    assert alias is shared

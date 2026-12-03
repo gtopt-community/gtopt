@@ -1139,6 +1139,7 @@ class HydroMixin:
                     "anchor_gen_ref_invernada": str(cfg.get("central_invernada", "")),
                 },
             )
+        self._inject_maule_agreements_2025(cfg)
         agreement = MauleAgreement(
             dict(cfg),
             stage_parser=stage_parser,
@@ -1156,6 +1157,158 @@ class HydroMixin:
             " + maule.pampl" if "user_constraint_file" in entities else "",
         )
         return entities
+
+    def _inject_maule_agreements_2025(self, cfg: Dict[str, Any]) -> None:
+        """Load ``--maule-agreements`` and the Colbun data it needs.
+
+        Off (nothing injected) unless the option names a file.  Adds the
+        agreements block plus the Colbun ``emax`` (room guarantee), the
+        existence and capacity of its spill column (spill deduction) and
+        the Laguna del Maule natural inflow means (deficit stages).
+        """
+        path = self._wr_options().get("maule_agreements")
+        if not path:
+            return
+        cfg["agreements"] = json.loads(Path(path).read_text(encoding="utf-8"))
+        self._plp_savings_defaults(cfg)
+        colbun = str(cfg.get("central_colbun", ""))
+        for rsv in self.planning["system"].get("reservoir_array", []):
+            if str(rsv.get("name", "")) != colbun:
+                continue
+            if rsv.get("junction") is not None:
+                # the physical savings release leaves this junction
+                cfg.setdefault("colbun_junction", str(rsv["junction"]))
+            # emax may be a Parquet column name; capacity is the scalar.
+            for key in ("emax", "capacity"):
+                if isinstance(rsv.get(key), (int, float)):
+                    cfg.setdefault("colbun_vmax", float(rsv[key]))
+                    break
+            # gtopt emits the drain (spill) column when spillway_cost is
+            # set and spillway_capacity is not <= 0; with a spill_junction
+            # it feeds that junction, otherwise it leaves the system
+            # (PLP SerVer = 0).  Either way it is Colbún's spill.
+            spill_cap = rsv.get("spillway_capacity")
+            cfg["colbun_has_spill"] = bool(rsv.get("spill_junction")) or (
+                rsv.get("spillway_cost") is not None
+                and not (isinstance(spill_cap, (int, float)) and spill_cap <= 0)
+            )
+            for key in ("spillway_capacity", "fmax"):
+                if isinstance(rsv.get(key), (int, float)):
+                    cfg.setdefault("colbun_spill_fmax", abs(float(rsv[key])))
+                    break
+            # savings_seepage: proportional — the stage-start volume of
+            # Colbún is the reference of the savings' seepage share.
+            if isinstance(rsv.get("eini"), (int, float)):
+                cfg.setdefault("colbun_eini", float(rsv["eini"]))
+            break
+        for entity in self.planning["system"].get("reservoir_seepage_array", []):
+            if str(entity.get("reservoir", "")) == colbun:
+                # Colbún's ReservoirSeepage (plpfilemb.dat): the LP's
+                # seepage flow the savings may bear a share of.
+                cfg.setdefault("colbun_seepage_ref", str(entity.get("name", "")))
+                segments = entity.get("segments") or [
+                    {
+                        "slope": entity.get("slope", 0.0),
+                        "constant": entity.get("constant", 0.0),
+                    }
+                ]
+                cfg.setdefault(
+                    "colbun_seepage_segments",
+                    [
+                        {
+                            "volume": float(seg.get("volume", 0.0)),
+                            "slope": float(seg.get("slope", 0.0)),
+                            "constant": float(seg.get("constant", 0.0)),
+                        }
+                        for seg in segments
+                    ],
+                )
+                break
+        q_maule = self._scenario_mean_series(
+            self._hoya_inter_stage_means([str(cfg.get("central_maule", ""))])
+        )
+        if q_maule is not None:
+            cfg["q_afl_maule"] = q_maule
+
+    # PLP hydrological month order of the 12-value plpmaulen.dat blocks.
+    _PLP_MONTHS = (
+        "apr", "may", "jun", "jul", "aug", "sep",
+        "oct", "nov", "dec", "jan", "feb", "mar",
+    )  # fmt: skip
+
+    @classmethod
+    def _plp_savings_defaults(cls, cfg: Dict[str, Any]) -> None:
+        """Fill savings defaults from the CEN 2026-10 plpmaulen.dat blocks.
+
+        Only where the PLP field means what the agreement says, and never
+        over a value given in the agreements file (the text is the
+        source of truth):
+
+        * ``v_ahorro_colbun_ini`` -> ``initial_balance`` at stage 1, with
+          ``initial_balance_source`` recording it as the CEN's reported
+          state (the actual-state input of a rolling monthly run);
+        * ``v_umbral_septiembre`` -> ``deficit_caps.trigger_volume``;
+        * months with ``mod_devolucion_ahorro`` > 0 -> the default
+          season's ``return_months``.
+
+        ``factor_devolucion_max`` (> 1) and ``pct_riego_bajo_umbral``
+        contradict A25 (total delivery <= the Res. 105 curve; absolute
+        deficit caps) and are only reported.
+        """
+        sav = (cfg.get("agreements") or {}).get("savings_2025")
+        if not isinstance(sav, dict) or not sav.get("enabled"):
+            return
+        if cfg.get("v_ahorro_colbun_ini") is not None and "initial_balance" not in sav:
+            # The actual state of the account as the CEN reports it in its
+            # monthly PLP base (a reported value, not an agreement term);
+            # it is the balance at the start of the run (stage 1).
+            sav["initial_balance"] = float(cfg["v_ahorro_colbun_ini"])
+            sav.setdefault(
+                "initial_balance_source",
+                "CEN plpmaulen.dat v_ahorro_colbun_ini (reported, stage 1)",
+            )
+            _logger.info(
+                "maule savings: initial balance %.4g hm3 from the CEN base"
+                " (plpmaulen.dat v_ahorro_colbun_ini, reported)",
+                sav["initial_balance"],
+            )
+        dcfg = sav.get("deficit_caps")
+        if cfg.get("v_umbral_septiembre") is not None and (
+            dcfg is None or isinstance(dcfg, dict)
+        ):
+            dcfg = sav.setdefault("deficit_caps", {}) if dcfg is None else dcfg
+            dcfg.setdefault("trigger_volume", float(cfg["v_umbral_septiembre"]))
+        mod = cfg.get("mod_devolucion_ahorro")
+        if isinstance(mod, list) and len(mod) == len(cls._PLP_MONTHS):
+            months = [m for m, v in zip(cls._PLP_MONTHS, mod) if float(v) > 0.0]
+            seasons = sav.setdefault("seasons", {})
+            default = seasons.setdefault("default", {})
+            if months and "apr" not in months and "return_months" not in default:
+                # A25: the savings are usable up to 30 April; PLP's
+                # mod_devolucion_ahorro stops in March.  The window
+                # (and the default level rate) runs to the text's end.
+                months.append("apr")
+                _logger.info(
+                    "maule savings: return window from plpmaulen.dat"
+                    " mod_devolucion_ahorro (%s) extended to 30 Apr (A25)",
+                    ", ".join(months[:-1]),
+                )
+            if months:
+                default.setdefault("return_months", months)
+        factor = cfg.get("factor_devolucion_max")
+        if factor is not None and float(factor) > 1.0:
+            _logger.warning(
+                "maule savings: plpmaulen.dat factor_devolucion_max=%s is not"
+                " applied — A25 caps the total delivery at the Res. 105"
+                " curve (return <= return_pct x curve).",
+                factor,
+            )
+        if cfg.get("pct_riego_bajo_umbral") is not None:
+            _logger.warning(
+                "maule savings: plpmaulen.dat pct_riego_bajo_umbral is not"
+                " applied — the deficit caps are the A25 absolute values"
+                " (deficit_caps.caps)."
+            )
 
     def _flow_element_name(self, name: str) -> str | None:
         """Return the gtopt Flow element named *name* (case-insensitive)."""

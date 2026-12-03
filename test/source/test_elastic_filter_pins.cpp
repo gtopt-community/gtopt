@@ -5,16 +5,21 @@
  *            builders, from the 2026-07 code review:
  *
  *  - P0-A: an all-upper-degenerate cut family (every contributing link
- *    clamps at source_upp) must result in NO installed cut.
- *    `build_multi_cuts` implements the drop (family cleared);
- *    `build_feasibility_cut_physical` only WARNs and still returns the
- *    degenerate row — that pin is marked may_fail with FIXME(P0-A).
+ *    clamps at source_upp).  `build_multi_cuts` drops the per-link
+ *    family; `build_feasibility_cut_physical` WARNs and returns the
+ *    aggregated row, which is the valid L-shaped feasibility cut (the
+ *    forward pass installs it as the P0-B fallback when the multi-cut
+ *    family comes back empty).  "Every state at its max" is a
+ *    reachable master point, not proof of infeasibility, so the row is
+ *    pinned as valid rather than expected empty.
  *  - Partial degeneracy must NOT drop the family: interior-landing
  *    links keep their (correct) cuts.
  *  - Single-link cut arithmetic: source >= elastic-optimal dep value.
  *  - Zero-activation robustness: feasible pinned trials produce no
- *    cut and no crash (the PLP dx filter guards both builders against
- *    degenerate dual noise on inactive fixing rows).
+ *    cut and no crash (the PLP dx filter guards `build_multi_cuts`, and
+ *    `build_feasibility_cut_physical` under `feasibility_cut_links =
+ *    plp`, against degenerate dual noise on inactive fixing rows; the
+ *    default `all` rule keeps priced zero-slack links).
  *
  * NaN-dual injection (review item P0 NaN guard) is NOT testable from
  * here without production plumbing: `build_multi_cuts` /
@@ -228,16 +233,19 @@ TEST_CASE(  // NOLINT
 
 TEST_CASE(  // NOLINT
     "elastic pins — all-upper-degenerate family: "
-    "build_feasibility_cut_physical must signal no-usable-cut"
-    * doctest::may_fail())
+    "build_feasibility_cut_physical returns the valid aggregated cut")
 {
-  // FIXME(P0-A): source/benders_cut.cpp:433 —
-  // build_feasibility_cut_physical detects the all-upper-degenerate
-  // family (BoxEdgeStats::all_upper_degenerate), WARNs... and then
-  // STILL RETURNS the degenerate row `pi1*s1 + pi2*s2 >= pi*200`,
-  // which the forward-pass fallback installs.  Correct behavior
-  // (mirroring build_multi_cuts): return an empty/no-op row so no cut
-  // is installed and the caller declares infeasibility directly.
+  // The 2026-07 review (P0-A) asked for an EMPTY row here, mirroring
+  // build_multi_cuts, so the caller would declare infeasibility.  That
+  // expectation is wrong: the downstream region {s1 + s2 >= 200} with
+  // s in [0, 100]^2 is the single point (100, 100), which a master can
+  // reach.  The aggregated row `pi1 s1 + pi2 s2 >= pi1 100 + pi2 100`
+  // is the classical L-shaped feasibility cut (Birge & Louveaux 2011,
+  // §5.1): it removes the trial and keeps every feasible state.
+  // Returning nothing would either loop on the same trial or declare a
+  // feasible scene infeasible.  The forward pass relies on this row as
+  // the P0-B fallback when build_multi_cuts drops the family
+  // (sddp_forward_pass.cpp, `mc_added == 0`).
   TwoLinkDemandFixture fx {10.0, 10.0, 200.0};
 
   auto elastic =
@@ -248,11 +256,21 @@ TEST_CASE(  // NOLINT
   auto cut = build_feasibility_cut_physical(
       fx.links, el.link_infos, el.clone, kPinCutCoeffEps, 0);
 
-  // No usable cut: an empty coefficient map is the no-op signal
-  // callers check before installing.  Currently FAILS — the row comes
-  // back with both coefficients set and rhs flooring both states at
-  // emax simultaneously.
-  CHECK(cut.cmap.empty());
+  REQUIRE(cut.cmap.contains(ColIndex {99}));
+  REQUIRE(cut.cmap.contains(ColIndex {100}));
+  const double pi1 = cut.cmap.at(ColIndex {99});
+  const double pi2 = cut.cmap.at(ColIndex {100});
+  CHECK(pi1 > 0.0);
+  CHECK(pi2 > 0.0);
+  // Both links clamp at source_upp = 100: rhs = 100 (pi1 + pi2).
+  CHECK(cut.lowb == doctest::Approx(100.0 * (pi1 + pi2)));
+
+  const auto lhs = [&](double s1, double s2)
+  { return (pi1 * s1) + (pi2 * s2); };
+  // Removes the infeasible trial (10, 10)...
+  CHECK(lhs(10.0, 10.0) < cut.lowb - 1e-6);
+  // ...and keeps the only feasible state (100, 100).
+  CHECK(lhs(100.0, 100.0) >= cut.lowb - 1e-6);
 }
 
 // ---------------------------------------------------------------------------

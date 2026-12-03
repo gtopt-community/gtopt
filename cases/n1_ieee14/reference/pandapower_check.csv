@@ -1,0 +1,6 @@
+variant,max_abs_flow_diff_mw,within_1e-6
+ieee14_base,1.1e-13,1
+ieee14_n1_ste,1.7e-13,1
+ieee14_n1_lte,1.8e-13,1
+ieee14_n1_normal,1.8e-13,1
+ieee14_n1_auto,1.7e-13,1

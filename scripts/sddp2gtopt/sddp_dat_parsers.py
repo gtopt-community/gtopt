@@ -552,7 +552,7 @@ def parse_bus_load_factors(
         val = to_float(toks[-2])
         if None in (bus, lcod, blk, val) or date is None:
             continue
-        assert bus is not None and lcod is not None and blk is not None
+        assert bus is not None and lcod is not None and blk is not None  # noqa: S101 - invariant / type narrowing
         out.setdefault((lcod, date), {}).setdefault(blk, {})[bus] = val or 0.0
     return out
 
@@ -564,7 +564,7 @@ def parse_load_classes(path: str | Path) -> dict[int, str]:
         toks = ln.split()
         if len(toks) >= 2 and to_int(toks[0]) is not None:
             code = to_int(toks[0])
-            assert code is not None
+            assert code is not None  # noqa: S101 - invariant / type narrowing
             out[code] = toks[1]
     return out
 

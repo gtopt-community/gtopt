@@ -10,6 +10,7 @@ The functions here are the public façade used by
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import os
 from pathlib import Path
@@ -20,21 +21,32 @@ from gtopt_shared.sanity_report import run_sanity_report
 
 from ._comparison import compare_plexos_bundle
 from ._defaults import resolve_default_emissions_file
+from ._contingency import apply_contingency_options, security_families_off
+from ._drop_reserves import ReserveDropReport, drop_reserves
+from ._empty_uc import EmptyUcDrop, drop_empty_user_constraints
+from ._loss_method import log_loss_model, loss_model_record, plexos_loss_model
 from ._horizon import HorizonOptions, apply_horizon
 from ._plexos_versions import detect_version, is_solution_db, resolve_version
 from ._native_reserve import NativeReserveOptions, apply_native_reserve
+from ._provision_off import apply_provision_off_caps
+from ._reserve_ucs import apply_reserve_uc_policy, native_footprint
 from ._provision_split import CapLookup, split_provisions_by_family
 from ._renewable_floor import free_renewable_floors
+from ._reserve_structure import RESERVE_CLASSIFICATION_MODES
 from .gtopt_writer import (
     build_planning,
     build_provenance,
     filter_user_constraints,
     parse_water_value_factor,
+    prune_orphan_decision_variables,
+    set_profile_pad_mode,
+    uc_selected,
     write_boundary_cut_csv,
     write_planning,
     write_provenance,
     write_user_constraint_pampl,
 )
+from .entities import PlexosCase, UserConstraintStats
 from ._reserve_load import (
     LoadFactorEstimate,
     parse_case_date,
@@ -243,6 +255,7 @@ def _materialise_plexos_model(bundle: Any, options: dict[str, Any]) -> None:
     bundle._extra_cleanup.append(tmp)  # pylint: disable=protected-access
     bundle.root = Path(tmp.name)
     bundle.materialised_model = mopts.model
+    bundle.model_object_data_files = report.object_data_files
     options["_plexos_model_report"] = report.as_dict()
 
 
@@ -338,6 +351,107 @@ def _densify_change_point_csvs(bundle: PlexosBundle) -> None:
         start.date(),
         days,
         len(done),
+    )
+
+
+# pylint: disable-next=too-many-arguments,too-many-positional-arguments
+def _certify_boundary_cut(
+    csv_path: Path,
+    planning: dict[str, Any],
+    options: dict[str, Any],
+    bundle: PlexosBundle,
+    input_path: Path,
+    accdb: Path | None,
+) -> str:
+    """Audit manifest (+ signature) of ``boundary_cuts.csv``.
+
+    Origin ``plexos``; signed (``imported``, or ``validated`` after
+    ``--cut-validate``) with ``--cut-sign-key``, else ``uncertified`` with
+    a warning.  The cuts are in the case's own units (CMD, $/CMD), so the
+    FutureCost element loads them as written (``cut_splice = off``); the
+    manifest still records the units for reuse in another case.
+    ``--no-cut-manifest`` skips it.  Returns the cut file name the
+    FutureCost element must load (``boundary_cuts.parquet`` under
+    ``--cut-format parquet``).
+    """
+    if not options.get("cut_manifest", True) or not csv_path.is_file():
+        return csv_path.name
+    # pylint: disable-next=import-outside-toplevel
+    from gtopt_cuts.converter import load_sign_key
+
+    # pylint: disable-next=import-outside-toplevel
+    from gtopt_cuts.plexos import certify_plexos_boundary_cuts
+
+    # pylint: disable-next=import-outside-toplevel
+    from plexos2gtopt import __version__ as plexos2gtopt_version
+
+    sources = [bundle.xml_path]
+    if bundle.has("Hydro_StoWaterValues.csv"):
+        sources.append(bundle.csv("Hydro_StoWaterValues.csv"))
+    if accdb is not None:
+        sources.append(accdb)
+    if input_path.is_file():
+        sources.append(input_path)
+    validate = None
+    if options.get("cut_validate"):
+        validate = (
+            Path(options["cut_validate"]),
+            os.environ.get("GTOPT_BIN", "gtopt"),
+        )
+    set_future_cost_fields(planning, {"cut_splice": "off"})
+    out = certify_plexos_boundary_cuts(
+        csv_path,
+        planning=planning,
+        source_files=sources,
+        bundle_source=input_path.name,
+        plexos_model=bundle.materialised_model,
+        water_value_factor=parse_water_value_factor(
+            options.get("water_value_factor")
+            or os.environ.get("GTOPT_WATER_VALUE_FACTOR")
+        ),
+        version=plexos2gtopt_version,
+        sign_key=load_sign_key(options.get("cut_sign_key")),
+        validate=validate,
+        cut_format=options.get("cut_format") or "text",
+    )
+    return out.name
+
+
+def _drop_empty_ucs(
+    case: PlexosCase, *, enabled: bool
+) -> tuple[PlexosCase, list[EmptyUcDrop]]:
+    """``case`` without its constant (no element term) user constraints,
+    plus the dropped rows; unchanged when ``enabled`` is False."""
+    if not enabled:
+        return case, []
+    kept, drops = drop_empty_user_constraints(case.user_constraints)
+    if not drops:
+        return case, []
+    return dataclasses.replace(case, user_constraints=kept), drops
+
+
+def structural_uc_families(case: PlexosCase, mode: str) -> dict[str, str]:
+    """UC name -> structural family (``--plexos-reserve-classification``).
+
+    ``structural`` (default) returns the families the parser found
+    from the PLEXOS coefficient memberships
+    (:attr:`UserConstraintSpec.family`); ``legacy`` returns ``{}`` so every
+    row is classified by name, as before.
+    """
+    if mode not in RESERVE_CLASSIFICATION_MODES:
+        raise ValueError(f"unknown reserve classification {mode!r}")
+    if mode == "legacy":
+        return {}
+    return {uc.name: uc.family for uc in case.user_constraints if uc.family}
+
+
+def _with_empty_uc_count(case: PlexosCase, n_dropped: int) -> PlexosCase:
+    """Record ``n_dropped`` on ``case.uc_stats`` for the conversion funnel."""
+    if n_dropped == 0:
+        return case
+    stats = case.uc_stats or UserConstraintStats()
+    return dataclasses.replace(
+        case, uc_stats=dataclasses.replace(stats, empty_uc_dropped=n_dropped)
     )
 
 
@@ -561,6 +675,23 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
             bundle.accdb_path = resolved_accdb
             bundle.accdb_cache_dir = cache_dir
 
+        if resolved_accdb is not None and options.get(
+            "plexos_fuel_caps_from_res", True
+        ):
+            # Default: read ONLY the FueMaxOff* fuel-cap RHS values from the
+            # RES (nothing else of the solution enters the case unless a
+            # --use-plexos-* flag asks for it).
+            from .plexos_block_layout import (
+                read_fuel_offtake_constraints_from_accdb,
+            )
+
+            bundle.fuel_offtake_records = read_fuel_offtake_constraints_from_accdb(
+                resolved_accdb
+            )
+        if resolved_accdb is not None and bundle.accdb_path is None:
+            # Path only (no table dump): lets the ``= 0`` shutoff rule check
+            # which constraints PLEXOS kept (``--plexos-zero-uc-shutoff``).
+            bundle.accdb_path = resolved_accdb
         if options.get("plexos_model"):
             _materialise_plexos_model(bundle, options)
         case = extract_case(
@@ -572,12 +703,20 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
                 options.get("cf_comp_equality") or options.get("plexos_legacy")
             ),
             period_rhs_mode=str(options.get("plexos_period_rhs") or "prorate"),
+            rhs_period_resolution=str(
+                options.get("plexos_rhs_period_resolution") or "plexos"
+            ),
+            row_resolution=str(options.get("plexos_row_resolution") or "plexos"),
             # PLEXOS Sense 0 is an equality; written ``=`` only in native
             # mode (its balances carry both slacks), ``>=`` in uc mode.
             sense_zero_op=(
                 ">=" if options.get("reserve_model", "native") == "uc" else "="
             ),
             lng_inflexible_mode=str(options.get("lng_inflexible_mode") or "storage"),
+            bess_simultaneous_mode=str(
+                options.get("bess_simultaneous_mode") or "ignore"
+            ),
+            aux_batteries=str(options.get("plexos_aux_batteries") or "drop"),
             lng_value_source=str(options.get("lng_inflexible_value") or "bundle"),
             lng_diesel_cost=options.get("lng_inflexible_diesel_cost"),
             lng_cuts_file=options.get("lng_inflexible_cuts"),
@@ -585,6 +724,16 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
             gas_refill=str(options.get("gas_refill") or "instant"),
             gas_usable=str(options.get("gas_usable") or "capacity"),
             soft_unpenalised_constraints=options.get("soft_unpenalised_constraints"),
+            fuel_day_caps=str(options.get("plexos_fuel_day_caps") or "daily"),
+            fuel_caps_from_res=bool(options.get("plexos_fuel_caps_from_res", True)),
+            hard_flow_penalty=str(options.get("plexos_hard_flow_penalty") or "hard"),
+            never_drain_reservoirs=frozenset(
+                n.strip()
+                for n in str(options.get("plexos_never_drain") or "").split(",")
+                if n.strip()
+            ),
+            zero_uc_shutoff=str(options.get("plexos_zero_uc_shutoff") or "cause"),
+            zero_values=str(options.get("plexos_zero_values") or "explicit"),
         )
         # Cross-reference PLP's ``embalses.csv`` to patch any reservoir
         # the PLEXOS XML omits but a water-value slope still references
@@ -602,6 +751,7 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
         horizon_opts, solution, load_est = _prepare_solution_consumers(
             options, bundle, case, input_path, resolved_accdb
         )
+        pre_native = case
         if options.get("bess_reserve", "native") == "native":
             from ._bess_reserve import apply_native_bess_reserve
 
@@ -613,9 +763,17 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
             NativeReserveOptions.from_options(options),
             db_loader=lambda: _load_reserve_db(bundle),
         )
+        # What the native passes built (zones, replaced rows, own rows):
+        # --plexos-reserve-ucs auto drops the PLEXOS reserve rows only then.
+        native_fp = native_footprint(pre_native, case)
         # One provision per reserve family with shared headroom (PLEXOS:
         # one provision per Reserve); per-family CFdata caps.
         case = split_provisions_by_family(case, caps=_family_cap_lookup(bundle))
+        # Rows that only force provisions to 0 (``r <= 0``) become
+        # ``urmax`` / ``drmax`` = 0 on those provisions (inactive stubs).
+        case = apply_provision_off_caps(
+            case, str(options.get("plexos_provision_off") or "native")
+        )
         # Reserve Units variables whose rows were replaced (native) or
         # dropped are held only by their own linking rows: remove them.
         case = prune_unreferenced_reserve_units(case)
@@ -649,8 +807,17 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
             _cogen_names, _cogen_all = _cogen_must_run_opt
         else:
             _cogen_names, _cogen_all = frozenset(), False
+        # Constraints left with no element term on the LHS (constant
+        # stubs such as ``0 <= 0``) are rejected by gtopt; drop them before
+        # writing (``--no-plexos-drop-empty-uc`` keeps the old emission).
+        # ``case`` keeps the detected set for the PLEXOS-side comparison.
+        planning_case, empty_uc_drops = _drop_empty_ucs(
+            case, enabled=bool(options.get("plexos_drop_empty_uc", True))
+        )
+        case = _with_empty_uc_count(case, len(empty_uc_drops))
+        set_profile_pad_mode(str(options.get("plexos_profile_pad") or "fill"))
         planning = build_planning(
-            case,
+            planning_case,
             name=planning_name,
             default_uc_penalty=options.get("default_uc_penalty"),
             lp_relax=bool(options.get("lp_relax", False)),
@@ -661,6 +828,7 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
             loss_cost_eps=options.get("loss_cost_eps"),
             loss_secant_segments=options.get("loss_secant_segments"),
             line_losses_mode=options.get("line_losses_mode"),
+            line_losses_pwl=options.get("line_losses_pwl"),
             write_out=options.get("write_out"),
             cogen_must_run=_cogen_names,
             cogen_must_run_all=_cogen_all,
@@ -671,6 +839,33 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
                 options.get("water_value_factor")
                 or os.environ.get("GTOPT_WATER_VALUE_FACTOR")
             ),
+            startup_ramp_mode=str(options.get("plexos_startup_ramp") or "duration"),
+            max_starts_mode=str(options.get("plexos_max_starts") or "all"),
+        )
+        # PLEXOS Transmission loss settings next to the gtopt loss mode
+        # (reported only; the LP is not changed).
+        _loss_db = _load_reserve_db(bundle)
+        loss_model = plexos_loss_model(
+            _loss_db.transmission_attrs if _loss_db is not None else {}
+        )
+        log_loss_model(
+            loss_model,
+            options.get("line_losses_mode"),
+            options.get("line_losses_pwl"),
+        )
+        # ``--reserves off``: diagnostic reserve-free case (default keep).
+        reserve_drop: ReserveDropReport | None = (
+            drop_reserves(planning)
+            if str(options.get("reserves") or "keep") == "off"
+            else None
+        )
+        # --contingency-mode / --plexos-sd-limits: gtopt's endogenous N-1
+        # replaces the SD_* security rows (dropped with the UC families).
+        contingency_report = apply_contingency_options(
+            planning,
+            mode=str(options.get("contingency_mode") or "off"),
+            sd_limits=options.get("plexos_sd_limits"),
+            contingency_file=options.get("contingency_file"),
         )
         apply_uc_cycle(
             planning,
@@ -721,6 +916,16 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
                 # boundary cuts for every method.  Default mode is
                 # ``separated`` (loads), so the filename alone enables it.
                 set_future_cost_fields(planning, {"cuts_file": cut_file})
+                certified = _certify_boundary_cut(
+                    output_dir / cut_file,
+                    planning,
+                    options,
+                    bundle,
+                    input_path,
+                    resolved_accdb,
+                )
+                if certified != cut_file:
+                    set_future_cost_fields(planning, {"cuts_file": certified})
 
         # Seed the monolithic UC solve with a domain-rule-guided starting
         # commitment (the MIP warm-start pipeline: relax -> round ->
@@ -750,6 +955,35 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
 
             only = _fam_set("pampl_uc_only") or None
             off_fams = _fam_set("pampl_uc_off")
+            # Structural families (reserve rows found from their PLEXOS
+            # coefficient memberships); 'legacy' = name rules only.
+            uc_fams = structural_uc_families(
+                case, str(options.get("plexos_reserve_classification") or "structural")
+            )
+            uc_before = list(uc_arr)
+            # The PLEXOS reserve rows go when native reserves replace them
+            # (--plexos-reserve-ucs; explicit --pampl-uc-only/-off win).
+            uc_arr = apply_reserve_uc_policy(
+                uc_arr,
+                uc_fams,
+                mode=str(options.get("plexos_reserve_ucs") or "auto"),
+                reserve_model=str(options.get("reserve_model") or "native"),
+                footprint=native_fp,
+                explicit_selection=only is not None or bool(off_fams),
+            )
+            # --plexos-sd-limits replace: the endogenous N-1 replaces the
+            # SD_* rows (after the reserve policy, which reads the user's
+            # explicit selection only).
+            off_fams |= security_families_off(contingency_report["sd_limits"])
+            uc_kept = (
+                []
+                if uc_mode == "off"
+                else [
+                    uc
+                    for uc in uc_arr
+                    if uc_selected(uc, only=only, off=off_fams, families=uc_fams)
+                ]
+            )
 
             emit = str(options.get("uc_emit") or "pampl")
             if emit == "inline":
@@ -762,6 +996,7 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
                     force_penalty=soft_pen,
                     only=only,
                     off=off_fams,
+                    families=uc_fams,
                 )
                 if kept:
                     sys_d["user_constraint_array"] = kept
@@ -779,6 +1014,7 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
                     force_penalty=soft_pen,
                     only=only,
                     off=off_fams,
+                    families=uc_fams,
                 )
                 if pampl_files:
                     sys_d["user_constraint_files"] = pampl_files
@@ -786,6 +1022,10 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
                     sys_d["user_constraint_array"] = json_rem
                 else:
                     sys_d.pop("user_constraint_array", None)
+            # Decision variables only the dropped rows used
+            # (--no-plexos-prune-orphan-dv keeps them).
+            if options.get("plexos_prune_orphan_dv", True):
+                prune_orphan_decision_variables(sys_d, uc_before, uc_kept)
 
         # Optional emissions fill-in (master switch ``--emissions``).
         # PLEXOS-XML-shipped CO2 factors always win; this step only
@@ -871,10 +1111,31 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
                 ),
                 only_emissions=only_emissions,
                 carbon_price=options.get("carbon_price"),
+                ghg_weights=options.get("ghg_weights") or "gwp100",
             )
             import_buses = list(options.get("emission_import_buses") or [])
             if import_buses:
                 split_import_emission_zones(planning, import_buses)
+
+            # Social prices of emissions; off by default.
+            if (options.get("carbon_price_schedule") or "off") != "off" or (
+                options.get("local_pollutants") or "off"
+            ) != "off":
+                from gtopt_shared.social_costs import (  # noqa: PLC0415
+                    apply_social_costs_from_options,
+                )
+
+                out_dir = options.get("output_dir")
+                apply_social_costs_from_options(
+                    planning,
+                    options,
+                    emissions_file=(
+                        Path(emissions_src) if emissions_src is not None else None
+                    ),
+                    report_path=(
+                        Path(out_dir) / "social_costs_report.json" if out_dir else None
+                    ),
+                )
 
         # Topology-driven reservoir extraction-flow estimate (shared with
         # plp2gtopt): replace the generic C++ ReservoirLP -9000/6000 m³/s
@@ -923,7 +1184,9 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
 
         # Conversion-provenance sidecar (F5): documents each gtopt
         # element class's PLEXOS source, units, and transforms.
-        provenance = build_provenance(planning, source_bundle=input_path.name)
+        provenance = build_provenance(
+            planning, source_bundle=input_path.name, sources=case.bundle.sources
+        )
         provenance.update(version_provenance)  # "source_format" (shared)
         provenance["plexos_profile"] = plexos_version.as_dict()
         # How unenforced PLEXOS line ratings were modelled (--el0-lines).
@@ -935,6 +1198,8 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
             "pmin_dropped": renewable_floor_report.pmin_dropped,
             "forced_on_dropped": renewable_floor_report.forced_on_dropped,
         }
+        if options.get("source_profile") is not None:
+            provenance["source_profile"] = options["source_profile"]
         provenance["legacy_profile"] = {
             "profile": options.get("legacy_profile"),
             "toggles": list(options.get("legacy_toggles") or ()),
@@ -945,8 +1210,23 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
             "soft_unpenalised_constraints"
         )
         provenance["horizon"] = horizon_report.as_dict()
+        provenance["dropped_empty_user_constraints"] = [
+            {"name": d.name, "reason": d.reason, "infeasible": d.infeasible}
+            for d in empty_uc_drops
+        ]
         if load_est is not None:
             provenance["reserve_load_factor"] = load_est.as_dict()
+        if reserve_drop is not None:
+            provenance["reserves"] = reserve_drop.as_dict()
+        if contingency_report["mode"] != "off" or (
+            contingency_report["sd_limits"] == "replace"
+        ):
+            provenance["contingency"] = contingency_report
+        provenance["plexos_loss_model"] = loss_model_record(
+            loss_model,
+            options.get("line_losses_mode"),
+            options.get("line_losses_pwl"),
+        )
         write_provenance(provenance, output_file.with_suffix(".provenance.json"))
         model_report = options.get("_plexos_model_report")
         if model_report:

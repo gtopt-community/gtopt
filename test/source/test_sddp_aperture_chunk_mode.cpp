@@ -134,8 +134,10 @@ TEST_CASE("resolve_aperture_chunk - default is per_scene")  // NOLINT
 {
   // Mode unset + size unset (0) — and the former "auto" 0 — both resolve
   // to per_scene silently: K = A_max, one task per (scene, phase).
-  constexpr auto r = resolve(std::nullopt, 0);
-  static_assert(r.mode == ApertureChunkMode::per_scene);
+  // The default comes from the defaults file, so it is a run-time value.
+  const auto r = resolve(std::nullopt, 0);
+  CHECK(r.mode == ApertureChunkMode::per_scene);
+  CHECK(r.mode == default_aperture_chunk_mode.value());
   CHECK(r.chunk_size == kAmax);
   CHECK_FALSE(r.legacy_size);
   CHECK_FALSE(r.size_ignored);

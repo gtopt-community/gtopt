@@ -103,15 +103,15 @@ private:
   /// that PlanningOptionsLP picks up the computed value.
   static void auto_scale_theta(Planning& planning);
 
-  /// Compute adaptive energy/flow scales for reservoirs from emax/fmax.
-  /// Injects VariableScale entries into `planning.options.variable_scales`
-  /// for reservoirs that don't already have explicit entries.
-  /// @p solver_infinity is queried from `SolverBackend::infinity()` so
-  /// sentinel values like `fmax=1e30` (meaning "no bound") are not folded
-  /// into col_scale; otherwise they would propagate into Benders cut
-  /// numerics and produce LB compounding (the large hydrothermal case
-  /// regression 2026-04-30).
-  static void auto_scale_reservoirs(Planning& planning, double solver_infinity);
+  /// `model_options.power_scale_mode = "area"`: per-area power base for
+  /// LinDistFlow zones.  Injects per-element `variable_scales` entries
+  /// (`s_a = 1 / median(|kr| + |kx|)`, power of two, clamped to
+  /// [1e-4, 1e3]) for the power columns of each LinDistFlow area
+  /// (boundary lines: `max(s_a, 1)`) and clamps scalar bound sentinels
+  /// of the area to 100x its load + finite generation.  No-op when the
+  /// mode is `off` (default) or the network model is not LinDistFlow.
+  static void auto_scale_power_areas(Planning& planning,
+                                     double solver_infinity);
 
   /// State variable I/O uses the StateVariable map (ColIndex-based)
   /// directly — no column name strings are needed.  This method is
@@ -151,6 +151,26 @@ public:
   /// modes and are not touched.  Static so it can be exercised by unit
   /// tests without standing up a full PlanningLP.
   static void validate_line_reactance(Planning& planning);
+
+  /**
+   * @brief Pick `node_angle` when `cycle_basis` cannot carry the
+   *        disjunctive KVL of every candidate line exactly.
+   *
+   * With `candidate_line_kvl_disjunctive` (default on) and
+   * `kirchhoff_mode = cycle_basis`, a candidate line whose end buses
+   * are NOT joined by firm existing lines (always active, no
+   * `in_service` schedule, no `LineCommitment`, installed capacity > 0)
+   * — e.g. a new bus reached only through candidates — lies in several
+   * fundamental cycles; relaxing them while it is unbuilt would also
+   * drop a loop closed only by built candidates.  Likewise a switchable
+   * line (`LineCommitment`) that lies in more than one fundamental
+   * cycle of the static basis (firm lines first): opening it would
+   * relax loops of the remaining network.  The angle form is exact for
+   * every build and switching pattern, so this pass sets
+   * `model_options.kirchhoff_mode = node_angle` (with a warning naming
+   * the lines).
+   */
+  static void resolve_candidate_kirchhoff_mode(Planning& planning);
 
   /// Median of the per-unit reactance `|X/V²|` over every line with a
   /// nonzero reactance (scalar or first nonzero vector entry; file-backed
@@ -237,12 +257,69 @@ public:
   /// PlanningLP, mirroring `validate_line_reactance`.
   static void auto_scale_loss_link(Planning& planning);
 
+  /// Compute adaptive energy scales for reservoirs from emax
+  /// (`storage_energy_scale`, `StorageScaleBand::upper_only`).
+  /// Injects VariableScale entries into `planning.options.variable_scales`
+  /// for reservoirs that don't already have an explicit entry (per element
+  /// or class-wide).
+  /// @p solver_infinity is queried from `SolverBackend::infinity()` so
+  /// sentinel values like `emax=1e30` (meaning "no bound") are not folded
+  /// into col_scale; otherwise they would propagate into Benders cut
+  /// numerics and produce LB compounding (a regression of
+  /// 2026-04-30).  Static so unit tests can exercise it without standing up
+  /// a full PlanningLP.
+  static void auto_scale_reservoirs(Planning& planning, double solver_infinity);
+
   /// Compute adaptive energy scales for LNG terminals from emax.
-  /// Same `solver_infinity` semantics as `auto_scale_reservoirs`.
+  /// Same rule and `solver_infinity` semantics as `auto_scale_reservoirs`.
   /// Static so unit tests can exercise it without standing up a
   /// full PlanningLP.
   static void auto_scale_lng_terminals(Planning& planning,
                                        double solver_infinity);
+
+  /// Band rule of the storage energy auto-scale
+  /// (`storage_energy_scale`).
+  enum class StorageScaleBand : std::uint8_t
+  {
+    /// Scale only storages larger than `storage_scale_band_hi`
+    /// (reservoirs, LNG terminals: the historical rule).
+    upper_only,
+    /// Scale storages above `storage_scale_band_hi` down AND below
+    /// `storage_scale_band_lo` up, clamped to
+    /// [`storage_scale_min`, `storage_scale_max`] (batteries and the
+    /// other storages).
+    symmetric,
+  };
+
+  /// Upper edge of the "no scaling" band: the reservoir `/1000` divisor.
+  /// A storage of magnitude E > 1000 gets s = 10^ceil(log10(E / 1000)),
+  /// so its LP energy E / s lies in (100, 1000].
+  static constexpr double storage_scale_band_hi = 1000.0;
+  /// Lower edge of the band (symmetric rule only): a storage of magnitude
+  /// E < 1 gets s = 10^floor(log10(E)), so its LP energy lies in [1, 10).
+  static constexpr double storage_scale_band_lo = 1.0;
+  /// Clamp of the symmetric rule.
+  static constexpr double storage_scale_min = 1.0e-3;
+  static constexpr double storage_scale_max = 1.0e6;
+
+  /// Power-of-ten energy scale (`physical = LP × scale`) for a storage of
+  /// physical size @p magnitude (emax, else capacity, ...).  Returns 1.0
+  /// for a non-finite, non-positive or sentinel-infinite magnitude
+  /// (`is_infinity(magnitude, solver_infinity)`) and inside the band
+  /// [`storage_scale_band_lo`, `storage_scale_band_hi`].
+  [[nodiscard]] static double storage_energy_scale(
+      double magnitude, double solver_infinity, StorageScaleBand band) noexcept;
+
+  /// Energy auto-scale of batteries (`model_options.auto_scale_batteries`)
+  /// and of the other StorageLP-based storages — ThermalStorage,
+  /// HydrogenStorage, AmmoniaStorage, AllowancePool
+  /// (`model_options.auto_scale_storage`).  Symmetric rule
+  /// (`StorageScaleBand::symmetric`) on emax, else capacity, else capmax.
+  /// Skips elements with an explicit `variable_scales` energy entry
+  /// (per element or class-wide) and does nothing under
+  /// `auto_scale = false`.  Static so unit tests can exercise it without
+  /// standing up a full PlanningLP.
+  static void auto_scale_storage(Planning& planning, double solver_infinity);
 
   /// Renormalise ``Scenario::probability_factor`` so that the sum
   /// over scenarios contained in *active* scenes (and themselves
@@ -291,6 +368,7 @@ public:
                 validate_line_resistance(planning);
                 validate_power_bounds(planning);
                 validate_line_transmission(planning);
+                resolve_candidate_kirchhoff_mode(planning);
                 auto_scale_theta(planning);
                 auto_scale_loss_link(planning);
                 // Query the default solver's `+infinity` value from the
@@ -331,6 +409,8 @@ public:
                 }();
                 auto_scale_reservoirs(planning, solver_infinity);
                 auto_scale_lng_terminals(planning, solver_infinity);
+                auto_scale_storage(planning, solver_infinity);
+                auto_scale_power_areas(planning, solver_infinity);
                 // Honour the long-standing contract from Scenario.hpp:
                 // "when probability_factor values across all scenarios do
                 // not sum to 1, the solver normalises them internally."
@@ -630,6 +710,10 @@ public:
     std::int64_t aperture_infeasible {0};
     std::int64_t aperture_failed {0};
     int aperture_dropped_last_iteration {0};
+    /// Infeasible apertures replaced by a feasibility cut / that fell
+    /// back to drop because the cut could not be built.
+    std::int64_t aperture_fcuts {0};
+    std::int64_t aperture_fcut_fallbacks {0};
   };
 
   /** @brief Populate the SDDP summary (called by the SDDP solver). */

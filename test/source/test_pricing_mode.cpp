@@ -31,9 +31,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <ranges>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -41,6 +39,7 @@
 #include <doctest/doctest.h>
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/commitment_lp.hpp>
+#include <gtopt/csv_table_writer.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/json/json_commitment.hpp>
 #include <gtopt/json/json_model_options.hpp>
@@ -49,8 +48,10 @@
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/pricing_mode.hpp>
+#include <gtopt/process_util.hpp>
 #include <gtopt/validate_planning.hpp>
 
+#include "config_test_helpers.hpp"
 #include "solver_test_helpers.hpp"
 
 using namespace gtopt;
@@ -235,36 +236,8 @@ void check_prices(const ToyResult& r, double h1, double h2)
   CHECK(r.lmp_b2[1] == doctest::Approx(h2));
 }
 
-/// RAII setenv for the test-only fallback hook.
-struct ScopedEnv
-{
-  explicit ScopedEnv(const char* name, const char* value)
-      : m_name_(name)
-  {
-    // NOLINTNEXTLINE(concurrency-mt-unsafe)
-    ::setenv(name, value, 1);
-  }
-  ScopedEnv(const ScopedEnv&) = delete;
-  ScopedEnv& operator=(const ScopedEnv&) = delete;
-  ScopedEnv(ScopedEnv&&) = delete;
-  ScopedEnv& operator=(ScopedEnv&&) = delete;
-  ~ScopedEnv()
-  {
-    // NOLINTNEXTLINE(concurrency-mt-unsafe)
-    ::unsetenv(m_name_);
-  }
-
-private:
-  const char* m_name_;
-};
-
-[[nodiscard]] std::string slurp(const std::filesystem::path& p)
-{
-  std::ifstream in {p};
-  std::stringstream ss;
-  ss << in.rdbuf();
-  return ss.str();
-}
+/// RAII environment guard (restores the previous value).
+using gtopt::test::config::ScopedEnv;
 
 }  // namespace
 
@@ -359,9 +332,6 @@ TEST_CASE("pricing_mode option resolution, JSON and CLI")  // NOLINT
 
 TEST_CASE("pricing.csv row format")  // NOLINT
 {
-  CHECK(pricing_csv_header()
-        == "scene,phase,pricing_mode,applied_mode,fallback,attempted,"
-           "relaxed_columns,pinned_columns,status,reason\n");
   const PricingOutcome ok {
       .requested = PricingMode::relaxed,
       .applied = PricingMode::relaxed,
@@ -369,16 +339,47 @@ TEST_CASE("pricing.csv row format")  // NOLINT
       .relaxed_columns = 4,
       .status = 0,
   };
-  CHECK(pricing_csv_line(1, 2, ok) == "1,2,relaxed,relaxed,0,1,4,0,0,\"\"\n");
   const PricingOutcome fb {
       .requested = PricingMode::fast_start,
       .applied = PricingMode::fixed,
       .fallback = true,
-      .reason = R"(LP "x" failed, sorry)",
+      .reason = "LP \"x\" failed, sorry\nsecond line",
   };
-  CHECK(pricing_csv_line(1, 1, fb)
-        == "1,1,fast_start,fixed,1,0,0,0,-1,\"LP \"\"x\"\" failed, "
-           "sorry\"\n");
+
+  SUBCASE("plain rows keep the historical bytes")
+  {
+    CsvTable table {pricing_csv_columns()};
+    table.add_row(pricing_csv_cells(1, 2, ok));
+    const auto csv = table.to_csv();
+    REQUIRE(csv.has_value());
+    CHECK(*csv
+          == "scene,phase,pricing_mode,applied_mode,fallback,attempted,"
+             "relaxed_columns,pinned_columns,status,reason\n"
+             "1,2,relaxed,relaxed,0,1,4,0,0,\n");
+  }
+
+  SUBCASE("the reason is quoted by Arrow and reads back unchanged")
+  {
+    CsvTable table {pricing_csv_columns()};
+    table.add_row(pricing_csv_cells(1, 2, ok));
+    table.add_row(pricing_csv_cells(1, 1, fb));
+    const auto csv = table.to_csv();
+    REQUIRE(csv.has_value());
+    CHECK(csv->starts_with("scene,phase,pricing_mode,"));
+    CHECK(csv->contains(
+        R"(1,1,"fast_start","fixed",1,0,0,0,-1,"LP ""x"" failed, sorry)"));
+
+    const auto back = read_csv_strings(*csv);
+    REQUIRE(back.has_value());
+    REQUIRE(back->rows.size() == 2);
+    CHECK(back->header.size() == 10);
+    CHECK(back->column("reason").has_value());
+    CHECK(back->at(0, "reason").empty());
+    CHECK(back->at(1, "reason") == fb.reason);
+    CHECK(back->at(1, "applied_mode") == "fixed");
+    CHECK(back->at(1, "status") == "-1");
+  }
+
   CHECK_FALSE(pricing_outcome_reportable(PricingOutcome {}));
   CHECK(pricing_outcome_reportable(ok));
   CHECK(pricing_outcome_reportable(fb));
@@ -540,6 +541,10 @@ TEST_CASE("pricing modes on the 2-bus UC toy")  // NOLINT
 
   SUBCASE("failed pricing LP falls back to fixed prices")
   {
+    if (!gtopt::test_hooks_enabled()) {
+      MESSAGE("GTOPT_TEST_* hooks compiled out (Release) — skipping");
+      return;
+    }
     const ScopedEnv env {"GTOPT_TEST_FORCE_PRICING_FAIL", "1"};
     for_each_solver(
         [](const std::string& solver)
@@ -684,13 +689,25 @@ TEST_CASE("pricing.csv and planning provenance are written")  // NOLINT
     PlanningLP planning_lp(std::move(planning));
     REQUIRE(planning_lp.resolve().has_value());
     planning_lp.write_out();
-    const auto csv = slurp(tmpdir / "pricing.csv");
-    CHECK(csv.starts_with(pricing_csv_header()));
-    CHECK(csv.contains(",fast_start,fast_start,0,1,6,6,0,"));
+    const auto csv = read_csv_strings_file(tmpdir / "pricing.csv");
+    REQUIRE(csv.has_value());
+    CHECK(csv->header.size() == pricing_csv_columns().size());
+    REQUIRE_FALSE(csv->rows.empty());
+    CHECK(csv->at(0, "pricing_mode") == "fast_start");
+    CHECK(csv->at(0, "applied_mode") == "fast_start");
+    CHECK(csv->at(0, "fallback") == "0");
+    CHECK(csv->at(0, "attempted") == "1");
+    CHECK(csv->at(0, "relaxed_columns") == "6");
+    CHECK(csv->at(0, "pinned_columns") == "6");
+    CHECK(csv->at(0, "status") == "0");
   }
 
   SUBCASE("fallback recorded")
   {
+    if (!gtopt::test_hooks_enabled()) {
+      MESSAGE("GTOPT_TEST_* hooks compiled out (Release) — skipping");
+      return;
+    }
     const ScopedEnv env {"GTOPT_TEST_FORCE_PRICING_FAIL", "1"};
     auto planning =
         toy_planning(ToyArgs {.model = mode_member("relaxed")}, solver);
@@ -698,9 +715,14 @@ TEST_CASE("pricing.csv and planning provenance are written")  // NOLINT
     PlanningLP planning_lp(std::move(planning));
     REQUIRE(planning_lp.resolve().has_value());
     planning_lp.write_out();
-    const auto csv = slurp(tmpdir / "pricing.csv");
-    CHECK(csv.contains(",relaxed,fixed,1,0,"));
-    CHECK(csv.contains("not optimal"));
+    const auto csv = read_csv_strings_file(tmpdir / "pricing.csv");
+    REQUIRE(csv.has_value());
+    REQUIRE_FALSE(csv->rows.empty());
+    CHECK(csv->at(0, "pricing_mode") == "relaxed");
+    CHECK(csv->at(0, "applied_mode") == "fixed");
+    CHECK(csv->at(0, "fallback") == "1");
+    CHECK(csv->at(0, "attempted") == "0");
+    CHECK(csv->at(0, "reason").contains("not optimal"));
   }
 
   std::filesystem::remove_all(tmpdir);

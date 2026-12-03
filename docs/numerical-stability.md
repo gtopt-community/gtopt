@@ -6,7 +6,8 @@ a coefficient range, adds tiny or huge matrix entries, or makes the basis
 worse conditioned fails CI (or the nightly) with a table that names the
 case, the metric, the measured value, the baseline and the limit.
 
-See also [lp-scales.md](lp-scales.md) (the scaling layers) and
+See also [Numerical stability of gtopt LPs](methods/lp-numerics.md)
+(theory, indicators, what gtopt does, diagnosis), [lp-scales.md](lp-scales.md) (the scaling layers) and
 [solvers.md](solvers.md) (`kappa_mode`, per-backend kappa).
 
 ## Metrics

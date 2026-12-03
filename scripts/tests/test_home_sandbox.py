@@ -31,7 +31,7 @@ _IMPORT_TIME_PATHS = [
     ("cen2gtopt.pcp_archive", "DEFAULT_INDEX_PATH"),
     ("cen2gtopt.pcp_archive", "DEFAULT_DOWNLOAD_ROOT"),
     ("cen2gtopt._cached_extractor", "_DEFAULT_CACHE_ROOT"),
-    ("nrel118_to_gtopt._data", "DEFAULT_CACHE_DIR"),
+    ("nrel2gtopt._data", "DEFAULT_CACHE_DIR"),
 ]
 
 

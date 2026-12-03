@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstddef>
+#include <expected>
 #include <format>
 #include <span>
 #include <string>
@@ -20,7 +21,9 @@
 #include <vector>
 
 #include <gtopt/basic_types.hpp>
+#include <gtopt/csv_table_writer.hpp>
 #include <gtopt/lp_context.hpp>
+#include <gtopt/option_defaults.hpp>
 #include <gtopt/risk_measure.hpp>
 #include <gtopt/sparse_col.hpp>
 #include <gtopt/sparse_row.hpp>
@@ -161,76 +164,115 @@ struct CvarSolution
 /// indexable by `Index` (a `std::span<const double>`, a `ScaledView`, …):
 /// physical primal and physical (cost-factor-folded) duals.  An empty
 /// @p row_dual (duals unavailable) leaves μ_s = 0, so π_s = (1 − λ) p_s.
+///
+/// A layout index outside @p col_sol (or outside a non-empty @p row_dual)
+/// is an error, never read as 0: a short vector would silently give a
+/// wrong η / scenario cost / risk probability.
 template<typename ColSol, typename RowDual>
-[[nodiscard]] CvarSolution evaluate_cvar(const CvarLayout& layout,
-                                         const ColSol& col_sol,
-                                         const RowDual& row_dual)
+[[nodiscard]] std::expected<CvarSolution, std::string> evaluate_cvar(
+    const CvarLayout& layout, const ColSol& col_sol, const RowDual& row_dual)
 {
-  const auto at = [](const auto& v, Index i) -> double
+  std::string error;
+  const auto at = [&error](const auto& v, Index i, std::string_view what)
   {
-    const auto k = static_cast<std::size_t>(i);
-    return k < v.size() ? static_cast<double>(v[k]) : 0.0;
+    if (i < 0 || static_cast<std::size_t>(i) >= v.size()) {
+      if (error.empty()) {
+        error = std::format(
+            "CVaR evaluation: {} index {} outside the solution vector "
+            "(size {})",
+            what,
+            i,
+            v.size());
+      }
+      return 0.0;
+    }
+    return static_cast<double>(v[static_cast<std::size_t>(i)]);
   };
+  const bool has_duals = row_dual.size() > 0;
   CvarSolution out {
-      .eta = layout.endogenous ? at(col_sol, layout.eta_col.value_of()) : 0.0,
+      .eta = layout.endogenous
+          ? at(col_sol, layout.eta_col.value_of(), "eta column")
+          : 0.0,
   };
   out.scenarios.reserve(layout.scenarios.size());
   for (const auto& t : layout.scenarios) {
     double cost = t.constant;
     for (const auto& [c, d] : t.coefs) {
-      cost += d * at(col_sol, c.value_of());
+      cost += d * at(col_sol, c.value_of(), "scenario cost column");
     }
     const double base = (1.0 - layout.weight) * t.probability;
-    const double mu = layout.endogenous ? at(row_dual, t.row.value_of())
-                                        : t.fixed_risk_probability - base;
+    double mu = t.fixed_risk_probability - base;
+    if (layout.endogenous) {
+      mu = has_duals ? at(row_dual, t.row.value_of(), "excess row") : 0.0;
+    }
     const double pi = base + mu;
     out.scenarios.push_back({
         .uid = t.uid,
         .probability = t.probability,
         .cost = cost,
-        .excess =
-            layout.endogenous ? at(col_sol, t.excess_col.value_of()) : 0.0,
+        .excess = layout.endogenous
+            ? at(col_sol, t.excess_col.value_of(), "excess column")
+            : 0.0,
         .dual = mu,
         .risk_probability = pi,
         .risk_factor = t.probability > 0.0 ? pi / t.probability : 0.0,
     });
   }
+  if (!error.empty()) {
+    return std::unexpected(std::move(error));
+  }
   return out;
 }
 
-/// Header of `risk_measure.csv` (trailing newline included).
-[[nodiscard]] constexpr std::string_view risk_measure_csv_header() noexcept
+/// Column layout of `risk_measure.csv` (written through `CsvTable`).
+[[nodiscard]] inline std::vector<CsvColumn> risk_measure_csv_columns()
 {
-  return "scene,phase,scenario,probability,cost,eta,excess,dual,"
-         "risk_probability,risk_factor,alpha,weight,measure,rank_by,tail\n";
+  return {
+      {.name = "scene", .kind = CsvKind::number},
+      {.name = "phase", .kind = CsvKind::number},
+      {.name = "scenario", .kind = CsvKind::number},
+      {.name = "probability", .kind = CsvKind::number},
+      {.name = "cost", .kind = CsvKind::number},
+      {.name = "eta", .kind = CsvKind::number},
+      {.name = "excess", .kind = CsvKind::number},
+      {.name = "dual", .kind = CsvKind::number},
+      {.name = "risk_probability", .kind = CsvKind::number},
+      {.name = "risk_factor", .kind = CsvKind::number},
+      {.name = "alpha", .kind = CsvKind::number},
+      {.name = "weight", .kind = CsvKind::number},
+      {.name = "measure", .kind = CsvKind::text},
+      {.name = "rank_by", .kind = CsvKind::text},
+      {.name = "tail", .kind = CsvKind::text},
+  };
 }
 
-/// One `risk_measure.csv` line.
-[[nodiscard]] inline std::string risk_measure_csv_line(
+/// The cells of one `risk_measure.csv` row, in
+/// `risk_measure_csv_columns()` order (numbers as `std::format("{}")`).
+[[nodiscard]] inline std::vector<std::string> risk_measure_csv_cells(
     int scene_uid,
     int phase_uid,
     double eta,
     const CvarLayout& layout,
     const CvarScenarioResult& r)
 {
-  return std::format(
-      "{},{},{},{},{},{},{},{},"
-      "{},{},{},{},{},{},{}\n",
-      scene_uid,
-      phase_uid,
-      r.uid.value(),
-      r.probability,
-      r.cost,
-      eta,
-      r.excess,
-      r.dual,
-      r.risk_probability,
-      r.risk_factor,
-      layout.alpha,
-      layout.weight,
-      enum_name(layout.measure),
-      enum_name(layout.rank_by),
-      enum_name(layout.tail));
+  const auto num = [](const auto v) { return std::format("{}", v); };
+  return {
+      num(scene_uid),
+      num(phase_uid),
+      num(r.uid.value()),
+      num(r.probability),
+      num(r.cost),
+      num(eta),
+      num(r.excess),
+      num(r.dual),
+      num(r.risk_probability),
+      num(r.risk_factor),
+      num(layout.alpha),
+      num(layout.weight),
+      std::string {enum_name(layout.measure)},
+      std::string {enum_name(layout.rank_by)},
+      std::string {enum_name(layout.tail)},
+  };
 }
 
 }  // namespace gtopt

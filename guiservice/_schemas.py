@@ -385,6 +385,26 @@ ELEMENT_SCHEMAS = {
             {"name": "drreq", "type": "number_or_file", "required": False},
             {"name": "urcost", "type": "number_or_file", "required": False},
             {"name": "drcost", "type": "number_or_file", "required": False},
+            {"name": "reactive_req", "type": "number_or_file", "required": False},
+            {
+                "name": "reactive_absorb_req",
+                "type": "number_or_file",
+                "required": False,
+            },
+            {"name": "reactive_cost", "type": "number_or_file", "required": False},
+            {"name": "reactive_kind", "type": "string", "required": False},
+            {
+                "name": "fault_level_req",
+                "type": "number_or_file",
+                "required": False,
+            },
+            {
+                "name": "fault_level_cost",
+                "type": "number_or_file",
+                "required": False,
+            },
+            {"name": "scr_min", "type": "number_or_file", "required": False},
+            {"name": "auto_calibrate", "type": "boolean", "required": False},
         ],
     },
     "reserve_provision": {
@@ -396,9 +416,16 @@ ELEMENT_SCHEMAS = {
             {
                 "name": "generator",
                 "type": "string",
-                "required": True,
+                "required": False,
                 "ref": "generator",
             },
+            {
+                "name": "battery",
+                "type": "string",
+                "required": False,
+                "ref": "battery",
+            },
+            {"name": "capacitor", "type": "string", "required": False},
             {"name": "reserve_zones", "type": "string", "required": True},
             {"name": "urmax", "type": "number_or_file", "required": False},
             {"name": "drmax", "type": "number_or_file", "required": False},
@@ -416,6 +443,23 @@ ELEMENT_SCHEMAS = {
             },
             {"name": "urcost", "type": "number_or_file", "required": False},
             {"name": "drcost", "type": "number_or_file", "required": False},
+            {"name": "reactive_max", "type": "number_or_file", "required": False},
+            {
+                "name": "reactive_factor",
+                "type": "number_or_file",
+                "required": False,
+            },
+            {
+                "name": "fault_level_max",
+                "type": "number_or_file",
+                "required": False,
+            },
+            {
+                "name": "fault_level_factor",
+                "type": "number_or_file",
+                "required": False,
+            },
+            {"name": "xdpp", "type": "number", "required": False},
         ],
     },
     "reservoir_discharge_limit": {
@@ -564,6 +608,13 @@ ELEMENT_SCHEMAS["future_cost"] = {
         },  # end_of_horizon | present_value
         {"name": "use_user_alpha", "type": "boolean", "required": False},
         {"name": "user_alpha_uid", "type": "integer", "required": False},
+        {"name": "cut_splice", "type": "string", "required": False},  # auto | off
+        {"name": "cut_scale", "type": "number", "required": False},
+        {"name": "cut_phase_map", "type": "string", "required": False},
+        {"name": "cut_state_map", "type": "string", "required": False},
+        {"name": "cut_source_discount_rate", "type": "number", "required": False},
+        {"name": "cut_pv_offset_hours", "type": "number", "required": False},
+        {"name": "cut_missing_state", "type": "string", "required": False},
     ],
 }
 

@@ -14,7 +14,10 @@
 
 extern "C"
 {
-const char* gtopt_plugin_build_tag()  // NOLINT
+// Default visibility: some plugins (the sparse LU ones) build with
+// -fvisibility=hidden, and the host dlsym()s this symbol.
+__attribute__((visibility("default"))) const char*
+gtopt_plugin_build_tag()  // NOLINT
 {
   return GTOPT_BUILD_TAG;
 }

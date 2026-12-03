@@ -35,62 +35,84 @@ _PD_TAIL = ["normamps", "emergamps", "faultrate", "pctperm", "repair"]
 _PD_TAIL += ["basefreq", "enabled", "like"]
 _PC_TAIL = ["spectrum", "basefreq", "enabled", "like"]
 
+
+def _props(names: str, tail: list[str] | None = None) -> list[str]:
+    """Property names of one class: *names* split, then *tail*."""
+    return [*names.split(), *(tail or [])]
+
+
 PROPERTY_ORDER: dict[str, list[str]] = {
-    "vsource": (
-        "bus1 basekv pu angle frequency phases mvasc3 mvasc1 x1r1 x0r0 isc3 "
-        "isc1 r1 x1 r0 x0 scantype sequence bus2 z1 z0 z2 puz1 puz0 puz2 "
-        "basemva yearly daily duty model puzideal"
-    ).split()
-    + _PC_TAIL,
-    "line": (
-        "bus1 bus2 linecode length phases r1 x1 r0 x0 c1 c0 rmatrix xmatrix "
-        "cmatrix switch rg xg rho geometry units spacing wires earthmodel "
-        "cncables tscables b1 b0 seasons ratings linetype"
-    ).split()
-    + _PD_TAIL,
-    "linecode": (
-        "nphases r1 x1 r0 x0 c1 c0 units rmatrix xmatrix cmatrix basefreq "
-        "normamps emergamps faultrate pctperm repair kron rg xg rho neutral "
-        "b1 b0 seasons ratings linetype like"
-    ).split(),
-    "transformer": (
-        "phases windings wdg bus conn kv kva tap %r rneut xneut buses conns "
-        "kvs kvas taps xhl xht xlt xscarray thermal n m flrise hsrise "
-        "%loadloss %noloadloss normhkva emerghkva sub maxtap mintap numtaps "
-        "subname %imag ppm_antifloat %rs bank xfmrcode xrconst x12 x13 x23 "
-        "leadlag"
-    ).split()
-    + _PD_TAIL,
-    "load": (
-        "phases bus1 kv kw pf model yearly daily duty growth conn kvar rneut "
-        "xneut status class vminpu vmaxpu vminnorm vminemerg xfkva "
-        "allocationfactor kva %mean %stddev cvrwatts cvrvars kwh kwhdays "
-        "cfactor cvrcurve numcust zipv %seriesrl relweight vlowpu"
-    ).split()
-    + _PC_TAIL,
-    "generator": (
-        "phases bus1 kv kw pf kvar model vminpu vmaxpu yearly daily duty "
-        "dispmode dispvalue conn rneut xneut status class vpu maxkvar minkvar "
-        "pvfactor forceon kva mva"
-    ).split()
-    + _PC_TAIL,
-    "pvsystem": (
-        "phases bus1 kv irradiance pmpp %pmpp temperature pf conn kvar kva "
-        "%cutin %cutout effcurve p-tcurve %r %x model vminpu vmaxpu balanced "
-        "limitcurrent yearly daily duty tyearly tdaily tduty class"
-    ).split()
-    + _PC_TAIL,
-    "storage": (
-        "phases bus1 kv conn kw kvar pf kva %cutin %cutout effcurve "
-        "varfollowinverter kvarmax kvarmaxabs wattpriority pfpriority "
-        "%pminnovars %pminkvarmax kwrated %kwrated kwhrated kwhstored %stored "
-        "%reserve state %discharge %charge %effcharge %effdischarge %idlingkw"
-    ).split()
-    + _PC_TAIL,
-    "capacitor": (
-        "bus1 bus2 phases kvar kv conn cmatrix cuf r xl harm numsteps states"
-    ).split()
-    + _PD_TAIL,
+    "vsource": _props(
+        (
+            "bus1 basekv pu angle frequency phases mvasc3 mvasc1 x1r1 x0r0 isc3 "
+            "isc1 r1 x1 r0 x0 scantype sequence bus2 z1 z0 z2 puz1 puz0 puz2 "
+            "basemva yearly daily duty model puzideal"
+        ),
+        _PC_TAIL,
+    ),
+    "line": _props(
+        (
+            "bus1 bus2 linecode length phases r1 x1 r0 x0 c1 c0 rmatrix xmatrix "
+            "cmatrix switch rg xg rho geometry units spacing wires earthmodel "
+            "cncables tscables b1 b0 seasons ratings linetype"
+        ),
+        _PD_TAIL,
+    ),
+    "linecode": _props(
+        (
+            "nphases r1 x1 r0 x0 c1 c0 units rmatrix xmatrix cmatrix basefreq "
+            "normamps emergamps faultrate pctperm repair kron rg xg rho neutral "
+            "b1 b0 seasons ratings linetype like"
+        )
+    ),
+    "transformer": _props(
+        (
+            "phases windings wdg bus conn kv kva tap %r rneut xneut buses conns "
+            "kvs kvas taps xhl xht xlt xscarray thermal n m flrise hsrise "
+            "%loadloss %noloadloss normhkva emerghkva sub maxtap mintap numtaps "
+            "subname %imag ppm_antifloat %rs bank xfmrcode xrconst x12 x13 x23 "
+            "leadlag"
+        ),
+        _PD_TAIL,
+    ),
+    "load": _props(
+        (
+            "phases bus1 kv kw pf model yearly daily duty growth conn kvar rneut "
+            "xneut status class vminpu vmaxpu vminnorm vminemerg xfkva "
+            "allocationfactor kva %mean %stddev cvrwatts cvrvars kwh kwhdays "
+            "cfactor cvrcurve numcust zipv %seriesrl relweight vlowpu"
+        ),
+        _PC_TAIL,
+    ),
+    "generator": _props(
+        (
+            "phases bus1 kv kw pf kvar model vminpu vmaxpu yearly daily duty "
+            "dispmode dispvalue conn rneut xneut status class vpu maxkvar minkvar "
+            "pvfactor forceon kva mva"
+        ),
+        _PC_TAIL,
+    ),
+    "pvsystem": _props(
+        (
+            "phases bus1 kv irradiance pmpp %pmpp temperature pf conn kvar kva "
+            "%cutin %cutout effcurve p-tcurve %r %x model vminpu vmaxpu balanced "
+            "limitcurrent yearly daily duty tyearly tdaily tduty class"
+        ),
+        _PC_TAIL,
+    ),
+    "storage": _props(
+        (
+            "phases bus1 kv conn kw kvar pf kva %cutin %cutout effcurve "
+            "varfollowinverter kvarmax kvarmaxabs wattpriority pfpriority "
+            "%pminnovars %pminkvarmax kwrated %kwrated kwhrated kwhstored %stored "
+            "%reserve state %discharge %charge %effcharge %effdischarge %idlingkw"
+        ),
+        _PC_TAIL,
+    ),
+    "capacitor": _props(
+        ("bus1 bus2 phases kvar kv conn cmatrix cuf r xl harm numsteps states"),
+        _PD_TAIL,
+    ),
     "regcontrol": (
         "transformer winding vreg band ptratio ctprim r x bus delay reversible "
         "revvreg revband revr revx tapdelay debugtrace maxtapchange "

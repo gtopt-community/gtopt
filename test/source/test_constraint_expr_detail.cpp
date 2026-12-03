@@ -10,7 +10,6 @@
 
 #include <doctest/doctest.h>
 #include <gtopt/constraint_expr.hpp>
-#include <gtopt/linear_parser.hpp>
 
 using namespace gtopt;
 

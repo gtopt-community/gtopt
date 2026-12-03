@@ -1977,8 +1977,8 @@ def test_extract_lines_el0_rating_default_list_member_is_lifted(
 
     The default list is the curated set of EL=0 corridors PLEXOS runs above
     rating (``S-Km6100->Salar110`` up to 1.5×).  Strict mode must not pin
-    them to a hard cap: that congestion produced false negative LMPs at
-    Salar110 in every CEN PCP case.
+    them to a hard cap: a hard cap on that transformer produced strongly
+    negative prices at the downstream bus.
     """
     from gtopt_shared import cli_flags
 

@@ -304,7 +304,7 @@ TEST_CASE(  // NOLINT
     for (const auto& [buid, col] : bat.energy_cols_at(
              sys.scene().scenarios().front(), sys.phase().stages().front()))
     {
-      out.push_back(bat.to_physical(sol[col]));
+      out.push_back(sol[col]);
     }
     return out;
   };

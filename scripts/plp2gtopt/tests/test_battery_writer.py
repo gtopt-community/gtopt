@@ -752,7 +752,13 @@ def test_ess_dcmod2_generates_regulation_reservoir(tmp_path):
         (),
         {
             "centrals": [
-                {"name": "ANGOSTURA", "number": 68, "type": "serie", "pmax": 328.1},
+                {
+                    "name": "ANGOSTURA",
+                    "number": 68,
+                    "type": "serie",
+                    "pmax": 328.1,
+                    "efficiency": 0.43,
+                },
                 {
                     "name": "ANGOSTURA_ERD",
                     "number": 1188,
@@ -770,7 +776,10 @@ def test_ess_dcmod2_generates_regulation_reservoir(tmp_path):
     assert r["name"] == "ANGOSTURA_ERD"
     assert r["uid"] == 1188
     assert r["junction"] == 68  # paired generator's central number
-    assert r["emax"] == pytest.approx(800.0)
+    # Emax 800 MWh at Rendi 0.43 MW/(m3/s) → 800/0.43 (m3/s)·h · 0.0036
+    # = 6.6977 hm3 (was copied as 800 hm3).
+    assert r["emax"] == pytest.approx(800.0 * 0.0036 / 0.43)
+    assert r["capacity"] == pytest.approx(r["emax"])
     assert r["emin"] == pytest.approx(0.0)
     # mloss = 2 %/month → -12·ln(0.98) = 0.242433 p.u./year (was the
     # unit bug 2.0 * 12 = 24 p.u./year, i.e. 0.27 %/h).
@@ -863,7 +872,13 @@ def test_ess_dcmod2_works_with_pasada_central(tmp_path):
         (),
         {
             "centrals": [
-                {"name": "PASADA1", "number": 42, "type": "pasada", "pmax": 80.0},
+                {
+                    "name": "PASADA1",
+                    "number": 42,
+                    "type": "pasada",
+                    "pmax": 80.0,
+                    "efficiency": 2.0,
+                },
                 {
                     "name": "PASADA_ERD",
                     "number": 900,
@@ -881,9 +896,71 @@ def test_ess_dcmod2_works_with_pasada_central(tmp_path):
     assert r["name"] == "PASADA_ERD"
     assert r["uid"] == 900
     assert r["junction"] == 42  # pasada central's junction
-    assert r["emax"] == pytest.approx(200.0)
+    assert r["emax"] == pytest.approx(200.0 * 0.0036 / 2.0)
     # mloss = 1.5 %/month → -12·ln(0.985) = 0.181364 p.u./year
     assert r["annual_standing_loss"] == pytest.approx(0.1813637, rel=1e-6)
+
+
+def _erd_central_parser(turbine_ren, ess_ren=None):
+    ess = {"name": "TANK_ERD", "number": 9, "type": "bateria", "pmax": 50.0}
+    if ess_ren is not None:
+        ess["efficiency"] = ess_ren
+    return type(
+        "MockCentralParser",
+        (),
+        {
+            "centrals": [
+                {
+                    "name": "HYD",
+                    "number": 7,
+                    "type": "serie",
+                    "pmax": 50.0,
+                    "efficiency": turbine_ren,
+                },
+                ess,
+            ]
+        },
+    )()
+
+
+@pytest.mark.parametrize("turbine_ren", [0.0, -1.0, None, float("nan")])
+def test_ess_dcmod2_rejects_nonpositive_production_factor(tmp_path, turbine_ren):
+    """Without a turbine Rendi the MWh → hm³ conversion is undefined."""
+    ep = _make_ess_parser(
+        tmp_path, " 1\n  TANK_ERD  1.0  1.0  0.0  100.0  50.0  2  HYD\n"
+    )
+    writer = BatteryWriter(
+        ess_parser=ep, central_parser=_erd_central_parser(turbine_ren)
+    )
+    with pytest.raises(ValueError, match="production factor"):
+        writer.get_regulation_reservoirs()
+
+
+@pytest.mark.parametrize(
+    ("turbine_ren", "ess_ren", "expected_hm3"),
+    [
+        # PLP Emax 100 MWh; 1 MWh at pf MW/(m3/s) = 0.0036/pf hm3
+        (1.0, None, 0.36),  # ESS Rendi absent → 1.0
+        (0.25, 1.0, 1.44),
+        (2.0, 1.0, 0.18),
+        # ESS central Rendi 2: PLP ef is in MWh/2 → 200 MWh of energy
+        (0.5, 2.0, 1.44),
+    ],
+)
+def test_ess_dcmod2_volume_is_emax_mwh_in_hm3(
+    tmp_path, turbine_ren, ess_ren, expected_hm3
+):
+    """Reservoir volume = Emax · Rendi_ess / Rendi_turbine · 0.0036 hm³."""
+    ep = _make_ess_parser(
+        tmp_path, " 1\n  TANK_ERD  1.0  1.0  0.0  100.0  50.0  2  HYD\n"
+    )
+    writer = BatteryWriter(
+        ess_parser=ep, central_parser=_erd_central_parser(turbine_ren, ess_ren)
+    )
+    (r,) = writer.get_regulation_reservoirs()
+    assert r["emax"] == pytest.approx(expected_hm3)
+    assert r["capacity"] == pytest.approx(expected_hm3)
+    assert r["emin"] == pytest.approx(0.0)
 
 
 # ---------------------------------------------------------------------------

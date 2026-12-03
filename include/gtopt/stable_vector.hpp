@@ -159,8 +159,25 @@ public:
   using const_iterator = Iterator<true>;
 
   constexpr StableVector() noexcept = default;
-  constexpr StableVector(StableVector&&) noexcept = default;
-  constexpr StableVector& operator=(StableVector&&) noexcept = default;
+  /// Moves leave the source empty (size 0, no chunks), so a moved-from
+  /// vector is reusable: a defaulted move would empty `m_chunks_` but
+  /// copy `m_size_`, and `size()` / iteration / `emplace_back` on the
+  /// source would then index chunks that no longer exist.
+  constexpr StableVector(StableVector&& other) noexcept
+      : m_chunks_(std::move(other.m_chunks_))
+      , m_size_(std::exchange(other.m_size_, 0))
+  {
+    other.m_chunks_.clear();
+  }
+  constexpr StableVector& operator=(StableVector&& other) noexcept
+  {
+    if (this != &other) {
+      m_chunks_ = std::move(other.m_chunks_);
+      other.m_chunks_.clear();
+      m_size_ = std::exchange(other.m_size_, 0);
+    }
+    return *this;
+  }
   constexpr ~StableVector() = default;
 
   /// Copies keep each chunk reserved at its full size, so appending to a

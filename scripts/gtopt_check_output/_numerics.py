@@ -580,7 +580,7 @@ SOLVERS_PROBE_TIMEOUT_S = 600.0
 def available_solvers(gtopt: str) -> set[str]:
     """Solver plugins listed by ``gtopt --solvers`` (empty if it hangs)."""
     try:
-        proc = subprocess.run(
+        proc = subprocess.run(  # noqa: S603 - argument list, no shell
             [gtopt, "--solvers"],
             capture_output=True,
             text=True,
@@ -689,7 +689,7 @@ def run_gtopt(args: argparse.Namespace, work_dir: Path) -> int:
         print("Running:", " ".join(cmd), flush=True)
         log_path = work_dir / ("gtopt.log" if tag == "solve" else f"gtopt_{tag}.log")
         with log_path.open("w", encoding="utf-8") as log:
-            rc = subprocess.run(
+            rc = subprocess.run(  # noqa: S603 - argument list, no shell
                 cmd,
                 cwd=work_dir,
                 stdout=log,

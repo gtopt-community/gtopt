@@ -150,10 +150,25 @@ def is_phantom_bus(bus_name: str, gens_on_bus: list) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def dc_link_uids(topology: Topology) -> set[int]:
+    """UIDs of the active DC (transport) links of ``topology``.
+
+    A line with no reactance is a DC link in gtopt: it has a flow
+    variable but no KVL row (``source/kirchhoff_node_angle.cpp``), so
+    its flow is controllable and it carries no PTDF row.
+    """
+    return {
+        int(ln.uid)
+        for ln in topology.lines
+        if ln.active and ln.uid is not None and ln.reactance is None
+    }
+
+
 def build_ptdf(
     topology: Topology,
     *,
     require_reactance: bool = True,
+    skip_dc_links: bool = False,
 ) -> tuple[np.ndarray, list[int], list[int]]:
     """Construct the PTDF (Power Transfer Distribution Factor)
     matrix for the topology, **per connected component**.
@@ -161,13 +176,18 @@ def build_ptdf(
     PTDF[l, b] = ∂f_l / ∂(net injection at b) at the topology's
     reference bus (lowest-uid bus per component).
 
+    With ``skip_dc_links`` the DC links (no reactance, see
+    :func:`dc_link_uids`) are not part of the KVL network: the
+    components are those of the AC (KVL) lines only and the DC link
+    rows stay zero.  The caller models their flows separately.
+
     Returns:
         ptdf: dense float matrix of shape (n_lines, n_buses).
         line_uids: line UIDs in row order.
         bus_uids: bus UIDs in column order.
 
     Raises:
-        InputValidationError: if any active line in any component
+        InputValidationError: if any active (KVL) line in any component
             has a missing or non-positive reactance and
             ``require_reactance`` is True. Per the master plan §4.7
             R1, "uniform reactance fallback" is *not* a v1 option —
@@ -176,11 +196,11 @@ def build_ptdf(
     bus_uids = sorted(b.uid for b in topology.buses)
     bus_idx = {u: i for i, u in enumerate(bus_uids)}
     active_lines = [ln for ln in topology.lines if ln.active and ln.uid is not None]
+    dc_uids = dc_link_uids(topology) if skip_dc_links else set()
+    kvl_lines = [ln for ln in active_lines if int(ln.uid) not in dc_uids]
 
     if require_reactance:
-        bad = [
-            ln.uid for ln in active_lines if ln.reactance is None or ln.reactance <= 0
-        ]
+        bad = [ln.uid for ln in kvl_lines if ln.reactance is None or ln.reactance <= 0]
         if bad:
             raise InputValidationError(
                 "PTDF requires a positive reactance on every active line; "
@@ -197,15 +217,16 @@ def build_ptdf(
     ptdf = np.zeros((n_lines, n_buses), dtype=float)
 
     # Component partition (using the topology with all lines active —
-    # we want the *physical* components, not a saturation-induced cut).
-    zone_of = partition_zones(topology)
+    # we want the *physical* components, not a saturation-induced cut;
+    # DC links do not join KVL components).
+    zone_of = partition_zones(topology, inactive_line_uids=dc_uids)
 
     # Group buses and lines per component.
     comps_buses: dict[int, list[int]] = {}
     for u, z in zone_of.items():
         comps_buses.setdefault(z, []).append(u)
     comps_lines: dict[int, list[Line]] = {}
-    for ln in active_lines:
+    for ln in kvl_lines:
         z_a = zone_of.get(ln.bus_a_uid)
         z_b = zone_of.get(ln.bus_b_uid)
         if z_a is None or z_b is None or z_a != z_b:
@@ -242,7 +263,7 @@ def build_ptdf(
         for ln in comp_lines_local:
             ia = local_index[ln.bus_a_uid]
             ib = local_index[ln.bus_b_uid]
-            assert ln.reactance is not None  # require_reactance=True checked above
+            assert ln.reactance is not None  # noqa: S101 - require_reactance=True checked above
             inv_x = 1.0 / float(ln.reactance)
             b_full[ia, ia] += inv_x
             b_full[ib, ib] += inv_x
@@ -261,31 +282,31 @@ def build_ptdf(
             ) from exc
 
         # X-matrix for the component: for each line, e_l = (1/x_l) * (e_a − e_b)
-        # in local non-ref coordinates.
+        # in local non-ref coordinates; PTDF rows = X @ B_red⁻¹ in one
+        # matmul.  ``comp_lines_local`` is a subset of ``active_lines``,
+        # whose uids are exactly ``line_uids``: the row lookup cannot
+        # miss.  Duplicate uids share their first row and the last line
+        # wins, as in the former per-line loop.
+        red_pos = {loc: j for j, loc in enumerate(non_ref_local)}
+        line_of_row: dict[int, Line] = {}
         for ln in comp_lines_local:
-            # ``comp_lines_local`` is a subset of ``active_lines``, whose
-            # uids are exactly ``line_uids``: the lookup cannot miss.
-            row = line_row[ln.uid]
-            assert ln.reactance is not None  # require_reactance=True checked above
+            line_of_row[line_row[ln.uid]] = ln
+        rows = list(line_of_row)
+        x_mat = np.zeros((len(rows), nbar), dtype=float)
+        for r_local, row in enumerate(rows):
+            ln = line_of_row[row]
+            assert ln.reactance is not None  # noqa: S101 - require_reactance=True checked above
             inv_x = 1.0 / float(ln.reactance)
-            ia = local_index[ln.bus_a_uid]
-            ib = local_index[ln.bus_b_uid]
-
-            # PTDF row in local non-ref coords.
-            e_local = np.zeros(nbar, dtype=float)
-            if ia in non_ref_local:
-                e_local[non_ref_local.index(ia)] += inv_x
-            if ib in non_ref_local:
-                e_local[non_ref_local.index(ib)] -= inv_x
-
-            ptdf_local = e_local @ b_red_inv  # shape (nbar,)
-
-            # Map back to global column indices: ref column stays 0.
-            for j_local, ptdf_val in enumerate(ptdf_local):
-                global_col = local_to_global[non_ref_local[j_local]]
-                ptdf[row, global_col] = ptdf_val
-            # Reference bus column is implicitly zero (slack absorbs
-            # the balance), so we don't write it.
+            ja = red_pos.get(local_index[ln.bus_a_uid])
+            jb = red_pos.get(local_index[ln.bus_b_uid])
+            if ja is not None:
+                x_mat[r_local, ja] += inv_x
+            if jb is not None:
+                x_mat[r_local, jb] -= inv_x
+        # Map back to global column indices; the reference bus column
+        # stays 0 (the slack absorbs the balance).
+        global_cols = [local_to_global[j] for j in non_ref_local]
+        ptdf[np.ix_(rows, global_cols)] = x_mat @ b_red_inv
 
     return ptdf, line_uids, bus_uids
 

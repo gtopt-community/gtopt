@@ -1,0 +1,12 @@
+{
+  "format": "gtopt-policy",
+  "version": 1,
+  "policy_id": "test-fixture-policy",
+  "description": "TEST FIXTURE: signed with a throw-away minisign key whose secret half was deleted; never trust this key.",
+  "expires_at": "2099-12-31T23:59:59Z",
+  "integrity": {"min_fingerprint_level": 1},
+  "solvers": ["highs", "clp"],
+  "options": {"use_single_bus": true, "demand_fail_cost": 1000},
+  "limits": {"max_input_files": 1000},
+  "allow_test_hooks": true
+}

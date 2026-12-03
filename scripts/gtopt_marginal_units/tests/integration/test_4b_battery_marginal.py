@@ -247,7 +247,7 @@ def test_cell_c_peaker_sets_price(tmp_path, four_bus_feed):
 def test_battery_emission_intensity_when_marginal(tmp_path, four_bus_feed):
     """When the battery sets the price (cell B), the emission-intensity
     recipe must use the battery's emission factor — exercising the
-    Lin & Tang invariant that price-recipe and emission-recipe share
+    He, Tsang & Chen invariant that price-recipe and emission-recipe share
     the same marginal_gen_uids."""
     out = tmp_path / "out.parquet"
     _run_pipeline(four_bus_feed, out)

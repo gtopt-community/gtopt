@@ -355,6 +355,8 @@
     {"class": "allowance_pool", "canonical": "annual_standing_loss", "alt": "annual_loss", "dialect": "gtopt-legacy", "deprecated": true},
     {"class": "volume_right", "canonical": "annual_standing_loss", "alt": "annual_loss", "dialect": "gtopt-legacy", "deprecated": true},
     {"class": "model_options", "canonical": "battery_annual_standing_loss", "alt": "battery_annual_loss", "dialect": "gtopt-legacy", "deprecated": true},
+    {"class": "model_options", "canonical": "line_losses_pwl", "alt": "line_losses_lower_bound", "dialect": "gtopt-legacy", "deprecated": true, "_note": "Renamed: the secant PWL over-estimates c*v^2, so it is not a lower bound of the physics.  Deprecated: accepted with a one-time warning; setting both keys on one object is an error."},
+    {"class": "line", "canonical": "line_losses_pwl", "alt": "line_losses_lower_bound", "dialect": "gtopt-legacy", "deprecated": true},
     {"class": "reservoir",       "canonical": "emin",                 "alt": "Vmin",         "dialect": "sddp", "_note": "PSR SDDP chidro*.dat / PSRHydroPlant attribute names actually read by scripts/sddp2gtopt (sddp_case.py)."},
     {"class": "reservoir",       "canonical": "emax",                 "alt": "Vmax",         "dialect": "sddp"},
     {"class": "reservoir",       "canonical": "eini",                 "alt": "Vinic",        "dialect": "sddp"},

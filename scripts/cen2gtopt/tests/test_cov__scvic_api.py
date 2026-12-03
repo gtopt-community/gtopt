@@ -46,7 +46,11 @@ class _Resp:
 
 
 @pytest.fixture(name="http")
-def _http(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+def _http(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
+    # The TLS bundle (certifi + shipped intermediate) goes to the cache.
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    monkeypatch.delenv("GTOPT_CA_BUNDLE", raising=False)
+    monkeypatch.delenv("GTOPT_INSECURE_TLS", raising=False)
     state: dict[str, Any] = {"calls": [], "envelope": {"payload": json.dumps(BODY)}}
 
     def _get(url: str, **kw: Any) -> _Resp:
@@ -128,3 +132,25 @@ def test_cv_rpt_for_date(http: dict[str, Any], tmp_path: Path) -> None:
     assert set(day["date_utc"]) == {"2026-04-01"}
     http["envelope"] = {}
     assert sa.cv_rpt_for_date("2026-06-01", cache_root=tmp_path).empty
+
+
+def test_fetch_verifies_tls_with_shipped_intermediate(
+    http: dict[str, Any], tmp_path: Path
+) -> None:
+    """Certificate verification stays ON: certifi + the shipped intermediate."""
+    sa.fetch_cv_rpt(2026, 4, cache_root=tmp_path / "c", bypass_cache=True)
+    verify = http["calls"][-1][1]["verify"]
+    assert isinstance(verify, str)
+    bundle = Path(verify).read_text(encoding="ascii")
+    assert bundle.count("-----BEGIN CERTIFICATE-----") > 1
+    assert Path(verify).is_relative_to(tmp_path / "xdg")
+
+
+def test_fetch_honours_ca_bundle_env(
+    http: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ca = tmp_path / "ca.pem"
+    ca.write_text("PEM", encoding="ascii")
+    monkeypatch.setenv("GTOPT_CA_BUNDLE", str(ca))
+    sa.fetch_cv_rpt(2026, 4, cache_root=tmp_path / "c", bypass_cache=True)
+    assert http["calls"][-1][1]["verify"] == str(ca)

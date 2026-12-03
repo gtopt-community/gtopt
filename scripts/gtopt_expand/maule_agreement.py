@@ -91,6 +91,8 @@ from typing import Any
 
 from gtopt_expand._base import _RightsAgreementBase
 from gtopt_expand._base import hydro_month_name as _hydro_month_name
+from gtopt_expand._template_engine import render_tson
+from gtopt_expand.maule_savings import MauleAgreements2025
 
 _logger = logging.getLogger(__name__)
 
@@ -573,6 +575,9 @@ class MauleAgreement(_RightsAgreementBase):
         # --- La Invernada level rule (PLP IQNINV / IQRNIN) ---
         invernada = self._invernada_context()
 
+        # --- 2025 agreements (savings/return, DOH-Enel; opt-in) ---
+        self._agreements_2025_context()
+
         # --- District entities (pre-computed) ---
         district_flow_rights, district_constraints = self._compute_district_entities(
             float(riego_max)
@@ -654,6 +659,50 @@ class MauleAgreement(_RightsAgreementBase):
             "machicura_qmax": machicura_qmax,
             "machicura_prod_factor": machicura_prod_factor,
         }
+
+    def _agreements_2025_context(self) -> dict[str, Any] | None:
+        """Context of the 2025 agreements, also stored for the PAMPL.
+
+        Sets ``maule_savings`` and the Armerillo-row hooks in the
+        configuration that ``maule.tampl`` renders; nothing is set when
+        no ``agreements`` block is enabled, so the output is unchanged.
+        """
+        cfg = self._cfg
+        for key in ("maule_savings", "savings_armerillo_lhs", "savings_armerillo_rhs"):
+            cfg.pop(key, None)
+        if not cfg.get("agreements"):
+            return None
+        stages = self._get_stages() if self._stage_parser is not None else []
+        ctx = MauleAgreements2025(cfg, stages, self._to_tb_sched).context()
+        if ctx is None:
+            return None
+        if ctx.get("savings") and not (
+            cfg.get("anchor_gen_ref_maule") and cfg.get("anchor_gen_ref_invernada")
+        ):
+            _logger.warning(
+                "maule: the savings account needs the anchored Res. 105"
+                " Armerillo row (maule_armerillo_105); without it qa105 is"
+                " bounded only by the Res. 105 curve."
+            )
+        lhs, rhs = MauleAgreements2025.armerillo_terms(ctx)
+        cfg["maule_savings"] = ctx
+        cfg["savings_armerillo_lhs"] = lhs
+        cfg["savings_armerillo_rhs"] = rhs
+        return ctx
+
+    def _build(self) -> None:
+        """Render ``maule.tson`` plus, when enabled, ``maule_savings.tson``."""
+        context = self._prepare_context()
+        entities = render_tson(f"{self._template_name()}.tson", context)
+        self.flow_rights = entities.get("flow_right_array", [])
+        self.volume_rights = entities.get("volume_right_array", [])
+        self.user_constraints = entities.get("user_constraint_array", [])
+        ctx = self._cfg.get("maule_savings")
+        if ctx:
+            extra = render_tson("maule_savings.tson", ctx)
+            self.flow_rights += extra.get("flow_right_array", [])
+            self.volume_rights += extra.get("volume_right_array", [])
+        self._assign_uids()
 
     def _compute_district_entities(
         self,

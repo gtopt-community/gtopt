@@ -180,6 +180,7 @@ public:
   /// implicit weights ``1, 2, …, N`` aligned with the geometric
   /// breakpoint order encoded by the caller.
   void add_sos2(std::span<const int> columns) override;
+  [[nodiscard]] bool supports_sos2() const noexcept override { return true; }
 
   // ---- solution access ----
   [[nodiscard]] const double* col_lower() const override;
@@ -216,6 +217,8 @@ public:
   bool set_mip_start(std::span<const double> col_values,
                      MipStartEffort effort) override;
   int restore_integers(std::span<const int> integer_cols) override;
+  int unfix_mip() override;
+  [[nodiscard]] bool mip_fixed() override;
 
   // ---- simplex basis (advanced warm start) ----
   [[nodiscard]] std::optional<Basis> get_basis() const override;
@@ -248,6 +251,7 @@ public:
   [[nodiscard]] int get_threads() const override;
   [[nodiscard]] bool get_presolve() const override;
   [[nodiscard]] int get_log_level() const override;
+  [[nodiscard]] std::optional<double> get_mip_gap_abs() const override;
 
   // ---- diagnostics ----
   [[nodiscard]] std::optional<double> get_kappa() const override;
@@ -281,6 +285,13 @@ private:
   void fill_obj_if_needed() const;
   void fill_row_bounds_if_needed() const;
   void invalidate_problem_data() const noexcept;
+  /// Turn a `CPXPROB_FIXEDMILP` / `FIXEDMIQP` view (left by a successful
+  /// `fix_mip_and_resolve_duals`) into the portable frozen-plan LP
+  /// (integers + SOS members pinned, integrality relaxed) so the problem
+  /// can be modified.  No-op for any other problem type.
+  void leave_fixed_view();
+  /// MIP type to flip a fixed view @p fixed_type back to.
+  [[nodiscard]] int fixed_view_mip_type(int fixed_type) const noexcept;
 
   /// Re-open env+lp from scratch with all cached preparation applied.
   void reset_env_lp();
@@ -316,6 +327,12 @@ private:
   mutable std::vector<double> m_row_price_;
 
   int m_solve_status_ {0};
+  /// MIP type (CPXPROB_MILP / CPXPROB_MIQP) the last
+  /// `fix_mip_and_resolve_duals` flipped from; -1 until the first flip.
+  int m_fixed_from_type_ {-1};
+  /// Pinned-column count and SOS members of the last successful pass.
+  int m_fixed_count_ {0};
+  std::vector<int> m_fixed_sos_cols_ {};
   SolveEffort m_last_effort_ {};  // wall + ticks of the most recent solve
   /// One "accepted CPX_STAT_OPTIMAL_INFEAS" warning per solve
   /// (`is_proven_optimal` is queried many times per solve).

@@ -15,24 +15,30 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <numbers>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include <gtopt/battery_flow_mode.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/bus.hpp>
 #include <gtopt/constraint_names.hpp>
 #include <gtopt/enum_option.hpp>
 #include <gtopt/generator_enums.hpp>
 #include <gtopt/kappa_mode.hpp>
 #include <gtopt/line_enums.hpp>
+#include <gtopt/option_defaults.hpp>
 #include <gtopt/phase_range_set.hpp>
 #include <gtopt/planning_options.hpp>
 #include <gtopt/pricing_mode.hpp>
 #include <gtopt/risk_measure.hpp>
+#include <gtopt/seepage_check_enums.hpp>
 #include <gtopt/storage_integration.hpp>
 #include <gtopt/transition_integrality.hpp>
+#include <gtopt/units.hpp>
 #include <gtopt/variable_scale.hpp>
 
 namespace gtopt
@@ -57,13 +63,35 @@ public:
 
   // Default values for optimization parameters
   /** @brief Default setting for line loss modeling (deprecated) */
-  static constexpr Bool default_use_line_losses = true;
+  static constexpr DefaultRef<Bool> default_use_line_losses {
+      "model",
+      "use-line-losses",
+  };
   /** @brief Default line losses mode */
-  static constexpr LineLossesMode default_line_losses_mode =
-      LineLossesMode::adaptive;
+  static constexpr DefaultRef<LineLossesMode> default_line_losses_mode {
+      "model",
+      "line-losses-mode",
+  };
   /** @brief Default number of flow segments per line (1 = linear model,
-   * &gt;1 = piecewise-linear quadratic approximation of P_loss = R·f²/V²) */
-  static constexpr Int default_loss_segments = 1;
+   * &gt;1 = piecewise-linear quadratic approximation of P_loss = R·f²/V²).
+   *
+   * 4 now (value in share/gtopt/gtopt-defaults.conf).  The single secant
+   * (1) books `R·fmax·|f|/V²`, the chord of the loss parabola from 0 to the
+   * rating: at the usual loadings it is 2-3× the AC loss of the dispatch (IEEE
+   * 14 / 118 / 300 with tmax ≈ 2·|f| + 10: 3.3× / 2.5× / 2.0×), and on unrated
+   * networks its LMPs were further from the AC-OPF ones than the lossless
+   * model's. Four uniform segments bring the loss to 1.0-1.2× AC and the LMP
+   * error to 0.2-1.1 % (MAPE) for about 3 rows and 9 columns per
+   * line-block more than the secant
+   * (`docs/methods/line-loss-accuracy.md`).  `loss_segments = 1`
+   * (= @ref legacy_loss_segments) restores the single secant. */
+  static constexpr DefaultRef<Int> default_loss_segments {
+      "model",
+      "loss-segments",
+  };
+  /** @brief Earlier default of `loss_segments`: one secant at the
+   * rating (`lossfactor = R·fmax/V²`). */
+  static constexpr Int legacy_loss_segments = 1;
   /** @brief Default per-MWh cost ($/MWh) on the loss columns
    * (``model_options.loss_cost_eps``).  0.1 strictly breaks the LP-relax
    * bidirectional-flow degeneracy and the tangent_signed_flow |f|-aux
@@ -72,14 +100,20 @@ public:
    * total losses).  Inert for modes without a loss column (``none``,
    * ``linear``, ``piecewise_direct``).  Set ``loss_cost_eps = 0``
    * explicitly to disable. */
-  static constexpr Real default_loss_cost_eps = 0.1;
+  static constexpr DefaultRef<Real> default_loss_cost_eps {
+      "model",
+      "loss-cost-eps",
+  };
   /** @brief Default per-MWh cost ($/MWh, real units before
    * ``scale_objective``) on the ``tangent_signed_flow`` abs-flow proxy
    * columns (``model_options.loss_flow_abs_cost``).  A degeneracy pin
    * forcing ``Σ v_l = |f|`` at the optimum; shifts LMP differences by
    * at most ≈ 0.001 $/MWh per lossy line.  With ``scale_objective =
    * 1000`` it lands at 1e-6 in the LP.  Set 0 to disable. */
-  static constexpr Real default_loss_flow_abs_cost = 0.001;
+  static constexpr DefaultRef<Real> default_loss_flow_abs_cost {
+      "model",
+      "loss-flow-abs-cost",
+  };
   /** @brief Pre-option internal value of the abs-flow pin ($/MWh).
    * Setting ``loss_flow_abs_cost = legacy_loss_flow_abs_cost``
    * reproduces the old LP exactly (1e-9 in the LP after
@@ -87,32 +121,65 @@ public:
   static constexpr Real legacy_loss_flow_abs_cost = 1e-6;
   /** @brief Default line thermal-limit mode: the limit bounds the flow
    * variable only (``flow``, no extra constraint). */
-  static constexpr LineThermalLimitMode default_line_thermal_limit_mode =
-      LineThermalLimitMode::flow;
+  static constexpr DefaultRef<LineThermalLimitMode>
+      default_line_thermal_limit_mode {
+          "model",
+          "line-thermal-limit-mode",
+      };
+  /** @brief Default PWL shape of the ``tangent_signed_flow`` loss rows:
+   * the K tangents (``tangent``, the historical LP). */
+  static constexpr DefaultRef<LineLossPwl> default_line_losses_pwl {
+      "model",
+      "line-losses-pwl",
+  };
+  /** @brief Default tangent points of ``tangent_signed_flow``:
+   * ``midpoint`` (the historical LP). */
+  static constexpr DefaultRef<LineLossTangentPoints>
+      default_line_losses_tangent_points {
+          "model",
+          "line-losses-tangent-points",
+      };
+  static constexpr DefaultRef<Sos2Fallback> default_sos2_fallback {
+      "model",
+      "sos2-fallback",
+  };
   /** @brief Default radial-line detection mode (``off``: no detection,
    * the LP is unchanged). */
-  static constexpr LineDirectionMode default_line_direction_mode =
-      LineDirectionMode::off;
+  static constexpr DefaultRef<LineDirectionMode> default_line_direction_mode {
+      "model",
+      "line-direction-mode",
+  };
   /** @brief Default ``<attr>_prev`` stage-boundary link: the previous
    * stage's last block when it is in the same phase (``stage``). */
-  static constexpr PrevStageLink default_prev_stage_link = PrevStageLink::stage;
+  static constexpr DefaultRef<PrevStageLink> default_prev_stage_link {
+      "model",
+      "prev-stage-link",
+  };
   /** @brief Default setting for Kirchhoff constraints */
-  static constexpr Bool default_use_kirchhoff = true;
+  static constexpr DefaultRef<Bool> default_use_kirchhoff {
+      "model",
+      "use-kirchhoff",
+  };
   /** @brief Default Kirchhoff Voltage Law formulation.
    *
-   *  ``cycle_basis`` (loop-flow form, PyPSA-style) is the default
-   *  because for meshed grids it produces a strictly smaller LP than
-   *  ``node_angle`` (no per-bus theta column, fewer KVL rows: one per
-   *  fundamental cycle instead of one per line — typically
-   *  ``|L| − |B| + #islands`` rows vs ``|L|``).  On CEN-scale cases
-   *  this is ~40 % smaller per block.  Switch to ``node_angle``
-   *  explicitly when the case needs per-stage topology changes or
-   *  phase-shift transformers (which require the bus-angle form).
+   *  ``node_angle`` (B–θ form) is the default: one KVL row per line
+   *  with bus angles.  Line switching, candidate lines and per-stage
+   *  topology changes only touch the row of their own line, so their
+   *  big-M stays local (shortest existing path) and the rows stay
+   *  sparse.  ``cycle_basis`` (loop-flow form, PyPSA-style) is still
+   *  selectable: it has fewer rows on fixed meshed grids
+   *  (``|L| − |B| + #islands`` instead of ``|L|``) but every row spans
+   *  a whole cycle.
    */
-  static constexpr KirchhoffMode default_kirchhoff_mode =
-      KirchhoffMode::cycle_basis;
+  static constexpr DefaultRef<KirchhoffMode> default_kirchhoff_mode {
+      "model",
+      "kirchhoff-mode",
+  };
   /** @brief Default setting for single-bus modeling */
-  static constexpr Bool default_use_single_bus = false;
+  static constexpr DefaultRef<Bool> default_use_single_bus {
+      "model",
+      "use-single-bus",
+  };
   /** @brief Default setting for strict per-stage volume floor (`emin`)
    *  enforcement on `reservoir_sini` and the last-block `efin` column.
    *  `true` (default): both columns get `lowb = stage_emin`, so the per-stage
@@ -120,9 +187,15 @@ public:
    *  Opt out with `model_options.strict_storage_emin = false` for the PLP-
    *  style relaxation (`lowb = 0`) when iter-0 of an SDDP cascade needs the
    *  floor relaxed to stay feasible. */
-  static constexpr Bool default_strict_storage_emin = true;
+  static constexpr DefaultRef<Bool> default_strict_storage_emin {
+      "model",
+      "strict-storage-emin",
+  };
   /** @brief Default threshold for Kirchhoff constraints */
-  static constexpr Real default_kirchhoff_threshold = 0;
+  static constexpr DefaultRef<Real> default_kirchhoff_threshold {
+      "model",
+      "kirchhoff-threshold",
+  };
   /** @brief Default per-unit reactance floor for zero-impedance ties.
    *
    *  Lines whose effective per-unit susceptance term `|x_pu| = |X/V²|`
@@ -140,15 +213,25 @@ public:
    *  (`X = 0`) are caught.
    *  The effective floor is `max(this, tiny_reactance_rel_threshold ×
    *  median |X/V²|)`; set both to `0.0` to disable promotion entirely. */
-  static constexpr Real default_dc_line_reactance_threshold = 1e-6;
+  static constexpr DefaultRef<Real> default_dc_line_reactance_threshold {
+      "model",
+      "dc-line-reactance-threshold",
+  };
   /** @brief Default treatment of nonzero sub-threshold reactances.
    *
    *  `tie`: a line with `X = 0` or `|X/V²| < dc_line_reactance_threshold`
    *  is a zero-impedance tie (KVL row without the flow term), the
    *  physical limit of a near-zero-impedance AC branch.  The legacy `dc`
    *  treatment let the LP use such lines as free phase shifters. */
-  static constexpr TinyReactanceMode default_tiny_reactance_mode =
-      TinyReactanceMode::tie;
+  static constexpr DefaultRef<TinyReactanceMode> default_tiny_reactance_mode {
+      "model",
+      "tiny-reactance-mode",
+  };
+  /** @brief Default big-M rule of the disjunctive cycle KVL rows. */
+  static constexpr DefaultRef<KvlBigMMode> default_kvl_big_m_mode {
+      "model",
+      "kvl-big-m-mode",
+  };
   /** @brief Default relative tie floor (`tiny_reactance_rel_threshold`).
    *
    *  A line with `|X/V²| < 0.01 · median(|X/V²|)` is a zero-impedance
@@ -160,9 +243,15 @@ public:
    *  (`x = 1e-6`, exactly the absolute floor) that the absolute
    *  `1e-6` floor misses (44 ties instead of 1); x_τ spread 1.6e4 →
    *  3.3e3. */
-  static constexpr Real default_tiny_reactance_rel_threshold = 0.01;
+  static constexpr DefaultRef<Real> default_tiny_reactance_rel_threshold {
+      "model",
+      "tiny-reactance-rel-threshold",
+  };
   /** @brief Default for `tie_line_losses`: ties are lossless. */
-  static constexpr Bool default_tie_line_losses = false;
+  static constexpr DefaultRef<Bool> default_tie_line_losses {
+      "model",
+      "tie-line-losses",
+  };
   /** @brief Default per-unit resistance floor for lossless auto-promotion.
    *
    *  Lines whose per-unit loss term `|R/V²|` falls below this value are
@@ -180,7 +269,10 @@ public:
    *  wrongly strip its losses, whereas `1e-7` spares it while still catching
    *  V-vs-kV unit-typo / busbar lines (e.g. `R/V² ≈ 5e-8`).  Set to `0.0` via
    *  `--set model_options.dc_line_resistance_threshold=0` to disable. */
-  static constexpr Real default_dc_line_resistance_threshold = 1e-7;
+  static constexpr DefaultRef<Real> default_dc_line_resistance_threshold {
+      "model",
+      "dc-line-resistance-threshold",
+  };
   /** @brief Default Battery self-discharge [p.u./year] applied when a
    *  `Battery` leaves `annual_standing_loss` unset.
    *
@@ -195,42 +287,59 @@ public:
    *  zig-zag.  Override planning-wide with
    *  `model_options.battery_annual_standing_loss` (`0` restores the legacy
    *  lossless default). */
-  static constexpr Real default_battery_annual_standing_loss = 0.48;
+  static constexpr DefaultRef<Real> default_battery_annual_standing_loss {
+      "model",
+      "battery-annual-standing-loss",
+  };
+  /** @brief Default battery throughput cost ε_b ($/MWh) on both the
+   *  charge and the discharge column (`model_options.battery_cost_eps`).
+   *  0 (off) by default; 0.1 (as `default_loss_cost_eps`) is
+   *  recommended to suppress simultaneous charge/discharge under
+   *  negative prices: the cycle is unprofitable while the bus price
+   *  stays above `−ε_b·(1+η_rt)/(1−η_rt)`. */
+  static constexpr DefaultRef<Real> default_battery_cost_eps {
+      "model",
+      "battery-cost-eps",
+  };
   /** @brief Default voltage-angle bound (`θ ∈ [−2π, +2π]`) used as
    *  fallback when `auto_scale_theta` did not run (e.g.
    *  `auto_scale=false`).  When auto-scaling is enabled the bound is
    *  replaced by `Σ_l tmax_l · x_τ_l` so flows can reach their full
    *  capacity. */
-  static constexpr Real default_theta_max = 2 * std::numbers::pi;
-  /** @brief Default objective function scaling factor for MONOLITHIC method.
+  static constexpr DefaultRef<Real> default_theta_max {
+      "model",
+      "theta-max",
+  };
+  /** @brief Default objective function scaling factor, for ALL methods
+   *  (monolithic, SDDP, cascade).
    *
-   * For SDDP / cascade methods, ``scale_objective()`` returns ``1.0``
-   * unconditionally (see accessor doc).  This constant is the default
-   * for the legacy monolithic LP path only — kept at ``1000`` so the
-   * (large) set of monolithic-MIP unit-test fixtures continue to read
-   * obj values in LP-space units as historically.
+   * Objective coefficients are divided by this factor when the LP is
+   * assembled.  ``scale_objective()`` returns it whenever
+   * ``model_options.scale_objective`` is unset; a user value always
+   * wins (``scale_objective = 1`` turns the division off).
    *
-   * Why SDDP defaults to 1.0: 2026-05 benchmark on the large hydrothermal case
-   * showed
-   * ``scale_objective=1000`` is the dominant numerical-conditioning
-   * contributor to basis kappa.  Measured at iter 15 of a 16-scene,
-   * 51-phase, 7,431-cut hot-start:
+   * History: from 2026-05-10 (commit 63b36e677) to 2026-11-29 SDDP and
+   * cascade defaulted to ``1.0``.  That came from a 2026-05 benchmark
+   * on a large PLP-derived case (iter 15 of a 16-scene, 51-phase,
+   * 7,431-cut
+   * hot-start), basis kappa:
    *
-   *   - ``scale_objective=1000`` (old default) : kappa = 1.27e+08
-   *   - ``scale_objective=1``    (new SDDP)    : kappa = 3.97e+07 (3.2× lower)
-   *   - All layers off (``--no-scale``)        : kappa = 2.01e+07 (6.3× lower)
+   *   - ``scale_objective=1000`` : kappa = 1.27e+08
+   *   - ``scale_objective=1``    : kappa = 3.97e+07 (3.2x lower)
+   *   - All layers off (``--no-scale``) : kappa = 2.01e+07 (6.3x lower)
    *
-   * Solution quality (gap, LB, UB) is bit-identical across all
-   * scaling configurations.  The 1000× division of obj coefficients
-   * was intended to normalise cost magnitudes from $/MWh into LP-
-   * friendly range, but together with per-element ``auto_scale`` and
-   * Ruiz equilibration it widens the matrix dynamic range, hurting
-   * basis-condition.
+   * with gap, LB and UB identical in every configuration.  On
+   * 2026-11-29 the owner restored ``1000`` as the uniform default so
+   * the three methods build the same LP from the same input;
+   * ``scale_objective = 1`` remains available as an option for
+   * anyone who wants the May-2026 SDDP behaviour.
    *
-   * See also: ``equilibration_method()`` (``ruiz`` for multi-bus
-   * Kirchhoff, ``row_max`` otherwise).
+   * See also: ``equilibration_method()``.
    */
-  static constexpr Real default_scale_objective = 1'000;
+  static constexpr DefaultRef<Real> default_scale_objective {
+      "model",
+      "scale-objective",
+  };
 
   // Default values for output settings
   /** @brief Default output directory path */
@@ -275,7 +384,206 @@ public:
    * keeps its literal meaning (unpenalized, freely sheddable load); a hard,
    * non-sheddable demand is requested per element with `Demand.forced`.
    */
-  static constexpr Real default_demand_fail_cost = 1'000;
+  static constexpr DefaultRef<Real> default_demand_fail_cost {
+      "model",
+      "demand-fail-cost",
+  };
+
+  // Built-in defaults that had no named constant earlier.
+  static constexpr DefaultRef<Bool> default_auto_scale {
+      "model",
+      "auto-scale",
+  };
+  static constexpr DefaultRef<Bool> default_auto_scale_batteries {
+      "model",
+      "auto-scale-batteries",
+  };
+  static constexpr DefaultRef<Bool> default_auto_scale_storage {
+      "model",
+      "auto-scale-storage",
+  };
+  static constexpr DefaultRef<Name> default_reserve_coupling {
+      "model",
+      "reserve-coupling",
+  };
+  static constexpr DefaultRef<Bool> default_ldf_radiality {
+      "model",
+      "ldf-radiality",
+  };
+  static constexpr DefaultRef<Real> default_ldf_vmin_margin {
+      "model",
+      "ldf-vmin-margin",
+  };
+  static constexpr DefaultRef<Real> default_ldf_vmax_margin {
+      "model",
+      "ldf-vmax-margin",
+  };
+  static constexpr DefaultRef<Bool> default_mva_polygon_inscribed {
+      "model",
+      "mva-polygon-inscribed",
+  };
+  static constexpr DefaultRef<Real> default_ldf_boundary_pf {
+      "model",
+      "ldf-boundary-pf",
+  };
+  static constexpr DefaultRef<Real> default_ldf_boundary_q_cost {
+      "model",
+      "ldf-boundary-q-cost",
+  };
+  static constexpr DefaultRef<Int> default_ldf_q_loss_segments {
+      "model",
+      "ldf-q-loss-segments",
+  };
+  static constexpr DefaultRef<Bool> default_ldf_q_loss_guard {
+      "model",
+      "ldf-q-loss-guard",
+  };
+  static constexpr DefaultRef<Bool> default_demand_fail_rhs_shift {
+      "model",
+      "demand-fail-rhs-shift",
+  };
+  static constexpr DefaultRef<Bool> default_lp_reduction {
+      "model",
+      "lp-reduction",
+  };
+  static constexpr DefaultRef<Bool> default_allow_oversupply {
+      "model",
+      "allow-oversupply",
+  };
+  static constexpr DefaultRef<Bool> default_ramp_wrap {
+      "model",
+      "ramp-wrap",
+  };
+  static constexpr DefaultRef<Bool> default_battery_power_envelope {
+      "model",
+      "battery-power-envelope",
+  };
+  static constexpr DefaultRef<Real> default_scale_theta {
+      "model",
+      "scale-theta",
+  };
+  static constexpr DefaultRef<Real> default_scale_loss_link {
+      "model",
+      "scale-loss-link",
+  };
+  static constexpr DefaultRef<Bool> default_use_line_dlr {
+      "model",
+      "use-line-dlr",
+  };
+  static constexpr DefaultRef<Int> default_loss_secant_segments {
+      "model",
+      "loss-secant-segments",
+  };
+  static constexpr DefaultRef<Bool> default_loss_use_sos2 {
+      "model",
+      "loss-use-sos2",
+  };
+  static constexpr DefaultRef<Bool> default_loss_segment_bound {
+      "model",
+      "loss-segment-bound",
+  };
+  static constexpr DefaultRef<Bool> default_candidate_line_kvl_disjunctive {
+      "model",
+      "candidate-line-kvl-disjunctive",
+  };
+  /** @brief Default finite bound of an unbounded expansion line. */
+  static constexpr DefaultRef<ExpansionCapacityBoundMode>
+      default_expansion_capacity_bound_mode {
+          "model",
+          "expansion-capacity-bound-mode",
+      };
+  /** @brief Default fixed / no-kV fallback expansion bound [MW]. */
+  static constexpr DefaultRef<Real> default_default_expansion_capacity_bound {
+      "model",
+      "default-expansion-capacity-bound",
+  };
+  static constexpr DefaultRef<Name> default_ramp_formula {
+      "model",
+      "ramp-formula",
+  };
+  static constexpr DefaultRef<Name> default_uc_formulation {
+      "model",
+      "uc-formulation",
+  };
+  static constexpr DefaultRef<Name> default_storage_integration {
+      "model",
+      "storage-integration",
+  };
+  static constexpr DefaultRef<Name> default_reservoir_storage_integration {
+      "model",
+      "reservoir-storage-integration",
+  };
+  static constexpr DefaultRef<Name> default_battery_storage_integration {
+      "model",
+      "battery-storage-integration",
+  };
+  static constexpr DefaultRef<Name> default_battery_commitment_model {
+      "model",
+      "battery-commitment-model",
+  };
+  static constexpr DefaultRef<NetworkModel> default_network_model {
+      "model",
+      "network-model",
+  };
+  static constexpr DefaultRef<LdfLoopRows> default_ldf_loop_rows {
+      "model",
+      "ldf-loop-rows",
+  };
+  static constexpr DefaultRef<LdfMeshForm> default_ldf_mesh_form {
+      "model",
+      "ldf-mesh-form",
+  };
+  static constexpr DefaultRef<LdfBoundaryQ> default_ldf_boundary_q {
+      "model",
+      "ldf-boundary-q",
+  };
+  static constexpr DefaultRef<LdfBigM> default_ldf_big_m {
+      "model",
+      "ldf-big-m",
+  };
+  static constexpr DefaultRef<LdfRadialityForm> default_ldf_radiality_form {
+      "model",
+      "ldf-radiality-form",
+  };
+  static constexpr DefaultRef<LdfDisjunction> default_ldf_disjunction {
+      "model",
+      "ldf-disjunction",
+  };
+  static constexpr DefaultRef<OutageReserveMode> default_outage_reserve_mode {
+      "model",
+      "outage-reserve-mode",
+  };
+  static constexpr DefaultRef<PricingMode> default_pricing_mode {
+      "model",
+      "pricing-mode",
+  };
+  static constexpr DefaultRef<RiskMeasure> default_risk_measure {
+      "model",
+      "risk-measure",
+  };
+  static constexpr DefaultRef<RiskRankBy> default_risk_rank_by {
+      "model",
+      "risk-rank-by",
+  };
+  static constexpr DefaultRef<RiskTail> default_risk_tail {
+      "model",
+      "risk-tail",
+  };
+  static constexpr DefaultRef<TransitionIntegrality>
+      default_transition_integrality {
+          "model",
+          "transition-integrality",
+      };
+  static constexpr DefaultRef<StartupTierIntegrality>
+      default_startup_tier_integrality {
+          "model",
+          "startup-tier-integrality",
+      };
+  static constexpr DefaultRef<LineOverloadSlackBound>
+      default_overload_slack_bound {
+          "model",
+          "overload-slack-bound",
+      };
 
   // ── Fallback helpers ─────────────────────────────────────────────────
   // Three-tier resolution: flat → model_options → compiled default.
@@ -347,6 +655,36 @@ public:
                 : std::span<const ScalarFailSegment> {};
   }
 
+  /// Default of ``model_options.seepage_mode``: ``[model] seepage-mode``.
+  /// Default of ``model_options.power_scale_mode``: ``[model]
+  /// power-scale-mode``.
+  static constexpr DefaultRef<PowerScaleMode> default_power_scale_mode {
+      "model",
+      "power-scale-mode",
+  };
+  static constexpr DefaultRef<SeepageMode> default_seepage_mode {
+      "model",
+      "seepage-mode",
+  };
+
+  /// Default of ``model_options.units_mode``: ``[model] units-mode``.
+  static constexpr DefaultRef<units::UnitMode> default_units_mode {
+      "model",
+      "units-mode",
+  };
+
+  /// @brief Strictness for unit strings read from files
+  /// (``model_options.units_mode``): ``default_units_mode``
+  /// (``strict``) unless the option says otherwise.  `validate_planning`
+  /// rejects any other value, so the fallback never hides a typo.
+  [[nodiscard]] units::UnitMode units_mode() const noexcept
+  {
+    const auto& m = m_options_.model_options.units_mode;
+    return m.has_value()
+        ? units::parse_unit_mode(*m).value_or(default_units_mode)
+        : default_units_mode.value();
+  }
+
   /// @brief True when ``model_options.objective_mode = "emissions"`` —
   /// the LP should minimize Σ (emission_rate × generation) instead of
   /// dispatch cost.  See ``ModelOptions::objective_mode`` (issue #519).
@@ -358,6 +696,25 @@ public:
     }
     const auto& s = *m;
     return s == "emissions" || s == "emission";
+  }
+
+  /// @brief ``model_options.emission_slack_zone``: the
+  /// reference zone of the emissions objective; unset = automatic
+  /// (the only zone), ``"none"`` = the earlier absolute-price
+  /// objective.  See ``ModelOptions::emission_slack_zone``.
+  [[nodiscard]] constexpr const OptName& emission_slack_zone() const noexcept
+  {
+    return m_options_.model_options.emission_slack_zone;
+  }
+
+  /// @brief True for ``objective_mode = "emissions"`` with
+  /// ``emission_slack_zone = "none"``: every zone charges its absolute
+  /// ``price`` and the piecewise heat-rate fuel cost stays in the
+  /// objective (the earlier emissions objective).
+  [[nodiscard]] constexpr bool is_legacy_emissions_objective() const
+  {
+    const auto& z = emission_slack_zone();
+    return is_emissions_objective() && z.has_value() && *z == "none";
   }
 
   /// @brief Gets the hydro spill cost from model_options.
@@ -417,11 +774,18 @@ public:
 
   /// @brief Gets the line losses mode, with backward-compat fallback.
   ///
-  /// Priority: model_options.line_losses_mode (string) →
-  ///           model_options.use_line_losses (bool, deprecated) →
+  /// Priority: model_options.use_line_losses = false (an explicit
+  ///           off wins: `none`) →
+  ///           model_options.line_losses_mode (string) →
+  ///           model_options.use_line_losses = true (deprecated) →
   ///           default_line_losses_mode (adaptive).
   [[nodiscard]] constexpr LineLossesMode line_losses_mode() const
   {
+    if (!m_options_.model_options.use_line_losses.value_or(
+            default_use_line_losses))
+    {
+      return LineLossesMode::none;
+    }
     if (m_options_.model_options.line_losses_mode.has_value()) {
       return enum_from_name<LineLossesMode>(
                  *m_options_.model_options.line_losses_mode)
@@ -432,7 +796,8 @@ public:
           ? default_line_losses_mode
           : LineLossesMode::none;
     }
-    return default_line_losses_mode;
+    return default_use_line_losses ? default_line_losses_mode.value()
+                                   : LineLossesMode::none;
   }
 
   /// @brief Gets the line loss modeling flag from model_options.
@@ -457,7 +822,7 @@ public:
   {
     return m_options_.model_options.use_kirchhoff.value_or(
                default_use_kirchhoff)
-        && network_model() != NetworkModel::lindistflow;
+        && (network_model() != NetworkModel::lindistflow || ldf_mixed());
   }
 
   /// @brief Network power-flow model (`model_options.network_model`).
@@ -466,12 +831,15 @@ public:
   [[nodiscard]] constexpr NetworkModel network_model() const
   {
     if (const auto& m = m_options_.model_options.network_model) {
-      return enum_from_name<NetworkModel>(*m).value_or(NetworkModel::dc);
+      return enum_from_name<NetworkModel>(*m).value_or(default_network_model);
     }
-    return NetworkModel::dc;
+    return default_network_model;
   }
 
-  static constexpr int default_mva_polygon_sides = 8;
+  static constexpr DefaultRef<int> default_mva_polygon_sides {
+      "model",
+      "mva-polygon-sides",
+  };
 
   /// Sides of the line MVA polygon under LinDistFlow (0 = none).
   [[nodiscard]] constexpr int mva_polygon_sides() const
@@ -482,10 +850,179 @@ public:
             default_mva_polygon_sides)));
   }
 
+  /// LinDistFlow radiality rows (spanning forest of in-service lines).
+  [[nodiscard]] constexpr bool ldf_radiality() const
+  {
+    return m_options_.model_options.ldf_radiality.value_or(
+        default_ldf_radiality);
+  }
+
+  /// Margin [p.u.] added to every bus `vmin_pu` under LinDistFlow.
+  /// ``model_options.ldf_loop_rows`` (``LdfLoopRows``; default
+  /// ``off``).  An unknown name falls back to ``off``.
+  [[nodiscard]] constexpr LdfLoopRows ldf_loop_rows() const
+  {
+    if (const auto& m = m_options_.model_options.ldf_loop_rows) {
+      return enum_from_name<LdfLoopRows>(*m).value_or(default_ldf_loop_rows);
+    }
+    return default_ldf_loop_rows;
+  }
+
+  /// ``model_options.ldf_mesh_form`` (``LdfMeshForm``; default
+  /// ``angle``).  An unknown name falls back to ``angle``.
+  [[nodiscard]] constexpr LdfMeshForm ldf_mesh_form() const
+  {
+    if (const auto& m = m_options_.model_options.ldf_mesh_form) {
+      return enum_from_name<LdfMeshForm>(*m).value_or(default_ldf_mesh_form);
+    }
+    return default_ldf_mesh_form;
+  }
+
+  [[nodiscard]] constexpr double ldf_vmin_margin() const
+  {
+    return m_options_.model_options.ldf_vmin_margin.value_or(
+        default_ldf_vmin_margin);
+  }
+
+  /// Margin [p.u.] subtracted from every bus `vmax_pu` under LinDistFlow.
+  [[nodiscard]] constexpr double ldf_vmax_margin() const
+  {
+    return m_options_.model_options.ldf_vmax_margin.value_or(
+        default_ldf_vmax_margin);
+  }
+
+  /// Radius factor of an `n`-sided MVA polygon: cos(π/n) when
+  /// `mva_polygon_inscribed` (the polygon lies inside the circle), else
+  /// 1 (circumscribed, the historical default).
+  [[nodiscard]] double mva_polygon_radius_factor(int nsides) const
+  {
+    const bool inscribed =
+        m_options_.model_options.mva_polygon_inscribed.value_or(
+            default_mva_polygon_inscribed);
+    return inscribed && nsides >= 3
+        ? std::cos(std::numbers::pi / static_cast<double>(nsides))
+        : 1.0;
+  }
+
+  /// Mixed per-zone model threshold [kV] (`model_options.ldf_voltage_max`).
+  [[nodiscard]] constexpr OptReal ldf_voltage_max() const
+  {
+    return m_options_.model_options.ldf_voltage_max;
+  }
+
+  /// True under `network_model = "lindistflow"` with `ldf_voltage_max`
+  /// set: DC above the threshold, LinDistFlow below.
+  [[nodiscard]] constexpr bool ldf_mixed() const
+  {
+    return network_model() == NetworkModel::lindistflow
+        && !m_options_.model_options.use_single_bus.value_or(
+            default_use_single_bus)
+        && ldf_voltage_max().has_value();
+  }
+
+  /// ``model_options.power_scale_mode`` (default ``off``).
+  [[nodiscard]] constexpr PowerScaleMode power_scale_mode() const
+  {
+    if (const auto& m = m_options_.model_options.power_scale_mode) {
+      return enum_from_name<PowerScaleMode>(*m).value_or(
+          default_power_scale_mode);
+    }
+    return default_power_scale_mode;
+  }
+
+  /// Whether a bus is in the LinDistFlow zone (always under the plain
+  /// LinDistFlow model; by `Bus.network_model`, else the voltage
+  /// threshold, under the mixed model).
+  [[nodiscard]] constexpr bool ldf_zone(const Bus& bus) const
+  {
+    if (!ldf_mixed()) {
+      return network_model() == NetworkModel::lindistflow;
+    }
+    if (const auto& m = bus.network_model) {
+      return enum_from_name<NetworkModel>(*m).value_or(
+                 NetworkModel::lindistflow)
+          == NetworkModel::lindistflow;
+    }
+    return bus.voltage.value_or(0.0) <= ldf_voltage_max().value_or(0.0);
+  }
+
+  /// ``model_options.ldf_boundary_q`` (default ``pf_band``).
+  [[nodiscard]] constexpr LdfBoundaryQ ldf_boundary_q() const
+  {
+    if (const auto& m = m_options_.model_options.ldf_boundary_q) {
+      return enum_from_name<LdfBoundaryQ>(*m).value_or(default_ldf_boundary_q);
+    }
+    return default_ldf_boundary_q;
+  }
+
+  [[nodiscard]] constexpr double ldf_boundary_pf() const
+  {
+    return m_options_.model_options.ldf_boundary_pf.value_or(
+        default_ldf_boundary_pf);
+  }
+
+  [[nodiscard]] constexpr double ldf_boundary_q_cost() const
+  {
+    return m_options_.model_options.ldf_boundary_q_cost.value_or(
+        default_ldf_boundary_q_cost);
+  }
+
+  /// ``model_options.ldf_big_m`` (default ``bounds``).
+  [[nodiscard]] constexpr LdfBigM ldf_big_m() const
+  {
+    if (const auto& m = m_options_.model_options.ldf_big_m) {
+      return enum_from_name<LdfBigM>(*m).value_or(default_ldf_big_m);
+    }
+    return default_ldf_big_m;
+  }
+
+  /// ``model_options.ldf_q_loss_segments`` (default 0: off).
+  [[nodiscard]] constexpr int ldf_q_loss_segments() const
+  {
+    return std::max(0,
+                    m_options_.model_options.ldf_q_loss_segments.value_or(
+                        default_ldf_q_loss_segments));
+  }
+
+  /// ``model_options.ldf_q_loss_guard`` (default false).
+  [[nodiscard]] constexpr bool ldf_q_loss_guard() const
+  {
+    return m_options_.model_options.ldf_q_loss_guard.value_or(
+        default_ldf_q_loss_guard);
+  }
+
+  /// ``model_options.ldf_radiality_form`` (default ``scf``).
+  [[nodiscard]] constexpr LdfRadialityForm ldf_radiality_form() const
+  {
+    if (const auto& m = m_options_.model_options.ldf_radiality_form) {
+      return enum_from_name<LdfRadialityForm>(*m).value_or(
+          default_ldf_radiality_form);
+    }
+    return default_ldf_radiality_form;
+  }
+
+  /// ``model_options.ldf_disjunction`` (default ``big_m``).
+  [[nodiscard]] constexpr LdfDisjunction ldf_disjunction() const
+  {
+    if (const auto& m = m_options_.model_options.ldf_disjunction) {
+      return enum_from_name<LdfDisjunction>(*m).value_or(
+          default_ldf_disjunction);
+    }
+    return default_ldf_disjunction;
+  }
+
+  /// The raw model options (the `ldf_ac_*` / `ldf_slp_*` knobs of the
+  /// in-process AC check, parsed by `LdfAcConfig`).
+  [[nodiscard]] constexpr const ModelOptions& model_options() const noexcept
+  {
+    return m_options_.model_options;
+  }
+
   /// @brief Gets the Kirchhoff Voltage Law formulation.
   ///
   /// Priority: model_options.kirchhoff_mode (string) →
-  ///           default_kirchhoff_mode (node_angle).
+  ///           node_angle under the mixed LinDistFlow model →
+  ///           default_kirchhoff_mode.
   /// An unrecognised string falls back to the default.
   [[nodiscard]] constexpr KirchhoffMode kirchhoff_mode() const
   {
@@ -493,6 +1030,11 @@ public:
       return enum_from_name<KirchhoffMode>(
                  *m_options_.model_options.kirchhoff_mode)
           .value_or(default_kirchhoff_mode);
+    }
+    // Mixed per-zone LinDistFlow model: the angle-form loop rows that
+    // cross the zones need the DC angle columns.
+    if (ldf_mixed()) {
+      return KirchhoffMode::node_angle;
     }
     return default_kirchhoff_mode;
   }
@@ -529,7 +1071,8 @@ public:
   /// `ModelOptions::demand_fail_rhs_shift` for the full rationale.
   [[nodiscard]] constexpr bool demand_fail_rhs_shift() const
   {
-    return m_options_.model_options.demand_fail_rhs_shift.value_or(false);
+    return m_options_.model_options.demand_fail_rhs_shift.value_or(
+        default_demand_fail_rhs_shift);
   }
 
   /// @brief Whether SOURCE elements eliminate their provably-zero LP
@@ -541,7 +1084,7 @@ public:
   /// See `ModelOptions::lp_reduction`.
   [[nodiscard]] constexpr bool lp_reduction() const
   {
-    return m_options_.model_options.lp_reduction.value_or(false);
+    return m_options_.model_options.lp_reduction.value_or(default_lp_reduction);
   }
 
   /// @brief Whether the per-bus power balance is relaxed from `=` to `≥`
@@ -549,7 +1092,8 @@ public:
   /// (strict balance).  See `ModelOptions::allow_oversupply`.
   [[nodiscard]] constexpr bool allow_oversupply() const
   {
-    return m_options_.model_options.allow_oversupply.value_or(false);
+    return m_options_.model_options.allow_oversupply.value_or(
+        default_allow_oversupply);
   }
 
   /// @brief Ramp discretisation: true for `ramp_formula = "central2"`
@@ -558,7 +1102,7 @@ public:
   /// See `ModelOptions::ramp_formula`.
   [[nodiscard]] bool ramp_central2() const
   {
-    return m_options_.model_options.ramp_formula.value_or("backward")
+    return m_options_.model_options.ramp_formula.value_or(default_ramp_formula)
         == "central2";
   }
 
@@ -566,14 +1110,15 @@ public:
   /// `"energy_block"`).  See `ModelOptions::uc_formulation`.
   [[nodiscard]] bool uc_power_based() const
   {
-    return m_options_.model_options.uc_formulation.value_or("energy_block")
+    return m_options_.model_options.uc_formulation.value_or(
+               default_uc_formulation)
         == "power_based";
   }
 
   /// @brief `central2` ramps wrap cyclically over the stage period.
   [[nodiscard]] constexpr bool ramp_wrap() const
   {
-    return m_options_.model_options.ramp_wrap.value_or(false);
+    return m_options_.model_options.ramp_wrap.value_or(default_ramp_wrap);
   }
 
   /// @brief Global storage-balance integration rule
@@ -582,7 +1127,8 @@ public:
   [[nodiscard]] StorageIntegration storage_integration() const
   {
     return StorageIntegration::parse(
-        m_options_.model_options.storage_integration.value_or("block"));
+        m_options_.model_options.storage_integration.value_or(
+            default_storage_integration));
   }
 
   /// @brief Point-stage integration rule of one storage element:
@@ -604,7 +1150,9 @@ public:
     if (mo.storage_integration) {
       return StorageIntegration::parse(*mo.storage_integration);
     }
-    return StorageIntegration::parse(reservoir ? "lg4_pos" : "block");
+    return StorageIntegration::parse(
+        reservoir ? default_reservoir_storage_integration.value()
+                  : default_battery_storage_integration.value());
   }
 
   /// @brief Planning default of `Commitment.commitment_breaks` (the
@@ -622,25 +1170,24 @@ public:
     return m_options_.model_options.long_transition;
   }
 
+  /// @brief `battery_commitment_model = "commitment"`: `Battery.commitment`
+  /// expands to two mode Commitments (default `"converter"`: the legacy
+  /// Converter `u_charge` binary).
+  [[nodiscard]] bool battery_commitment_uniform() const noexcept
+  {
+    return m_options_.model_options.battery_commitment_model.value_or(
+               default_battery_commitment_model)
+        == "commitment";
+  }
+
   /// @brief Gets the objective function scaling factor.
   ///
-  /// Default depends on planning method:
-  ///   - SDDP / cascade : ``1.0``  (numerical-conditioning win per
-  ///     the large hydrothermal case benchmark — see
-  ///     ``default_scale_objective`` doc).
-  ///   - Monolithic     : ``1000`` (legacy default; preserves existing
-  ///     test fixtures and single-shot LP behaviour).
-  ///
-  /// User-supplied ``model_options.scale_objective`` always takes
-  /// precedence.
+  /// ``model_options.scale_objective`` when set, else
+  /// ``default_scale_objective`` (``1000``) for every planning method.
   [[nodiscard]] constexpr auto scale_objective() const
   {
-    if (m_options_.model_options.scale_objective.has_value()) {
-      return *m_options_.model_options.scale_objective;
-    }
-    return method_type_enum() == MethodType::monolithic
-        ? default_scale_objective
-        : Real {1.0};
+    return m_options_.model_options.scale_objective.value_or(
+        default_scale_objective);
   }
 
   /// @brief Gets the Kirchhoff threshold.
@@ -691,6 +1238,17 @@ public:
     return default_tiny_reactance_mode;
   }
 
+  /// @brief `model_options.kvl_big_m_mode` (default `per_cycle`).
+  [[nodiscard]] constexpr KvlBigMMode kvl_big_m_mode() const
+  {
+    if (m_options_.model_options.kvl_big_m_mode.has_value()) {
+      return enum_from_name<KvlBigMMode>(
+                 *m_options_.model_options.kvl_big_m_mode)
+          .value_or(default_kvl_big_m_mode);
+    }
+    return default_kvl_big_m_mode;
+  }
+
   /// @brief Classify a line's stage reactance for KVL assembly
   /// (`dc` / zero-impedance `tie` / regular `ac`).
   [[nodiscard]] constexpr LineKvlKind classify_line_reactance(
@@ -711,12 +1269,78 @@ public:
         default_battery_annual_standing_loss);
   }
 
+  /// Resolved planning-wide battery throughput cost ε_b [$/MWh] for
+  /// batteries whose own `cost_eps` is unset.  See
+  /// `default_battery_cost_eps`.
+  [[nodiscard]] constexpr auto battery_cost_eps() const
+  {
+    return m_options_.model_options.battery_cost_eps.value_or(
+        default_battery_cost_eps);
+  }
+
   /// Whether battery converters emit the power-envelope valid inequality
   /// `p_c/Pc_max + p_d/Pd_max ≤ 1` per block.  Default `true`.  See
   /// `ModelOptions::battery_power_envelope`.
   [[nodiscard]] constexpr bool battery_power_envelope() const
   {
-    return m_options_.model_options.battery_power_envelope.value_or(true);
+    return m_options_.model_options.battery_power_envelope.value_or(
+        default_battery_power_envelope);
+  }
+
+  /// Whether batteries emit the single-period convex-hull facets
+  /// (`Battery/envelope_up|dn`).  Default `false`.  See
+  /// `ModelOptions::battery_energy_envelope`.
+  [[nodiscard]] constexpr bool battery_energy_envelope() const
+  {
+    return m_options_.model_options.battery_energy_envelope.value_or(false);
+  }
+
+  /// Default tolerance [MW] of the battery simultaneity check.
+  static constexpr double default_battery_simultaneity_tol = 1e-4;
+
+  /// Whether the post-solve battery simultaneity check runs.  Default
+  /// `true`.  See `ModelOptions::battery_simultaneity_check`.
+  [[nodiscard]] constexpr bool battery_simultaneity_check() const
+  {
+    return m_options_.model_options.battery_simultaneity_check.value_or(true);
+  }
+
+  /// Tolerance [MW] of the simultaneity check (default 1e-4).
+  [[nodiscard]] constexpr double battery_simultaneity_tol() const
+  {
+    return m_options_.model_options.battery_simultaneity_tol.value_or(
+        default_battery_simultaneity_tol);
+  }
+
+  /// Default relative tolerance of the battery spill check.
+  static constexpr double default_battery_spill_tol = 1e-6;
+
+  /// Effective flow formulation of a battery with element value
+  /// @p element (`Battery.flow_mode`): element → `battery_flow_mode` →
+  /// `split`.  See battery_flow_mode.hpp.
+  [[nodiscard]] constexpr BatteryFlowMode battery_flow_mode(
+      const OptName& element) const noexcept
+  {
+    const auto& global = m_options_.model_options.battery_flow_mode;
+    return resolve_battery_flow_mode(
+        element ? std::optional<std::string_view> {*element} : std::nullopt,
+        global ? std::optional<std::string_view> {*global} : std::nullopt);
+  }
+
+  /// Post-solve spill check of single-flow batteries (`warn` default;
+  /// an unknown name resolves to `warn`, validate_planning rejects it).
+  [[nodiscard]] constexpr BatterySpillCheck battery_spill_check() const noexcept
+  {
+    const auto& m = m_options_.model_options.battery_spill_check;
+    return m ? parse_battery_spill_check(*m).value_or(BatterySpillCheck::warn)
+             : BatterySpillCheck::warn;
+  }
+
+  /// Relative tolerance of the spill check (default 1e-6).
+  [[nodiscard]] constexpr double battery_spill_tol() const noexcept
+  {
+    return m_options_.model_options.battery_spill_tol.value_or(
+        default_battery_spill_tol);
   }
 
   /// Post-MIP pricing method (`model_options.pricing_mode`).  Unset or an
@@ -728,19 +1352,19 @@ public:
   {
     const auto& m = m_options_.model_options.outage_reserve_mode;
     if (!m) {
-      return OutageReserveMode::none;
+      return default_outage_reserve_mode;
     }
     return enum_from_name<OutageReserveMode>(*m).value_or(
-        OutageReserveMode::none);
+        default_outage_reserve_mode);
   }
 
   [[nodiscard]] constexpr PricingMode pricing_mode() const
   {
     const auto& m = m_options_.model_options.pricing_mode;
     if (!m.has_value()) {
-      return PricingMode::fixed;
+      return default_pricing_mode;
     }
-    return enum_from_name<PricingMode>(*m).value_or(PricingMode::fixed);
+    return enum_from_name<PricingMode>(*m).value_or(default_pricing_mode);
   }
 
   /// Risk measure of the scenario costs (`model_options.risk_measure`).
@@ -750,9 +1374,9 @@ public:
   {
     const auto& m = m_options_.model_options.risk_measure;
     if (!m.has_value()) {
-      return RiskMeasure::expected;
+      return default_risk_measure;
     }
-    return enum_from_name<RiskMeasure>(*m).value_or(RiskMeasure::expected);
+    return enum_from_name<RiskMeasure>(*m).value_or(default_risk_measure);
   }
 
   /// CVaR tail level α (`model_options.cvar_alpha`, default 0.95).
@@ -766,8 +1390,8 @@ public:
   [[nodiscard]] constexpr RiskRankBy risk_rank_by() const
   {
     const auto& m = m_options_.model_options.risk_rank_by;
-    return m ? enum_from_name<RiskRankBy>(*m).value_or(RiskRankBy::cost)
-             : RiskRankBy::cost;
+    return m ? enum_from_name<RiskRankBy>(*m).value_or(default_risk_rank_by)
+             : default_risk_rank_by;
   }
 
   /// Tail side of the risk measure (`model_options.risk_tail`, default
@@ -775,8 +1399,8 @@ public:
   [[nodiscard]] constexpr RiskTail risk_tail() const
   {
     const auto& m = m_options_.model_options.risk_tail;
-    return m ? enum_from_name<RiskTail>(*m).value_or(RiskTail::upper)
-             : RiskTail::upper;
+    return m ? enum_from_name<RiskTail>(*m).value_or(default_risk_tail)
+             : default_risk_tail;
   }
 
   /// CVaR weight λ (`model_options.cvar_weight`, default 0.5).
@@ -801,10 +1425,10 @@ public:
   {
     const auto& m = m_options_.model_options.transition_integrality;
     if (!m.has_value()) {
-      return TransitionIntegrality::automatic;
+      return default_transition_integrality;
     }
     return enum_from_name<TransitionIntegrality>(*m).value_or(
-        TransitionIntegrality::automatic);
+        default_transition_integrality);
   }
 
   /// Default integrality of the startup-tier selectors
@@ -815,10 +1439,10 @@ public:
   {
     const auto& m = m_options_.model_options.startup_tier_integrality;
     if (!m.has_value()) {
-      return StartupTierIntegrality::continuous;
+      return default_startup_tier_integrality;
     }
     return enum_from_name<StartupTierIntegrality>(*m).value_or(
-        StartupTierIntegrality::continuous);
+        default_startup_tier_integrality);
   }
 
   /// Returns the resolved threshold used by
@@ -838,7 +1462,7 @@ public:
   /// `Bus.theta` VariableScale entry is its reciprocal.
   [[nodiscard]] constexpr auto scale_theta() const
   {
-    return m_options_.model_options.scale_theta.value_or(1.0);
+    return m_options_.model_options.scale_theta.value_or(default_scale_theta);
   }
 
   /// @brief Post-equilibration factor `c` for a node-angle KVL row of a line
@@ -852,9 +1476,13 @@ public:
     {
       return 1.0;
     }
-    const double k =
-        lm.kvl_row_clamp.value_or(LpMatrixOptions::default_kvl_row_clamp);
-    return std::clamp(*lm.kvl_x_ref / x_tau, 1.0 / k, k);
+    const double k = LpMatrixOptions::effective_row_clamp(
+        lm.kvl_row_clamp, LpMatrixOptions::default_kvl_row_clamp);
+    const double ratio = *lm.kvl_x_ref / x_tau;
+    if (!std::isfinite(ratio) || !(ratio > 0.0)) {
+      return 1.0;
+    }
+    return std::clamp(ratio, 1.0 / k, k);
   }
 
   /// @brief Gets the row-scale factor for the line-loss linking row.
@@ -868,7 +1496,8 @@ public:
   /// (no scaling).
   [[nodiscard]] constexpr auto scale_loss_link() const
   {
-    return m_options_.model_options.scale_loss_link.value_or(1.0);
+    return m_options_.model_options.scale_loss_link.value_or(
+        default_scale_loss_link);
   }
 
   /// @brief Gets the per-MWh cost on the per-direction loss columns.
@@ -897,6 +1526,20 @@ public:
         default_loss_flow_abs_cost);
   }
 
+  /// SOS2 fallback for backends without native SOS2.
+  ///
+  /// Priority: ``model_options.sos2_fallback`` (string) →
+  /// ``default_sos2_fallback`` (``error``).  An unknown name falls back
+  /// to the default ``error`` (so a typo still fails loudly on a backend
+  /// without SOS2).  See ``Sos2Fallback`` (line_enums.hpp).
+  [[nodiscard]] constexpr Sos2Fallback sos2_fallback() const
+  {
+    if (const auto& m = m_options_.model_options.sos2_fallback) {
+      return enum_from_name<Sos2Fallback>(*m).value_or(default_sos2_fallback);
+    }
+    return default_sos2_fallback;
+  }
+
   /// @brief Gets the global line thermal-limit mode.
   ///
   /// Priority: ``model_options.line_thermal_limit_mode`` (string) →
@@ -910,6 +1553,36 @@ public:
           default_line_thermal_limit_mode);
     }
     return default_line_thermal_limit_mode;
+  }
+
+  /// @brief Gets the global ``tangent_signed_flow`` loss-row PWL shape.
+  ///
+  /// Priority: ``model_options.line_losses_pwl`` (string) →
+  /// ``default_line_losses_pwl`` (``tangent``).  An unknown name
+  /// also resolves to the default.  Per-line
+  /// ``Line.line_losses_pwl`` overrides this value.
+  [[nodiscard]] constexpr LineLossPwl line_losses_pwl() const
+  {
+    if (const auto& m = m_options_.model_options.line_losses_pwl) {
+      return enum_from_name<LineLossPwl>(*m).value_or(default_line_losses_pwl);
+    }
+    return default_line_losses_pwl;
+  }
+
+  /// @brief Gets the global ``tangent_signed_flow`` tangent points.
+  ///
+  /// Priority: ``model_options.line_losses_tangent_points`` (string) →
+  /// ``default_line_losses_tangent_points`` (``midpoint``).  An unknown
+  /// name also resolves to the default.  Per-line
+  /// ``Line.line_losses_tangent_points`` overrides this value.
+  [[nodiscard]] constexpr LineLossTangentPoints line_losses_tangent_points()
+      const
+  {
+    if (const auto& m = m_options_.model_options.line_losses_tangent_points) {
+      return enum_from_name<LineLossTangentPoints>(*m).value_or(
+          default_line_losses_tangent_points);
+    }
+    return default_line_losses_tangent_points;
   }
 
   /// @brief Radial-line detection mode (``LineDirectionMode``).
@@ -926,12 +1599,67 @@ public:
     return default_line_direction_mode;
   }
 
+  /// @brief Piecewise seepage formulation (``SeepageMode``).
+  ///
+  /// Priority: ``model_options.seepage_mode`` (string) →
+  /// ``default_seepage_mode`` (``max_of_lines``).  An unknown name falls
+  /// back to the default.
+  [[nodiscard]] constexpr SeepageMode seepage_mode() const
+  {
+    if (const auto& m = m_options_.model_options.seepage_mode) {
+      return enum_from_name<SeepageMode>(*m).value_or(default_seepage_mode);
+    }
+    return default_seepage_mode;
+  }
+
   /// ``model_options.use_line_dlr`` (default ``true``): when ``false``
   /// every ``Line.dlr`` block is ignored and the static ``tmax`` applies.
   [[nodiscard]] constexpr bool use_line_dlr() const noexcept
   {
-    return m_options_.model_options.use_line_dlr.value_or(true);
+    return m_options_.model_options.use_line_dlr.value_or(default_use_line_dlr);
   }
+  /// ``model_options.candidate_line_kvl_disjunctive`` (default
+  /// ``false``: the plain equality, under which an unbuilt candidate
+  /// ties its end angles): big-M disjunctive KVL rows for candidate
+  /// lines (see ``kirchhoff_candidate.hpp``).
+  [[nodiscard]] constexpr bool candidate_line_kvl_disjunctive() const noexcept
+  {
+    return m_options_.model_options.candidate_line_kvl_disjunctive.value_or(
+        default_candidate_line_kvl_disjunctive);
+  }
+  /// ``model_options.candidate_line_kvl_indicator`` (default
+  /// ``fraction``; unknown names are rejected by ``validate_planning``).
+  [[nodiscard]] constexpr CandidateKvlIndicator candidate_line_kvl_indicator()
+      const
+  {
+    if (const auto& m = m_options_.model_options.candidate_line_kvl_indicator) {
+      return enum_from_name<CandidateKvlIndicator>(*m).value_or(
+          CandidateKvlIndicator::fraction);
+    }
+    return CandidateKvlIndicator::fraction;
+  }
+
+  /// ``model_options.expansion_capacity_bound_mode`` (default
+  /// ``by_voltage``; unknown names are rejected by ``validate_planning``).
+  [[nodiscard]] constexpr ExpansionCapacityBoundMode
+  expansion_capacity_bound_mode() const
+  {
+    if (const auto& m = m_options_.model_options.expansion_capacity_bound_mode)
+    {
+      return enum_from_name<ExpansionCapacityBoundMode>(*m).value_or(
+          default_expansion_capacity_bound_mode);
+    }
+    return default_expansion_capacity_bound_mode;
+  }
+
+  /// ``model_options.default_expansion_capacity_bound`` [MW] (default
+  /// 5000).
+  [[nodiscard]] constexpr double default_expansion_capacity_bound() const
+  {
+    return m_options_.model_options.default_expansion_capacity_bound.value_or(
+        default_default_expansion_capacity_bound);
+  }
+
   /// ``model_options.dlr_limit_mode``: how a ``Line.dlr`` rating
   /// combines with the static limits.  nullopt when unset (each line then
   /// picks ``replace`` with a ``conductor_rating_*``, else ``min``).
@@ -958,7 +1686,10 @@ public:
     return default_prev_stage_link;
   }
 
-  static constexpr double default_max_overload_ratio = 1.5;
+  static constexpr DefaultRef<double> default_max_overload_ratio {
+      "model",
+      "max-overload-ratio",
+  };
 
   /// ``model_options.overload_slack_bound`` (default ``thermal``).
   [[nodiscard]] constexpr LineOverloadSlackBound overload_slack_bound()
@@ -966,9 +1697,9 @@ public:
   {
     if (const auto& m = m_options_.model_options.overload_slack_bound) {
       return enum_from_name<LineOverloadSlackBound>(*m).value_or(
-          LineOverloadSlackBound::thermal);
+          default_overload_slack_bound);
     }
-    return LineOverloadSlackBound::thermal;
+    return default_overload_slack_bound;
   }
 
   /// ``model_options.max_overload_ratio`` (default 1.5).
@@ -978,7 +1709,10 @@ public:
         default_max_overload_ratio);
   }
 
-  static constexpr Bool default_periodic_storage = false;
+  static constexpr DefaultRef<Bool> default_periodic_storage {
+      "model",
+      "periodic-storage",
+  };
 
   /// ``model_options.periodic_storage`` (default false): storages wrap /
   /// run one real cycle on periodic stages (see ModelOptions).
@@ -986,6 +1720,20 @@ public:
   {
     return m_options_.model_options.periodic_storage.value_or(
         default_periodic_storage);
+  }
+
+  static constexpr DefaultRef<Bool> default_auto_relax_unchargeable_close {
+      "model",
+      "auto-relax-unchargeable-close",
+  };
+
+  /// ``model_options.auto_relax_unchargeable_close`` (default false):
+  /// close a battery stage with no charging capability and ``eini > 0``
+  /// with ``efin <= eini`` instead of ``efin == eini`` (see ModelOptions).
+  [[nodiscard]] constexpr bool auto_relax_unchargeable_close() const noexcept
+  {
+    return m_options_.model_options.auto_relax_unchargeable_close.value_or(
+        default_auto_relax_unchargeable_close);
   }
 
   /// @brief Gets the price ($/MWh) on the loss carried by the overflow
@@ -1029,7 +1777,8 @@ public:
   /// value; ``1`` (single-secant chord) preserves pre-#504 behaviour.
   [[nodiscard]] constexpr auto loss_secant_segments() const
   {
-    return m_options_.model_options.loss_secant_segments.value_or(1);
+    return m_options_.model_options.loss_secant_segments.value_or(
+        default_loss_secant_segments);
   }
 
   /// @brief Gets the global default for ``Line.loss_use_sos2``
@@ -1038,14 +1787,16 @@ public:
   /// behaviour (no SOS2 declared even when ``loss_secant_segments > 1``).
   [[nodiscard]] constexpr auto loss_use_sos2() const
   {
-    return m_options_.model_options.loss_use_sos2.value_or(false);
+    return m_options_.model_options.loss_use_sos2.value_or(
+        default_loss_use_sos2);
   }
 
   /// @brief Ordered-fill cap on PWL loss segments
   /// (`model_options.loss_segment_bound`, default `true`).
   [[nodiscard]] constexpr auto loss_segment_bound() const
   {
-    return m_options_.model_options.loss_segment_bound.value_or(true);
+    return m_options_.model_options.loss_segment_bound.value_or(
+        default_loss_segment_bound);
   }
 
   /// @brief Gets the bound for voltage-angle variables (`θ ∈
@@ -1281,7 +2032,37 @@ public:
    */
   [[nodiscard]] constexpr auto lp_fingerprint() const
   {
-    return m_options_.lp_fingerprint.value_or(false);
+    return fingerprint_level() >= 1;
+  }
+
+  /// Effective LP fingerprint level (0 = off, 1..4, see IntegrityOptions):
+  /// `integrity_options.fingerprint_level`, at least 1 when
+  /// `options.lp_fingerprint` is on.
+  [[nodiscard]] constexpr Int fingerprint_level() const
+  {
+    const bool legacy = m_options_.lp_fingerprint.value_or(false);
+    const Int level =
+        m_options_.integrity_options.effective_fingerprint_level(legacy);
+    return legacy ? std::max<Int>(level, 1) : level;
+  }
+
+  /// Run-integrity options (`options.integrity_options`).
+  [[nodiscard]] constexpr const IntegrityOptions& integrity_options() const
+  {
+    return m_options_.integrity_options;
+  }
+
+  /// Write the run manifest (`integrity_options.manifest`, or
+  /// deterministic mode).
+  [[nodiscard]] constexpr bool run_manifest() const
+  {
+    return m_options_.integrity_options.effective_manifest();
+  }
+
+  /// Deterministic re-run mode (`integrity_options.deterministic`).
+  [[nodiscard]] constexpr bool deterministic() const
+  {
+    return m_options_.integrity_options.effective_deterministic();
   }
 
   /**
@@ -1302,6 +2083,20 @@ public:
   [[nodiscard]] constexpr auto gas_options() const noexcept -> const GasOptions&
   {
     return m_options_.gas_options;
+  }
+
+  /// Reserve-market engine options (``options.reserve_market_options``).
+  [[nodiscard]] constexpr auto reserve_market_options() const noexcept
+      -> const ReserveMarketOptions&
+  {
+    return m_options_.reserve_market_options;
+  }
+
+  /// Opt-in size limits (``options.resource_limits``); unset = unlimited.
+  [[nodiscard]] constexpr auto resource_limits() const noexcept
+      -> const ResourceLimits&
+  {
+    return m_options_.resource_limits;
   }
 
   /// Solver backend pinned at the planning level via
@@ -1382,6 +2177,7 @@ public:
     // `lp_fingerprint_*.json` carried an empty hash.
     if (lp_fingerprint()) {
       explicit_opts.compute_fingerprint = true;
+      explicit_opts.fingerprint_level = static_cast<int>(fingerprint_level());
     }
     return explicit_opts;
   }
@@ -1502,7 +2298,8 @@ public:
       opts.merge(*m_options_.sddp_options.backward_solver_options);
     }
     opts.max_fallbacks =
-        m_options_.sddp_options.backward_max_fallbacks.value_or(0);
+        m_options_.sddp_options.backward_max_fallbacks.value_or(
+            default_sddp_backward_max_fallbacks);
     apply_sddp_pass_defaults(opts);
     return opts;
   }
@@ -1561,7 +2358,8 @@ public:
    */
   [[nodiscard]] constexpr auto sddp_aperture_timeout() const
   {
-    return m_options_.sddp_options.aperture_timeout.value_or(30.0);
+    return m_options_.sddp_options.aperture_timeout.value_or(
+        default_sddp_aperture_timeout);
   }
 
   /** @brief Whether to save LP files for infeasible apertures.
@@ -1569,7 +2367,8 @@ public:
    */
   [[nodiscard]] constexpr auto sddp_save_aperture_lp() const
   {
-    return m_options_.sddp_options.save_aperture_lp.value_or(false);
+    return m_options_.sddp_options.save_aperture_lp.value_or(
+        default_sddp_save_aperture_lp);
   }
 
   /** @brief Comma-separated SDDP passes whose LP-debug dump is active
@@ -1604,7 +2403,8 @@ public:
   /// post-initialisation sweep, the previous behaviour).
   [[nodiscard]] constexpr bool sddp_release_after_alpha() const noexcept
   {
-    return m_options_.sddp_options.release_after_alpha.value_or(true);
+    return m_options_.sddp_options.release_after_alpha.value_or(
+        default_sddp_release_after_alpha);
   }
 
   /// `sddp_options.free_solver_scratch` (default true). Free the CPLEX / Gurobi
@@ -1612,7 +2412,8 @@ public:
   /// (false: keep it, the previous behaviour).
   [[nodiscard]] constexpr bool sddp_free_solver_scratch() const noexcept
   {
-    return m_options_.sddp_options.free_solver_scratch.value_or(true);
+    return m_options_.sddp_options.free_solver_scratch.value_or(
+        default_sddp_free_solver_scratch);
   }
 
   /// `sddp_options.release_backends` (default true). Under low_memory_mode =
@@ -1622,12 +2423,14 @@ public:
   /// default). Under compress backends are always released.
   [[nodiscard]] constexpr bool sddp_release_backends() const noexcept
   {
-    return m_options_.sddp_options.release_backends.value_or(true);
+    return m_options_.sddp_options.release_backends.value_or(
+        default_sddp_release_backends);
   }
 
   [[nodiscard]] constexpr auto sddp_aperture_use_manual_clone() const
   {
-    return m_options_.sddp_options.aperture_use_manual_clone.value_or(true);
+    return m_options_.sddp_options.aperture_use_manual_clone.value_or(
+        default_sddp_aperture_use_manual_clone);
   }
 
   /// Whether to seed each iteration's first backward aperture from the
@@ -1636,7 +2439,44 @@ public:
   /// `aperture_solve_mode`s except `reduced_cost`.
   [[nodiscard]] constexpr auto sddp_aperture_seed_basis() const
   {
-    return m_options_.sddp_options.aperture_seed_basis.value_or(false);
+    return m_options_.sddp_options.aperture_seed_basis.value_or(
+        default_sddp_aperture_seed_basis);
+  }
+
+  /// Handling of a proven-infeasible backward aperture.
+  /// Default `feasibility_cut`.  See `SddpOptions::aperture_infeasibility`.
+  [[nodiscard]] constexpr auto sddp_aperture_infeasibility() const noexcept
+  {
+    return m_options_.sddp_options.aperture_infeasibility.value_or(
+        default_aperture_infeasibility_mode);
+  }
+
+  /// Install aperture feasibility cuts on every scene.  Default false.
+  /// See `SddpOptions::aperture_fcut_sharing`.
+  [[nodiscard]] constexpr auto sddp_aperture_fcut_sharing() const
+  {
+    return m_options_.sddp_options.aperture_fcut_sharing.value_or(
+        default_sddp_aperture_fcut_sharing);
+  }
+
+  /// Proven-infeasible drops of an aperture before it switches to
+  /// feasibility cuts.  Default 2.  See
+  /// `SddpOptions::aperture_fcut_after_drops`.
+  [[nodiscard]] constexpr auto sddp_aperture_fcut_after_drops() const noexcept
+      -> int
+  {
+    return m_options_.sddp_options.aperture_fcut_after_drops.value_or(
+        default_aperture_fcut_after_drops);
+  }
+
+  /// State links kept in the aggregated forward-pass feasibility cut.
+  /// Default `all`.  See
+  /// `SddpOptions::feasibility_cut_links`.
+  [[nodiscard]] constexpr auto sddp_feasibility_cut_links() const noexcept
+      -> FeasibilityCutLinks
+  {
+    return m_options_.sddp_options.feasibility_cut_links.value_or(
+        default_feasibility_cut_links);
   }
 
   /// Aperture task grouping as configured (`nullopt` = not set; the
@@ -1655,7 +2495,8 @@ public:
   /// default per_scene).  See `SddpOptions::aperture_chunk_size`.
   [[nodiscard]] constexpr auto sddp_aperture_chunk_size() const noexcept
   {
-    return m_options_.sddp_options.aperture_chunk_size.value_or(0);
+    return m_options_.sddp_options.aperture_chunk_size.value_or(
+        default_sddp_aperture_chunk_size);
   }
 
   /// Aperture solve / cut-recovery mode.  Default `warm` (within-chunk
@@ -1666,7 +2507,7 @@ public:
   [[nodiscard]] constexpr auto sddp_aperture_solve_mode() const noexcept
   {
     return m_options_.sddp_options.aperture_solve_mode.value_or(
-        ApertureSolveMode::warm);
+        default_sddp_aperture_solve_mode);
   }
 
   /// Number of dual-shared aperture cuts re-solved exactly under
@@ -1691,7 +2532,7 @@ public:
   [[nodiscard]] constexpr auto sddp_basis_cross_mode() const noexcept
   {
     return m_options_.sddp_options.basis_cross_mode.value_or(
-        BasisCrossMode::full_cross);
+        default_sddp_basis_cross_mode);
   }
 
   /**
@@ -1729,33 +2570,54 @@ public:
   /** @brief Default solver type */
   static constexpr MethodType default_method_type = MethodType::monolithic;
   /** @brief Default cut sharing mode for SDDP */
-  static constexpr CutSharingMode default_sddp_cut_sharing_mode =
-      CutSharingMode::none;
+  static constexpr DefaultRef<CutSharingMode> default_sddp_cut_sharing_mode {
+      "sddp",
+      "cut-sharing-mode",
+  };
   /** @brief Default forward-pass sampling mode (persistent per-scene
    * paths — the historical behaviour; `resampled` opts into the
    * per-phase-boundary probability-weighted re-draw that matches the
    * multicut LB's stagewise-resampled process) */
-  static constexpr ForwardSamplingMode default_sddp_forward_sampling_mode =
-      ForwardSamplingMode::persistent;
+  static constexpr DefaultRef<ForwardSamplingMode>
+      default_sddp_forward_sampling_mode {
+          "sddp",
+          "forward-sampling-mode",
+      };
   /** @brief Default integer-cut mode (legacy: no strengthening; the
    * `strengthened` mode is the opt-in one-MIP Lagrangian intercept for
    * integer-bearing backward cells — see `IntegerCutsMode`) */
-  static constexpr IntegerCutsMode default_sddp_integer_cuts_mode =
-      IntegerCutsMode::none;
+  static constexpr DefaultRef<IntegerCutsMode> default_sddp_integer_cuts_mode {
+      "sddp",
+      "integer-cuts-mode",
+  };
   /** @brief Default async cut-drain mode (symmetric, deterministic) */
-  static constexpr CutDrainMode default_sddp_cut_drain_mode =
-      CutDrainMode::iteration;
+  static constexpr DefaultRef<CutDrainMode> default_sddp_cut_drain_mode {
+      "sddp",
+      "cut-drain-mode",
+  };
   /** @brief Default directory for Benders cut files */
-  static constexpr auto default_sddp_cut_directory = "cuts";
+  static constexpr DefaultRef<Name> default_sddp_cut_directory {
+      "sddp",
+      "cut-directory",
+  };
   /** @brief Default directory for log/trace files */
   static constexpr auto default_log_directory = "logs";
   /** @brief Default for SDDP monitoring API (enabled by default) */
-  static constexpr Bool default_sddp_api_enabled = true;
+  static constexpr DefaultRef<Bool> default_sddp_api_enabled {
+      "sddp",
+      "api-enabled",
+  };
   /** @brief Default iterations to skip between update_lp dispatches (0 = every
    * iteration, matching PLP behaviour) */
-  static constexpr Int default_sddp_update_lp_skip = 0;
+  static constexpr DefaultRef<Int> default_sddp_update_lp_skip {
+      "sddp",
+      "update-lp-skip",
+  };
   /** @brief Default maximum SDDP iterations */
-  static constexpr Int default_sddp_max_iterations = 100;
+  static constexpr DefaultRef<Int> default_sddp_max_iterations {
+      "sddp",
+      "max-iterations",
+  };
   /** @brief Default minimum iterations before declaring convergence.
    *
    * 1 iteration is the minimum that still lets the convergence check
@@ -1769,14 +2631,20 @@ public:
    * default at 3 forced uninodal to grind two redundant iters past
    * the first time |gap| dropped inside the ceiling (observed on
    * the large hydrothermal case, 2026-05-14). */
-  static constexpr Int default_sddp_min_iterations = 1;
+  static constexpr DefaultRef<Int> default_sddp_min_iterations {
+      "sddp",
+      "min-iterations",
+  };
   /** @brief Default relative convergence tolerance.
    *
    * 1 % is the industry-standard SDDP/Benders gap target.  Tighter
    * (0.1 % or 0.01 %) is rarely achievable on production hydro/thermal
    * problems and tends to leave the solver running to
    * ``max_iterations``; looser (5 %) is fine for early prototyping. */
-  static constexpr Real default_sddp_convergence_tol = 0.01;
+  static constexpr DefaultRef<Real> default_sddp_convergence_tol {
+      "sddp",
+      "convergence-tol",
+  };
   /** @brief Default elastic slack penalty (per physical unit, scaled
    *         by `var_scale` per link inside `relax_fixed_state_variable`).
    *
@@ -1791,7 +2659,10 @@ public:
   // → default 1.0 for every slack).  gtopt's elastic_filter_solve zeroes
   // the clone's original obj and prices slacks at this penalty, so 1.0
   // reproduces PLP's pure Chinneck Phase-1 feasibility LP.
-  static constexpr Real default_sddp_elastic_penalty = 1.0;
+  static constexpr DefaultRef<Real> default_sddp_elastic_penalty {
+      "sddp",
+      "elastic-penalty",
+  };
   // α is a free LP variable (no explicit bounds) — see
   // `sddp_method.cpp::initialize_alpha_variables`.  The
   // `default_sddp_alpha_min` / `default_sddp_alpha_max` constants were
@@ -1806,7 +2677,10 @@ public:
    * silently on large-trial-value cases).  Academic / toy fixtures
    * can raise this via JSON if they need the looser legacy 1e-6.
    */
-  static constexpr Real default_sddp_cut_coeff_eps = 1e-8;
+  static constexpr DefaultRef<Real> default_sddp_cut_coeff_eps {
+      "sddp",
+      "cut-coeff-eps",
+  };
   /** @brief Default elastic filter mode.
    *
    *  Set to `farkas_recursive` — the canonical SDDP feasibility cut
@@ -1828,8 +2702,10 @@ public:
    *  cost.  `single_cut` / `multi_cut` are the legacy row-dual modes
    *  and are NOT recommended (they did not converge on the parity
    *  cascade). */
-  static constexpr ElasticFilterMode default_sddp_elastic_mode =
-      ElasticFilterMode::farkas_recursive;
+  static constexpr DefaultRef<ElasticFilterMode> default_sddp_elastic_mode {
+      "sddp",
+      "elastic-mode",
+  };
   /** @brief Default PLP FactEPS tolerance for `elastic_mode =
    *         state_repair` (alias plp) and `farkas_recursive`.
    *
@@ -1838,7 +2714,10 @@ public:
    *  Consumed by the PLP-exact feasibility-cut builder
    *  (`build_plp_feasibility_cuts`) and by the recursive builder
    *  (`build_farkas_recursive_cut`). */
-  static constexpr Real default_sddp_fact_eps = 1e-8;
+  static constexpr DefaultRef<Real> default_sddp_fact_eps {
+      "sddp",
+      "fact-eps",
+  };
   /** @brief Default PLP FactMXC solve-cycle cap for `elastic_mode =
    *         state_repair` (alias plp) and `farkas_recursive`.
    *
@@ -1846,7 +2725,10 @@ public:
    *  compiled default is 5000).  Caps solve cycles per (scene, phase)
    *  LP within one forward pass; exceeding it declares the scene
    *  infeasible for the iteration. */
-  static constexpr Int default_sddp_fact_max_cycles = 500;
+  static constexpr DefaultRef<Int> default_sddp_fact_max_cycles {
+      "sddp",
+      "fact-max-cycles",
+  };
   /** @brief Default multi_cut threshold (auto-switch after this many
    *         cumulative forward-pass infeasibilities at a phase).
    *
@@ -1866,17 +2748,26 @@ public:
    *         threshold defers the risky bound cuts until many
    *         infeasibility events have accumulated at the same (scene,
    *         phase), signalling that the fcut alone is not sufficient. */
-  static constexpr int default_sddp_multi_cut_threshold = 100;
+  static constexpr DefaultRef<int> default_sddp_multi_cut_threshold {
+      "sddp",
+      "multi-cut-threshold",
+  };
   /** @brief Default stationary-gap tolerance.
    *
    * "Gap stopped moving" threshold — gap_change < tol means the gap is
    * stationary.  Tighter than ``convergence_tol`` (0.5 % vs 1 %) so
    * the safety net only fires when the gap has *clearly* stalled, not
    * while it is still trending. */
-  static constexpr Real default_sddp_stationary_tol = 0.005;
+  static constexpr DefaultRef<Real> default_sddp_stationary_tol {
+      "sddp",
+      "stationary-tol",
+  };
   /** @brief Default look-back window for stationary gap check (one
    * season). */
-  static constexpr Int default_sddp_stationary_window = 4;
+  static constexpr DefaultRef<Int> default_sddp_stationary_window {
+      "sddp",
+      "stationary-window",
+  };
   /** @brief Default confidence level for statistical convergence.
    *
    * 0.0 (DISABLED) — the statistical CI test (PLP-style ``UB - LB <=
@@ -1885,7 +2776,10 @@ public:
    * 25 % relative, declaring premature convergence.  Set to 0.95 to
    * enable the standard 95 % CI test, or 0.50 for a tighter narrow-CI
    * variant. */
-  static constexpr Real default_sddp_convergence_confidence = 0.0;
+  static constexpr DefaultRef<Real> default_sddp_convergence_confidence {
+      "sddp",
+      "convergence-confidence",
+  };
   /** @brief Default absolute gap ceiling for the secondary convergence
    * tests (stationary + statistical CI).
    *
@@ -1898,12 +2792,34 @@ public:
    * dominated the 38 M absolute gap) and frozen-LB pathologies (LB
    * stuck at 0, gap = 1 flat → gap_change = 0).  Set to 1.0 to
    * disable the ceiling (legacy behaviour). */
-  static constexpr Real default_sddp_stationary_gap_ceiling = 0.02;
+  static constexpr DefaultRef<Real> default_sddp_stationary_gap_ceiling {
+      "sddp",
+      "stationary-gap-ceiling",
+  };
+  /** @brief Default signed gap floor for the stationary stop (-1e30 =
+   * off: a negative gap is expected with cuts from a different system).  -0.05
+   * refuses a ΔUB-stationary stop with LB more than 5 % above UB (cuts that
+   * overestimate this system's future cost, e.g. a hot start from a base
+   * without a new unit). */
+  static constexpr DefaultRef<Real> default_sddp_stationary_gap_floor {
+      "sddp",
+      "stationary-gap-floor",
+  };
+  /** @brief Default signal watched by the stationary stop: ``ub_best``
+   * (stop when the best UB stops improving); ``ub`` keeps the
+   * pre-2026-12 ``|ΔUB|`` rule. */
+  static constexpr DefaultRef<StationaryBound> default_sddp_stationary_bound {
+      "sddp",
+      "stationary-bound",
+  };
   /** @brief Default consecutive-structural-failures threshold before a
    * scene is marked terminal.  See
    * ``SDDPMethod::SceneRetryState::terminal`` and
    * ``SDDPOptions::terminal_failure_threshold`` for the full story. */
-  static constexpr Int default_sddp_terminal_failure_threshold = 2;
+  static constexpr DefaultRef<Int> default_sddp_terminal_failure_threshold {
+      "sddp",
+      "terminal-failure-threshold",
+  };
   /** @brief Default for the scene-level fail-stop forward pass.
    *
    *  true (the new default) — when an infeasible phase emits an fcut
@@ -1928,7 +2844,10 @@ public:
   // intuition.  Production callers that wanted the per-iteration
   // accumulation strategy can still opt in by setting
   // ``forward_fail_stop = true`` explicitly.
-  static constexpr Bool default_sddp_forward_fail_stop = false;
+  static constexpr DefaultRef<Bool> default_sddp_forward_fail_stop {
+      "sddp",
+      "forward-fail-stop",
+  };
 
   /// Per-scene rollback default — see `SDDPOptions::forward_infeas_rollback`
   /// in `sddp_types.hpp` for full semantics.  Flipped to `true`
@@ -1942,19 +2861,169 @@ public:
   /// improvement over the legacy "spin until max_iterations" loop).
   /// Callers that want the legacy behaviour can still opt out by
   /// setting `sddp.forward_infeas_rollback: false` in JSON.
-  static constexpr Bool default_sddp_forward_infeas_rollback = true;
+  static constexpr DefaultRef<Bool> default_sddp_forward_infeas_rollback {
+      "sddp",
+      "forward-infeas-rollback",
+  };
 
   /// Re-solve target phase t LP at v̂_{t-1} before extracting cut data.
   /// Default `true` (textbook one-iter-tight SDDP cuts that propagate
   /// through all phases in one pass).  Set `false` per case in JSON to
   /// fall back to the cheaper forward-cached cut data.  See
   /// `SDDPOptions::backward_resolve_target` for the cost trade-off.
-  static constexpr Bool default_sddp_backward_resolve_target = true;
+  static constexpr DefaultRef<Bool> default_sddp_backward_resolve_target {
+      "sddp",
+      "backward-resolve-target",
+  };
 
   /// Default for `SddpOptions::aperture_cut_resolve`: skip the post-cut
   /// source re-solve on the aperture path (PLP parity, saves one LP
   /// solve per backward step).
-  static constexpr Bool default_sddp_aperture_cut_resolve = false;
+  static constexpr DefaultRef<Bool> default_sddp_aperture_cut_resolve {
+      "sddp",
+      "aperture-cut-resolve",
+  };
+
+  // Built-in defaults that had no named constant earlier.
+  static constexpr DefaultRef<Real> default_sddp_aperture_timeout {
+      "sddp",
+      "aperture-timeout",
+  };
+  static constexpr DefaultRef<Bool> default_sddp_save_aperture_lp {
+      "sddp",
+      "save-aperture-lp",
+  };
+  static constexpr DefaultRef<Bool> default_sddp_release_after_alpha {
+      "sddp",
+      "release-after-alpha",
+  };
+  static constexpr DefaultRef<Bool> default_sddp_free_solver_scratch {
+      "sddp",
+      "free-solver-scratch",
+  };
+  static constexpr DefaultRef<Bool> default_sddp_release_backends {
+      "sddp",
+      "release-backends",
+  };
+  static constexpr DefaultRef<Bool> default_sddp_aperture_use_manual_clone {
+      "sddp",
+      "aperture-use-manual-clone",
+  };
+  static constexpr DefaultRef<Bool> default_sddp_aperture_seed_basis {
+      "sddp",
+      "aperture-seed-basis",
+  };
+  static constexpr DefaultRef<Bool> default_sddp_aperture_fcut_sharing {
+      "sddp",
+      "aperture-fcut-sharing",
+  };
+  static constexpr DefaultRef<Int> default_sddp_aperture_chunk_size {
+      "sddp",
+      "aperture-chunk-size",
+  };
+  static constexpr DefaultRef<ApertureSolveMode>
+      default_sddp_aperture_solve_mode {
+          "sddp",
+          "aperture-solve-mode",
+      };
+  static constexpr DefaultRef<BasisCrossMode> default_sddp_basis_cross_mode {
+      "sddp",
+      "basis-cross-mode",
+  };
+  static constexpr DefaultRef<Int> default_sddp_backward_max_fallbacks {
+      "sddp",
+      "backward-max-fallbacks",
+  };
+  static constexpr DefaultRef<Real> default_sddp_scale_alpha {
+      "sddp",
+      "scale-alpha",
+  };
+  static constexpr DefaultRef<Bool> default_sddp_save_per_iteration {
+      "sddp",
+      "save-per-iteration",
+  };
+  static constexpr DefaultRef<Bool> default_sddp_simulation_mode {
+      "sddp",
+      "simulation-mode",
+  };
+  static constexpr DefaultRef<Bool> default_sddp_fcut_log {
+      "sddp",
+      "fcut-log",
+  };
+  static constexpr DefaultRef<Int> default_sddp_max_cuts_per_phase {
+      "sddp",
+      "max-cuts-per-phase",
+  };
+  static constexpr DefaultRef<Int> default_sddp_cut_prune_interval {
+      "sddp",
+      "cut-prune-interval",
+  };
+  static constexpr DefaultRef<Real> default_sddp_prune_dual_threshold {
+      "sddp",
+      "prune-dual-threshold",
+  };
+  static constexpr DefaultRef<Bool> default_sddp_single_cut_storage {
+      "sddp",
+      "single-cut-storage",
+  };
+  static constexpr DefaultRef<Int> default_sddp_max_stored_cuts {
+      "sddp",
+      "max-stored-cuts",
+  };
+  static constexpr DefaultRef<CompressionCodec> default_sddp_memory_codec {
+      "sddp",
+      "memory-codec",
+  };
+  static constexpr DefaultRef<Bool> default_sddp_memory_checksum {
+      "sddp",
+      "memory-checksum",
+  };
+  static constexpr DefaultRef<Int> default_sddp_max_async_spread {
+      "sddp",
+      "max-async-spread",
+  };
+  static constexpr DefaultRef<Real> default_sddp_pool_memory_limit_mb {
+      "sddp",
+      "pool-memory-limit-mb",
+  };
+  static constexpr DefaultRef<StateVariableLookupMode>
+      default_sddp_state_variable_lookup_mode {
+          "sddp",
+          "state-variable-lookup-mode",
+      };
+  static constexpr DefaultRef<ConvergenceMode> default_sddp_convergence_mode {
+      "sddp",
+      "convergence-mode",
+  };
+  static constexpr DefaultRef<HotStartMode> default_sddp_cut_recovery_mode {
+      "sddp",
+      "cut-recovery-mode",
+  };
+  static constexpr DefaultRef<RecoveryMode> default_sddp_recovery_mode {
+      "sddp",
+      "recovery-mode",
+  };
+  static constexpr DefaultRef<Real> default_sddp_pool_cpu_factor {
+      "sddp",
+      "pool-cpu-factor",
+  };
+  static constexpr DefaultRef<Real> default_build_pool_cpu_factor {
+      "sddp",
+      "build-pool-cpu-factor",
+  };
+  static constexpr DefaultRef<ApertureSelectionMode>
+      default_sddp_aperture_selection_mode {
+          "sddp",
+          "aperture-selection-mode",
+      };
+  static constexpr DefaultRef<LowMemoryMode> default_sddp_low_memory_mode {
+      "sddp",
+      "low-memory-mode",
+  };
+  static constexpr DefaultRef<Bool> default_cascade_write_level_outputs {
+      "cascade",
+      "write-level-outputs",
+  };
 
   /**
    * @brief Gets the SDDP cut sharing mode as a string name
@@ -1978,6 +3047,14 @@ public:
 
   /// Scene → Markov-state assignment for `cut_sharing_mode = markov`
   /// (`SddpOptions::markov_states`).  Empty when unset.
+  /// Strengthened-cut Lagrangian MIP time limit as given (nullopt =
+  /// historical default rule, see `SDDPOptions`).
+  [[nodiscard]] constexpr auto sddp_strengthened_mip_time_limit() const
+      -> OptReal
+  {
+    return m_options_.sddp_options.strengthened_mip_time_limit;
+  }
+
   [[nodiscard]] auto sddp_markov_states() const -> std::vector<int>
   {
     return m_options_.sddp_options.markov_states.value_or(Array<int> {});
@@ -2127,7 +3204,8 @@ public:
   /// (computed at runtime as max state-variable var_scale).
   [[nodiscard]] constexpr auto sddp_scale_alpha() const
   {
-    return m_options_.sddp_options.scale_alpha.value_or(0.0);
+    return m_options_.sddp_options.scale_alpha.value_or(
+        default_sddp_scale_alpha);
   }
 
   /// Optional universal α floor (`sddp_options.alpha_min`), unset = none.
@@ -2141,7 +3219,8 @@ public:
    */
   [[nodiscard]] constexpr auto sddp_save_per_iteration() const
   {
-    return m_options_.sddp_options.save_per_iteration.value_or(true);
+    return m_options_.sddp_options.save_per_iteration.value_or(
+        default_sddp_save_per_iteration);
   }
 
   /**
@@ -2193,7 +3272,8 @@ public:
    */
   [[nodiscard]] constexpr auto sddp_simulation_mode() const
   {
-    return m_options_.sddp_options.simulation_mode.value_or(false);
+    return m_options_.sddp_options.simulation_mode.value_or(
+        default_sddp_simulation_mode);
   }
 
   /**
@@ -2263,7 +3343,7 @@ public:
    */
   [[nodiscard]] constexpr auto sddp_fcut_log() const -> bool
   {
-    return m_options_.sddp_options.fcut_log.value_or(false);
+    return m_options_.sddp_options.fcut_log.value_or(default_sddp_fcut_log);
   }
 
   /**
@@ -2310,7 +3390,7 @@ public:
   {
     const auto& opt = m_options_.sddp_options.aperture_selection_mode;
     if (!opt) {
-      return ApertureSelectionMode::head;
+      return default_sddp_aperture_selection_mode;
     }
     return gtopt::require_enum<ApertureSelectionMode>("aperture_selection_mode",
                                                       *opt);
@@ -2339,31 +3419,36 @@ public:
   /// Maximum retained cuts per (scene, phase) LP.  0 = unlimited (default).
   [[nodiscard]] constexpr auto sddp_max_cuts_per_phase() const
   {
-    return m_options_.sddp_options.max_cuts_per_phase.value_or(0);
+    return m_options_.sddp_options.max_cuts_per_phase.value_or(
+        default_sddp_max_cuts_per_phase);
   }
 
   /// Iterations between cut pruning passes.  Default: 10.
   [[nodiscard]] constexpr auto sddp_cut_prune_interval() const
   {
-    return m_options_.sddp_options.cut_prune_interval.value_or(10);
+    return m_options_.sddp_options.cut_prune_interval.value_or(
+        default_sddp_cut_prune_interval);
   }
 
   /// Dual threshold for inactive cut detection.  Default: 1e-8.
   [[nodiscard]] constexpr auto sddp_prune_dual_threshold() const
   {
-    return m_options_.sddp_options.prune_dual_threshold.value_or(1e-8);
+    return m_options_.sddp_options.prune_dual_threshold.value_or(
+        default_sddp_prune_dual_threshold);
   }
 
   /// Use single cut storage (per-scene only).  Default: false.
   [[nodiscard]] constexpr auto sddp_single_cut_storage() const
   {
-    return m_options_.sddp_options.single_cut_storage.value_or(false);
+    return m_options_.sddp_options.single_cut_storage.value_or(
+        default_sddp_single_cut_storage);
   }
 
   /// Maximum stored cuts per scene.  Default: 0 (unlimited).
   [[nodiscard]] constexpr auto sddp_max_stored_cuts() const
   {
-    return m_options_.sddp_options.max_stored_cuts.value_or(0);
+    return m_options_.sddp_options.max_stored_cuts.value_or(
+        default_sddp_max_stored_cuts);
   }
 
   /// Low memory mode: off or compress (default for SDDP/cascade).
@@ -2402,7 +3487,15 @@ public:
       return CompressionCodec::uncompressed;
     }
     return m_options_.sddp_options.memory_codec.value_or(
-        CompressionCodec::auto_select);
+        default_sddp_memory_codec);
+  }
+
+  /// `sddp_options.memory_checksum` (default true): XXH3-64 integrity
+  /// checksum of the in-memory LP snapshots, verified on every restore.
+  [[nodiscard]] constexpr bool sddp_memory_checksum() const noexcept
+  {
+    return m_options_.sddp_options.memory_checksum.value_or(
+        default_sddp_memory_checksum);
   }
 
   /** @brief Maximum async iteration spread (default: 0 = synchronous).
@@ -2430,13 +3523,15 @@ public:
    */
   [[nodiscard]] constexpr auto sddp_max_async_spread() const
   {
-    return m_options_.sddp_options.max_async_spread.value_or(0);
+    return m_options_.sddp_options.max_async_spread.value_or(
+        default_sddp_max_async_spread);
   }
 
   /** @brief SDDP work pool CPU over-commit factor (default: 4.0). */
   [[nodiscard]] constexpr auto sddp_pool_cpu_factor() const
   {
-    return m_options_.sddp_options.pool_cpu_factor.value_or(4.0);
+    return m_options_.sddp_options.pool_cpu_factor.value_or(
+        default_sddp_pool_cpu_factor);
   }
 
   /** @brief Whether the user explicitly set the SDDP pool CPU factor.
@@ -2464,17 +3559,25 @@ public:
    */
   [[nodiscard]] constexpr auto build_pool_cpu_factor() const
   {
-    return m_options_.sddp_options.pool_cpu_factor.value_or(2.0);
+    return m_options_.sddp_options.pool_cpu_factor.value_or(
+        default_build_pool_cpu_factor);
   }
 
   /** @brief SDDP work pool memory limit in MB (0 = no limit). */
   [[nodiscard]] constexpr auto sddp_pool_memory_limit_mb() const
   {
-    return m_options_.sddp_options.pool_memory_limit_mb.value_or(0.0);
+    return m_options_.sddp_options.pool_memory_limit_mb.value_or(
+        default_sddp_pool_memory_limit_mb);
   }
 
-  static constexpr Real default_pool_max_process_swap_mb = 2048.0;
-  static constexpr Real default_pool_swap_growth_mb = 64.0;
+  static constexpr DefaultRef<Real> default_pool_max_process_swap_mb {
+      "sddp",
+      "pool-max-process-swap-mb",
+  };
+  static constexpr DefaultRef<Real> default_pool_swap_growth_mb {
+      "sddp",
+      "pool-swap-growth-mb",
+  };
 
   /** @brief Work-pool process-VmSwap cap in MB (0 = gate off).
    *
@@ -2501,7 +3604,7 @@ public:
   [[nodiscard]] constexpr auto sddp_state_variable_lookup_mode() const
   {
     return m_options_.sddp_options.state_variable_lookup_mode.value_or(
-        StateVariableLookupMode::warm_start);
+        default_sddp_state_variable_lookup_mode);
   }
 
   /**
@@ -2516,7 +3619,7 @@ public:
   [[nodiscard]] constexpr auto sddp_convergence_mode() const
   {
     return m_options_.sddp_options.convergence_mode.value_or(
-        ConvergenceMode::gap_stationary);
+        default_sddp_convergence_mode);
   }
 
   /**
@@ -2564,6 +3667,27 @@ public:
   }
 
   /**
+   * @brief Gets the signed gap floor of the stationary convergence stop.
+   * @return Floor (negative); <= -1e9 disables the guard.
+   */
+  [[nodiscard]] constexpr auto sddp_stationary_gap_floor() const
+  {
+    return m_options_.sddp_options.stationary_gap_floor.value_or(
+        default_sddp_stationary_gap_floor);
+  }
+
+  /**
+   * @brief Gets the bound(s) the stationary convergence stop watches.
+   * @return ``ub_best`` (default), ``ub``, ``lb``, ``either``, ``both``
+   *         or ``off``.
+   */
+  [[nodiscard]] constexpr auto sddp_stationary_bound() const
+  {
+    return m_options_.sddp_options.stationary_bound.value_or(
+        default_sddp_stationary_bound);
+  }
+
+  /**
    * @brief Gets the consecutive-structural-failure threshold for terminal-skip.
    * @return Iter count; 0 disables the terminal-skip mechanism.
    */
@@ -2571,6 +3695,29 @@ public:
   {
     return m_options_.sddp_options.terminal_failure_threshold.value_or(
         default_sddp_terminal_failure_threshold);
+  }
+
+  // ── Sanity options ──────────────────────────────────────────────────────
+
+  /// Mode of the reservoir seepage-line check
+  /// (`sanity_options.seepage_check`, default `warn`).
+  [[nodiscard]] constexpr auto seepage_check_mode() const noexcept
+  {
+    return m_options_.sanity_options.effective_seepage_check();
+  }
+
+  /// Slack of the seepage-line check
+  /// (`sanity_options.seepage_tolerance`, default 1e-3).
+  [[nodiscard]] constexpr auto seepage_tolerance() const noexcept
+  {
+    return m_options_.sanity_options.effective_seepage_tolerance();
+  }
+
+  /// Input limits of the PAMPL / user-constraint parsers
+  /// (`sanity_options.pampl_limits`; defaults ON, see pampl_limits.hpp).
+  [[nodiscard]] constexpr const PamplLimits& pampl_limits() const noexcept
+  {
+    return m_options_.sanity_options.pampl_limits;
   }
 
   // ── Cascade options ─────────────────────────────────────────────────────
@@ -2597,7 +3744,8 @@ public:
   /// (`cascade_options.write_level_outputs`, default `false`).
   [[nodiscard]] constexpr auto cascade_write_level_outputs() const noexcept
   {
-    return m_options_.cascade_options.write_level_outputs.value_or(false);
+    return m_options_.cascade_options.write_level_outputs.value_or(
+        default_cascade_write_level_outputs);
   }
 
   /// Redirect every subsequent output write (`write_out`, per-cell
@@ -2631,13 +3779,14 @@ public:
       -> HotStartMode
   {
     return m_options_.sddp_options.cut_recovery_mode.value_or(
-        HotStartMode::none);
+        default_sddp_cut_recovery_mode);
   }
 
   /// SDDP recovery mode as an enum.
   [[nodiscard]] constexpr auto sddp_recovery_mode_enum() const -> RecoveryMode
   {
-    return m_options_.sddp_options.recovery_mode.value_or(RecoveryMode::full);
+    return m_options_.sddp_options.recovery_mode.value_or(
+        default_sddp_recovery_mode);
   }
 
   /// Monolithic solve mode as an enum.

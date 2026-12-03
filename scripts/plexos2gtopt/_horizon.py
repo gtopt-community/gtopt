@@ -382,7 +382,7 @@ def apply_constraint_rules(
     """Prorate / restore / deactivate the multi-day families (in place)."""
     if not opts.truncated:
         return
-    assert opts.full_days is not None
+    assert opts.full_days is not None  # noqa: S101 - invariant / type narrowing
     scale_full = opts.full_days / opts.horizon_days
     for fuel in system.get("fuel_array", []) or []:
         for fam, key in (

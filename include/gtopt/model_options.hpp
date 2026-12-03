@@ -35,12 +35,10 @@ struct ModelOptions
   OptBool use_single_bus {};
   /// Apply DC Kirchhoff voltage-law constraints.
   OptBool use_kirchhoff {};
-  /// Kirchhoff Voltage Law formulation: `"node_angle"` (B–θ) or
-  /// `"cycle_basis"` (loop-flow, default).  See KirchhoffMode enum.
-  /// When unset, defaults to `"cycle_basis"` — strictly smaller LP for
-  /// meshed grids (no theta column per bus, fewer KVL rows).  Override
-  /// with `"node_angle"` for cases with per-stage topology changes or
-  /// phase-shift transformers.
+  /// Kirchhoff Voltage Law formulation: `"node_angle"` (B–θ, default)
+  /// or `"cycle_basis"` (loop-flow).  See KirchhoffMode enum.  When
+  /// unset, defaults to `"node_angle"`.  `"cycle_basis"` has fewer KVL
+  /// rows on fixed meshed grids (no theta column per bus).
   OptName kirchhoff_mode {};
   /// @deprecated Use `line_losses_mode` instead.
   OptBool use_line_losses {};
@@ -108,7 +106,9 @@ struct ModelOptions
   /// line is at `R/V² = 2e-7`), so `1e-7` spares genuine lossy lines while
   /// catching the degenerate ones.  Set to `0.0` to disable.
   OptReal dc_line_resistance_threshold {};
-  /// Number of piecewise-linear segments for quadratic line losses.
+  /// Number of piecewise-linear segments for quadratic line losses
+  /// (default 4; `1` = the earlier single secant `R·fmax·|f|/V²`).
+  /// A per-line `Line.loss_segments` overrides it.
   OptInt loss_segments {};
   /// Divisor for all objective coefficients (numerical stability).
   OptReal scale_objective {};
@@ -187,12 +187,21 @@ struct ModelOptions
   /// Global default for ``Line.loss_use_sos2`` (issue #504).
   /// Toggles SOS2 enforcement on the ``L`` secant-segment columns
   /// emitted by the ``tangent_signed_flow`` model when
-  /// ``loss_secant_segments > 1``.  REQUIRES a MIP-capable LP
-  /// backend with native SOS2 (CPLEX / Gurobi / HiGHS ≥ 1.6);
-  /// the LP build raises a structured error if SOS2 is requested
-  /// with an unsupporting backend.  Per-line override beats this
-  /// global.  Unset → false.
+  /// ``loss_secant_segments > 1``.  Needs a MIP-capable LP backend
+  /// with native SOS2 (CPLEX / Gurobi / SCIP) unless
+  /// ``sos2_fallback = "binary"``; otherwise the LP load raises a
+  /// structured error with an unsupporting backend (HiGHS, CBC,
+  /// MindOpt).  Per-line override beats this global.  Unset → false.
   OptBool loss_use_sos2 {};
+  /// What to do with an SOS2 set (``loss_use_sos2``) when the LP
+  /// backend has no native SOS2 (``SolverBackend::supports_sos2``).
+  /// See ``Sos2Fallback`` (line_enums.hpp): ``error`` (default) keeps
+  /// the native SOS2 declaration, which the backend rejects at load
+  /// time with a structured error; ``binary`` emits the equivalent
+  /// binary segment-selector encoding instead (``n−1`` binaries,
+  /// ``Σ z = 1``, ``λ_l ≤ z_{l−1} + z_l``) on backends without
+  /// SOS2 only; ``binary_always`` emits it on every backend.
+  OptName sos2_fallback {};
   /// Ordered-fill cap on PWL loss segments (default `true`): every flow
   /// segment column `seg_k` (and the `|f|` segment columns `v_l` of
   /// `tangent_signed_flow`) whose breakpoint interval `[b_{k−1}, b_k]`
@@ -215,16 +224,29 @@ struct ModelOptions
   /// historical hardcoded `2π` default is preserved as a fallback when
   /// `auto_scale=false`.
   OptReal theta_max {};
-  /// Enable per-element automatic scaling (reservoir energy/flow, LNG
-  /// terminal energy, bus theta) that `PlanningLP` computes at
+  /// Enable per-element automatic scaling (reservoir, LNG terminal,
+  /// battery and storage energy, bus theta) that `PlanningLP` computes at
   /// construction time.  When unset or true, the default heuristics
-  /// (adaptive emax/fmax → power-of-10 scale, median x_τ for
+  /// (adaptive emax → power-of-10 scale, median x_τ for
   /// scale_theta) run.  When set to false (typically via the
-  /// `--no-scale` CLI flag), all three auto-scale passes are
+  /// `--no-scale` CLI flag), every auto-scale pass is
   /// skipped so LP coefficients stay in raw physical units —
   /// useful for debug / coefficient validation, at the cost of
   /// much higher solver kappa.
   OptBool auto_scale {};
+  /// Energy auto-scale of batteries (`PlanningLP::auto_scale_storage`):
+  /// a power of ten of `emax` (else `capacity`, `capmax`) — storages above
+  /// 1000 MWh are scaled down, storages below 1 MWh up, clamped to
+  /// [1e-3, 1e6].  An explicit `variable_scales` energy entry always wins.
+  /// Unset or true: on (default).  Ignored (off) under `auto_scale = false`.
+  /// Only LP conditioning changes; solutions, duals and outputs are in
+  /// physical units either way.
+  OptBool auto_scale_batteries {};
+  /// Same energy auto-scale for the other StorageLP-based storages:
+  /// ThermalStorage, HydrogenStorage, AmmoniaStorage and AllowancePool.
+  /// Unset or true: on (default).  Reservoirs and LNG terminals keep their
+  /// own rule under `auto_scale`.
+  OptBool auto_scale_storage {};
   /// Penalty cost for unserved demand [$/MWh].
   OptReal demand_fail_cost {};
   /// Default stepwise demand-failure (VoLL) curve for demands that
@@ -304,31 +326,42 @@ struct ModelOptions
   /// `--set model_options.naming_dialect=<name>`.
   OptName naming_dialect {};
 
+  /// Strictness of unit strings read from files (SI unit
+  /// catalog `share/gtopt/units_catalog.json`, `gtopt::units`):
+  ///
+  ///   * ``"strict"`` (default, or unset) — an unknown unit, a
+  ///     case-variant of a catalog symbol (`KWh`, `kwh`) or a
+  ///     deprecated alias is an error;
+  ///   * ``"lenient"`` — deprecated aliases (`$`, `hm³`, `tCO2`, …) are
+  ///     accepted with a warning and normalized.
+  ///
+  /// Case-variants are rejected in both modes.  Read by every reader
+  /// of unit-carrying files (cut manifests, …) through
+  /// `PlanningOptionsLP::units_mode()`.  Settable via
+  /// `--set model_options.units_mode=lenient`.
+  OptName units_mode {};
+
   /// Objective formulation switch (issue #519).
   ///
   ///   * ``"cost"`` (default, or unset) — minimize the standard
   ///     dispatch cost: Σ (generator gcost + fuel·heat_rate·gen +
   ///     demand_fail·fail + line_overload·slack + … etc.).
-  ///   * ``"emissions"`` — minimize weighted emissions.  Only the
-  ///     generator dispatch slope (``gcost`` + fuel·heat_rate on the
-  ///     ``generation`` column) is zeroed; each ``EmissionSource``
-  ///     then adds ``price × weight × (1 − capture) × rate`` onto
-  ///     that column, with ``price`` = the zone's ``price`` when set,
-  ///     else 1.0 (tCO2eq).  Every other cost term is KEPT: piecewise
-  ///     heat-rate segment slack costs (``heat_rate_segments``),
-  ///     CCS ``capture_cost`` adders, demand-fail / reserve /
-  ///     line-overload / soft-pmin / emission-cap slack penalties,
-  ///     commitment costs and CAPEX — so the objective is emissions
-  ///     plus those residual terms, not pure tonnage.  By LP duality,
-  ///     the resulting ``Reservoir/water_value_dual`` and
-  ///     ``Battery/energy_dual`` parquets then carry the carbon
-  ///     opportunity cost of stored water / energy (tCO2eq per
-  ///     MWh-equivalent) directly — the theoretically correct
-  ///     answer to the "storage marginal emission" question that
-  ///     ``gtopt_marginal_units`` currently approximates with a
-  ///     merit-ladder consequential-MOER heuristic.  Used as the
-  ///     second pass of the two-solve workflow orchestrated by
-  ///     ``scripts/gtopt_emission_dual/`` (see issue #519).
+  ///   * ``"emissions"`` — minimize weighted emissions.  The generator
+  ///     dispatch cost (``gcost`` + fuel·heat_rate on the
+  ///     ``generation`` column, and the fuel cost of the piecewise
+  ///     heat-rate segment slacks) is zeroed; each ``EmissionSource``
+  ///     then adds ``w_z · weight × (1 − capture) × rate`` onto its
+  ///     dispatch / fuel-burn columns.  Every other cost term (demand
+  ///     fail, reserve, line overload, soft pmin, user-constraint
+  ///     penalties, commitment costs, storage terminal values, boundary
+  ///     cuts, CAPEX) is KEPT as given, and is read as tCO₂-eq of the
+  ///     reference zone (see ``emission_slack_zone``): the
+  ///     converters' ``--only-emissions`` overlay stamps those fields in
+  ///     tCO₂-eq.  The objective, and every dual, is then in tCO₂-eq of
+  ///     the reference zone; multiply by its ``price`` for money.  By
+  ///     LP duality ``Reservoir/water_value_dual`` and
+  ///     ``Battery/energy_dual`` carry the carbon opportunity cost of
+  ///     stored water / energy (``scripts/gtopt_emission_dual``).
   ///
   /// LP shape is identical between modes; only objective
   /// coefficients change.  See ``GeneratorLP::add_to_lp`` (slope
@@ -337,6 +370,27 @@ struct ModelOptions
   /// Settable via ``--set model_options.objective_mode=<name>``
   /// (there is no dedicated CLI flag).
   OptName objective_mode {};
+
+  /// Reference emission zone of the ``objective_mode = "emissions"``
+  /// objective.  Every non-emission objective term (the
+  /// demand-fail, overload, soft-pmin, penalty, commitment, storage
+  /// and boundary-cut costs, which the converters' ``--only-emissions``
+  /// overlay stamps in tCO₂-eq) is read as tCO₂-eq of this zone, and
+  /// each zone z's emissions are weighted ``w_z = price_z / price_ref``
+  /// (1 when a price is unset), so the objective equals
+  /// ``(1 / price_ref) · [Σ_z price_z · E_z + price_ref · S]`` — the
+  /// money objective of the issue divided by the constant
+  /// ``price_ref``: same optimum, duals in tCO₂-eq.
+  ///
+  ///   * unset (default) — the only ``EmissionZone`` when the system
+  ///     has exactly one; with several zones, none (``w_z = price_z``).
+  ///   * ``"<zone name>"`` — that zone.
+  ///   * ``"none"`` — no reference: every zone is charged its absolute
+  ///     ``price`` (1 when unset) and the piecewise heat-rate fuel cost
+  ///     stays in the objective (the earlier emissions objective).
+  ///
+  /// Ignored unless ``objective_mode = "emissions"``.
+  OptName emission_slack_zone {};
 
   /// Whether to enforce the per-stage `emin` floor as a HARD lower bound
   /// on the reservoir's stage-end volume (`efin =
@@ -417,6 +471,21 @@ struct ModelOptions
   /// `annual_standing_loss` default of `0`.
   OptReal battery_annual_standing_loss {};
 
+  /// Planning-wide per-MWh throughput cost ε_b [$/MWh, real cost units
+  /// before `scale_objective`] on BOTH the charge (`finp`) and the
+  /// discharge (`fout`) column of every `Battery` whose own `cost_eps` is
+  /// unset, block-duration weighted like any energy cost.  The battery
+  /// analogue of `loss_cost_eps`: cycling `x` MWh in (and `η_rt·x` out)
+  /// withdraws `(1−η_rt)·x` from the bus, earning `−π·(1−η_rt)·x` at bus
+  /// price π, and costs `ε_b·(1+η_rt)·x`, so the cycle is unprofitable
+  /// while `π > −ε_b·(1+η_rt)/(1−η_rt)` (−0.95 $/MWh at η_rt = 0.81;
+  /// never at η_rt = 1); it also breaks the zero-cost charge/discharge
+  /// LP degeneracy.  Unset resolves to
+  /// `PlanningOptionsLP::default_battery_cost_eps` = 0 (off); 0.1 $/MWh
+  /// (as `loss_cost_eps`) is recommended to suppress simultaneous
+  /// charge/discharge under negative prices.
+  OptReal battery_cost_eps {};
+
   /// Emit the battery power-envelope valid inequality
   /// `p_charge/Pc_max + p_discharge/Pd_max ≤ 1` per block on every
   /// battery converter (`Converter/power_envelope` rows).  Default
@@ -425,6 +494,50 @@ struct ModelOptions
   /// simultaneous operation inside the envelope remains LP-feasible.
   /// Set `false` to reproduce the pre-envelope LP.
   OptBool battery_power_envelope {};
+
+  /// Emit the single-period convex-hull facets of exclusive battery
+  /// operation (Elgersma et al. 2024) per block:
+  /// `a·e_{k−1} + η_in·Δ·p_charge ≤ emax` and
+  /// `a·e_{k−1} − Δ·p_discharge/η_out ≥ emin` (`Battery/envelope_up`,
+  /// `Battery/envelope_dn` rows).  Valid for every non-simultaneous
+  /// schedule, so the LP optimum can only move toward the MIP one; it
+  /// removes simultaneous charge + discharge whenever one direction alone
+  /// would overflow / underflow the store (e.g. a battery shorter than
+  /// the block under negative prices).  Default `false` (LP unchanged).
+  OptBool battery_energy_envelope {};
+
+  /// Post-solve battery simultaneity check: flag blocks
+  /// where a battery charges AND discharges more than
+  /// `battery_simultaneity_tol` MW, log the count, the MWh burned
+  /// (`min(p_c, p_d)·(1/η_out − η_in)·Δ`) and the worst blocks, and
+  /// write `Battery/simultaneous_sol` [MW] and
+  /// `Battery/simultaneous_loss_sol` [MWh] for the flagged blocks.
+  /// Report-only.  Default `true`.
+  OptBool battery_simultaneity_check {};
+
+  /// Tolerance [MW] of `battery_simultaneity_check`: a block is flagged
+  /// when `min(p_charge, p_discharge)` exceeds it.  Default `1e-4`.
+  OptReal battery_simultaneity_tol {};
+
+  /// Battery charge/discharge formulation (`battery_flow_mode.hpp`):
+  /// `"split"` (default) — separate charge and discharge columns with the
+  /// equality SoC balance (synthetic Generator / Demand / Converter);
+  /// `"single"` — one signed column `p` (+ = discharge) in the bus
+  /// balance and two SoC rows `e_{t+1} ≤ a·e_t − Δ·p/η_d`,
+  /// `e_{t+1} ≤ a·e_t − Δ·η_c·p` (exact while spilling energy never
+  /// pays, i.e. non-negative prices).  `Battery.flow_mode` overrides it
+  /// per battery.
+  OptName battery_flow_mode {};
+
+  /// Post-solve energy-spill check of `single`-flow batteries: `"warn"`
+  /// (default) logs count / worst block / bus LMP and writes
+  /// `Battery/spill_sol`; `"error"` also fails the run; `"off"` skips it.
+  /// O(blocks) over the solution, no extra solve.
+  OptName battery_spill_check {};
+
+  /// Tolerance of `battery_spill_check`, relative to the block energy
+  /// capacity (`max(emax, 1 MWh)`).  Default `1e-6`.
+  OptReal battery_spill_tol {};
 
   /// How `validate_planning` treats a ReserveZone requirement that depends
   /// on endogenous (dispatch) quantities — `load_term:
@@ -547,6 +660,15 @@ struct ModelOptions
   /// unit still gets a warning.  Unset: undeclared units are an error.
   OptName long_transition {};
 
+  /// Expansion of `Battery.commitment = true`:
+  /// `"converter"` (default) — the discharge Commitment `uc_<bat>_gen`
+  /// plus the Converter's own per-block `u_charge` binary (legacy LP);
+  /// `"commitment"` — two binary Commitments, `uc_<bat>_gen` (discharge)
+  /// and `uc_<bat>_dem` (charge), so every Commitment option applies to
+  /// both modes.  Explicit battery-mode Commitments are honoured either
+  /// way.
+  OptName battery_commitment_model {};
+
   /// Planning default of `Commitment.commitment_breaks`: the daily
   /// commitment grid (cell boundaries in hours of the day, [0, 24),
   /// strictly increasing, e.g. `[3.5, 7.5, 10.5, 14.5, 17.5, 23.5]`)
@@ -590,6 +712,34 @@ struct ModelOptions
   /// Per-line `Line.line_thermal_limit_mode` overrides this default.
   OptName line_thermal_limit_mode {};
 
+  /// PWL shape of the `tangent_signed_flow` loss rows (see
+  /// `LineLossPwl`, line_enums.hpp; deprecated alias
+  /// `line_losses_lower_bound`).  Both shapes are `ℓ ≥` rows and ℓ is
+  /// minimized, so ℓ equals the chosen PWL:
+  ///   * `"tangent"` (default) — outer approximation: K tangents of
+  ///     `c·f²` over the signed range, K = `loss_segments`;
+  ///     underestimates by at most `c·(F/K)²` (historical LP);
+  ///   * `"secant"` — inner approximation: ⌈K/2⌉ secants of `c·|f|²` per
+  ///     direction (K = 8 means 4 per direction); overestimates by at
+  ///     most `c·F²/(4m²)`; exact at 0, at the nodes and at the rating;
+  ///   * `"centered"` — the secant rows lowered by `c·w²/8` (`w = F/m`,
+  ///     each piece by its own width): error `±c·F²/(8m²)`, exact at 0
+  ///     via `ℓ ≥ 0`, same rows as `secant`.
+  /// Per-line `Line.line_losses_pwl` overrides this default.
+  OptName line_losses_pwl {};
+
+  /// Tangent points of `tangent_signed_flow` (only with
+  /// `line_losses_pwl = "tangent"`;
+  /// see `LineLossTangentPoints`, line_enums.hpp), m = ⌈K/2⌉ per
+  /// direction:
+  ///   * `"midpoint"` (default) — `t_k = F·(2k − K − 1)/K` (historical);
+  ///   * `"rating"` — `±j·F/m`: exact at 0 (ℓ ≥ 0 is the free tangent
+  ///     there) and at the rating F;
+  ///   * `"minimax"` — `±j·F/(m + ½)`: equi-oscillating error, max
+  ///     underestimate `c·F²/(2m + 1)²`.
+  /// Per-line `Line.line_losses_tangent_points` overrides this default.
+  OptName line_losses_tangent_points {};
+
   /// Radial-line detection: `"off"` (default; no detection, LP
   /// unchanged), `"report"` (detect radial lines and their structural
   /// flow direction and log them; LP unchanged) or `"structural"`
@@ -597,6 +747,13 @@ struct ModelOptions
   /// `LineDirectionMode` (line_enums.hpp) and `line_direction.hpp`.
   /// Per-line `Line.flow_direction` overrides it.
   OptName line_direction_mode {};
+
+  /// Formulation of piecewise `ReservoirSeepage` segments:
+  /// `"max_of_lines"` (default; `q >= c_k + s_k·efin` for every segment,
+  /// the curve evaluated at the end-of-stage volume, no per-stage floor)
+  /// or `"segment_at_start"` (PLP: the segment selected at the
+  /// start-of-stage volume, one equality row).  See `SeepageMode`.
+  OptName seepage_mode {};
 
   /// Network power-flow model: `"dc"` (default; transport / DC power
   /// flow, today's LP) or `"lindistflow"` (linearised DistFlow for
@@ -609,6 +766,436 @@ struct ModelOptions
   /// 0 = no polygon, only the active-power `tmax`).  The polygon
   /// circumscribes the circle (over-estimate ≤ 1/cos(π/n) − 1).
   OptInt mva_polygon_sides {};
+
+  /// Inscribe the LinDistFlow MVA polygons in the circle instead of
+  /// circumscribing it (default false): every polygon row's radius is
+  /// scaled by cos(π/n), so `√(P² + Q²) ≤ S` holds exactly at the cost
+  /// of up to 1 − cos(π/n) of the rating (7.6 % for n = 8).  Applies to
+  /// the line MVA polygon, `Generator.smax` and `s_rating_pu`.
+  OptBool mva_polygon_inscribed {};
+
+  /// Radiality under `network_model = "lindistflow"`: the in-service
+  /// lines (switchable lines, built candidates, replaced lines) form a
+  /// spanning forest rooted at the source buses (single-commodity-flow
+  /// form).  Default false: no radiality rows.
+  OptBool ldf_radiality {};
+
+  /// Loop (KVL) rows under `network_model = "lindistflow"`: `"off"`
+  /// (default, today's LP) or `"auto"` (linearised angle-drop rows on
+  /// the loops of the LinDistFlow lines, in the `ldf_mesh_form`; none
+  /// on a radial network).  See `LdfLoopRows` (line_enums.hpp).
+  OptName ldf_loop_rows {};
+
+  /// Form of the LinDistFlow loop rows: `"angle"` (default; angle
+  /// columns on meshed buses, one row per meshed line) or `"cycle"`
+  /// (one row per fundamental cycle).  See `LdfMeshForm`.
+  OptName ldf_mesh_form {};
+
+  /// Voltage margin [p.u.] added to every bus `vmin_pu` under
+  /// `lindistflow` (default 0): the LP keeps the far end that much
+  /// above the limit to cover the LinDistFlow optimism (no series
+  /// losses in the voltage drop).
+  OptReal ldf_vmin_margin {};
+
+  /// Voltage margin [p.u.] subtracted from every bus `vmax_pu` under
+  /// `lindistflow` (default 0): the LP keeps the voltages that much
+  /// below the limit to cover the LinDistFlow pessimism of the voltage
+  /// rise (the series-loss term `|z|²ℓ`, always ≥ 0, that LinDistFlow
+  /// drops lifts the AC voltages above the LinDistFlow ones).
+  OptReal ldf_vmax_margin {};
+
+  /// Mixed per-zone network model under `network_model =
+  /// "lindistflow"`: buses above this nominal voltage [kV] keep the DC
+  /// model (angles, KVL rows), the others LinDistFlow; a line between
+  /// the zones is a boundary branch (`Bus.network_model` overrides per
+  /// bus).  Unset (default): every bus is LinDistFlow.
+  OptReal ldf_voltage_max {};
+
+  /// Reactive power at the DC / LinDistFlow boundary (mixed model):
+  /// `"pf_band"` (default; `|Q| ≤ tan(acos pf)·(P⁺ + P⁻)` per boundary
+  /// branch) or `"free"`.  See `LdfBoundaryQ` (line_enums.hpp).
+  OptName ldf_boundary_q {};
+
+  /// Power factor of the boundary band (default 0.95).
+  OptReal ldf_boundary_pf {};
+
+  /// Cost of `|Q|` at the boundary branches [$/MVArh] (default 0).
+  OptReal ldf_boundary_q_cost {};
+  /// In-process AC power-flow check of the LinDistFlow solution
+  /// (`network_model = "lindistflow"`, monolithic): `"off"` (default),
+  /// `"report"` (AC power flow of every block after the solve; Bus
+  /// `vac_sol`, Line `iac_sol` / `lossac_sol`, `ac_check.csv`) or
+  /// `"slp"` (sequential LP: the AC terms LinDistFlow drops are fed back
+  /// into the rows and the LP re-solved until the LP voltages match AC).
+  OptName ldf_ac_check {};
+
+  /// AC power-flow method: `"auto"` (default: radial sweep, loop
+  /// compensation when meshed, Newton–Raphson fallback), `"sweep"` or
+  /// `"newton"`.
+  OptName ldf_ac_method {};
+
+  /// AC power-flow convergence tolerance [p.u.] (default 1e-10).
+  OptReal ldf_ac_tolerance {};
+
+  /// Fractionally built LinDistFlow lines (LP relaxation of a
+  /// candidate / switch) in the AC check: `"scale"` (default; admittance
+  /// × built fraction, an approximation, warned) or `"skip"` (no AC
+  /// check of a stage with a fractional line).
+  OptName ldf_ac_fractional {};
+
+  /// Max re-solves of `ldf_ac_check = "slp"` (default 8).
+  OptInt ldf_slp_iterations {};
+
+  /// SLP stop: max |V_LDF − V_AC| [p.u.] (default 1e-4).
+  OptReal ldf_slp_tolerance {};
+
+  /// SLP stop: relative objective change (default 1e-4).
+  OptReal ldf_slp_obj_tolerance {};
+
+  /// SLP under-relaxation of the AC terms in (0, 1] (default 1).
+  OptReal ldf_slp_damping {};
+
+  /// SLP trust region [p.u.²] on the bus squared voltages w around the
+  /// previous iterate (default 0 = off); halved whenever max |ΔV| does
+  /// not improve.
+  OptReal ldf_slp_trust_region {};
+
+  /// SLP: fix every integer column at its first (MIP) solution and
+  /// iterate on the LP (default true); false re-solves the MIP.
+  OptBool ldf_slp_fix_integers {};
+
+  /// SLP: calibrate the LinDistFlow drop coefficients from the AC
+  /// points (per line and stage, least squares over the blocks, after
+  /// Taheri, Gupta & Molzahn, IEEE TSG 17(2), 2026; default false).
+  OptBool ldf_calibrate {};
+
+  /// AC-check every k-th block of each stage (default 1 = every block;
+  /// > 1 only for quick runs).
+  OptInt ldf_ac_block_stride {};
+
+  /// Threads of the AC check (blocks in parallel; 0 = hardware).
+  OptInt ldf_ac_threads {};
+
+  /// Who takes the AC-minus-scheduled P mismatch in the AC check:
+  /// `"single"` (default: the reference bus, a radial feeder's
+  /// substation), `"headroom"`, `"pmax"` or `"marginal"` (distributed
+  /// over the units by pmax − p, by pmax, or over the block's marginal
+  /// units).
+  OptName ldf_ac_slack {};
+
+  /// Formulation of the replacement disjunction under `lindistflow`:
+  /// `"big_m"` (default: big-M drop pairs per line) or `"hull"` (one
+  /// exact drop row over the replaced line and its alternatives, the
+  /// convex hull with equal fixed taps).  See `LdfDisjunction`.
+  OptName ldf_disjunction {};
+
+  /// Big-M of the LinDistFlow candidate drop rows: `"bounds"` (default,
+  /// from the w bounds) or `"circuit"` (per replacement alternative,
+  /// the largest drop `S·√(k_r² + k_x²)/cos(π/n)` of the circuit that is
+  /// in service instead; equal fixed taps only).  See `LdfBigM`.
+  OptName ldf_big_m {};
+
+  /// Reactive series losses `r·Q²/V²` under `lindistflow`, as this many
+  /// secant segments of |Q| up to the line rating, split half and half
+  /// on the active balances of both ends (default 0: off; the P part
+  /// is `use_line_losses`).
+  OptInt ldf_q_loss_segments {};
+
+  /// With `ldf_q_loss_segments`: a direction binary per line and block
+  /// so |Q| is exact (no fictitious two-way Q that inflates the losses
+  /// at negative prices).  Default false.
+  OptBool ldf_q_loss_guard {};
+
+  /// Radiality form with `ldf_radiality`: `"scf"` (default, single-
+  /// commodity flow + edge count), `"st_scf"` (spanning-tree parent
+  /// rows + directed SCF) or `"mcf_st"` (spanning tree + one commodity
+  /// per bus).  See `LdfRadialityForm`.
+  OptName ldf_radiality_form {};
+
+  /// LinDistFlow: the MVA polygon of a line with `Line::smax` uses it
+  /// as the radius (instead of its active limit), and a generator with
+  /// `Generator::smax` gets a (P, Q) capability polygon (default false).
+  OptBool ldf_use_smax {};
+
+  /// LinDistFlow: a generator with `Generator::vset` fixes its bus at
+  /// `w = vset²` (default false).
+  OptBool ldf_use_vset {};
+
+  /// @name AC validation of the DC (Kirchhoff) dispatch
+  /// `ac_check`: `"off"` (default; LP and outputs untouched), `"report"`
+  /// (after the solve, an AC power flow of EVERY (scenario, stage,
+  /// block) built from the dispatch: PV units at `Generator::vset` with
+  /// Q limits, loads with `Demand::qload` / `power_factor`, line
+  /// charging, shunts and switched banks, built candidates and line
+  /// status; Bus `vac_sol` / `thetaac_sol`, Line `iac_sol` / `lossac_sol`
+  /// / `sac_sol`, `ac_check_*.csv` and a log summary) or `"derate"`
+  /// (report, then iterate: the active limits of the lines are derated
+  /// by their AC reactive flow, the AC-minus-DC losses booked at the
+  /// buses, and the LP re-solved, `ac_check_iterations` times at most).
+  /// Monolithic, `network_model = "dc"`.
+  /// @{
+  OptName ac_check {};
+  /// Who takes the AC-minus-DC P mismatch (the extra losses):
+  /// `"single"` (the reference bus), `"headroom"` (default; every
+  /// dispatched unit by pmax − p) or `"pmax"` (by pmax).
+  OptName ac_check_slack {};
+  /// PV → PQ switching at the units' reactive limits (default true).
+  OptBool ac_check_q_limits {};
+  /// Switch the steps of `Capacitor` banks that have a `vmin_pu` /
+  /// `vmax_pu` band (default true).
+  OptBool ac_check_shunt_control {};
+  /// Dispatch of a band-controlled `Capacitor`: `"auto"` (default; a
+  /// switched bank with `integer_steps: false` holds its bus at the
+  /// band edge with Q in [0, capacity]·|V|², continuous, the others
+  /// switch steps), `"steps"` (every bank switches `q_step` steps).
+  OptName ac_check_shunt_dispatch {};
+  /// Power-flow tolerance [MVA] (default 1e-8).
+  OptReal ac_check_tolerance {};
+  /// Threads of the block pool: 0 (default) = the LP solver pool's
+  /// count and CPU factor, 1 = sequential, N = N threads.  The results
+  /// do not depend on it.
+  OptInt ac_check_threads {};
+  /// Base power [MVA] of the impedances of lines without `voltage`
+  /// (per-unit lines; default 100, the MATPOWER base).
+  OptReal ac_check_base_mva {};
+  /// Max LP re-solves of `ac_check = "derate"` (default 5).
+  OptInt ac_check_iterations {};
+  /// `derate` stop: max change of a derated limit or booked loss [MW]
+  /// between iterations (default 0.1).
+  OptReal ac_check_derate_tolerance {};
+  /// `derate` step after the first iteration, in (0, 1] (default 0.5).
+  OptReal ac_check_derate_damping {};
+  /// `derate` with expansion: `monotone` (default; a line's derating
+  /// never shrinks), `free` (limits and investment move every
+  /// iteration; may oscillate between investment choices), `freeze`
+  /// (investment fixed after `ac_check_derate_freeze_after` re-solves,
+  /// then only the operation is derated), `capacity_cuts` (an
+  /// overloaded expandable line gets a capacity lower bound at its AC
+  /// MVA flow).
+  OptName ac_check_derate_strategy {};
+  /// Re-solves before `freeze` fixes the investment (default 2).
+  OptInt ac_check_derate_freeze_after {};
+  /// AC check: size shunt support at the AC-infeasible blocks and write
+  /// it as Capacitor elements to merge into the next run (default off).
+  OptBool ac_check_reactive_candidates {};
+  /// Step [MVAr] of the reactive candidates (default 10).
+  OptReal ac_check_reactive_step {};
+  /// Banks of `ac_check_capacitors_*.json`: `"switched"` (default;
+  /// continuous, Q in [0, capacity] in the 0.95-1.05 band), `"stepped"`
+  /// (`reactive_step` integer steps), `"fixed"` (always in service).
+  OptName ac_check_reactive_candidate_model {};
+  /// A PV bus whose units hit a Q limit is a reactive candidate site,
+  /// like a PQ bus (default true; false: PQ buses only).
+  OptBool ac_check_reactive_candidates_pv {};
+  /// Voltage rows: a row left with a deficit (no reactive source with
+  /// headroom) gets a switched reactive investment at its bus with the
+  /// largest |∂|V|/∂Q|, at `ac_check_reactive_candidate_cost` (2000
+  /// $/MVAr-year when 0); default = `ac_check_reoptimize_investment`.
+  OptBool ac_check_reactive_invest {};
+  /// > 0: the emitted banks are expansion candidates of up to the
+  /// sized MVAr at this annual cost [$/MVAr-year] (capacity 0);
+  /// 0 (default): installed at the sized MVAr.
+  OptReal ac_check_reactive_candidate_cost {};
+  /// `derate` loss booking: `constant` (default; L_AC − L_DC in MW at
+  /// the receiving bus), `tangent` (iterative loss factors: the LP
+  /// loss plus the booking is the tangent of R f² at the LP flow) or
+  /// `loss_factors` (the marginal loss factors 2 r P t²/|V|² of the AC
+  /// point, less the LP's own R f² slope).
+  OptName ac_check_loss_update {};
+  /// `derate` limit of an overloaded expandable line: `"constant"`
+  /// (default; C − f ≥ δ, the derating δ at the built C*) or
+  /// `"tangent"` (the first-order MVA row a·C − f ≥ Q²/P at fixed Q,
+  /// a = C*/P_max: an upgrade relieves P by dP_max/dC, so its dual
+  /// prices the MVA rating).
+  OptName ac_check_mva_update {};
+  /// `derate`: linear voltage rows |V_i⁰| + Σ_j ∂|V_i|/∂P_j ΔP_j +
+  /// ∂|V_i|/∂Q_j ΔQ_j ∈ [vmin, vmax] at the PQ buses whose AC |V| left
+  /// its band (lazy; re-linearised at every AC point, kept once added),
+  /// over the units' and demands' P (their Q at qload / lmax or the
+  /// power factor) and the capacitor capacities.
+  /// Their duals price voltage support (default false).
+  OptBool ac_check_voltage_rows {};
+  /// `voltage_rows`: penalty of a voltage deficit [$/p.u.·h] (× the
+  /// block duration).  0 (default): hard rows; > 0: each row gets a
+  /// slack at this cost, so a deficit the LP cannot close (no reactive
+  /// source) is reported instead of an infeasible LP.
+  OptReal ac_check_voltage_row_cost {};
+  /// `voltage_rows`: trust region [p.u.] — each row asks the LP for a
+  /// voltage change of at most this much from the AC point per derate
+  /// iteration (the dV/dQ linearisation loses accuracy far from it).
+  /// 0 / unset: no limit.
+  OptReal ac_check_voltage_trust_region {};
+  /// `derate` on a MIP: re-optimize the discrete (investment) decisions
+  /// at each AC iteration instead of keeping the plan fixed after the
+  /// post-MIP polish (`LinearInterface::unfix_mip`, warm-started from the
+  /// incumbent, fixed again for duals).  Default false.
+  OptBool ac_check_reoptimize_investment {};
+  /// Cap on the MIP re-solves of `ac_check_reoptimize_investment`
+  /// (default 40); later iterations keep the last plan fixed.
+  OptInt ac_check_max_mip_resolves {};
+  /// Pool tasks of the blocks: `"chunked"` (default; ac_check_chunk_size
+  /// blocks per task, ≈ 4 tasks per thread when unset), `"per_scene"` (one task
+  /// per (scenario, stage)) or `"per_block"`; in a task the blocks go by net
+  /// load on one solver workspace.
+  OptName ac_check_chunk_mode {};
+  /// Blocks per task of `chunked` (unset: max(⌈n / (4·threads)⌉,
+  /// min(8, n)) of the n blocks of a (scenario, stage)).
+  OptInt ac_check_chunk_size {};
+  /// Newton start: `"none"` (default, flat), `"previous_iteration"` (the
+  /// same block of the previous derate check), `"scenario"` (the first
+  /// scenario's same block), `"neighbor_block"` (the previous block of
+  /// the task), `"auto"` (the first that exists).
+  OptName ac_check_warm_start {};
+  /// A warm start over this many Newton iterations is redone from a
+  /// flat start (default 30).
+  OptInt ac_check_warm_max_iterations {};
+  /// A Newton solution with an energised bus below this |V| [p.u.] is
+  /// a low-voltage branch: redone from a higher-voltage start, else the
+  /// block is AC-unsolvable (default 0.7; 0 accepts it).
+  OptReal ac_check_vmin_floor {};
+  /// Sparse LU of the Newton Jacobian: `"auto"` (default; the rule in
+  /// planning-options.md), `"builtin"`, `"klu"`, `"eigen"`, `"superlu"`
+  /// (an unavailable backend is an error; `gtopt --list-linear-solvers`).
+  OptName ac_check_linear_solver {};
+  /// Builtin sparse LU pivot test (`sparse_lu::PivotMode`): `"relative"`
+  /// (default; |d_k| against the largest entry of its row of A and U,
+  /// invariant under row scaling) or `"absolute"` (|d_k| against 1e-12,
+  /// the behaviour before the relative test).  A failing pivot takes the
+  /// dense-LU fallback.
+  OptName ac_check_lu_pivot_mode {};
+  /// Builtin sparse LU element-growth check: max|U| > limit · max|A|
+  /// takes the dense-LU fallback (default 1e8; 0 = off, else >= 1).
+  OptReal ac_check_lu_growth_limit {};
+  /// Newton start of a block without a warm start: `"dc"` (default; the
+  /// DC power-flow angles on flat magnitudes) or `"flat"`.  A DC start
+  /// that fails is redone flat.
+  OptName ac_check_cold_start {};
+  /// Who solves a checked block: `"power_flow"` (default; Newton power
+  /// flow at the LP dispatch) or `"opf"` (a per-block AC-OPF: the
+  /// redispatch cost, binding limits and multipliers feed the loop; the
+  /// minimal-redispatch AC-OPF with the `ac_opf_*` solver options: unit
+  /// P/Q limits and bus |V| bands enforced, line ratings left to the
+  /// derate).
+  OptName ac_check_validator {};
+  /// `"selected"` (default; the representative blocks of
+  /// `ac_check_block_selectors`, for iterating) or `"all"` (every block:
+  /// the final validation).
+  OptName ac_check_blocks {};
+  /// Comma-separated selectors of `ac_check_blocks = "selected"`:
+  /// peak_demand, peak_net_demand, solar_peak, night (= min_net_demand),
+  /// min_demand, min_net_demand, max_flow, hours, uids (default
+  /// "peak_net_demand,solar_peak,night").
+  OptName ac_check_block_selectors {};
+  /// Top-k blocks of each selector (default 1).
+  OptInt ac_check_blocks_per_selector {};
+  /// `"stage"` (default; top-k per (scenario, stage)) or `"global"`.
+  OptName ac_check_selection_scope {};
+  /// Reach of a derate found on the checked blocks: `"checked"`
+  /// (default), `"stage"` (the tightest one to every block of the
+  /// (scenario, stage)) or `"all"` (to every block).
+  OptName ac_check_subset_apply {};
+  /// Comma-separated hours of day of the `hours` selector.
+  OptName ac_check_block_hours {};
+  /// Comma-separated block uids of the `uids` selector.
+  OptName ac_check_block_uids {};
+  /// AC-check calibration of the reactive / fault-level reserve
+  /// requirements (`ReserveZone.reactive_req`, `fault_level_req`):
+  /// `off` (default), `voltage` (raise the reactive requirement by the
+  /// virtual-SVC deficit of every AC-infeasible / low-|V| block, Q–V
+  /// effectiveness factors), `strength` (fault-level S0 and
+  /// contributions from the Z-bus) or `both`.
+  OptName ac_check_calibrate {};
+  /// Zones the `voltage` calibration uses when no zone has an explicit
+  /// reactive requirement: `reserve` (default; every ReserveZone of the
+  /// case, its provisions reused, else one system-wide zone), `system`
+  /// (one system-wide zone even when reserve zones exist) or `explicit`
+  /// (only zones with an explicit reactive requirement).
+  OptName ac_check_calibrate_zones {};
+  /// Margin [MVAr] added to every calibrated reactive requirement
+  /// (default 0).
+  OptReal ac_check_calibrate_margin {};
+  /// True: when every |V| is in band but the slack unit's Q exceeds its
+  /// qmax, the calibration also raises the reactive requirement by the
+  /// injection that brings it back (default false).
+  OptBool ac_check_calibrate_slack_q {};
+  /// @}
+
+  /// @name Security-constrained dispatch (`contingency_*`)
+  /// @{
+  /// Security-constrained dispatch (preventive branch N-1 via LODF,
+  /// docs/analysis/security_constrained_dispatch.md): `off` (default; LP
+  /// and outputs untouched), `report` (post-solve DC check of the listed
+  /// contingencies, no rows added) or `preventive` (lazy C81 rows +
+  /// warm re-solve until no violation).  `corrective` is reserved
+  /// (rejected).  Monolithic method only.
+  OptName contingency_mode {};
+  /// Contingency list: `none` (default; `contingency_array` only) or
+  /// `lines` (also every AC branch, filtered by `contingency_min_kv`).
+  OptName contingency_auto {};
+  /// `contingency_auto = lines`: only branches with `Line.voltage` >=
+  /// this value [kV] (unset: all branches).
+  OptReal contingency_min_kv {};
+  /// Phases screened under SDDP / cascade: `operational` (default) or
+  /// `all`.  Reserved: the MVP runs on the monolithic method only.
+  OptName contingency_phases {};
+  /// `lazy` (default; add violated rows round by round) or `full` (add
+  /// a row for every checked (contingency, monitored line, block) pair
+  /// before the first re-solve; for tests and small cases).
+  OptName contingency_screening {};
+  /// Post-contingency rating: `normal`, `lte` or `ste` (default).  Per
+  /// line the fallback is ste → lte → normal limit.
+  OptName contingency_rating {};
+  /// Soft-row price [$/MWh] of a post-contingency overload (unset:
+  /// hard rows).  `Contingency.penalty` overrides it.
+  OptReal contingency_penalty {};
+  /// Overload [MW] above which a pair is a violation (default 0.1).
+  OptReal contingency_tolerance {};
+  /// Rows added per block and round, worst first (default 5).
+  OptInt contingency_max_rows_per_round {};
+  /// Re-solve rounds of `preventive` (default 20); the residual
+  /// violations are reported when the cap is hit.
+  OptInt contingency_max_rounds {};
+  /// |LODF| below which a pair is skipped by the check (default 1e-4);
+  /// added rows keep the exact factors.
+  OptReal contingency_lodf_threshold {};
+  /// A contingency that splits an island: `skip` (default; warn),
+  /// `error`, or `shed` (reserved; rejected).
+  OptName contingency_islanding {};
+  /// @}
+
+  /// @name AC optimal power flow (`ac_opf_*`, docs/methods/ac-opf.md)
+  /// @{
+  /// AC-OPF: off (default), validate (minimal MW redispatch for AC
+  /// feasibility), redispatch (cheapest AC-feasible move from the dispatch) or
+  /// cost (economic AC-OPF).
+  OptName ac_opf_mode {};
+  /// AC-OPF route: slp (default; sequential LP on the --solver LP plugin) or
+  /// ipopt (NLP plugin libgtopt_nlp_ipopt.so; falls back to slp when missing).
+  OptName ac_opf_solver {};
+  /// AC-OPF blocks: selected (default; the AC check's representative-block
+  /// selectors) or all.
+  OptName ac_opf_blocks {};
+  /// AC-OPF start: automatic (default), none (DC angles), power_flow (NR of the
+  /// dispatch), previous_iteration, scenario, neighbor_block.
+  OptName ac_opf_warm_start {};
+  /// AC-OPF Ipopt linear solver: auto (default; spral if built in, else mumps),
+  /// mumps, spral, ma27, ....
+  OptName ac_opf_nlp_linear_solver {};
+  /// AC-OPF mismatch / KKT tolerance [p.u. of 100 MVA] (default 1e-6).
+  OptReal ac_opf_tolerance {};
+  /// AC-OPF max SLP / Ipopt iterations (default 300).
+  OptInt ac_opf_max_iterations {};
+  /// AC-OPF: offer load shedding at demand_fail_cost (default false).
+  OptBool ac_opf_load_shed {};
+  /// AC-OPF redispatch mode: cost [$/MWh] of each MW moved (default 1).
+  OptReal ac_opf_redispatch_premium {};
+  /// AC-OPF bus voltage minimum [p.u.] where Bus.vmin_pu is unset (default
+  /// 0.9).
+  OptReal ac_opf_vmin {};
+  /// AC-OPF bus voltage maximum [p.u.] where Bus.vmax_pu is unset
+  /// (default 1.1).
+  OptReal ac_opf_vmax {};
+  /// @}
 
   /// What a user-constraint `<attr>_prev` term reads at the first block
   /// of a stage whose predecessor is in the same phase.  See
@@ -624,6 +1211,60 @@ struct ModelOptions
   /// its critical-span ratings.  `false` ignores every `dlr` block (the
   /// lines keep their static `tmax`) — handy for static-vs-DLR runs.
   OptBool use_line_dlr {};
+
+  /// DC voltage law of CANDIDATE lines (no installed capacity and an
+  /// expansion column, i.e. new corridors).  Default (unset) `false`:
+  /// the KVL row of a candidate line is the plain equality, so an
+  /// UNBUILT candidate (flow forced to 0 by its capacity) still pins
+  /// `θ_a − θ_b = −φ` and acts as an angle tie.  `true` writes the
+  /// disjunctive (big-M) form `|θ_b − θ_a + φ + x·f| ≤ M·(1 − u)` with
+  /// `u` the build indicator (`capainst / C_max` in an LP, a binary
+  /// `kvlbuild` with `capainst ≤ C_max·u` under `integer_expmod`), in
+  /// both `kirchhoff_mode`s.  `M` per line: `Line.kvl_big_m`, else the
+  /// shortest existing-line path bound `Σ (x_τ·F_max + |φ|)`, capped by
+  /// the angle bounds.  See the formulation doc §Candidate-line KVL.
+  OptBool candidate_line_kvl_disjunctive {};
+
+  /// Big-M of the disjunctive cycle KVL rows (`kirchhoff_mode =
+  /// cycle_basis` with switchable `LineCommitment` lines or disjunctive
+  /// candidate lines).  `"per_cycle"` (default): per cycle, block and
+  /// switchable line `M_l = Σ_{e ∈ C, e ≠ l} |x_τ_e|·F_e + |Σ_e ε_e φ_e|`
+  /// from the cycle's own flow-column bounds `F_e` (falls back to the
+  /// global bound when a flow column is unbounded).  `"global_theta"`
+  /// (legacy): `M_C = 2·θ_max·|C| + Σ |φ_e|` from the global `theta_max`.
+  /// `LineCommitment.kvl_big_m` caps `M_l` in both modes.  See
+  /// KvlBigMMode.
+  OptName kvl_big_m_mode {};
+  /// Per-area power base for LinDistFlow zones (`network_model =
+  /// "lindistflow"`).  `"off"` (default): every power column in MW.
+  /// `"area"`: each LinDistFlow area (connected set of zone buses) gets a
+  /// column scale `s_a = 1 / median(|kr| + |kx|)` (kr = 2r/V², kx =
+  /// 2x/V², rounded to a power of two, clamped to [1e-4, 1e3]) on its
+  /// power columns (line P/Q flows and losses, generation, load, battery
+  /// flows) via per-element `variable_scales`; a boundary line takes
+  /// `max(s_a, 1)`; bound sentinels in the area are clamped to 100× the
+  /// area's load + finite generation.  Only columns are scaled: duals
+  /// (LMPs) and outputs stay in $/MWh and MW.  See PowerScaleMode.
+  OptName power_scale_mode {};
+
+  /// Build indicator of the disjunctive candidate KVL for CONTINUOUS
+  /// modules (`integer_expmod` lines always use a binary): `"fraction"`
+  /// (default; `u = capainst / C_max`, pure LP — a partly built line
+  /// relaxes its voltage law) or `"binary"` (a `kvlbuild` binary with
+  /// `capainst ≤ C_max·u`: the law is exact once built; makes a MIP).
+  OptName candidate_line_kvl_indicator {};
+
+  /// Finite bound of an expansion line with `capacity` unset and no
+  /// finite expansion limit, where the formulation needs one (the
+  /// `C_max` of the disjunctive candidate KVL, the loss range `F`):
+  /// `"by_voltage"` (default; 3·SIL at the line kV, else
+  /// `default_expansion_capacity_bound`), `"fixed"`
+  /// (`default_expansion_capacity_bound`) or `"off"` (no bound).
+  OptName expansion_capacity_bound_mode {};
+
+  /// The fixed bound [MW] of `expansion_capacity_bound_mode` (`fixed`),
+  /// and its no-kV fallback (`by_voltage`).  Default 5000 MW.
+  OptReal default_expansion_capacity_bound {};
 
   /// Default `Line.dlr.limit_mode`: `"replace"` (the DLR rating replaces
   /// the conductor rating, or `max_rating` without one) or `"min"`
@@ -688,6 +1329,17 @@ struct ModelOptions
   /// bounds checked on the first and the ⌈n⌉-th repetition
   /// (`cycle_shift` rows).
   OptBool periodic_storage {};
+  /// Batteries without a state variable whose stage cannot meet the
+  /// `efin == eini` close for lack of charging (no charge capability —
+  /// `min(pmax_charge, pmax of a co-located source)` — on any block, or
+  /// a full start: none in the trailing blocks with `eini` near `emax`)
+  /// and that start with energy (`eini > 0`): unset / `false` (default)
+  /// keeps the `efin == eini` close, which a standing loss makes
+  /// infeasible; `true` uses
+  /// `efin <= eini` there (`Battery.cycle_close = le`) when the battery
+  /// gives no explicit `cycle_close` for the stage and its start level is
+  /// pinned by `eini` (each relaxed (battery, stage) is logged).
+  OptBool auto_relax_unchargeable_close {};
 
   void merge(const ModelOptions& opts)
   {
@@ -711,9 +1363,12 @@ struct ModelOptions
     merge_opt(loss_overflow_cost, opts.loss_overflow_cost);
     merge_opt(loss_secant_segments, opts.loss_secant_segments);
     merge_opt(loss_use_sos2, opts.loss_use_sos2);
+    merge_opt(sos2_fallback, opts.sos2_fallback);
     merge_opt(loss_segment_bound, opts.loss_segment_bound);
     merge_opt(theta_max, opts.theta_max);
     merge_opt(auto_scale, opts.auto_scale);
+    merge_opt(auto_scale_batteries, opts.auto_scale_batteries);
+    merge_opt(auto_scale_storage, opts.auto_scale_storage);
     merge_opt(demand_fail_cost, opts.demand_fail_cost);
     merge_opt(demand_fail_segments, opts.demand_fail_segments);
     merge_opt(reserve_shortage_cost, opts.reserve_shortage_cost);
@@ -723,12 +1378,21 @@ struct ModelOptions
     merge_opt(demand_fail_rhs_shift, opts.demand_fail_rhs_shift);
     merge_opt(continuous_phases, opts.continuous_phases);
     merge_opt(naming_dialect, opts.naming_dialect);
+    merge_opt(units_mode, opts.units_mode);
     merge_opt(objective_mode, opts.objective_mode);
+    merge_opt(emission_slack_zone, opts.emission_slack_zone);
     merge_opt(strict_storage_emin, opts.strict_storage_emin);
     merge_opt(lp_reduction, opts.lp_reduction);
     merge_opt(allow_oversupply, opts.allow_oversupply);
     merge_opt(battery_annual_standing_loss, opts.battery_annual_standing_loss);
+    merge_opt(battery_cost_eps, opts.battery_cost_eps);
     merge_opt(battery_power_envelope, opts.battery_power_envelope);
+    merge_opt(battery_energy_envelope, opts.battery_energy_envelope);
+    merge_opt(battery_simultaneity_check, opts.battery_simultaneity_check);
+    merge_opt(battery_simultaneity_tol, opts.battery_simultaneity_tol);
+    merge_opt(battery_flow_mode, opts.battery_flow_mode);
+    merge_opt(battery_spill_check, opts.battery_spill_check);
+    merge_opt(battery_spill_tol, opts.battery_spill_tol);
     merge_opt(reserve_coupling, opts.reserve_coupling);
     merge_opt(pricing_mode, opts.pricing_mode);
     merge_opt(fast_start_max_hours, opts.fast_start_max_hours);
@@ -741,16 +1405,137 @@ struct ModelOptions
     merge_opt(transition_status_rows, opts.transition_status_rows);
     merge_opt(startup_tier_integrality, opts.startup_tier_integrality);
     merge_opt(line_thermal_limit_mode, opts.line_thermal_limit_mode);
+    merge_opt(line_losses_pwl, opts.line_losses_pwl);
+    merge_opt(line_losses_tangent_points, opts.line_losses_tangent_points);
     merge_opt(line_direction_mode, opts.line_direction_mode);
+    merge_opt(seepage_mode, opts.seepage_mode);
     merge_opt(network_model, opts.network_model);
     merge_opt(mva_polygon_sides, opts.mva_polygon_sides);
+    merge_opt(mva_polygon_inscribed, opts.mva_polygon_inscribed);
+    merge_opt(ldf_radiality, opts.ldf_radiality);
+    merge_opt(ldf_loop_rows, opts.ldf_loop_rows);
+    merge_opt(ldf_mesh_form, opts.ldf_mesh_form);
+    merge_opt(ldf_vmin_margin, opts.ldf_vmin_margin);
+    merge_opt(ldf_vmax_margin, opts.ldf_vmax_margin);
+    merge_opt(ldf_voltage_max, opts.ldf_voltage_max);
+    merge_opt(ldf_boundary_q, opts.ldf_boundary_q);
+    merge_opt(ldf_boundary_pf, opts.ldf_boundary_pf);
+    merge_opt(ldf_boundary_q_cost, opts.ldf_boundary_q_cost);
+    merge_opt(ldf_disjunction, opts.ldf_disjunction);
+    merge_opt(ldf_big_m, opts.ldf_big_m);
+    merge_opt(ldf_q_loss_segments, opts.ldf_q_loss_segments);
+    merge_opt(ldf_q_loss_guard, opts.ldf_q_loss_guard);
+    merge_opt(ldf_radiality_form, opts.ldf_radiality_form);
+    merge_opt(ldf_ac_check, opts.ldf_ac_check);
+    merge_opt(ldf_ac_method, opts.ldf_ac_method);
+    merge_opt(ldf_ac_tolerance, opts.ldf_ac_tolerance);
+    merge_opt(ldf_ac_fractional, opts.ldf_ac_fractional);
+    merge_opt(ldf_slp_iterations, opts.ldf_slp_iterations);
+    merge_opt(ldf_slp_tolerance, opts.ldf_slp_tolerance);
+    merge_opt(ldf_slp_obj_tolerance, opts.ldf_slp_obj_tolerance);
+    merge_opt(ldf_slp_damping, opts.ldf_slp_damping);
+    merge_opt(ldf_slp_trust_region, opts.ldf_slp_trust_region);
+    merge_opt(ldf_slp_fix_integers, opts.ldf_slp_fix_integers);
+    merge_opt(ldf_calibrate, opts.ldf_calibrate);
+    merge_opt(ldf_ac_block_stride, opts.ldf_ac_block_stride);
+    merge_opt(ldf_ac_threads, opts.ldf_ac_threads);
+    merge_opt(ldf_ac_slack, opts.ldf_ac_slack);
+    merge_opt(ac_check, opts.ac_check);
+    merge_opt(ac_check_slack, opts.ac_check_slack);
+    merge_opt(ac_check_q_limits, opts.ac_check_q_limits);
+    merge_opt(ac_check_shunt_control, opts.ac_check_shunt_control);
+    merge_opt(ac_check_shunt_dispatch, opts.ac_check_shunt_dispatch);
+    merge_opt(ac_check_tolerance, opts.ac_check_tolerance);
+    merge_opt(ac_check_threads, opts.ac_check_threads);
+    merge_opt(ac_check_base_mva, opts.ac_check_base_mva);
+    merge_opt(ac_check_iterations, opts.ac_check_iterations);
+    merge_opt(ac_check_derate_tolerance, opts.ac_check_derate_tolerance);
+    merge_opt(ac_check_derate_damping, opts.ac_check_derate_damping);
+    merge_opt(ac_check_derate_strategy, opts.ac_check_derate_strategy);
+    merge_opt(ac_check_derate_freeze_after, opts.ac_check_derate_freeze_after);
+    merge_opt(ac_check_reactive_candidates, opts.ac_check_reactive_candidates);
+    merge_opt(ac_check_reactive_step, opts.ac_check_reactive_step);
+    merge_opt(ac_check_reactive_candidate_model,
+              opts.ac_check_reactive_candidate_model);
+    merge_opt(ac_check_reactive_candidates_pv,
+              opts.ac_check_reactive_candidates_pv);
+    merge_opt(ac_check_reactive_invest, opts.ac_check_reactive_invest);
+    merge_opt(ac_check_reactive_candidate_cost,
+              opts.ac_check_reactive_candidate_cost);
+    merge_opt(ac_check_loss_update, opts.ac_check_loss_update);
+    merge_opt(ac_check_mva_update, opts.ac_check_mva_update);
+    merge_opt(ac_check_voltage_rows, opts.ac_check_voltage_rows);
+    merge_opt(ac_check_voltage_row_cost, opts.ac_check_voltage_row_cost);
+    merge_opt(ac_check_voltage_trust_region,
+              opts.ac_check_voltage_trust_region);
+    merge_opt(ac_check_reoptimize_investment,
+              opts.ac_check_reoptimize_investment);
+    merge_opt(ac_check_max_mip_resolves, opts.ac_check_max_mip_resolves);
+    merge_opt(ac_check_chunk_mode, opts.ac_check_chunk_mode);
+    merge_opt(ac_check_chunk_size, opts.ac_check_chunk_size);
+    merge_opt(ac_check_warm_start, opts.ac_check_warm_start);
+    merge_opt(ac_check_warm_max_iterations, opts.ac_check_warm_max_iterations);
+    merge_opt(ac_check_vmin_floor, opts.ac_check_vmin_floor);
+    merge_opt(ac_check_linear_solver, opts.ac_check_linear_solver);
+    merge_opt(ac_check_lu_pivot_mode, opts.ac_check_lu_pivot_mode);
+    merge_opt(ac_check_lu_growth_limit, opts.ac_check_lu_growth_limit);
+    merge_opt(ac_check_cold_start, opts.ac_check_cold_start);
+    merge_opt(ac_check_validator, opts.ac_check_validator);
+    merge_opt(ac_check_blocks, opts.ac_check_blocks);
+    merge_opt(ac_check_block_selectors, opts.ac_check_block_selectors);
+    merge_opt(ac_check_blocks_per_selector, opts.ac_check_blocks_per_selector);
+    merge_opt(ac_check_selection_scope, opts.ac_check_selection_scope);
+    merge_opt(ac_check_subset_apply, opts.ac_check_subset_apply);
+    merge_opt(ac_check_block_hours, opts.ac_check_block_hours);
+    merge_opt(ac_check_block_uids, opts.ac_check_block_uids);
+    merge_opt(ac_opf_mode, opts.ac_opf_mode);
+    merge_opt(ac_opf_solver, opts.ac_opf_solver);
+    merge_opt(ac_opf_blocks, opts.ac_opf_blocks);
+    merge_opt(ac_opf_warm_start, opts.ac_opf_warm_start);
+    merge_opt(ac_opf_nlp_linear_solver, opts.ac_opf_nlp_linear_solver);
+    merge_opt(ac_opf_tolerance, opts.ac_opf_tolerance);
+    merge_opt(ac_opf_max_iterations, opts.ac_opf_max_iterations);
+    merge_opt(ac_opf_load_shed, opts.ac_opf_load_shed);
+    merge_opt(ac_opf_redispatch_premium, opts.ac_opf_redispatch_premium);
+    merge_opt(ac_opf_vmin, opts.ac_opf_vmin);
+    merge_opt(ac_opf_vmax, opts.ac_opf_vmax);
+    merge_opt(ac_check_calibrate, opts.ac_check_calibrate);
+    merge_opt(ac_check_calibrate_zones, opts.ac_check_calibrate_zones);
+    merge_opt(ac_check_calibrate_margin, opts.ac_check_calibrate_margin);
+    merge_opt(ac_check_calibrate_slack_q, opts.ac_check_calibrate_slack_q);
+    merge_opt(contingency_mode, opts.contingency_mode);
+    merge_opt(contingency_auto, opts.contingency_auto);
+    merge_opt(contingency_min_kv, opts.contingency_min_kv);
+    merge_opt(contingency_phases, opts.contingency_phases);
+    merge_opt(contingency_screening, opts.contingency_screening);
+    merge_opt(contingency_rating, opts.contingency_rating);
+    merge_opt(contingency_penalty, opts.contingency_penalty);
+    merge_opt(contingency_tolerance, opts.contingency_tolerance);
+    merge_opt(contingency_max_rows_per_round,
+              opts.contingency_max_rows_per_round);
+    merge_opt(contingency_max_rounds, opts.contingency_max_rounds);
+    merge_opt(contingency_lodf_threshold, opts.contingency_lodf_threshold);
+    merge_opt(contingency_islanding, opts.contingency_islanding);
+    merge_opt(ldf_use_smax, opts.ldf_use_smax);
+    merge_opt(ldf_use_vset, opts.ldf_use_vset);
     merge_opt(prev_stage_link, opts.prev_stage_link);
     merge_opt(use_line_dlr, opts.use_line_dlr);
+    merge_opt(candidate_line_kvl_disjunctive,
+              opts.candidate_line_kvl_disjunctive);
+    merge_opt(kvl_big_m_mode, opts.kvl_big_m_mode);
+    merge_opt(power_scale_mode, opts.power_scale_mode);
+    merge_opt(candidate_line_kvl_indicator, opts.candidate_line_kvl_indicator);
+    merge_opt(expansion_capacity_bound_mode,
+              opts.expansion_capacity_bound_mode);
+    merge_opt(default_expansion_capacity_bound,
+              opts.default_expansion_capacity_bound);
     merge_opt(dlr_limit_mode, opts.dlr_limit_mode);
     merge_opt(overload_slack_bound, opts.overload_slack_bound);
     merge_opt(max_overload_ratio, opts.max_overload_ratio);
     merge_opt(outage_reserve_mode, opts.outage_reserve_mode);
     merge_opt(periodic_storage, opts.periodic_storage);
+    merge_opt(auto_relax_unchargeable_close,
+              opts.auto_relax_unchargeable_close);
     merge_opt(ramp_formula, opts.ramp_formula);
     merge_opt(ramp_wrap, opts.ramp_wrap);
     merge_opt(uc_formulation, opts.uc_formulation);
@@ -759,6 +1544,7 @@ struct ModelOptions
               opts.reservoir_storage_integration);
     merge_opt(battery_storage_integration, opts.battery_storage_integration);
     merge_opt(long_transition, opts.long_transition);
+    merge_opt(battery_commitment_model, opts.battery_commitment_model);
     merge_opt(commitment_breaks, opts.commitment_breaks);
   }
 
@@ -777,32 +1563,112 @@ struct ModelOptions
         || scale_loss_link.has_value() || loss_cost_eps.has_value()
         || loss_flow_abs_cost.has_value() || loss_overflow_cost.has_value()
         || loss_secant_segments.has_value() || loss_use_sos2.has_value()
-        || loss_segment_bound.has_value() || theta_max.has_value()
+        || sos2_fallback.has_value() || loss_segment_bound.has_value()
+        || theta_max.has_value() || auto_scale.has_value()
+        || auto_scale_batteries.has_value() || auto_scale_storage.has_value()
         || demand_fail_cost.has_value() || demand_fail_segments.has_value()
         || reserve_shortage_cost.has_value() || hydro_spill_cost.has_value()
         || hydro_use_value.has_value() || state_violation_cost.has_value()
         || demand_fail_rhs_shift.has_value() || continuous_phases.has_value()
-        || naming_dialect.has_value() || objective_mode.has_value()
+        || naming_dialect.has_value() || units_mode.has_value()
+        || objective_mode.has_value() || emission_slack_zone.has_value()
         || strict_storage_emin.has_value() || lp_reduction.has_value()
         || allow_oversupply.has_value()
         || battery_annual_standing_loss.has_value()
-        || battery_power_envelope.has_value() || reserve_coupling.has_value()
-        || pricing_mode.has_value() || fast_start_max_hours.has_value()
-        || risk_measure.has_value() || cvar_alpha.has_value()
-        || cvar_weight.has_value() || transition_integrality.has_value()
+        || battery_cost_eps.has_value() || battery_power_envelope.has_value()
+        || battery_energy_envelope.has_value()
+        || battery_simultaneity_check.has_value()
+        || battery_simultaneity_tol.has_value() || battery_flow_mode.has_value()
+        || battery_spill_check.has_value() || battery_spill_tol.has_value()
+        || reserve_coupling.has_value() || pricing_mode.has_value()
+        || fast_start_max_hours.has_value() || risk_measure.has_value()
+        || cvar_alpha.has_value() || cvar_weight.has_value()
+        || risk_rank_by.has_value() || risk_tail.has_value()
+        || transition_integrality.has_value()
         || transition_status_rows.has_value()
         || startup_tier_integrality.has_value()
-        || line_thermal_limit_mode.has_value() || prev_stage_link.has_value()
-        || line_direction_mode.has_value() || network_model.has_value()
-        || mva_polygon_sides.has_value() || use_line_dlr.has_value()
+        || line_thermal_limit_mode.has_value() || line_losses_pwl.has_value()
+        || line_losses_tangent_points.has_value() || prev_stage_link.has_value()
+        || line_direction_mode.has_value() || seepage_mode.has_value()
+        || network_model.has_value() || mva_polygon_sides.has_value()
+        || mva_polygon_inscribed.has_value() || ldf_vmax_margin.has_value()
+        || ldf_radiality.has_value() || ldf_loop_rows.has_value()
+        || ldf_mesh_form.has_value() || ldf_vmin_margin.has_value()
+        || ldf_voltage_max.has_value() || ldf_boundary_q.has_value()
+        || ldf_boundary_pf.has_value() || ldf_boundary_q_cost.has_value()
+        || ldf_disjunction.has_value() || ldf_big_m.has_value()
+        || ldf_q_loss_segments.has_value() || ldf_q_loss_guard.has_value()
+        || ldf_radiality_form.has_value() || use_line_dlr.has_value()
+        || candidate_line_kvl_disjunctive.has_value()
+        || ldf_ac_check.has_value() || ldf_ac_method.has_value()
+        || ldf_ac_tolerance.has_value() || ldf_ac_fractional.has_value()
+        || ldf_slp_iterations.has_value() || ldf_slp_tolerance.has_value()
+        || ldf_slp_obj_tolerance.has_value() || ldf_slp_damping.has_value()
+        || ldf_slp_trust_region.has_value() || ldf_slp_fix_integers.has_value()
+        || ldf_calibrate.has_value() || ldf_ac_block_stride.has_value()
+        || ldf_ac_threads.has_value() || ldf_ac_slack.has_value()
+        || candidate_line_kvl_indicator.has_value()
+        || expansion_capacity_bound_mode.has_value()
+        || default_expansion_capacity_bound.has_value()
         || dlr_limit_mode.has_value() || overload_slack_bound.has_value()
         || max_overload_ratio.has_value() || ramp_formula.has_value()
         || outage_reserve_mode.has_value() || periodic_storage.has_value()
-        || ramp_wrap.has_value() || uc_formulation.has_value()
-        || storage_integration.has_value()
-        || reservoir_storage_integration.has_value()
+        || auto_relax_unchargeable_close.has_value() || ramp_wrap.has_value()
+        || uc_formulation.has_value() || storage_integration.has_value()
+        || ac_check.has_value() || ac_check_slack.has_value()
+        || ac_check_q_limits.has_value() || ac_check_shunt_control.has_value()
+        || ac_check_tolerance.has_value() || ac_check_threads.has_value()
+        || ac_check_base_mva.has_value() || ac_check_iterations.has_value()
+        || ac_check_derate_tolerance.has_value() || ldf_use_smax.has_value()
+        || ldf_use_vset.has_value() || reservoir_storage_integration.has_value()
+        || ac_check_derate_damping.has_value()
+        || ac_check_derate_strategy.has_value()
+        || ac_check_derate_freeze_after.has_value()
+        || ac_check_reactive_candidates.has_value()
+        || ac_check_reactive_step.has_value()
+        || ac_check_shunt_dispatch.has_value()
+        || ac_check_reactive_candidate_model.has_value()
+        || ac_check_reactive_candidates_pv.has_value()
+        || ac_check_reactive_invest.has_value()
+        || ac_check_reactive_candidate_cost.has_value()
+        || ac_check_loss_update.has_value() || ac_check_chunk_mode.has_value()
+        || ac_check_mva_update.has_value() || ac_check_chunk_size.has_value()
+        || ac_check_voltage_rows.has_value() || ac_check_warm_start.has_value()
+        || ac_check_voltage_row_cost.has_value()
+        || ac_check_voltage_trust_region.has_value()
+        || ac_check_reoptimize_investment.has_value()
+        || ac_check_max_mip_resolves.has_value()
+        || ac_check_warm_max_iterations.has_value()
+        || ac_check_vmin_floor.has_value() || ac_check_linear_solver.has_value()
+        || ac_check_lu_pivot_mode.has_value()
+        || ac_check_lu_growth_limit.has_value()
+        || ac_check_cold_start.has_value() || ac_check_validator.has_value()
+        || ac_check_blocks.has_value() || ac_check_block_selectors.has_value()
+        || ac_check_blocks_per_selector.has_value()
+        || ac_check_selection_scope.has_value()
+        || ac_check_subset_apply.has_value() || ac_check_block_hours.has_value()
+        || ac_check_block_uids.has_value() || kvl_big_m_mode.has_value()
+        || power_scale_mode.has_value() || ac_opf_mode.has_value()
+        || ac_opf_solver.has_value() || ac_opf_blocks.has_value()
+        || ac_opf_warm_start.has_value() || ac_opf_nlp_linear_solver.has_value()
+        || ac_opf_tolerance.has_value() || ac_opf_max_iterations.has_value()
+        || ac_opf_load_shed.has_value() || ac_opf_redispatch_premium.has_value()
+        || ac_opf_vmin.has_value() || ac_opf_vmax.has_value()
+        || ac_check_calibrate.has_value()
+        || ac_check_calibrate_zones.has_value()
+        || ac_check_calibrate_margin.has_value()
+        || ac_check_calibrate_slack_q.has_value()
+        || contingency_mode.has_value() || contingency_auto.has_value()
+        || contingency_min_kv.has_value() || contingency_phases.has_value()
+        || contingency_screening.has_value() || contingency_rating.has_value()
+        || contingency_penalty.has_value() || contingency_tolerance.has_value()
+        || contingency_max_rows_per_round.has_value()
+        || contingency_max_rounds.has_value()
+        || contingency_lodf_threshold.has_value()
+        || contingency_islanding.has_value()
         || battery_storage_integration.has_value()
-        || long_transition.has_value() || commitment_breaks.has_value();
+        || long_transition.has_value() || commitment_breaks.has_value()
+        || battery_commitment_model.has_value();
   }
 
   /// True iff every field set in `other` has an equal value in `*this`.
@@ -835,8 +1701,12 @@ struct ModelOptions
         && covers_opt(loss_overflow_cost, other.loss_overflow_cost)
         && covers_opt(loss_secant_segments, other.loss_secant_segments)
         && covers_opt(loss_use_sos2, other.loss_use_sos2)
+        && covers_opt(sos2_fallback, other.sos2_fallback)
         && covers_opt(loss_segment_bound, other.loss_segment_bound)
         && covers_opt(theta_max, other.theta_max)
+        && covers_opt(auto_scale, other.auto_scale)
+        && covers_opt(auto_scale_batteries, other.auto_scale_batteries)
+        && covers_opt(auto_scale_storage, other.auto_scale_storage)
         && covers_opt(demand_fail_cost, other.demand_fail_cost)
         && covers_opt(demand_fail_segments, other.demand_fail_segments)
         && covers_opt(reserve_shortage_cost, other.reserve_shortage_cost)
@@ -846,13 +1716,23 @@ struct ModelOptions
         && covers_opt(demand_fail_rhs_shift, other.demand_fail_rhs_shift)
         && covers_opt(continuous_phases, other.continuous_phases)
         && covers_opt(naming_dialect, other.naming_dialect)
+        && covers_opt(units_mode, other.units_mode)
         && covers_opt(objective_mode, other.objective_mode)
+        && covers_opt(emission_slack_zone, other.emission_slack_zone)
         && covers_opt(strict_storage_emin, other.strict_storage_emin)
         && covers_opt(lp_reduction, other.lp_reduction)
         && covers_opt(allow_oversupply, other.allow_oversupply)
         && covers_opt(battery_annual_standing_loss,
                       other.battery_annual_standing_loss)
+        && covers_opt(battery_cost_eps, other.battery_cost_eps)
         && covers_opt(battery_power_envelope, other.battery_power_envelope)
+        && covers_opt(battery_energy_envelope, other.battery_energy_envelope)
+        && covers_opt(battery_simultaneity_check,
+                      other.battery_simultaneity_check)
+        && covers_opt(battery_simultaneity_tol, other.battery_simultaneity_tol)
+        && covers_opt(battery_flow_mode, other.battery_flow_mode)
+        && covers_opt(battery_spill_check, other.battery_spill_check)
+        && covers_opt(battery_spill_tol, other.battery_spill_tol)
         && covers_opt(reserve_coupling, other.reserve_coupling)
         && covers_opt(pricing_mode, other.pricing_mode)
         && covers_opt(fast_start_max_hours, other.fast_start_max_hours)
@@ -865,16 +1745,150 @@ struct ModelOptions
         && covers_opt(transition_status_rows, other.transition_status_rows)
         && covers_opt(startup_tier_integrality, other.startup_tier_integrality)
         && covers_opt(line_thermal_limit_mode, other.line_thermal_limit_mode)
+        && covers_opt(line_losses_pwl, other.line_losses_pwl)
+        && covers_opt(line_losses_tangent_points,
+                      other.line_losses_tangent_points)
         && covers_opt(line_direction_mode, other.line_direction_mode)
+        && covers_opt(seepage_mode, other.seepage_mode)
         && covers_opt(prev_stage_link, other.prev_stage_link)
         && covers_opt(use_line_dlr, other.use_line_dlr)
+        && covers_opt(candidate_line_kvl_disjunctive,
+                      other.candidate_line_kvl_disjunctive)
+        && covers_opt(kvl_big_m_mode, other.kvl_big_m_mode)
+        && covers_opt(power_scale_mode, other.power_scale_mode)
+        && covers_opt(candidate_line_kvl_indicator,
+                      other.candidate_line_kvl_indicator)
+        && covers_opt(expansion_capacity_bound_mode,
+                      other.expansion_capacity_bound_mode)
+        && covers_opt(default_expansion_capacity_bound,
+                      other.default_expansion_capacity_bound)
         && covers_opt(network_model, other.network_model)
         && covers_opt(mva_polygon_sides, other.mva_polygon_sides)
+        && covers_opt(mva_polygon_inscribed, other.mva_polygon_inscribed)
+        && covers_opt(ldf_radiality, other.ldf_radiality)
+        && covers_opt(ldf_loop_rows, other.ldf_loop_rows)
+        && covers_opt(ldf_mesh_form, other.ldf_mesh_form)
+        && covers_opt(ldf_vmin_margin, other.ldf_vmin_margin)
+        && covers_opt(ldf_vmax_margin, other.ldf_vmax_margin)
+        && covers_opt(ldf_voltage_max, other.ldf_voltage_max)
+        && covers_opt(ldf_boundary_q, other.ldf_boundary_q)
+        && covers_opt(ldf_boundary_pf, other.ldf_boundary_pf)
+        && covers_opt(ldf_boundary_q_cost, other.ldf_boundary_q_cost)
+        && covers_opt(ldf_disjunction, other.ldf_disjunction)
+        && covers_opt(ldf_big_m, other.ldf_big_m)
+        && covers_opt(ldf_q_loss_segments, other.ldf_q_loss_segments)
+        && covers_opt(ldf_q_loss_guard, other.ldf_q_loss_guard)
+        && covers_opt(ldf_radiality_form, other.ldf_radiality_form)
+        && covers_opt(ldf_ac_check, other.ldf_ac_check)
+        && covers_opt(ldf_ac_method, other.ldf_ac_method)
+        && covers_opt(ldf_ac_tolerance, other.ldf_ac_tolerance)
+        && covers_opt(ldf_ac_fractional, other.ldf_ac_fractional)
+        && covers_opt(ldf_slp_iterations, other.ldf_slp_iterations)
+        && covers_opt(ldf_slp_tolerance, other.ldf_slp_tolerance)
+        && covers_opt(ldf_slp_obj_tolerance, other.ldf_slp_obj_tolerance)
+        && covers_opt(ldf_slp_damping, other.ldf_slp_damping)
+        && covers_opt(ldf_slp_trust_region, other.ldf_slp_trust_region)
+        && covers_opt(ldf_slp_fix_integers, other.ldf_slp_fix_integers)
+        && covers_opt(ldf_calibrate, other.ldf_calibrate)
+        && covers_opt(ldf_ac_block_stride, other.ldf_ac_block_stride)
+        && covers_opt(ldf_ac_threads, other.ldf_ac_threads)
+        && covers_opt(ldf_ac_slack, other.ldf_ac_slack)
+        && covers_opt(ac_check, other.ac_check)
+        && covers_opt(ac_check_slack, other.ac_check_slack)
+        && covers_opt(ac_check_q_limits, other.ac_check_q_limits)
+        && covers_opt(ac_check_shunt_control, other.ac_check_shunt_control)
+        && covers_opt(ac_check_tolerance, other.ac_check_tolerance)
+        && covers_opt(ac_check_threads, other.ac_check_threads)
+        && covers_opt(ac_check_base_mva, other.ac_check_base_mva)
+        && covers_opt(ac_check_iterations, other.ac_check_iterations)
+        && covers_opt(ac_check_derate_tolerance,
+                      other.ac_check_derate_tolerance)
+        && covers_opt(ac_check_derate_damping, other.ac_check_derate_damping)
+        && covers_opt(ac_check_derate_strategy, other.ac_check_derate_strategy)
+        && covers_opt(ac_check_derate_freeze_after,
+                      other.ac_check_derate_freeze_after)
+        && covers_opt(ac_check_reactive_candidates,
+                      other.ac_check_reactive_candidates)
+        && covers_opt(ac_check_reactive_step, other.ac_check_reactive_step)
+        && covers_opt(ac_check_shunt_dispatch, other.ac_check_shunt_dispatch)
+        && covers_opt(ac_check_reactive_candidate_model,
+                      other.ac_check_reactive_candidate_model)
+        && covers_opt(ac_check_reactive_candidates_pv,
+                      other.ac_check_reactive_candidates_pv)
+        && covers_opt(ac_check_reactive_invest, other.ac_check_reactive_invest)
+        && covers_opt(ac_check_reactive_candidate_cost,
+                      other.ac_check_reactive_candidate_cost)
+        && covers_opt(ac_check_loss_update, other.ac_check_loss_update)
+        && covers_opt(ac_check_mva_update, other.ac_check_mva_update)
+        && covers_opt(ac_check_voltage_rows, other.ac_check_voltage_rows)
+        && covers_opt(ac_check_voltage_row_cost,
+                      other.ac_check_voltage_row_cost)
+        && covers_opt(ac_check_voltage_trust_region,
+                      other.ac_check_voltage_trust_region)
+        && covers_opt(ac_check_reoptimize_investment,
+                      other.ac_check_reoptimize_investment)
+        && covers_opt(ac_check_max_mip_resolves,
+                      other.ac_check_max_mip_resolves)
+        && covers_opt(ac_check_chunk_mode, other.ac_check_chunk_mode)
+        && covers_opt(ac_check_chunk_size, other.ac_check_chunk_size)
+        && covers_opt(ac_check_warm_start, other.ac_check_warm_start)
+        && covers_opt(ac_check_warm_max_iterations,
+                      other.ac_check_warm_max_iterations)
+        && covers_opt(ac_check_vmin_floor, other.ac_check_vmin_floor)
+        && covers_opt(ac_check_linear_solver, other.ac_check_linear_solver)
+        && covers_opt(ac_check_lu_pivot_mode, other.ac_check_lu_pivot_mode)
+        && covers_opt(ac_check_lu_growth_limit, other.ac_check_lu_growth_limit)
+        && covers_opt(ac_check_cold_start, other.ac_check_cold_start)
+        && covers_opt(ac_check_validator, other.ac_check_validator)
+        && covers_opt(ac_check_blocks, other.ac_check_blocks)
+        && covers_opt(ac_check_block_selectors, other.ac_check_block_selectors)
+        && covers_opt(ac_check_blocks_per_selector,
+                      other.ac_check_blocks_per_selector)
+        && covers_opt(ac_check_selection_scope, other.ac_check_selection_scope)
+        && covers_opt(ac_check_subset_apply, other.ac_check_subset_apply)
+        && covers_opt(ac_check_block_hours, other.ac_check_block_hours)
+        && covers_opt(ac_check_block_uids, other.ac_check_block_uids)
+        && covers_opt(ac_opf_mode, other.ac_opf_mode)
+        && covers_opt(ac_opf_solver, other.ac_opf_solver)
+        && covers_opt(ac_opf_blocks, other.ac_opf_blocks)
+        && covers_opt(ac_opf_warm_start, other.ac_opf_warm_start)
+        && covers_opt(ac_opf_nlp_linear_solver, other.ac_opf_nlp_linear_solver)
+        && covers_opt(ac_opf_tolerance, other.ac_opf_tolerance)
+        && covers_opt(ac_opf_max_iterations, other.ac_opf_max_iterations)
+        && covers_opt(ac_opf_load_shed, other.ac_opf_load_shed)
+        && covers_opt(ac_opf_redispatch_premium,
+                      other.ac_opf_redispatch_premium)
+        && covers_opt(ac_opf_vmin, other.ac_opf_vmin)
+        && covers_opt(ac_opf_vmax, other.ac_opf_vmax)
+        && covers_opt(ac_check_calibrate, other.ac_check_calibrate)
+        && covers_opt(ac_check_calibrate_zones, other.ac_check_calibrate_zones)
+        && covers_opt(ac_check_calibrate_margin,
+                      other.ac_check_calibrate_margin)
+        && covers_opt(ac_check_calibrate_slack_q,
+                      other.ac_check_calibrate_slack_q)
+        && covers_opt(contingency_mode, other.contingency_mode)
+        && covers_opt(contingency_auto, other.contingency_auto)
+        && covers_opt(contingency_min_kv, other.contingency_min_kv)
+        && covers_opt(contingency_phases, other.contingency_phases)
+        && covers_opt(contingency_screening, other.contingency_screening)
+        && covers_opt(contingency_rating, other.contingency_rating)
+        && covers_opt(contingency_penalty, other.contingency_penalty)
+        && covers_opt(contingency_tolerance, other.contingency_tolerance)
+        && covers_opt(contingency_max_rows_per_round,
+                      other.contingency_max_rows_per_round)
+        && covers_opt(contingency_max_rounds, other.contingency_max_rounds)
+        && covers_opt(contingency_lodf_threshold,
+                      other.contingency_lodf_threshold)
+        && covers_opt(contingency_islanding, other.contingency_islanding)
+        && covers_opt(ldf_use_smax, other.ldf_use_smax)
+        && covers_opt(ldf_use_vset, other.ldf_use_vset)
         && covers_opt(dlr_limit_mode, other.dlr_limit_mode)
         && covers_opt(overload_slack_bound, other.overload_slack_bound)
         && covers_opt(max_overload_ratio, other.max_overload_ratio)
         && covers_opt(outage_reserve_mode, other.outage_reserve_mode)
         && covers_opt(periodic_storage, other.periodic_storage)
+        && covers_opt(auto_relax_unchargeable_close,
+                      other.auto_relax_unchargeable_close)
         && covers_opt(ramp_formula, other.ramp_formula)
         && covers_opt(ramp_wrap, other.ramp_wrap)
         && covers_opt(uc_formulation, other.uc_formulation)
@@ -884,6 +1898,7 @@ struct ModelOptions
         && covers_opt(battery_storage_integration,
                       other.battery_storage_integration)
         && covers_opt(long_transition, other.long_transition)
+        && covers_opt(battery_commitment_model, other.battery_commitment_model)
         && covers_opt(commitment_breaks, other.commitment_breaks);
   }
 };

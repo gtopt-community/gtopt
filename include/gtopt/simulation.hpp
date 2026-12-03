@@ -114,9 +114,11 @@ struct Simulation
 
   /** @brief What to do when an LP solve produces a high condition number.
    *
-   * - `none`:    no checking.
-   * - `warn`:    log a warning (default).
-   * - `save_lp`: warn and save the LP file.
+   * - `none`:     no checking.
+   * - `warn`:     log a warning (default).
+   * - `save_lp`:  warn and save the LP file.
+   * - `diagnose`: as `save_lp`; SDDP also reports the Benders cuts of
+   *               the (scene, phase) with the worst coefficient ranges.
    *
    * @see KappaWarningMode
    */

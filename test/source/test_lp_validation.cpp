@@ -8,6 +8,7 @@
  */
 
 #include <limits>
+#include <tuple>
 
 #include <doctest/doctest.h>
 #include <gtopt/linear_interface.hpp>
@@ -614,5 +615,215 @@ TEST_CASE(
     (void)li.add_row(row);  // NOLINT
     CHECK(li.lp_validation_stats().nan_count >= 1);
     CHECK(logs.contains("LP_VALIDATION NaN"));
+  }
+}
+
+// ── non-finite LP entries are fatal by default ─────────────
+
+TEST_CASE(  // NOLINT
+    "LP validation: +-Inf coefficient / objective counts as non-finite")
+{
+  const auto cfg = make_validation_opts();
+  constexpr double inf_v = std::numeric_limits<double>::infinity();
+
+  test::LogCapture logs;
+  LpValidationStats st;
+  st.note_coeff(inf_v, "rowY colX", cfg);
+  st.note_obj(-inf_v, "colX", cfg);
+  st.note_coeff(inf_v, RowIndex {3}, ColIndex {4}, cfg);
+  CHECK(st.nan_count == 3);
+  CHECK(st.coeff_huge_count == 0);  // not a "huge" coefficient any more
+  CHECK(st.obj_huge_count == 0);
+  CHECK(st.max_abs_coeff == doctest::Approx(0.0));  // min/max not poisoned
+  CHECK(logs.contains("LP_VALIDATION +Inf coeff"));
+  CHECK(logs.contains("LP_VALIDATION -Inf obj"));
+}
+
+TEST_CASE("LP validation: non_finite_fatal option semantics")  // NOLINT
+{
+  constexpr double nan_v = std::numeric_limits<double>::quiet_NaN();
+  LpValidationStats st;
+  const LpValidationOptions defaults {};
+  CHECK(defaults.effective_non_finite_fatal());
+  CHECK_FALSE(st.blocks_solve(defaults));  // clean LP never blocks
+
+  st.note_rhs(nan_v, "rowY", defaults);
+  REQUIRE(st.nan_count == 1);
+  CHECK(st.blocks_solve(defaults));
+  CHECK_THROWS_AS(st.throw_if_blocks_solve(defaults, "lp"), LpNonFiniteError);
+
+  SUBCASE("message names the LP, the count, the offender and the option")
+  {
+    const auto msg = st.non_finite_message("cell_s1_p2");
+    CHECK(msg.contains("cell_s1_p2"));
+    CHECK(msg.contains("1 non-finite entry"));
+    CHECK(msg.contains("rowY"));
+    CHECK(msg.contains("non_finite_fatal=false"));
+  }
+
+  SUBCASE("non_finite_fatal=false restores log-and-continue")
+  {
+    const LpValidationOptions lax {.non_finite_fatal = false};
+    CHECK_FALSE(lax.effective_non_finite_fatal());
+    CHECK_FALSE(st.blocks_solve(lax));
+    CHECK_NOTHROW(st.throw_if_blocks_solve(lax, "lp"));
+  }
+
+  SUBCASE("validation disabled never blocks")
+  {
+    const LpValidationOptions off {.enable = false};
+    CHECK_FALSE(st.blocks_solve(off));
+  }
+
+  SUBCASE("merge: a value set in the merged-in options wins")
+  {
+    LpValidationOptions a {.non_finite_fatal = true};
+    a.merge(LpValidationOptions {.non_finite_fatal = false});
+    CHECK(a.non_finite_fatal.value_or(true) == false);
+    LpValidationOptions b {.non_finite_fatal = false};
+    b.merge(LpValidationOptions {});  // unset keeps the current value
+    CHECK(b.non_finite_fatal.value_or(true) == false);
+  }
+}
+
+TEST_CASE("LP validation: flatten records NaN / Inf entries")  // NOLINT
+{
+  constexpr double nan_v = std::numeric_limits<double>::quiet_NaN();
+  constexpr double inf_v = std::numeric_limits<double>::infinity();
+
+  SUBCASE("clean LP records nothing; +-inf bounds are legitimate")
+  {
+    LinearProblem lp("clean");
+    const auto x = lp.add_col(SparseCol {
+        .lowb = -inf_v,
+        .uppb = inf_v,
+        .cost = 1.0,
+    });
+    SparseRow row;
+    row[x] = 1.0;
+    row.lowb = 1.0;
+    row.uppb = inf_v;
+    [[maybe_unused]] const auto r = lp.add_row(std::move(row));
+    const auto flat = lp.flatten(LpMatrixOptions {});
+    CHECK(flat.non_finite.count == 0);
+    CHECK(flat.non_finite.entries.empty());
+  }
+
+  SUBCASE("NaN coefficient / bound / rhs and Inf cost are all recorded")
+  {
+    LinearProblem lp("dirty");
+    const auto x = lp.add_col(SparseCol {
+        .uppb = nan_v,
+        .cost = 1.0,
+    });
+    const auto y = lp.add_col(SparseCol {
+        .uppb = 10.0,
+        .cost = inf_v,
+    });
+    SparseRow row;
+    row[x] = nan_v;
+    row[y] = 1.0;
+    row.lowb = nan_v;
+    row.uppb = 5.0;
+    [[maybe_unused]] const auto r = lp.add_row(std::move(row));
+    const auto flat = lp.flatten(LpMatrixOptions {});
+    CHECK(flat.non_finite.count == 4);
+    REQUIRE(flat.non_finite.entries.size() == 4);
+    const auto has_kind = [&](std::string_view k)
+    {
+      return std::ranges::any_of(flat.non_finite.entries,
+                                 [&](const auto& e) { return e.kind == k; });
+    };
+    CHECK(has_kind("coeff"));
+    CHECK(has_kind("bound"));
+    CHECK(has_kind("rhs"));
+    CHECK(has_kind("obj"));
+    // The NaN coefficient is still dropped from the CSC matrix (the old
+    // behaviour) -- the record is its only trace.
+    CHECK(std::ranges::none_of(flat.matval,
+                               [](double v) { return std::isnan(v); }));
+  }
+
+  SUBCASE("record keeps the first k_max_entries, counts all")
+  {
+    LinearProblem lp("many");
+    constexpr size_t n = FlatLinearProblem::NonFinite::k_max_entries + 5;
+    for (size_t i = 0; i < n; ++i) {
+      [[maybe_unused]] const auto c = lp.add_col(SparseCol {
+          .uppb = 1.0,
+          .cost = nan_v,
+      });
+    }
+    const auto flat = lp.flatten(LpMatrixOptions {});
+    CHECK(flat.non_finite.count == n);
+    CHECK(flat.non_finite.entries.size()
+          == FlatLinearProblem::NonFinite::k_max_entries);
+
+    LinearInterface li("", flat);
+    CHECK(li.lp_validation_stats().nan_count == n);
+  }
+}
+
+TEST_CASE("LP validation: a non-finite LP refuses to solve")  // NOLINT
+{
+  constexpr double nan_v = std::numeric_limits<double>::quiet_NaN();
+
+  const auto build = []
+  {
+    LinearProblem lp("nan_lp");
+    const auto x = lp.add_col(SparseCol {
+        .uppb = 10.0,
+        .cost = 1.0,
+    });
+    SparseRow row;
+    row[x] = nan_v;
+    row.lowb = 1.0;
+    row.uppb = 10.0;
+    [[maybe_unused]] const auto r = lp.add_row(std::move(row));
+    return lp.flatten(LpMatrixOptions {});
+  };
+
+  SUBCASE("default: initial_solve throws LpNonFiniteError")
+  {
+    const auto flat = build();
+    LinearInterface li("", flat);
+    CHECK(li.lp_validation_stats().nan_count == 1);
+    CHECK_THROWS_AS(std::ignore = li.initial_solve(SolverOptions {}),
+                    LpNonFiniteError);
+  }
+
+  SUBCASE("non_finite_fatal=false: the solve runs as before")
+  {
+    const auto flat = build();
+    LinearInterface li("", flat);
+    li.set_validation_options(LpValidationOptions {
+        .non_finite_fatal = false,
+    });
+    std::expected<int, Error> result;
+    CHECK_NOTHROW(result = li.initial_solve(SolverOptions {}));
+  }
+
+  SUBCASE("a NaN bound written after load blocks resolve; clones inherit")
+  {
+    LinearInterface li;
+    const auto x = li.add_col(SparseCol {
+        .uppb = 10.0,
+        .cost = 1.0,
+    });
+    SparseRow row;
+    row[x] = 1.0;
+    row.greater_equal(1.0);
+    (void)li.add_row(row);  // NOLINT
+    REQUIRE(li.initial_solve(SolverOptions {}).has_value());
+
+    li.set_col_low(x, nan_v);
+    CHECK(li.lp_validation_stats().nan_count == 1);
+    CHECK_THROWS_AS(std::ignore = li.resolve(SolverOptions {}),
+                    LpNonFiniteError);
+
+    auto cloned = li.clone();
+    CHECK(cloned.lp_validation_stats().nan_count == 1);
+    CHECK_THROWS_AS(std::ignore = cloned.resolve(SolverOptions {}),
+                    LpNonFiniteError);
   }
 }

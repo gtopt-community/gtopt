@@ -53,6 +53,10 @@ logger = logging.getLogger(__name__)
 
 SQRT3 = math.sqrt(3.0)
 SCALINGS = ("phase-count", "pos-seq")
+#: What to do with a normally-open line (``enabled=no`` or opened by an
+#: ``Open Line.X`` command): ``drop`` it (default), keep it as a
+#: ``switchable`` tie, or convert it ``closed`` (in service; may mesh).
+TIE_SWITCHES = ("drop", "switchable", "closed")
 
 
 @dataclass
@@ -83,6 +87,7 @@ class NetBranch:
     regulator: dict[str, float] | None = None
     length_m: float | None = None
     members: list[str] = field(default_factory=list)
+    normally_open: bool = False  # a tie kept under tie_switches="switchable"
 
 
 @dataclass
@@ -167,10 +172,19 @@ def build_network(
     *,
     scaling: str = "phase-count",
     line_charging: bool = True,
+    tie_switches: str = "drop",
 ) -> Network:
-    """Reduce *circuit* to the balanced phase-equivalent :class:`Network`."""
+    """Reduce *circuit* to the balanced phase-equivalent :class:`Network`.
+
+    *tie_switches* decides the normally-open lines (``enabled=no`` or an
+    ``Open Line.X`` command), see :data:`TIE_SWITCHES`.
+    """
     if scaling not in SCALINGS:
         raise ValueError(f"unknown scaling '{scaling}' (expected {SCALINGS})")
+    if tie_switches not in TIE_SWITCHES:
+        raise ValueError(
+            f"unknown tie_switches '{tie_switches}' (expected {TIE_SWITCHES})"
+        )
     src = circuit.get("vsource", "source") or next(
         iter(circuit.of("vsource").values()), None
     )
@@ -190,7 +204,7 @@ def build_network(
 
     bases = _voltage_bases(circuit)
     net.buses[src_bus] = NetBus(src_bus, kv=_snap(basekv, bases))
-    _add_branches(net, circuit, scaling, line_charging)
+    _add_branches(net, circuit, scaling, line_charging, tie_switches)
     _propagate_kv(net, bases)
     _finish_branches(net)
     _add_injections(net, circuit, scaling)
@@ -223,13 +237,38 @@ def _length_m(circuit: DssCircuit, line: DssObject) -> float | None:
     return _fprop(line, "length", 1.0) * length_factor_m(units)
 
 
+def open_lines(circuit: DssCircuit) -> set[str]:
+    """Names (lower case) of the lines left open by ``Open`` / ``Close``
+    commands (``Open Line.X [term]``), applied in script order."""
+    opened: set[str] = set()
+    for cmd in circuit.commands:
+        words = cmd.split()
+        if len(words) < 2 or words[0].lower() not in ("open", "close"):
+            continue
+        target = words[1].split("=", 1)[-1].strip("\"'").lower()
+        cls, _, obj = target.partition(".")
+        if cls != "line" or not obj:
+            continue
+        if words[0].lower() == "open":
+            opened.add(obj)
+        else:
+            opened.discard(obj)
+    return opened
+
+
 def _add_branches(
-    net: Network, circuit: DssCircuit, scaling: str, line_charging: bool
+    net: Network,
+    circuit: DssCircuit,
+    scaling: str,
+    line_charging: bool,
+    tie_switches: str = "drop",
 ) -> None:
     w = 2 * math.pi * net.freq
     lines_pd: list[dict[str, Any]] = []
+    opened = open_lines(circuit)
     for line in circuit.of("line").values():
-        if not _enabled(line):
+        normally_open = not _enabled(line) or line.name.lower() in opened
+        if normally_open and tie_switches == "drop":
             continue
         a, na = parse_bus(line.get("bus1") or "")
         b, nb = parse_bus(line.get("bus2") or "")
@@ -252,6 +291,7 @@ def _add_branches(
             nphases=n,
             length_m=_length_m(circuit, line),
             members=[f"line.{line.name}"],
+            normally_open=normally_open and tie_switches == "switchable",
         )
         br.regulator = {"normamps": imp.normamps, "emergamps": imp.emergamps}
         if line_charging and not is_switch:

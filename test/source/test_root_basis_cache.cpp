@@ -28,6 +28,7 @@
  * commitment binaries cannot be solved and the test self-skips with a message.
  */
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -222,7 +223,10 @@ const Simulation uc_small_simulation = {
 /// Build the planning options with the MIP-start hook enabled and the root
 /// basis cache pointed at `cache_path`.
 [[nodiscard]] PlanningOptions make_options(
-    const std::string& mip_solver, const std::filesystem::path& cache_path)
+    const std::string& mip_solver,
+    const std::filesystem::path& cache_path,
+    bool refresh = false,
+    bool dual = false)
 {
   PlanningOptions poptions;
   poptions.model_options.demand_fail_cost = 1000.0;
@@ -233,6 +237,12 @@ const Simulation uc_small_simulation = {
   poptions.monolithic_options.mip_start->enabled = true;
   poptions.monolithic_options.mip_start->root_basis_cache_file =
       cache_path.string();
+  if (refresh) {
+    poptions.monolithic_options.mip_start->root_basis_cache_refresh = true;
+  }
+  if (dual) {
+    poptions.monolithic_options.mip_start->root_basis_cache_algorithm = "dual";
+  }
   return poptions;
 }
 
@@ -242,10 +252,13 @@ const Simulation uc_small_simulation = {
 /// columns BEFORE the resolve (the post-MIP dual-recovery pass relaxes them).
 [[nodiscard]] double solve_once(const std::string& mip_solver,
                                 const std::filesystem::path& cache_path,
-                                bool& saw_mip)
+                                bool& saw_mip,
+                                bool refresh = false,
+                                bool dual = false)
 {
   System system = make_uc_small_system();
-  PlanningOptionsLP options(make_options(mip_solver, cache_path));
+  PlanningOptionsLP options(
+      make_options(mip_solver, cache_path, refresh, dual));
   SimulationLP simulation_lp(uc_small_simulation, options);
   SystemLP system_lp(system, simulation_lp);
 
@@ -363,4 +376,53 @@ TEST_CASE(  // NOLINT
   }
 
   std::filesystem::remove(cache);
+}
+
+TEST_CASE(  // NOLINT
+    "root_basis_cache: refresh re-saves after a warm (dual) run")
+{
+  const auto mip_solver = pick_mip_solver();
+  if (mip_solver.empty()) {
+    MESSAGE("Skipping root-basis-cache test — no MIP solver available");
+    return;
+  }
+  const auto cache = temp_cache_path("refresh");
+  std::filesystem::remove(cache);
+
+  bool saw_mip = false;
+  const double obj1 =
+      solve_once(mip_solver, cache, saw_mip, /*refresh=*/true, /*dual=*/true);
+  if (!std::filesystem::exists(cache)) {
+    MESSAGE("root-basis: backend '" << mip_solver
+                                    << "' caches no basis — objective only");
+    CHECK(
+        solve_once(mip_solver, cache, saw_mip, /*refresh=*/true, /*dual=*/true)
+        == doctest::Approx(obj1));
+    return;
+  }
+  const auto old =
+      std::filesystem::file_time_type::clock::now() - std::chrono::hours {24};
+
+  // Without refresh a loaded cache is read only: the file is untouched.
+  std::filesystem::last_write_time(cache, old);
+  CHECK(solve_once(mip_solver, cache, saw_mip) == doctest::Approx(obj1));
+  CHECK(std::filesystem::last_write_time(cache) == old);
+
+  // With refresh (and the dual simplex on the loaded basis) the warm run
+  // overwrites it: a rolling chain starts each run from the previous one.
+  CHECK(solve_once(mip_solver, cache, saw_mip, /*refresh=*/true, /*dual=*/true)
+        == doctest::Approx(obj1));
+  CHECK(std::filesystem::last_write_time(cache) > old);
+
+  std::filesystem::remove(cache);
+}
+
+TEST_CASE("MipStartOptions root_basis_cache_dual")  // NOLINT
+{
+  MipStartOptions opts {};
+  CHECK_FALSE(opts.root_basis_cache_dual());
+  opts.root_basis_cache_algorithm = "primal";
+  CHECK_FALSE(opts.root_basis_cache_dual());
+  opts.root_basis_cache_algorithm = "dual";
+  CHECK(opts.root_basis_cache_dual());
 }

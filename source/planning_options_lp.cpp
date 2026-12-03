@@ -28,8 +28,8 @@ auto PlanningOptionsLP::sddp_low_memory() const -> LowMemoryMode
       return *forced;
     }
   }
-  const auto mode =
-      m_options_.sddp_options.low_memory_mode.value_or(LowMemoryMode::compress);
+  const auto mode = m_options_.sddp_options.low_memory_mode.value_or(
+      default_sddp_low_memory_mode);
   // `release_backends` under `off`: release every backend after its solve
   // exactly as `compress` does, but keep the snapshot uncompressed (see
   // `sddp_memory_codec`).

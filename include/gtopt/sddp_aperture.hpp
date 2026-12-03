@@ -26,11 +26,13 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <functional>
 #include <future>
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <gtopt/aperture.hpp>
@@ -41,6 +43,7 @@
 #include <gtopt/label_maker.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/lp_debug_writer.hpp>
+#include <gtopt/option_defaults.hpp>
 #include <gtopt/phase.hpp>
 #include <gtopt/scene.hpp>
 #include <gtopt/sddp_aperture_drops.hpp>
@@ -487,6 +490,40 @@ struct ApertureChunkResolution
 
 // ─── Aperture task submission ────────────────────────────────────────────────
 
+/// Why an aperture feasibility cut could not be built.  The
+/// aperture then falls back to drop-and-renormalise for that iteration.
+enum class ApertureFcutFailure : std::uint8_t
+{
+  /// No incoming state column is fixed in the aperture LP: there is
+  /// nothing to relax, so the infeasibility is not a state question.
+  no_state_link = 0,
+  /// The elastic Phase-1 clone did not reach optimality (infeasibility
+  /// rooted in rows the state slacks cannot repair, or a solver failure).
+  elastic_not_optimal,
+  /// Every fixing-row dual is below `cut_coeff_eps`: the cut has no
+  /// state coefficient.
+  no_link_duals,
+  /// Non-finite duals, or a row that does not cut off the trial state
+  /// (Σ πᵢ Δᵢ ≤ eps): numerically degenerate.
+  degenerate,
+};
+
+[[nodiscard]] constexpr auto to_string(ApertureFcutFailure f) noexcept
+    -> std::string_view
+{
+  switch (f) {
+    case ApertureFcutFailure::no_state_link:
+      return "no fixed state link to relax";
+    case ApertureFcutFailure::elastic_not_optimal:
+      return "elastic Phase-1 clone not optimal";
+    case ApertureFcutFailure::no_link_duals:
+      return "no nonzero link dual";
+    case ApertureFcutFailure::degenerate:
+      return "numerically degenerate cut";
+  }
+  return "unknown";
+}
+
 /// Result of a single aperture's clone + update + solve + cut.
 struct ApertureCutResult
 {
@@ -504,7 +541,109 @@ struct ApertureCutResult
   /// crossover).  `feasible` is the retry's outcome.
   bool retried_cold {false};
   std::optional<SparseRow> cut {};
+  /// `aperture_infeasibility = feasibility_cut` only: the solve was
+  /// proven infeasible and an elastic feasibility cut was attempted.
+  bool fcut_attempted {false};
+  /// The elastic feasibility cut, set when
+  /// `fcut_attempted` produced a usable (non-empty) row.
+  std::optional<SparseRow> fcut {};
+  /// Why `fcut_attempted` gave no cut (the aperture then falls back to
+  /// drop-and-renormalise).  Unset when the cut was built.
+  std::optional<ApertureFcutFailure> fcut_failure {};
 };
+
+// ─── Aperture feasibility cuts ─────────────────────────────────
+
+/// In/out record for `aperture_infeasibility = feasibility_cut`.
+///
+/// Passed to `solve_apertures_for_phase`: every aperture that is PROVEN
+/// infeasible (status 2 — a time-out or an abandoned solve proves
+/// nothing) gets an elastic Phase-1 clone and a Benders feasibility cut
+/// (`build_aperture_feasibility_cut`).  The cuts are returned here, NOT
+/// installed: the caller stages them and commits them on phase s-1 at the
+/// iteration boundary.
+struct ApertureFeasibilityCuts
+{
+  /// One feasibility cut of a distinct proven-infeasible aperture.
+  struct Entry
+  {
+    ApertureUid aperture_uid {};
+    SparseRow cut {};
+  };
+
+  /// In: elastic slack penalty (`elastic_penalty × phase discount`, the
+  /// forward elastic path's pricing).  The cut is homogeneous in the
+  /// slack prices only up to the relative weights between links.
+  double elastic_penalty {1.0};
+  /// In: `aperture_fcut_after_drops` — an aperture gets a cut only once
+  /// it has been dropped (as proven infeasible) this many times in this
+  /// (scene, phase); 0 → from its first infeasibility.
+  int after_drops {0};
+  /// In: apertures of this (scene, phase) already switched to cuts
+  /// (`ApertureDropTracker::hard_apertures`, filled by
+  /// `solve_apertures_for_phase` from its drop tracker).
+  std::vector<Uid> hard_apertures {};
+
+  [[nodiscard]] bool is_hard(Uid aperture_uid) const noexcept
+  {
+    return after_drops <= 0
+        || std::ranges::contains(hard_apertures, aperture_uid);
+  }
+
+  /// Out: one cut per distinct proven-infeasible aperture (in-chunk
+  /// duplicates of the same aperture uid are collected once).
+  std::vector<Entry> cuts {};
+  /// Out: proven-infeasible apertures whose cut could not be built; they
+  /// fall back to drop-and-renormalise (one WARNING each, with reason).
+  int n_unusable {0};
+};
+
+/// Build the Benders feasibility cut of ONE infeasible aperture LP.
+///
+/// Clones @p aperture_li (never modified), relaxes every fixed incoming
+/// state column with a penalised slack pair (`elastic_filter_solve`,
+/// Chinneck Phase-1: original objective zeroed), solves it with crossover
+/// (vertex row duals) and builds the α-free cut
+///   `Σ πᵢ xᵢ ≥ Σ πᵢ clamp(v̂ᵢ + Δᵢ)`
+/// over every link with a nonzero fixing-row dual, in the source phase's
+/// physical state space (`source_col`), so it installs unchanged on
+/// phase s-1.
+///
+/// Validity: with Phase-1 value `V(x) = min Σ c(s⁺ + s⁻)` and fixing-row
+/// dual `y`, `V(x) ≥ V(x̂) + y(x − x̂)` (convexity) and `x` feasible ⇔
+/// `V(x) = 0` give `−y·x ≥ V(x̂) − y·x̂`; at the vertex optimum
+/// `Σ πᵢ Δᵢ = V(x̂)` (π = −y, complementary slackness on the slacks), so
+/// the row is exactly the classical feasibility cut.  The per-link clamp
+/// to the source box only moves the RHS toward the achievable range
+/// (loosens).  The cut carries no α and no cost, so `cost_factor`,
+/// `scale_objective` and the scene probability never enter it.
+///
+/// @param aperture_li   Aperture clone (aperture data applied, incoming
+///                      state fixed at the trial).
+/// @param links         State links whose `dependent_col` indexes
+///                      @p aperture_li and whose `source_col` /
+///                      `state_var` belong to phase s-1.
+/// @param elastic_penalty Slack penalty.
+/// @param opts          Solver options (crossover is forced to primal).
+/// @param cut_coeff_eps Coefficient filter.
+/// @return The cut, or nullopt when no link is relaxable, the elastic
+///         clone is not optimal (infeasibility not rooted in the state),
+///         or every coefficient / slack activation was filtered.
+[[nodiscard]] auto build_aperture_feasibility_cut(
+    const LinearInterface& aperture_li,
+    std::span<const StateVarLink> links,
+    double elastic_penalty,
+    const SolverOptions& opts,
+    double cut_coeff_eps) -> std::optional<SparseRow>;
+
+/// Same as `build_aperture_feasibility_cut`, reporting why no cut was
+/// built (drives the drop-and-renormalise fallback and its WARNING).
+[[nodiscard]] auto try_build_aperture_feasibility_cut(
+    const LinearInterface& aperture_li,
+    std::span<const StateVarLink> links,
+    double elastic_penalty,
+    const SolverOptions& opts,
+    double cut_coeff_eps) -> std::expected<SparseRow, ApertureFcutFailure>;
 
 /// Why a non-feasible aperture solve failed, derived from the
 /// `LinearInterface::get_status()` code (0 optimal, 1 abandoned,
@@ -723,6 +862,15 @@ using ApertureChunkSubmitFunc = std::function<std::future<ApertureChunkResult>(
 ///                         count that blocks SDDP convergence.  `nullptr`
 ///                         (unit-test callers) keeps the legacy per-cell
 ///                         warning only.
+/// @param feasibility_cuts `aperture_infeasibility = feasibility_cut`:
+///                         when non-null every proven-
+///                         infeasible aperture gets an elastic feasibility
+///                         cut, returned in this record (never installed
+///                         here).  If at least one cut is produced the
+///                         function returns `std::nullopt`: the cell
+///                         installs no optimality cut this iteration
+///                         (L-shaped rule, see `ApertureInfeasibilityMode`).
+///                         `nullptr` (default) keeps drop-and-renormalise.
 [[nodiscard]] auto solve_apertures_for_phase(
     SceneIndex scene_index,
     PhaseIndex phase_index,
@@ -756,6 +904,8 @@ using ApertureChunkSubmitFunc = std::function<std::future<ApertureChunkResult>(
     Basis* captured_basis_out = nullptr,
     int aperture_screen_count = default_sddp_aperture_screen_count,
     Basis* last_basis_out = nullptr,
-    ApertureDropTracker* drop_tracker = nullptr) -> std::optional<SparseRow>;
+    ApertureDropTracker* drop_tracker = nullptr,
+    ApertureFeasibilityCuts* feasibility_cuts = nullptr)
+    -> std::optional<SparseRow>;
 
 }  // namespace gtopt

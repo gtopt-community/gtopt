@@ -61,7 +61,6 @@ def _make_client(user_keys: dict[str, str] | None = None) -> CenApiClient:
         timeout=1.0,
         max_retries=2,
         backoff_base=0.0,  # zero backoff for fast tests
-        verify_tls=False,
     )
     return CenApiClient(config)
 

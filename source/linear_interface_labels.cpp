@@ -24,12 +24,14 @@
 #include <system_error>
 #include <vector>
 
+#include <gtopt/confidential_mode.hpp>
 #include <gtopt/error.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/linear_interface_labels_codec.hpp>
 #include <gtopt/lp_file_format.hpp>
 #include <gtopt/lp_name_spill.hpp>
 #include <gtopt/memory_compress.hpp>
+#include <gtopt/path_sandbox.hpp>
 #include <gtopt/utils.hpp>
 #include <spdlog/spdlog.h>
 
@@ -330,7 +332,7 @@ namespace
   // failure badly (MindOpt 2.3's MDOwrite double-frees and aborts the
   // process), so a path that cannot be created never reaches them.
   {
-    const std::ofstream probe(path, std::ios::out | std::ios::trunc);
+    const auto probe = sandbox_ofstream(path, std::ios::out | std::ios::trunc);
     if (!probe.is_open()) {
       spdlog::warn("cannot create {}: {}",
                    path,
@@ -369,6 +371,15 @@ auto LinearInterface::write_lp(const std::string& filename,
 {
   if (filename.empty()) {
     return std::string {};
+  }
+  // Confidential market mode: no model file may be written (it would
+  // carry the offer prices as objective coefficients).
+  if (confidential_mode_active()) {
+    return std::unexpected(Error {
+        .code = ErrorCode::InvalidInput,
+        .message = std::format(
+            "confidential market mode: model file '{}' not written", filename),
+    });
   }
 
   // Names may be missing entirely (flatten ran without

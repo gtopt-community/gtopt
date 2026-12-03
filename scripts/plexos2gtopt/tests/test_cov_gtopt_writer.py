@@ -71,7 +71,9 @@ def test_aggregate_to_blocks_reducers() -> None:
     assert gw._aggregate_to_blocks(hourly, LAYOUT2, reducer="max") == [4.0, 6.0]
     assert gw._aggregate_to_blocks(hourly, LAYOUT2, reducer="sum") == [5.0, 8.0]
     assert gw._aggregate_to_blocks(hourly, LAYOUT2, reducer="min") == [1.0, 2.0]
-    assert gw._aggregate_to_blocks(hourly, ((9,),)) == [0.0]
+    # Past the profile: fill-forward by default, 0 under the legacy pad.
+    assert gw._aggregate_to_blocks(hourly, ((9,),)) == [6.0]
+    assert gw._aggregate_to_blocks(hourly, ((9,),), pad="legacy") == [0.0]
 
 
 def test_commit_status_code_and_aggregation() -> None:
@@ -520,7 +522,12 @@ def test_commitment_profiles_and_starts() -> None:
     e = gw.build_commitment_array((c,), block_layout=LAYOUT2)[0]
     assert e["ramp_up"] == [[2.0, 6.0]]
     assert e["ramp_down"] == [[2.0, 4.0]]
-    assert e["startup_ramp"] == 5.0
+    # 2 h blocks: Run Up Rate x 60 x 2 (gtopt applies startup_ramp as is).
+    assert e["startup_ramp"] == [[10.0, 10.0]]
+    legacy = gw.build_commitment_array(
+        (c,), block_layout=LAYOUT2, startup_ramp_mode="legacy"
+    )[0]
+    assert legacy["startup_ramp"] == 5.0
     assert e["pmin"] == [[1.0, 3.0]]
     assert e["must_run"] is True
     assert e["max_starts"] == 2 and e["min_starts"] == 1

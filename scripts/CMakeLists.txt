@@ -215,6 +215,24 @@ add_custom_target(scripts-install
   COMMENT "Installing gtopt Python scripts in editable mode with dev dependencies"
 )
 
+# ---- Sealed, signed install (docs/security/sealed-install.md) ----
+# Not part of ALL.  Configure with -DGTOPT_SEALED_PYTHON_PREFIX=<fresh dir>
+# (and optionally GTOPT_SEALED_PYTHON_ARGS, e.g. "--sign-key;<key>").
+
+set(GTOPT_SEALED_PYTHON_PREFIX "" CACHE PATH
+    "Prefix of the sealed Python install (target sealed-python-install)")
+set(GTOPT_SEALED_PYTHON_ARGS "" CACHE STRING
+    "Extra arguments of gtopt-sealed-install (;-list)")
+if(GTOPT_SEALED_PYTHON_PREFIX)
+  add_custom_target(sealed-python-install
+    COMMAND "${CMAKE_CURRENT_LIST_DIR}/../tools/sealed_python_install.sh"
+      --prefix "${GTOPT_SEALED_PYTHON_PREFIX}"
+      --python "${PYTHON_EXECUTABLE}" ${GTOPT_SEALED_PYTHON_ARGS}
+    COMMENT "Sealed install of the gtopt Python tools into ${GTOPT_SEALED_PYTHON_PREFIX}"
+    VERBATIM
+  )
+endif()
+
 # ---- Format (ruff format) ----
 
 add_custom_target(scripts-format

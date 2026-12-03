@@ -30,10 +30,9 @@ import io
 import os
 import tarfile
 import tempfile
-import urllib.error
-import urllib.request
 from pathlib import Path
 from gtopt_shared import safe_archive
+from gtopt_shared.download import fetch_bytes, offline, user_cache_dir
 
 try:
     import zstandard
@@ -130,12 +129,7 @@ class BundleUnavailableError(RuntimeError):
 
 def cache_dir() -> Path:
     """Directory holding the ``sienna_<size>.tar.zst`` archives."""
-    env = os.environ.get("GTOPT_SIENNA_DATA_DIR")
-    if env:
-        return Path(env)
-    xdg = os.environ.get("XDG_CACHE_HOME")
-    base = Path(xdg) if xdg else Path.home() / ".cache"
-    return base / "gtopt" / "sienna"
+    return user_cache_dir("sienna", "GTOPT_SIENNA_DATA_DIR")
 
 
 def bundle_path(name: str) -> Path:
@@ -150,13 +144,11 @@ def available_bundles() -> list[str]:
     return sorted(name for name in MANIFEST if bundle_path(name).exists())
 
 
-def _offline() -> bool:
-    return os.environ.get("GTOPT_OFFLINE", "").strip() not in ("", "0")
+_offline = offline
 
 
 def _download(url: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=_DOWNLOAD_TIMEOUT_S) as resp:  # noqa: S310
-        return resp.read()
+    return fetch_bytes(url, timeout=_DOWNLOAD_TIMEOUT_S)
 
 
 def _require_zstandard() -> None:

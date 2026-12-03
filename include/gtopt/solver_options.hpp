@@ -92,14 +92,20 @@ struct SolverOptions
    *  - CPLEX:   `CPX_PARAM_EPAGAP`
    *  - HiGHS:   `mip_abs_gap`
    *  - Gurobi:  `MIPGapAbs`
+   *  - MindOpt: `MIP/GapAbs`
+   *  - SCIP:    `limits/absgap`
+   *  - CBC:     `allowableGap`
+   *  - cuOpt:   `CUOPT_MIP_ABSOLUTE_GAP`
    *
    *  Unlike the relative `mip_gap`, the absolute gap is INVARIANT to a
    *  constant objective offset — essential when the objective carries a
    *  large baseline (e.g. an FCF cost-to-go) that would otherwise make the
    *  relative gap meaningless (a tiny relative gap masks a large
    *  decision-level absolute gap, or a near-zero objective inflates it).
-   *  Expressed in physical objective units.  Has no effect on continuous
-   *  LPs. */
+   *  Expressed in PHYSICAL objective units ($): `LinearInterface`
+   *  divides it by `scale_objective` before `apply_options`, because the
+   *  backend measures the gap on the scaled objective.  Has no
+   *  effect on continuous LPs. */
   std::optional<double> mip_gap_abs {};
 
   /** @brief Verbosity level for solver output (0 = none) */
@@ -393,7 +399,11 @@ struct SolverOptions
 
   /** @brief How kappa (basis condition number) is obtained.
    *
-   *  Unset ⇒ `estimate`.  See `KappaMode` for the per-backend mapping.
+   *  Unset ⇒ `$GTOPT_KAPPA_MODE`, else the compiled default
+   *  (`GTOPT_KAPPA_MODE_DEFAULT`; `auto` = `off` in release / NDEBUG
+   *  builds, `estimate` otherwise).  `LinearInterface` resolves an unset
+   *  value with `resolve_kappa_mode()` before every solve, so backends
+   *  normally see it set.  See `KappaMode` for the per-backend mapping.
    */
   std::optional<KappaMode> kappa_mode {};
 
@@ -462,6 +472,10 @@ struct SolverOptions
     return accept_optimal_infeas.value_or(true);
   }
 
+  /// Backend-side fallback only: options that reach a backend through
+  /// `LinearInterface` already carry the resolved mode
+  /// (`resolve_kappa_mode`: env / compiled default, `off` in release
+  /// builds).  `estimate` applies only to options applied directly.
   [[nodiscard]] constexpr KappaMode effective_kappa_mode() const noexcept
   {
     return kappa_mode.value_or(KappaMode::estimate);

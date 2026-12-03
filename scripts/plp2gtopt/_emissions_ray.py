@@ -8,39 +8,43 @@ $.  Without a terminal value the LP would drain every reservoir down
 to ``emin`` under a finite horizon.
 
 This module synthesises a SINGLE-ROW emissions ray in the same
-``boundary_cuts.csv`` schema gtopt's cut machinery already loads.
-Per-reservoir slopes are computed as:
+``boundary_cuts.csv`` schema gtopt's cut machinery already loads.  gtopt
+reads a row ``rhs, c_r`` as the cut ``α ≥ rhs + Σ_r c_r · v_r`` on the
+horizon-end volumes ``v_r`` [hm³].
 
-    slope_r  =  EPF[r]            [MW / (m³/s)]
+``mode = "volume"`` (default).  One hm³ kept in reservoir ``r`` and
+released later through its cascade displaces
+
+    value_r  =  EPF[r]            [MW / (m³/s)]
               · gas_em             [tCO2eq / MWh, default 0.5]
               · loss_mult          [dimensionless, default 0.95]
-              · hours_per_year     [8760 h/yr]
-              · NPV_factor         [yr, = 1 / (1 − 1/(1+r))   for perpetuity]
+              · 10⁶ / 3600         [(m³/s)·h per hm³]
+              [tCO2eq / hm³]
 
-For a 5 % annual discount rate and an infinite horizon (perpetuity)
-the NPV factor → 21.0 yr.  L_Maule (EPF=9.34) thus gets:
+of replacement generation — the same figure the overlay writes as
+``Reservoir.water_value`` / ``efin_cost``.  The ray is
 
-    slope = 9.34 · 0.5 · 0.95 · 8760 · 21.0
-          ≈ 815 470 tCO2eq per (m³/s)-cumec held back forever
+    α  ≥  Σ_r value_r · (V_r − v_r)
 
-The cut row is then ``rhs = 0`` (intercept absorbed into the linear
-form) with ``slope_r`` on each reservoir column.  gtopt loads it via
-the existing ``cut_directory`` + ``boundary_cuts_file`` mechanism.
+with ``V_r`` the reservoir's reference volume (``emax``, else
+``capacity``): coefficients ``c_r = −value_r`` and
+``rhs = Σ_r value_r · V_r``, so α is the emissions of refilling the
+reservoirs and every stored hm³ lowers it by ``value_r``.  A reservoir
+without a numeric reference volume is left out of the ray (warning).
+
+``mode = "legacy"`` reproduces the first implementation: coefficients
+``+EPF · gas_em · loss_mult · 8760 · NPV(r, N)`` (a perpetual flow
+value, not a per-volume one) and ``rhs = 0``.  Its sign makes stored
+water *raise* the future cost; kept only so old cases can be rebuilt.
 
 Caller responsibility (plp2gtopt's writer pipeline):
 
-  1. Build the EPF map via ``gtopt_shared.hydro_epf.epf_per_reservoir``.
-  2. Call :func:`build_emissions_ray` → ``(rhs, slopes_dict)``.
-  3. Write the CSV via :func:`planos_writer.write_boundary_cuts_csv`
-     or just emit a tiny CSV directly with this module's helper.
-  4. Stamp ``planning['system']['future_cost_array'][0]['cuts_file'] =
-     "boundary_cuts.csv"`` (the FutureCost element) so gtopt picks it up
-     for every method.
-
-Conventions match commit 7b36f3728 (EPF-based reservoir terminal
-value already stamped as ``Reservoir.water_emission_value``); this
-module just expresses the same per-reservoir tCO2/(m³/s)·h figure as a
-single linear cut over the horizon-end storage state.
+  1. Build the EPF map via ``gtopt_shared.hydro_epf.epf_per_reservoir``
+     and the reference volumes via :func:`reference_volumes`.
+  2. Write the CSV with :func:`write_emissions_ray_csv`.
+  3. Stamp the FutureCost ``cuts_file`` with
+     :func:`stamp_boundary_cuts_file_ref` so gtopt picks it up for
+     every method.
 """
 
 from __future__ import annotations
@@ -95,54 +99,104 @@ def npv_factor(
     return (1.0 - math.pow(1.0 + discount_rate, -horizon_years)) / discount_rate
 
 
+HM3_IN_CUMEC_HOURS: float = 1.0e6 / 3600.0
+"""(m³/s)·h of flow in one hm³ (≈ 277.78)."""
+
+RAY_MODES: tuple[str, ...] = ("volume", "legacy")
+
+
+def _as_volume(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def reference_volumes(system: dict[str, Any]) -> dict[str, float]:
+    """``{reservoir_name: V_ref}`` from numeric ``emax`` (else ``capacity``)."""
+    out: dict[str, float] = {}
+    for r in system.get("reservoir_array", []) or []:
+        name = r.get("name")
+        vref = _as_volume(r.get("emax"))
+        if vref is None:
+            vref = _as_volume(r.get("capacity"))
+        if name is not None and vref is not None:
+            out[str(name)] = vref
+    return out
+
+
 def build_emissions_ray(
     epf_by_reservoir: dict[str, float],
     *,
+    reference_volume: dict[str, float] | None = None,
+    mode: str = "volume",
     gas_em: float = _DEFAULT_GAS_EM_TCO2_PER_MWH,
     loss_mult: float = _DEFAULT_LOSS_MULT,
     discount_rate: float = _DEFAULT_DISCOUNT_RATE,
     horizon_years: float | None = None,
 ) -> tuple[float, dict[str, float]]:
-    """Return ``(rhs, slopes)`` for the synthetic emissions ray.
+    """Return ``(rhs, coefficients)`` of the synthetic emissions ray.
 
     Parameters
     ----------
     epf_by_reservoir
         ``{name: EPF}`` map in MW per (m³/s), produced by
         ``gtopt_shared.hydro_epf.epf_per_reservoir``.
+    reference_volume
+        ``{name: V_ref}`` [hm³] (``volume`` mode; see
+        :func:`reference_volumes`).  Reservoirs without one are omitted.
+    mode
+        ``"volume"`` (default) or ``"legacy"`` — see the module docstring.
     gas_em
         Replacement emission rate in tCO2eq per MWh (default 0.5).
     loss_mult
         Round-trip / loss multiplier (default 0.95).
-    discount_rate
-        Annual discount rate (default 0.05).
-    horizon_years
-        Horizon in years; ``None`` = perpetuity (default).
+    discount_rate, horizon_years
+        NPV factor of the ``legacy`` mode only.
 
     Returns
     -------
-    (rhs, slopes)
-        ``rhs`` = 0.0 (linear-in-storage cut).  ``slopes`` is
-        ``{reservoir_name: slope}`` in tCO2eq per (m³/s)-cumec held
-        for the full horizon.  Reservoirs with EPF=0 (terminal hydros
-        with no downstream turbines) are omitted from ``slopes``.
+    (rhs, coefficients)
+        CSV ``rhs`` and the per-reservoir coefficients ``c_r`` of the cut
+        ``α ≥ rhs + Σ c_r v_r``.  Reservoirs with EPF=0 (no downstream
+        turbines) are omitted.
     """
-    npv = npv_factor(discount_rate=discount_rate, horizon_years=horizon_years)
-    annual_em = gas_em * loss_mult * _HOURS_PER_YEAR  # tCO2eq / (m³/s) / yr
-    rhs = 0.0  # linear in storage — intercept absorbed
-    slopes: dict[str, float] = {}
+    if mode not in RAY_MODES:
+        raise ValueError(f"emissions ray mode {mode!r} is not one of {RAY_MODES}")
+    if mode == "legacy":
+        npv = npv_factor(discount_rate=discount_rate, horizon_years=horizon_years)
+        annual_em = gas_em * loss_mult * _HOURS_PER_YEAR  # tCO2eq / (m³/s) / yr
+        return 0.0, {
+            name: float(epf) * annual_em * npv
+            for name, epf in epf_by_reservoir.items()
+            if float(epf or 0.0) > 0.0
+        }
+
+    vref = reference_volume or {}
+    rhs = 0.0
+    coeffs: dict[str, float] = {}
     for name, epf in epf_by_reservoir.items():
         epf_f = float(epf or 0.0)
         if epf_f <= 0.0:
             continue
-        slopes[name] = epf_f * annual_em * npv
-    return rhs, slopes
+        if name not in vref:
+            logger.warning(
+                "emissions ray: reservoir %s has no numeric emax/capacity; "
+                "left out of the terminal value",
+                name,
+            )
+            continue
+        value = epf_f * gas_em * loss_mult * HM3_IN_CUMEC_HOURS  # tCO2eq/hm³
+        coeffs[name] = -value
+        rhs += value * vref[name]
+    return rhs, coeffs
 
 
 def write_emissions_ray_csv(
     path: Path | str,
     epf_by_reservoir: dict[str, float],
     *,
+    reference_volume: dict[str, float] | None = None,
+    mode: str = "volume",
     reservoir_order: list[str] | None = None,
     gas_em: float = _DEFAULT_GAS_EM_TCO2_PER_MWH,
     loss_mult: float = _DEFAULT_LOSS_MULT,
@@ -154,26 +208,18 @@ def write_emissions_ray_csv(
     Schema matches gtopt's ``boundary_cuts.csv``:
 
         iteration,scene,rhs,Reservoir1,Reservoir2,...
-        1,0,<rhs>,<slope1>,<slope2>,...
+        1,0,<rhs>,<c_1>,<c_2>,...
 
-    Reservoirs absent from ``epf_by_reservoir`` (or with EPF=0) get
-    zero slopes — gtopt treats those terminal volumes as unpriced.
-
-    Parameters
-    ----------
-    path
-        Output CSV path.
-    epf_by_reservoir
-        EPF map from ``gtopt_shared.hydro_epf.epf_per_reservoir``.
-    reservoir_order
-        Optional explicit column order.  Defaults to sorted EPF keys.
-    gas_em, loss_mult, discount_rate, horizon_years
-        See :func:`build_emissions_ray`.
+    Reservoirs absent from the ray get zero coefficients — gtopt treats
+    those terminal volumes as unpriced.  See :func:`build_emissions_ray`
+    for the parameters.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    rhs, slopes = build_emissions_ray(
+    rhs, coeffs = build_emissions_ray(
         epf_by_reservoir,
+        reference_volume=reference_volume,
+        mode=mode,
         gas_em=gas_em,
         loss_mult=loss_mult,
         discount_rate=discount_rate,
@@ -182,15 +228,15 @@ def write_emissions_ray_csv(
     if reservoir_order is None:
         reservoir_order = sorted(epf_by_reservoir)
     write_csv(
-        [[1, 0, rhs, *(slopes.get(r, 0.0) for r in reservoir_order)]],
+        [[1, 0, rhs, *(coeffs.get(r, 0.0) for r in reservoir_order)]],
         path,
         headers=["iteration", "scene", "rhs", *reservoir_order],
     )
     logger.info(
-        "synthetic emissions ray written: %s (%d reservoirs, NPV=%.2f)",
+        "synthetic emissions ray written: %s (%d reservoirs, mode %s)",
         path,
-        sum(1 for r in reservoir_order if slopes.get(r, 0.0) > 0),
-        npv_factor(discount_rate=discount_rate, horizon_years=horizon_years),
+        sum(1 for r in reservoir_order if coeffs.get(r, 0.0) != 0.0),
+        mode,
     )
     return path
 
@@ -209,7 +255,10 @@ def stamp_boundary_cuts_file_ref(
 
 
 __all__ = [
+    "HM3_IN_CUMEC_HOURS",
+    "RAY_MODES",
     "build_emissions_ray",
+    "reference_volumes",
     "write_emissions_ray_csv",
     "stamp_boundary_cuts_file_ref",
     "npv_factor",

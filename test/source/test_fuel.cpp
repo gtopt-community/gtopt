@@ -1618,13 +1618,9 @@ TEST_CASE(
         sys.emission_source_array,
         [&](const auto& es)
         {
-          // Analyzer false positive: it assumes the 6-element benchmarks
-          // array is empty and REQUIRE() does not terminate.
-          // NOLINTBEGIN(clang-analyzer-core.UndefinedBinaryOperatorResult)
-          return es.generator.has_value()
-              && std::get<Uid>(es.generator.value_or(SingleId {Uid {0}}))
-              == b.plant_uid;
-          // NOLINTEND(clang-analyzer-core.UndefinedBinaryOperatorResult)
+          // Compare the whole optional<SingleId>: no std::get on a
+          // value_or() temporary (clang-analyzer read its Uid as garbage).
+          return es.generator == std::optional<SingleId> {b.plant_uid};
         });
     REQUIRE(it != sys.emission_source_array.end());
     REQUIRE(it->rate.has_value());

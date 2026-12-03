@@ -85,7 +85,7 @@ note above).
 |--------|----------------------------------|-------|
 | CPLEX | 22.1.1 | |
 | HiGHS | 1.16.0; 1.15.0; 1.12.0 | 1.16.0 is the CI pin (parallel MIP by default) and the version `install.sh` builds from source when the distribution package is older (Ubuntu 26.04 / Debian 13 ship 1.12.0) |
-| MindOpt | 2.3.0 | |
+| MindOpt | 2.3.0 | `algorithm: barrier` applies to LP solves only: 2.3.0 crashes with barrier on a model with integer columns, so a MIP solves with MindOpt's automatic method (logged once) |
 | SCIP | 9.1.1 | `install.sh` installs the SCIP Opt Suite 10.1.0 package, not yet covered by the test suites |
 | CBC / CLP | 2.10.12 / 1.17.10 | Ubuntu/Debian `coinor-libcbc-dev` / `coinor-libclp-dev` |
 | cuOpt | 26.08; 26.12 (nightly) | from 26.10 the C API ships in the `libcuopt_mathopt` wheel; `install.sh` installs `>= 26.8` |
@@ -130,6 +130,38 @@ List the plugins that load on the current machine with:
 gtopt --solvers
 ```
 
+## SOS2 (special-ordered sets)
+
+The SOS2 λ-form of the `tangent_signed_flow` loss model
+(`loss_use_sos2 = true` with `loss_secant_segments > 1`, see
+[the formulation](formulation/mathematical-formulation.md)) needs SOS2
+constraints.  Support per backend:
+
+| Solver | Native SOS2 | API | `loss_use_sos2` with default `sos2_fallback: error` | with `sos2_fallback: binary` |
+|--------|-------------|-----|--------------------------------------------------|------------------------------|
+| CPLEX | yes | `CPXaddsos` (type 2) | native SOS2 | native SOS2 |
+| Gurobi | yes (not tested, see below) | `GRBaddsos` (`GRB_SOS_TYPE2`) | native SOS2 | native SOS2 |
+| SCIP | yes | `SCIPcreateConsBasicSOS2` | native SOS2 | native SOS2 |
+| HiGHS | **no** (HiGHS has no SOS constraints) | — | LP load fails with an error | binary encoding (MIP) |
+| CBC | **no** (no SOS entry point on the OSI bridge) | — | LP load fails with an error | binary encoding (MIP) |
+| MindOpt | **no** (left out on purpose: 2.3.0 ignores SOS2 or reports false infeasibility) | — | LP load fails with an error | binary encoding (MIP) |
+| CLP | no (LP only) | — | LP load fails with an error | not usable (MIP) |
+| cuOpt | no | — | LP load fails with an error | binary encoding (MIP) |
+
+- **Never a silent drop.**  With the default `sos2_fallback: error`, a
+  backend without SOS2 rejects the LP at load time; the message names
+  the fixes (`--solver cplex|gurobi|scip`, `sos2_fallback: binary`, or
+  turning `loss_use_sos2` off).
+- **`sos2_fallback: binary`** replaces each SOS2 set of `n` weights by
+  `n−1` binary segment selectors, `Σ z = 1` and `λ_l ≤ z_{l−1} + z_l`.
+  The feasible set and the optimum are the same as with native SOS2;
+  only the branching differs.  `binary_always` uses this encoding on
+  every backend, which is useful to cross-check a native SOS2 run.
+- **Open-source path:** SCIP (native SOS2) or HiGHS with
+  `sos2_fallback: binary`.  Both are covered by
+  `test/source/test_sos2_backends.cpp`, which also checks them against
+  the native CPLEX optimum on the IEEE 4-bus SOS2 fixture.
+
 ## Limitations by solver
 
 ### CLP
@@ -144,6 +176,15 @@ CBC handles integer variables and shares the CLP plugin (`osi`), so its LP
 behaviour is the same as CLP's.  For MIP it is markedly weaker than HiGHS
 and the commercial solvers; prefer those whenever the case has integer
 variables.
+
+Two CBC traits are compensated by the plugin so that re-solves give the
+same answers as on the other MIP backends:
+
+- CBC's branch-and-bound leaves the integer columns' bounds at their
+  final node.  The plugin restores the model's bounds afterwards.
+- CBC keeps the cutoff of the previous search, so a re-solve after an edit
+  could keep the old plan.  The plugin resets that state before every
+  search.
 
 ### HiGHS
 
@@ -181,8 +222,9 @@ How gtopt's generic solver options map onto HiGHS (1.16):
   0.9 s, a warm re-solve with the next iteration's cuts 0.6 s and an
   aperture re-solve 0.3 s, while HiPO takes 1.3 s without crossover and
   2.1 s with it, and hardly scales with threads at this size (1.5 s on 1
-  thread, 1.3 s on 16), so a HiGHS barrier-without-crossover forward
-  pass does not pay off there.  HiPO pays off on large LPs (monolithic runs,
+  thread, 1.3 s on 16).  The barrier-without-crossover forward pass
+  therefore pays off with solvers whose barrier is fast on LPs of this
+  size, and not with HiGHS.  HiPO pays off on large LPs (monolithic runs,
   big relaxations) — see the benchmark in the HiPO commit message.
 - **MIP root with an IPM does not help on gtopt UC MIPs.**  On
   `cuc39_r10_s10` (26 k rows, 2 160 binaries, 8 threads) the default
@@ -226,8 +268,10 @@ present.
 
 ### Gurobi
 
-The plugin is implemented (LP, MIP, basis) but has **not been tested**
-against a real Gurobi installation.  Reports and fixes are welcome.
+The plugin is implemented (LP, MIP, basis, native SOS2 via `GRBaddsos`)
+but has **not been tested** against a real Gurobi installation; the
+Gurobi cases in `test/source/test_sos2_backends.cpp` skip when the
+plugin is missing.  Reports and fixes are welcome.
 
 ### Commercial solvers in general
 
@@ -249,6 +293,16 @@ directory (such as `/tmp`), is never loaded; the refusal is listed by
 `gtopt --solvers`.  Each loaded plugin path is logged at info level, and
 every `GTOPT_*` environment variable in effect (including
 `GTOPT_PLUGIN_DIR`) is logged at start-up, with secret-like values masked.
+
+Under `security_checks = full` (the default of an installed gtopt; see
+[Security-check profile](security.md#security-check-profile---security-checks))
+the SHA-256 of every plugin file is computed before it is loaded, logged,
+shown by `gtopt --solvers` and recorded in the run's `solver_status.json`
+(`solver_plugins`).  For production deployments, `--plugin-trust strict`
+pins the plugin directory, refuses plugin files that are not owned by
+root or the running user or that are group-writable, and
+`--plugin-allowlist FILE` loads only plugins whose hash is listed; see
+[Security: plugin trust](security.md#solver-plugin-trust---plugin-trust---plugin-allowlist).
 
 ## Plugin integrity
 
@@ -328,6 +382,7 @@ a solver linked statically into its plugin (CPLEX) reports `static`.
 | `verified, sha256 verified` | full-library hash build: same build-id and same file content |
 | `SHA256 MISMATCH` | full-library hash build: the build-id matches but the file content does not (a modified copy that kept the build-id note) |
 | `sha256 unverified` | full-library hash build: the loaded file cannot be read |
+| `verified (build-id; sha256 skipped: security checks light)` | full-library hash build under `security_checks = light`: build-id checked, content hash deliberately not computed |
 | `FOREIGN` | another build-id, or a library the plugin was not linked against (e.g. an `LD_PRELOAD` interposing the solver's functions) |
 | `unverified` | the loaded library's identity cannot be read (no build-id) |
 | `static` / `unchecked` | nothing to compare (static solver; plugin from an older gtopt) |
@@ -367,7 +422,9 @@ status `SHA256 MISMATCH` (same overrides as above):
 Solver 'highs': the loaded library /x/plugins/libhighs.so.1 (soname libhighs.so.1, build-id 7b9ca7b14efe...) has the build-id of the library the plugin was built against (/opt/highs-1.16.0/lib/libhighs.so.1.16.0) but sha256 41c2... (expected sha256 9d07...): its content differs -- a modified or forged copy (LD_LIBRARY_PATH=<unset>, LD_PRELOAD=<unset>). Fix: restore /opt/highs-1.16.0/lib/libhighs.so.1.16.0, or rebuild gtopt against the library you want to use. Refused (plugin check mode 'error'; set GTOPT_HIGHS_ALLOW_UNPINNED=1 or use --plugin-check=warning to load it anyway).
 ```
 
-The cost is one SHA-256 of each loaded solver library per process start,
+The hash runs only under `security_checks = full` (a library without a
+build-id is always hashed: that hash is its identity check).  The cost
+is one SHA-256 of each loaded solver library per process start,
 about 7 ms per MB (logged at info level, e.g. `highs: sha256 of ... in
 51.3 ms`).  Measured on a Xeon build host: libhighs 1.16.0 (7.2 MB) 51 ms,
 libClp (1.7 MB) 11 ms, libCbc (1.2 MB) 8 ms.  `gtopt
@@ -502,6 +559,37 @@ needed.
 5. **Optional** — add the solver to the installer's detection in
    `install.sh` and to `BUILDING.md`.  New solvers are opt-in by default;
    the automatic priority order lives in `source/solver_registry.cpp`.
+
+### MIP backends: the post-fix contract
+
+After a MIP solve, gtopt runs a fixed-integer LP pass
+(`SolverBackend::fix_mip_and_resolve_duals`) to publish the polished
+dispatch and the committed-solution duals.  Every backend leaves the
+same problem behind, so later results never depend on the plugin:
+
+- After a successful pass the live problem is the **frozen-plan LP**.
+  Integrality is relaxed, every integer column is pinned to its rounded
+  incumbent value, and every SOS member to its incumbent value.
+- Adding rows or columns, editing bounds, objective or coefficients,
+  and `resolve()` all act on that LP.  The discrete plan stays fixed;
+  only the continuous part is re-optimized.  A second pass returns `0`
+  (nothing left to fix).
+- The MIP comes back only through an explicit
+  `SolverBackend::unfix_mip()` (`LinearInterface::unfix_mip()`).  It
+  restores the pre-fix bounds of the pinned columns and their
+  integrality, so the next `resolve()` re-optimizes the discrete
+  decisions.  Edits made in between are kept, except bound edits on the
+  pinned columns themselves.  `mip_fixed()` reports whether a pass is
+  active.
+
+The portable default implements this with bound pins and
+`relax_all_integers`.  A backend that overrides the pass must keep the
+contract.  CPLEX does: its pass uses `CPXPROB_FIXEDMILP`, a view in
+which CPLEX refuses every modification (`CPXERR_NOT_ONE_PROBLEM`,
+status 1023).  So before the first edit the backend turns the view into
+the pinned LP, and `unfix_mip()` on an unedited view flips it straight
+back to the MIP.  `test_fix_integers_duals.cpp` checks the contract on
+every installed MIP plugin.
 
 **Please share it.**  If you write a plugin for a new solver (or improve
 an existing one), we would be very grateful if you contributed it back

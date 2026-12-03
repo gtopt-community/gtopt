@@ -9,8 +9,10 @@ Exports:
 * ``_parse_uploaded_zip`` — round-trip a ZIP back into the case dict.
 * ``_parse_results_zip``  — extract results parquet/csv → JSON-friendly dict.
 
-Uploads are bounded: :class:`UploadLimitError` is raised when a ZIP has
-too many members or expands (including ``.gz`` / ``.zst`` members) past
+Uploads are bounded with :mod:`gtopt_shared.safe_archive`:
+:class:`UploadLimitError` is raised when a ZIP has more than
+``$GTOPT_GUI_MAX_ZIP_MEMBERS`` members (default 20000) or expands
+(including ``.gz`` / ``.zst`` members) past
 ``$GTOPT_GUI_MAX_UNCOMPRESSED_BYTES`` (default 2 GiB).
 
 Imported by :mod:`guiservice.app` and re-exported for back-compat with
@@ -27,6 +29,7 @@ import logging
 import math
 import os
 import re
+import sys
 import zipfile
 from base64 import b64decode, b64encode
 from typing import Any
@@ -45,10 +48,17 @@ except ImportError:
         nest_model_options,
     )
 
+# Upload limits come from the shared, stdlib-only safe_archive module:
+# scripts/ in the source tree, share/gtopt/scripts/ when installed.
+_SCRIPTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
+sys.path[:0] = [d for d in (_SCRIPTS_DIR,) if d not in sys.path]
+# pylint: disable-next=wrong-import-position
+from gtopt_shared import safe_archive  # noqa: E402
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Upload decompression limits
+# Upload decompression limits (enforced by gtopt_shared.safe_archive)
 # ---------------------------------------------------------------------------
 
 #: Env var: total bytes one uploaded ZIP may expand to (members plus any
@@ -59,10 +69,10 @@ DEFAULT_MAX_UNCOMPRESSED = 2 * 1024**3
 MAX_MEMBERS_ENV = "GTOPT_GUI_MAX_ZIP_MEMBERS"
 DEFAULT_MAX_MEMBERS = 20_000
 
-_READ_CHUNK = 1 << 20
+_RAISE_HINT = f"raise {MAX_UNCOMPRESSED_ENV} / {MAX_MEMBERS_ENV} for trusted inputs"
 
 
-class UploadLimitError(ValueError):
+class UploadLimitError(safe_archive.ArchiveLimitError):
     """An uploaded archive exceeds the decompression limits."""
 
 
@@ -81,44 +91,43 @@ class _Budget:
     def __init__(self) -> None:
         self.left = _env_limit(MAX_UNCOMPRESSED_ENV, DEFAULT_MAX_UNCOMPRESSED)
 
-    def take(self, n: int, what: str) -> None:
+    def take(self, n: int) -> None:
+        """Charge *n* bytes (already bounded by ``copy_limited``)."""
         self.left -= n
-        if self.left < 0:
-            raise UploadLimitError(
-                f"upload expands beyond the limit while reading {what!r} "
-                f"(raise {MAX_UNCOMPRESSED_ENV} for trusted inputs)"
-            )
 
 
 def _open_checked_zip(zip_bytes: bytes) -> zipfile.ZipFile:
-    """Open *zip_bytes*; refuse too many members or a too large declared size."""
+    """Open *zip_bytes*; refuse too many members or a too large declared size.
+
+    :func:`gtopt_shared.safe_archive.check_zip` does the check (``zipfile``
+    never reads past a member's declared size, so the declared total
+    bounds every later ``zf.read``) with the GUI's own, smaller limits.
+    """
     # Returned open: the caller closes it with ``with``.
     zf = zipfile.ZipFile(io.BytesIO(zip_bytes), "r")  # pylint: disable=consider-using-with
-    infos = zf.infolist()
-    max_members = _env_limit(MAX_MEMBERS_ENV, DEFAULT_MAX_MEMBERS)
-    if len(infos) > max_members:
-        zf.close()
-        raise UploadLimitError(
-            f"upload has {len(infos)} members, above the limit of {max_members} "
-            f"(raise {MAX_MEMBERS_ENV} for trusted inputs)"
+    try:
+        safe_archive.check_zip(
+            zf,
+            max_bytes=_env_limit(MAX_UNCOMPRESSED_ENV, DEFAULT_MAX_UNCOMPRESSED),
+            max_members=_env_limit(MAX_MEMBERS_ENV, DEFAULT_MAX_MEMBERS),
         )
-    total = sum(i.file_size for i in infos)
-    limit = _env_limit(MAX_UNCOMPRESSED_ENV, DEFAULT_MAX_UNCOMPRESSED)
-    if total > limit:
+    except safe_archive.ArchiveLimitError as exc:
         zf.close()
-        raise UploadLimitError(
-            f"upload expands to {total} bytes, above the limit of {limit} "
-            f"(raise {MAX_UNCOMPRESSED_ENV} for trusted inputs)"
-        )
+        detail = str(exc).split(" (raise ", 1)[0]
+        raise UploadLimitError(f"upload rejected: {detail} ({_RAISE_HINT})") from exc
     return zf
 
 
 def _read_limited(stream: Any, budget: _Budget, what: str) -> bytes:
-    """Read *stream* to the end, charging every chunk to *budget*."""
+    """Read *stream* to the end within *budget* (``safe_archive.copy_limited``)."""
     out = io.BytesIO()
-    while chunk := stream.read(_READ_CHUNK):
-        budget.take(len(chunk), what)
-        out.write(chunk)
+    try:
+        n = safe_archive.copy_limited(stream, out, max_bytes=max(budget.left, 0), what=what)
+    except safe_archive.ArchiveLimitError as exc:
+        raise UploadLimitError(
+            f"upload expands beyond the limit while reading {what!r} ({_RAISE_HINT})"
+        ) from exc
+    budget.take(n)
     return out.getvalue()
 
 

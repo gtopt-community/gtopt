@@ -1,16 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
-"""Integration test against the prebuilt IEEE 9b_ori benchmark output.
+"""Integration test on the IEEE 9b_ori benchmark.
 
-Skip-if-output-absent: we don't fail CI on a clean checkout, but
-when the gtopt integration suite has produced the output we
-exercise the end-to-end pipeline and assert the master plan §7.2
-acceptance properties.
+The ``solved_case`` fixture (``conftest.py``) solves ``cases/ieee_9b_ori``
+with the compiled gtopt; we run the end-to-end pipeline on its output
+and assert the master plan §7.2 acceptance properties.  Skips only when
+no compiled gtopt exists.
 """
 
 from __future__ import annotations
-
-import os
-from pathlib import Path
 
 import pytest
 
@@ -19,26 +16,13 @@ from gtopt_marginal_units.consumer import MarginalUnitDataset
 from gtopt_marginal_units.main import cli
 
 
-# Prebuilt e2e outputs from the gtopt integration suite; override the
-# location with GTOPT_TEST_OUTPUT_DIR=<build>/integration_test/test_output.
-_OUTPUT_ROOT = Path(
-    os.environ.get(
-        "GTOPT_TEST_OUTPUT_DIR",
-        Path(__file__).resolve().parents[4]
-        / "build"
-        / "integration_test"
-        / "test_output",
-    )
-)
-_OUTPUT_DIR = _OUTPUT_ROOT / "ieee_9b_ori"
-_PLANNING = _OUTPUT_DIR / "planning.json"
+pytestmark = pytest.mark.integration
+
+_CASE = "ieee_9b_ori"
 
 
-@pytest.mark.skipif(
-    not (_OUTPUT_DIR / "Bus/balance_dual.csv").exists() or not _PLANNING.exists(),
-    reason="ieee_9b_ori prebuilt output not available; run the gtopt integration suite first",
-)
-def test_ieee_9b_ori_end_to_end(tmp_path):
+def test_ieee_9b_ori_end_to_end(tmp_path, solved_case):
+    output_dir = solved_case(_CASE)
     out = tmp_path / "ieee_9b_ori_marginals.parquet"
     code = cli(
         [
@@ -47,9 +31,9 @@ def test_ieee_9b_ori_end_to_end(tmp_path):
             "--mode",
             "simulated",
             "--planning",
-            str(_PLANNING),
+            str(output_dir / "planning.json"),
             "--output",
-            str(_OUTPUT_DIR),
+            str(output_dir),
             "--out",
             str(out),
         ]
@@ -72,11 +56,8 @@ def test_ieee_9b_ori_end_to_end(tmp_path):
     assert per_zone["zone_lmp"].max() <= 1000.0  # below demand_fail_cost
 
 
-@pytest.mark.skipif(
-    not (_OUTPUT_DIR / "Bus/balance_dual.csv").exists() or not _PLANNING.exists(),
-    reason="ieee_9b_ori prebuilt output not available",
-)
-def test_ieee_9b_ori_consumer_api_methods(tmp_path):
+def test_ieee_9b_ori_consumer_api_methods(tmp_path, solved_case):
+    output_dir = solved_case(_CASE)
     out = tmp_path / "ieee_9b_ori.parquet"
     cli(
         [
@@ -85,9 +66,9 @@ def test_ieee_9b_ori_consumer_api_methods(tmp_path):
             "--mode",
             "simulated",
             "--planning",
-            str(_PLANNING),
+            str(output_dir / "planning.json"),
             "--output",
-            str(_OUTPUT_DIR),
+            str(output_dir),
             "--out",
             str(out),
         ]

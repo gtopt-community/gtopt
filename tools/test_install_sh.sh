@@ -223,6 +223,28 @@ if ((EUID != 0)); then
 fi
 chmod 755 "$work/ro"
 
+# ---- install_arrow: exactly the tools/dep_audit.lock Arrow pin ------------
+arrow_pin=$(awk '$1 == "pkg-config:arrow" {print $2}' "$here/tools/dep_audit.lock")
+arrow() {  # arrow <installed libarrow-dev version or "">
+  local abin="$work/arrowbin"
+  mkdir -p "$abin"
+  printf '#!/bin/sh\n[ -n "%s" ] && { printf %%s "%s"; exit 0; }; exit 1\n' \
+    "$1" "$1" >"$abin/dpkg-query"
+  printf '#!/bin/sh\nexit 0\n' >"$abin/dpkg"   # repo + parquet present
+  chmod +x "$abin/dpkg-query" "$abin/dpkg"
+  env -i HOME="$home" PATH="$abin:/usr/bin:/bin" GTOPT_INSTALL_NO_MAIN=1 \
+    bash -c 'source "$0"; DRY=1; install_arrow sudo "$1"' "$script" "$here" 2>&1
+}
+out=$(arrow "")
+check "install_arrow pins the lock version" "$out" \
+  "apt-get install .*libarrow-dev=${arrow_pin}-\\* libparquet-dev=${arrow_pin}-\\*"
+out=$(arrow "23.0.1-1")
+check "install_arrow replaces another Arrow" "$out" "is not the pinned Arrow ${arrow_pin}"
+check "install_arrow allows the downgrade" "$out" '--allow-downgrades'
+out=$(arrow "${arrow_pin}-1")
+check "install_arrow keeps the pinned Arrow" "$out" "Arrow/Parquet ${arrow_pin} already installed"
+check "install_arrow: nothing to install" "$out" 'apt-get' !
+
 # ---- whole script, --help and --dry-run -----------------------------------
 out=$(bash "$script" --help)
 check "--help shows --solvers" "$out" '--solvers'

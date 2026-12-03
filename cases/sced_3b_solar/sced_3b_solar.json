@@ -1,0 +1,378 @@
+{
+ "options": {
+  "annual_discount_rate": 0.0,
+  "output_format": "csv",
+  "output_compression": "uncompressed",
+  "model_options": {
+   "use_single_bus": false,
+   "use_kirchhoff": true,
+   "kirchhoff_mode": "node_angle",
+   "line_losses_mode": "none",
+   "scale_objective": 1000,
+   "demand_fail_cost": 1000
+  }
+ },
+ "simulation": {
+  "block_array": [
+   {
+    "uid": 1,
+    "duration": 1
+   },
+   {
+    "uid": 2,
+    "duration": 1
+   },
+   {
+    "uid": 3,
+    "duration": 1
+   },
+   {
+    "uid": 4,
+    "duration": 1
+   },
+   {
+    "uid": 5,
+    "duration": 1
+   },
+   {
+    "uid": 6,
+    "duration": 1
+   },
+   {
+    "uid": 7,
+    "duration": 1
+   },
+   {
+    "uid": 8,
+    "duration": 1
+   },
+   {
+    "uid": 9,
+    "duration": 1
+   },
+   {
+    "uid": 10,
+    "duration": 1
+   },
+   {
+    "uid": 11,
+    "duration": 1
+   },
+   {
+    "uid": 12,
+    "duration": 1
+   },
+   {
+    "uid": 13,
+    "duration": 1
+   },
+   {
+    "uid": 14,
+    "duration": 1
+   },
+   {
+    "uid": 15,
+    "duration": 1
+   },
+   {
+    "uid": 16,
+    "duration": 1
+   },
+   {
+    "uid": 17,
+    "duration": 1
+   },
+   {
+    "uid": 18,
+    "duration": 1
+   },
+   {
+    "uid": 19,
+    "duration": 1
+   },
+   {
+    "uid": 20,
+    "duration": 1
+   },
+   {
+    "uid": 21,
+    "duration": 1
+   },
+   {
+    "uid": 22,
+    "duration": 1
+   },
+   {
+    "uid": 23,
+    "duration": 1
+   },
+   {
+    "uid": 24,
+    "duration": 1
+   }
+  ],
+  "stage_array": [
+   {
+    "uid": 1,
+    "first_block": 0,
+    "count_block": 24,
+    "chronological": true
+   }
+  ],
+  "scenario_array": [
+   {
+    "uid": 1,
+    "probability_factor": 1
+   }
+  ]
+ },
+ "system": {
+  "name": "sced_3b_solar",
+  "bus_array": [
+   {
+    "uid": 1,
+    "name": "b1"
+   },
+   {
+    "uid": 2,
+    "name": "b2"
+   },
+   {
+    "uid": 3,
+    "name": "b3"
+   }
+  ],
+  "line_array": [
+   {
+    "uid": 1,
+    "name": "l1_2",
+    "bus_a": "b1",
+    "bus_b": "b2",
+    "reactance": 0.1,
+    "tmax_ab": 250,
+    "tmax_ba": 250
+   },
+   {
+    "uid": 2,
+    "name": "l2_3",
+    "bus_a": "b2",
+    "bus_b": "b3",
+    "reactance": 0.1,
+    "tmax_ab": 250,
+    "tmax_ba": 250
+   },
+   {
+    "uid": 3,
+    "name": "l1_3",
+    "bus_a": "b1",
+    "bus_b": "b3",
+    "reactance": 0.1,
+    "tmax_ab": 90,
+    "tmax_ba": 90
+   }
+  ],
+  "generator_array": [
+   {
+    "uid": 1,
+    "name": "coal",
+    "bus": "b1",
+    "pmin": 0,
+    "pmax": 200,
+    "gcost": 20,
+    "capacity": 200
+   },
+   {
+    "uid": 2,
+    "name": "ccgt",
+    "bus": "b2",
+    "pmin": 0,
+    "pmax": 150,
+    "gcost": 45,
+    "capacity": 150
+   },
+   {
+    "uid": 3,
+    "name": "peaker",
+    "bus": "b2",
+    "pmin": 0,
+    "pmax": 80,
+    "gcost": 90,
+    "capacity": 80
+   },
+   {
+    "uid": 4,
+    "name": "solar",
+    "bus": "b3",
+    "pmin": 0,
+    "pmax": 160,
+    "gcost": 0,
+    "capacity": 160
+   }
+  ],
+  "generator_profile_array": [
+   {
+    "uid": 1,
+    "name": "solar_cf",
+    "generator": "solar",
+    "profile": [
+     [
+      [
+       0.0,
+       0.0,
+       0.0,
+       0.0,
+       0.0,
+       0.0,
+       0.0418,
+       0.2112,
+       0.4282,
+       0.6476,
+       0.8332,
+       0.9567,
+       1.0,
+       0.9567,
+       0.8332,
+       0.6476,
+       0.4282,
+       0.2112,
+       0.0418,
+       0.0,
+       0.0,
+       0.0,
+       0.0,
+       0.0
+      ]
+     ]
+    ]
+   }
+  ],
+  "demand_array": [
+   {
+    "uid": 1,
+    "name": "d2",
+    "bus": "b2",
+    "lmax": [
+     [
+      70,
+      65,
+      62,
+      60,
+      62,
+      70,
+      85,
+      100,
+      105,
+      104,
+      102,
+      100,
+      98,
+      97,
+      98,
+      102,
+      110,
+      125,
+      135,
+      130,
+      118,
+      105,
+      90,
+      78
+     ]
+    ]
+   },
+   {
+    "uid": 2,
+    "name": "d3",
+    "bus": "b3",
+    "lmax": [
+     [
+      80,
+      76,
+      74,
+      72,
+      74,
+      80,
+      95,
+      110,
+      115,
+      112,
+      110,
+      108,
+      106,
+      105,
+      108,
+      112,
+      120,
+      135,
+      140,
+      136,
+      124,
+      110,
+      98,
+      86
+     ]
+    ]
+   }
+  ],
+  "battery_array": [
+   {
+    "uid": 1,
+    "name": "bess",
+    "bus": "b3",
+    "input_efficiency": 0.95,
+    "output_efficiency": 0.95,
+    "emin": 0,
+    "emax": 120,
+    "eini": 30,
+    "efin": 30,
+    "pmax_charge": 40,
+    "pmax_discharge": 40,
+    "capacity": 120
+   }
+  ],
+  "commitment_array": [
+   {
+    "uid": 1,
+    "name": "coal_uc",
+    "generator": "coal",
+    "pmin": 80,
+    "ramp_up": 90,
+    "ramp_down": 90,
+    "min_up_time": 8,
+    "min_down_time": 8,
+    "startup_cost": 2000,
+    "initial_power": 120,
+    "relax": false,
+    "initial_status": 1,
+    "initial_hours": 24
+   },
+   {
+    "uid": 2,
+    "name": "ccgt_uc",
+    "generator": "ccgt",
+    "pmin": 40,
+    "ramp_up": 240,
+    "ramp_down": 240,
+    "min_up_time": 3,
+    "min_down_time": 2,
+    "startup_cost": 500,
+    "initial_power": 40,
+    "relax": false,
+    "initial_status": 1,
+    "initial_hours": 24
+   },
+   {
+    "uid": 3,
+    "name": "peaker_uc",
+    "generator": "peaker",
+    "pmin": 10,
+    "ramp_up": 480,
+    "ramp_down": 480,
+    "startup_cost": 50,
+    "relax": false,
+    "initial_status": 0,
+    "initial_hours": 24
+   }
+  ]
+ }
+}

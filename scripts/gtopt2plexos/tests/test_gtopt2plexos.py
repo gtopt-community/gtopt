@@ -553,3 +553,60 @@ def test_roundtrip_same_cost(tmp_path: Path) -> None:
     series = sol.fetch([("Generator", "Generation")])
     got = next(v for k, v in series.items() if k.object_name == "TERMO")
     assert [got[p] for p in (1, 2, 3, 4)] == pytest.approx(termo)
+
+
+# ── Commitment.pmin -> Min Stable Level ─────────────────────────────────
+def test_commitment_pmin_exported_as_min_stable_level(tmp_path: Path) -> None:
+    """Committed floor -> PLEXOS Min Stable Level, read back on
+    Commitment.pmin (never on Generator.pmin)."""
+    planning = single_scenario(tiny_planning())
+    planning["system"]["commitment_array"] = [
+        {
+            "uid": 1,
+            "name": "uc_termo",
+            "generator": "TERMO",
+            "pmin": 20.0,
+            "min_up_time": 2.0,
+        },
+    ]
+    writer = _export(planning, tmp_path)
+    db = load_xml(writer.out_dir / XML_NAME)
+    termo = next(g for g in db.objects_of_class("Generator") if g.name == "TERMO")
+    assert db.static_property("Generator", termo.object_id, "Min Stable Level") == 20.0
+    assert not (writer.out_dir / "Gen_MinStableLevel.csv").exists()
+    text = "\n".join(writer.warnings)
+    assert "commitment_array: min_up_time is not exported" in text
+    assert "commitment_array is not exported" not in text
+    assert "pmin > 0" not in text
+    back = _read_back(writer, tmp_path / "back")
+    gen = {g["name"]: g for g in back.elements("generator_array")}["TERMO"]
+    assert float(gen.get("pmin") or 0.0) == 0.0
+    cmts = {c["generator"]: c for c in back.elements("commitment_array")}
+    assert cmts["TERMO"]["pmin"] == pytest.approx(20.0)
+
+
+def test_commitment_pmin_schedule_and_orphans(tmp_path: Path) -> None:
+    planning = single_scenario(tiny_planning())
+    planning["system"]["commitment_array"] = [
+        {
+            "uid": 1,
+            "name": "uc_termo",
+            "generator": 4,
+            "pmin": [[10.0, 20.0], [20.0, 20.0]],
+        },
+        {"uid": 2, "name": "uc_lago", "generator": "LAGO", "pmin": 0.0},
+        {"uid": 3, "name": "uc_ghost", "generator": "GHOST", "pmin": 5.0},
+    ]
+    writer = _export(planning, tmp_path)
+    rows = _rows(writer.out_dir / "Gen_MinStableLevel.csv")
+    # long format, one row per hour: block 1 (10 h) at 10 MW, then 20 MW
+    assert {r["NAME"] for r in rows} == {"TERMO"} and len(rows) == 48
+    assert [float(r["VALUE"]) for r in rows[9:11]] == [10.0, 20.0]
+    db = load_xml(writer.out_dir / XML_NAME)
+    names = {
+        g.name
+        for g in db.objects_of_class("Generator")
+        if db.static_property("Generator", g.object_id, "Min Stable Level")
+    }
+    assert names == {"TERMO"}
+    assert any("uc_ghost: generator not exported" in w for w in writer.warnings)

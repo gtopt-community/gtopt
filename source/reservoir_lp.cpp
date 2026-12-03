@@ -140,6 +140,12 @@ bool ReservoirLP::add_to_lp(SystemContext& sc,
           storage_state_defaults::reservoir.use_state_variable),
       .daily_cycle = reservoir().daily_cycle.value_or(
           storage_state_defaults::reservoir.daily_cycle),
+      .cycle_close =
+          cycle_close_at(reservoir().cycle_close, to_size(stage.stage_index())),
+      .prev_close_none = to_size(stage.stage_index()) > 0
+          && cycle_close_at(reservoir().cycle_close,
+                            to_size(stage.stage_index()) - 1)
+              == CycleClose::none,
       .class_name = Element::class_name.full_name(),
       .variable_uid = uid(),
       .energy_scale = energy_scale,

@@ -255,3 +255,31 @@ def test_batch_final_lists_error_lps(
     err = capsys.readouterr().err
     assert "run_gtopt: 1 error LP file(s)" in err
     assert "run_gtopt: Output: " in err
+
+
+def test_child_group_refuses_unsafe_targets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never pid 0/1, never our own group, never a non-leader."""
+    import os  # noqa: PLC0415
+
+    assert _process.child_group(0) is None
+    assert _process.child_group(1) is None
+    assert _process.child_group(os.getpid()) is None  # our own group
+    monkeypatch.setattr(_process.os, "getpgid", lambda _p: 4242)
+    assert _process.child_group(4243) is None  # not a group leader
+
+    def _gone(_p: int) -> int:
+        raise ProcessLookupError
+
+    monkeypatch.setattr(_process.os, "getpgid", _gone)
+    assert _process.child_group(4243) is None
+    monkeypatch.delattr(_process.os, "killpg")
+    assert _process.child_group(4243) is None
+
+
+def test_send_signal_falls_back_to_the_pid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A child that left its group gets the signal on its pid only."""
+    proc = SolverProcess(_sh("exec sleep 30"), {}, capture_dir=None)
+    proc.start()
+    monkeypatch.setattr(_process, "child_group", lambda _p: None)
+    proc.send_signal(signal.SIGTERM)
+    assert proc.wait() == -signal.SIGTERM

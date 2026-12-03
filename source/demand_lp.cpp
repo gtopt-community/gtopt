@@ -12,13 +12,18 @@
 #include <algorithm>
 #include <format>
 #include <numeric>
+#include <span>
 #include <stdexcept>
+#include <vector>
 
+#include <gtopt/cell_partition.hpp>
 #include <gtopt/converter_lp.hpp>
+#include <gtopt/cost_helper.hpp>
 #include <gtopt/demand_lp.hpp>
 #include <gtopt/input_context.hpp>
 #include <gtopt/lindistflow.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/pump_lp.hpp>
 #include <gtopt/system_lp.hpp>
@@ -33,6 +38,8 @@ DemandLP::DemandLP(const Demand& pdemand, const InputContext& ic)
     , lmin(ic, Element::class_name, id(), std::move(object().lmin))
     , lossfactor(ic, Element::class_name, id(), std::move(object().lossfactor))
     , fcost(ic, Element::class_name, id(), std::move(object().fcost))
+    , qload(ic, Element::class_name, id(), std::move(object().qload))
+    , sink_price(ic, Element::class_name, id(), std::move(object().sink_price))
     , emin(ic, Element::class_name, id(), std::move(object().emin))
     , ecost(ic, Element::class_name, id(), std::move(object().ecost))
 {
@@ -205,6 +212,10 @@ bool DemandLP::add_to_lp(SystemContext& sc,
 
   const auto st_key = std::tuple {scenario.uid(), stage.uid()};
   const bool is_forced = demand().forced.value_or(false);
+  // Optional sink (`Demand.sink_price`): the load column is served
+  // load worth `sink_price` per MWh, with no failure substitution, no
+  // baseline constant and no fail output.
+  const bool is_sink = sink_price.has_value();
 
   // ── Stepwise failure curve (fail_segments) ───────────────────────
   //
@@ -227,7 +238,8 @@ bool DemandLP::add_to_lp(SystemContext& sc,
   const bool own_segs = !seg_costs_.empty();
   const bool use_global_segs =
       !own_segs && !fcost.has_value() && !global_segs.empty();
-  const bool segmented_curve = !is_forced && (own_segs || use_global_segs);
+  const bool segmented_curve =
+      !is_forced && !is_sink && (own_segs || use_global_segs);
   std::vector<FailTranche> stage_tranches;
   double stage_firm = 0.0;
   if (segmented_curve) {
@@ -243,6 +255,22 @@ bool DemandLP::add_to_lp(SystemContext& sc,
         });
       }
     } else {
+      // The own list is capped in the ctor; the global one only by
+      // validate_planning, which a library-built PlanningLP skips.  The
+      // output names (`FailSegNames`) have exactly max_fail_segments
+      // entries.
+      if (global_segs.size() > max_fail_segments) {
+        fail_lp(
+            *this,
+            scenario,
+            stage,
+            {
+                .field = "model_options.demand_fail_segments",
+                .value = std::format("{} segments", global_segs.size()),
+                .expected = "at most max_fail_segments segments",
+                .detail = std::format("the maximum is {}", max_fail_segments),
+            });
+      }
       const auto widths = resolve_fail_segment_widths(global_segs);
       stage_firm = widths.firm;
       stage_tranches.reserve(global_segs.size());
@@ -257,7 +285,15 @@ bool DemandLP::add_to_lp(SystemContext& sc,
   const bool multi_tranche = stage_tranches.size() > 1;
 
   // adding the minimum energy constraint
-  const auto stage_emin = emin.optval(stage.uid());
+  const auto stage_emin_value = emin.optval(stage.uid());
+  // `emin_period` (opt-in): the energy requirement is on the SERVED load
+  // per period (rows built after the block loop); the legacy stage
+  // `lman` path below is then off.
+  const auto period_mode = emin_period_mode(scenario, stage);
+  const bool period_emin =
+      period_mode != EminPeriod::none && stage_emin_value.has_value();
+  const auto stage_emin =
+      period_emin ? std::optional<double> {} : stage_emin_value;
   auto stage_ecost = ecost.optval(stage.uid());
   // ecost fallback under a stepwise curve: the most expensive segment.
   if (!stage_ecost && !stage_tranches.empty()) {
@@ -375,7 +411,7 @@ bool DemandLP::add_to_lp(SystemContext& sc,
   // fallback always resolves (default 1000 $/MWh).  Per-block
   // resolution happens inside the block loop via
   // `sc.demand_fail_cost(stage, block, fcost)`.
-  const bool fail_substituted = !is_forced;
+  const bool fail_substituted = !is_forced && !is_sink;
   const bool use_option_c = fail_substituted && option_c;
 
   // Reserve only the holders that will actually be populated in this
@@ -394,7 +430,12 @@ bool DemandLP::add_to_lp(SystemContext& sc,
     map_reserve(crows, blocks.size());
   }
 
+  // Served-load columns per block index for the `emin_period` rows.
+  std::vector<PeriodTerms> period_terms(period_emin ? blocks.size() : 0);
+
+  std::size_t block_pos = 0;
   for (const auto& block : blocks) {
+    const auto bidx = block_pos++;
     const auto buid = block.uid();
     // A negative `lmax` (e.g. a UC.jl bus with net injection) serves
     // nothing: it is a zero-load block, never an `[0, lmax < 0]` column
@@ -410,6 +451,19 @@ bool DemandLP::add_to_lp(SystemContext& sc,
     // default) the [0, 0] load column stays, like every other element's.
     const bool has_load = block_lmax > 0.0 || !sc.options().lp_reduction();
     const bool has_lman = stage_emin && emin_row;
+    // LinDistFlow: a `qload` with no active load is a constant reactive
+    // withdrawal (the served-share scaling needs lmax > 0).
+    if (block_lmax <= 0.0) {
+      const auto q0 = qload.at(stage.uid(), buid);
+      const auto qit = bus_qbalance_rows.find(buid);
+      if (q0 && std::isfinite(*q0) && *q0 != 0.0
+          && qit != bus_qbalance_rows.end())
+      {
+        auto& qrow = lp.row_at(qit->second);
+        qrow.lowb += *q0;
+        qrow.uppb += *q0;
+      }
+    }
     if (!has_load && !has_lman) [[unlikely]] {
       continue;
     }
@@ -545,6 +599,14 @@ bool DemandLP::add_to_lp(SystemContext& sc,
             // algebraically-original pre-substitution objective.
             lp.add_obj_constant(block_ecost * caps[k]);
           }
+        } else if (is_sink) {
+          // Sink: served load earns `sink_price` per MWh (a cost when
+          // negative); no failure, no baseline constant.
+          col_cost = -CostHelper::block_ecost(
+              scenario,
+              stage,
+              block,
+              sink_price.optval(stage.uid(), buid).value_or(0.0));
         }
         const auto tcol = lp.add_col({
             .lowb = col_lowb,
@@ -565,6 +627,12 @@ bool DemandLP::add_to_lp(SystemContext& sc,
         fterms.emplace_back(tcol, -1.0);
       }
       const auto lcol = tcols.front();
+      if (period_emin) {
+        period_terms[bidx] = {
+            .cols = tcols,
+            .offset = use_option_c ? block_lmax : 0.0,
+        };
+      }
 
       lcols[buid] = lcol;
       // Cache the post-capacity-clamp `lmax` so `add_to_output` can
@@ -593,16 +661,23 @@ bool DemandLP::add_to_lp(SystemContext& sc,
 
       // ── LinDistFlow reactive load: −ratio · served in the Q row ───
       // served = Σ col_k (+ lmax under Option C, moved to the RHS).
+      // `qload` (MVAr at full lmax) overrides the power factor: the
+      // ratio qload/lmax scales with the served share.
+      const auto block_qload = qload.at(stage.uid(), buid);
+      const bool has_qload = block_qload.has_value()
+          && std::isfinite(*block_qload) && block_lmax > 0.0;
+      const double block_q_ratio =
+          has_qload ? *block_qload / block_lmax : q_ratio;
       if (const auto qit = bus_qbalance_rows.find(buid);
-          q_ratio != 0.0 && qit != bus_qbalance_rows.end())
+          block_q_ratio != 0.0 && qit != bus_qbalance_rows.end())
       {
         auto& qrow = lp.row_at(qit->second);
         for (const auto tcol : tcols) {
-          qrow[tcol] = -q_ratio;
+          qrow[tcol] = -block_q_ratio;
         }
         if (use_option_c) {
-          qrow.lowb += q_ratio * block_lmax;
-          qrow.uppb += q_ratio * block_lmax;
+          qrow.lowb += block_q_ratio * block_lmax;
+          qrow.uppb += block_q_ratio * block_lmax;
         }
       }
 
@@ -658,7 +733,7 @@ bool DemandLP::add_to_lp(SystemContext& sc,
       });
 
       mcols[buid] = mcol;
-      (*emin_row)[mcol] = bdur;
+      emin_row.value()[mcol] = bdur;
 
       bus_brow[mcol] = -(1.0 + block_lossfactor);
     }
@@ -667,6 +742,16 @@ bool DemandLP::add_to_lp(SystemContext& sc,
   if (emin_row) {
     emin_rows[st_key] = lp.add_row(std::move(*emin_row));
     lman_cols[st_key] = std::move(mcols);
+  }
+
+  if (period_emin) {
+    add_emin_period_rows(scenario,
+                         stage,
+                         lp,
+                         period_mode,
+                         *stage_emin_value,
+                         ecost.optval(stage.uid()),
+                         period_terms);
   }
 
   if (!lcols.empty()) {
@@ -738,6 +823,107 @@ bool DemandLP::add_to_lp(SystemContext& sc,
   return true;
 }
 
+auto DemandLP::emin_period_mode(const ScenarioLP& scenario,
+                                const StageLP& stage) const -> EminPeriod
+{
+  const auto& period = demand().emin_period;
+  if (!period.has_value()) {
+    return EminPeriod::none;
+  }
+  if (*period == "stage") {
+    return EminPeriod::stage;
+  }
+  if (*period == "day") {
+    return EminPeriod::day;
+  }
+  fail_lp(*this,
+          scenario,
+          stage,
+          {
+              .field = "emin_period",
+              .value = *period,
+              .expected = R"("stage" or "day")",
+          });
+}
+
+void DemandLP::add_emin_period_rows(const ScenarioLP& scenario,
+                                    const StageLP& stage,
+                                    LinearProblem& lp,
+                                    EminPeriod mode,
+                                    double energy,
+                                    std::optional<double> shortfall_cost,
+                                    std::span<const PeriodTerms> terms)
+{
+  // ── Per-period energy of the served load ─────────────────────────
+  //   Σ_{b∈p} Δt_b·Σ_k served_k,b (+ short_p) = E_p
+  //   stage: one period, Δt = block duration, E = emin;
+  //   day:   24 h windows of the real block hours (duration_groups, as
+  //          the battery cycle limit), Δt = real hours, E = emin·h_p/24.
+  const auto& blocks = stage.blocks();
+  if (blocks.empty()) {
+    return;  // no period: the loop below would read blocks[0]
+  }
+  std::vector<double> real;
+  real.reserve(blocks.size());
+  for (const auto& block : blocks) {
+    real.push_back(stage.real_duration(block));
+  }
+  const bool day = mode == EminPeriod::day;
+  const auto group = day ? duration_groups(real, 24.0, stage.point_sampling())
+                         : std::vector<std::size_t>(blocks.size(), 0);
+
+  const auto cname = Element::class_name.full_name();
+  const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+  BIndexHolder<RowIndex> rows;
+  BIndexHolder<ColIndex> shorts;
+  std::size_t first = 0;
+  for (std::size_t k = 0; k <= blocks.size(); ++k) {
+    if (k < blocks.size() && group[k] == group[first]) {
+      continue;
+    }
+    // period [first, k)
+    const auto first_uid = blocks[first].uid();
+    double hours = 0.0;
+    double offset = 0.0;
+    auto row = SparseRow {
+        .class_name = cname,
+        .constraint_name = EminPeriodName,
+        .variable_uid = uid(),
+        .context = make_block_context(scenario.uid(), stage.uid(), first_uid),
+    };
+    for (std::size_t j = first; j < k; ++j) {
+      hours += real[j];
+      const double dt = day ? real[j] : blocks[j].duration();
+      for (const auto& col : terms[j].cols) {
+        row[col] += dt;
+      }
+      offset += dt * terms[j].offset;
+    }
+    const double target = day ? energy * hours / 24.0 : energy;
+    row.equal(target - offset);
+    if (shortfall_cost) {
+      const auto scol = lp.add_col({
+          .lowb = 0.0,
+          .uppb = std::max(target, 0.0),
+          .cost = CostHelper::scenario_stage_ecost(
+              scenario, stage, *shortfall_cost),
+          .class_name = cname,
+          .variable_name = EshortName,
+          .variable_uid = uid(),
+          .context = make_block_context(scenario.uid(), stage.uid(), first_uid),
+      });
+      row[scol] = 1.0;
+      shorts[first_uid] = scol;
+    }
+    rows[first_uid] = lp.add_row(std::move(row));
+    first = k;
+  }
+  emin_period_rows_[st_key] = std::move(rows);
+  if (!shorts.empty()) {
+    eshort_cols_[st_key] = std::move(shorts);
+  }
+}
+
 bool DemandLP::add_to_output(OutputContext& out) const
 {
   static constexpr std::string_view cname = Element::class_name.full_name();
@@ -779,6 +965,12 @@ bool DemandLP::add_to_output(OutputContext& out) const
   // 2026-05-14).  The `:sol` value is retained so post-mortem
   // analysis can see how much emin slack each (s, t, b) used.
   out.add_col_sol(cname, LmanName, pid, lman_cols);
+  if (!emin_period_rows_.empty()) {
+    out.add_row_dual(cname, EminPeriodName, pid, emin_period_rows_);
+  }
+  if (!eshort_cols_.empty()) {
+    out.add_col_sol(cname, EshortName, pid, eshort_cols_);
+  }
 
   // ── Reconstructed `Demand/fail_sol.csv` (always) and
   //    `Demand/load_sol.csv` (Option C only) ───────────────────────

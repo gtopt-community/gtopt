@@ -18,7 +18,8 @@ name: Installer
 # Python tools on PATH.
 #
 # The `unit` job (seconds) checks option parsing, solver selection and
-# commercial/GPU detection against fake trees (tools/test_install_sh.sh).
+# commercial/GPU detection against fake trees (tools/test_install_sh.sh),
+# and the `--ai` mode offline (tools/test_install_ai.sh).
 #
 # A cold build takes ~20-40 min per cell, so this runs weekly, on manual
 # dispatch, and when install.sh itself changes — not on every PR.
@@ -34,11 +35,15 @@ on:
     paths:
       - install.sh
       - tools/test_install_sh.sh
+      - tools/test_install_ai.sh
+      - ai/**
       - .github/workflows/install.yml
   pull_request:
     paths:
       - install.sh
       - tools/test_install_sh.sh
+      - tools/test_install_ai.sh
+      - ai/**
       - .github/workflows/install.yml
 
 concurrency:
@@ -56,9 +61,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: shellcheck
-        run: shellcheck install.sh tools/test_install_sh.sh
+        run: shellcheck install.sh tools/test_install_sh.sh tools/test_install_ai.sh
       - name: Option parsing and solver selection (fake trees)
         run: bash tools/test_install_sh.sh
+      - name: install.sh --ai (profiles, package merge, MCP, offline)
+        run: bash tools/test_install_ai.sh
 
   install:
     needs: unit

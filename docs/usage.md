@@ -95,7 +95,7 @@ Multiple system files can be provided and will be merged.
 | `-V` | `--version` | | Show the program version and the git revision it was built from (see below), then exit |
 | `-v` | `--verbose` | | Activate maximum verbosity (trace-level logging) |
 | `-q` | `--quiet` | `[=arg]` | Suppress all log output to stdout |
-| `-S` | `--stats` | | Print pre-solve system statistics and post-solve results summary |
+| `-S` | `--stats` | `[=bool]` | Print LP coefficient statistics and system statistics before and after solving |
 | `-s` | `--system-file` | `arg` | System JSON file(s) to process (also accepted as positional args) |
 | `-l` | `--lp-file` | `arg` | Save the LP model to a file (stem; `.lp` or `.mps` added; a trailing `.mps` selects MPS) |
 | | `--lp-format` | `arg` | Format of the `--lp-file` dump: `lp` (default) or `mps` |
@@ -103,25 +103,43 @@ Multiple system files can be provided and will be merged.
 | `-j` | `--json-file` | `arg` | Save the merged system configuration to a JSON file |
 | `-e` | `--matrix-eps` | `arg` | Epsilon for matrix sparsity (coefficients below this are zero) |
 | `-c` | `--lp-only` | `[=arg]` | Build the LP model and exit without solving |
-| `-T` | `--trace-log` | `arg` | Write trace-level log messages to this file |
+| `-T` | `--trace-log` | `[=FILE]` | Write trace-level log messages to `FILE`; `-T` alone names it `<log_directory>/trace_<N>.log`, paired with the run's `gtopt_<N>.log` |
 | | `--solver` | `arg` | LP solver backend: `clp`, `cbc`, `cplex`, `highs`, `gurobi`, `mindopt`, `scip`, `cuopt`. Auto-detected by default (priority `cplex > highs > mindopt > cbc > clp`; override with `GTOPT_SOLVER` or this flag). See [Supported Solvers](solvers.md) for limitations |
+| | `--list-linear-solvers` | | List the sparse LU backends of the AC power flow (`model_options.ac_check_linear_solver`) and exit |
 | | `--solvers` | | List available LP solver backends and exit; shows each plugin's path, build-id and the solver library version it was compiled against and loaded at run time |
 | | `--check-solvers` | `[=solver]` | Run the solver test suite against all (or a named) solver, then exit |
 | | `--plugin-check` | `warning\|error` | What a failed solver-plugin integrity check does: `error` refuses the plugin, `warning` logs and loads it. Overrides `$GTOPT_PLUGIN_CHECK`; the built-in default is `error` (CMake `GTOPT_PLUGIN_CHECK_DEFAULT`). See [Plugin integrity](solvers.md#plugin-integrity) |
+| | `--security-checks` | `auto\|full\|light` | Security-check profile: `full` runs every integrity check including the full-file SHA-256 of the solver plugins / libraries at every start, `light` only the cheap ones, `auto` (default) is `full` for an installed gtopt and `light` in a build tree. Overrides `$GTOPT_SECURITY_CHECKS` and `integrity_options.security_checks`. See [Security-check profile](security.md#security-check-profile---security-checks) |
+| | `--verify-binary` | | Before the run, compare the gtopt binary and the solver plugins with the install manifest `<prefix>/share/gtopt/install-manifest.json` (SHA-256 of each file, release signature when present); a difference or a missing manifest stops the run (exit 2).  Same as `$GTOPT_VERIFY_BINARY=1`; always on under `--security-checks full`.  See [Install manifest](security.md#install-manifest---verify-binary) and [certification spec, 4.3](design/certification-spec.md#43-install-manifest) |
+| | `--plugin-trust` | `standard\|strict` | `strict` (production): load plugins only from the pinned directory, refuse plugin files not owned by root / the running user or writable by group / others, drop solver parameters that name files; every failed plugin check (permissions, allow-list, identity, load, probe) is a hard error with exit code 2, `--plugin-check` is forced to `error` and the overrides are ignored. Overrides `$GTOPT_PLUGIN_TRUST`; default `standard` (CMake `GTOPT_PLUGIN_TRUST_DEFAULT`). See [Plugin trust](security.md#solver-plugin-trust---plugin-trust---plugin-allowlist) |
+| | `--plugin-allowlist` | `FILE` | Load only solver plugins whose SHA-256 is listed in `FILE` (`sha256sum` format); overrides `$GTOPT_PLUGIN_ALLOWLIST` |
+| | `--json-lenient` | `[=bool]` | Skip the strict JSON input check and parse planning / user-constraint JSON as before (integer range, value types, number / literal / escape syntax, duplicate members, enum names such as `directive.kind`). By default an invalid value is an error naming the file, the JSON path, the value and its line / column. A number outside the range of a double (`1e309`, `1e-400`) stays an error in lenient mode too (it would parse as infinity). Same as `GTOPT_JSON_LENIENT=1` |
+| | `--solver-param-allowlist` | `FILE` | Solver parameter files may set only the names listed in `FILE`; overrides `$GTOPT_SOLVER_PARAM_ALLOWLIST` |
+| | `--sandbox-root` | `DIR` | Confine every file the case reads or writes beneath `DIR` (planning JSON, input tables, system / constraint / param files, cuts, basis, outputs, logs, dumps); a path outside it, or escaping it through a symlink, is an input error (exit 2). Overrides `$GTOPT_SANDBOX_ROOT`. Off by default. See [Path sandbox](security.md#path-sandbox---sandbox-root) |
+| | `--sandbox-read-root` | `DIR` | Extra read-only directory for `--sandbox-root` (repeatable; `$GTOPT_SANDBOX_READ_ROOTS`, colon-separated) |
+| | `--sandbox-no-symlinks` | | With `--sandbox-root`: refuse every symlink below the sandbox roots (`$GTOPT_SANDBOX_NO_SYMLINKS=1`) |
 | | `--config` | `FILE` | Read option defaults from this `.gtopt.conf`-style file instead of `$GTOPT_CONFIG` / `~/.gtopt.conf`. A `./.gtopt.conf` is used only when named here (see [Configuration File](#configuration-file-gtoptconf)) |
 | | `--list-dialects` | `[=name]` | List the naming-dialect aliases (and units) and exit; with a name, only that dialect (e.g. `plexos`) |
+| | `--show-defaults` | | Print the built-in option defaults file this binary reads (`<prefix>/share/gtopt/gtopt-defaults.conf`: path, SHA-256, schema version) and every validated default with its doc, then exit.  `--version` prints the same file identity on one line.  See [Built-in defaults file](planning-options.md#built-in-defaults-file) |
 | | `--json-schema` | `[=type]` | Print the JSON Schema (draft 2020-12) of the input model and exit: without a type, the full `Planning` scheme (options, simulation, system and every element type, one `$defs` entry per type); `options` for `PlanningOptions` only; any element or option type by snake_case name (e.g. `--json-schema gas_pipe`). Drives the igtopt template (`igtopt --make-template`) |
 | | `--sddp-num-apertures` | `arg` | SDDP backward-pass apertures per phase: unset (default) = every aperture in the phase's list, `0` = none (deterministic Benders backward pass), `N > 0` = the first `N` of each phase's list. Same as `--set sddp_options.num_apertures=<n>` |
 | | `--aperture-chunk-mode` | `arg` | How backward apertures are grouped into tasks: `per_scene` (default), `per_aperture`, `chunked`. Same as `--set sddp_options.aperture_chunk_mode=<name>`; see [Aperture task grouping](methods/sddp.md#aperture-task-grouping) |
 | | `--aperture-chunk-size` | `arg` | Apertures per task for `--aperture-chunk-mode chunked` (`auto` or `0` = automatic). Without `--aperture-chunk-mode`, still accepted as the deprecated mode selector (`-1` = `per_scene`, `1` = `per_aperture`, `K > 1` = `chunked`) |
+| | `--hot-start` | `[=arg]` | SDDP hot start: load saved cuts (`sddp_options.cuts_input_file`, else the output cut directory); keeps a JSON/`--set` `cut_recovery_mode`, else `replace`; implies cut-only recovery unless `--recover` is given (`--recover=false` loads nothing) |
 | | `--recover` | `[=arg]` | Enable recovery from a previous SDDP run (loads cuts and state variables) |
 | | `--fcut-log` | `[=bool]` | Write the SDDP feasibility-cut debug log `gtopt_fcut.log` to the log directory. Same as `--set sddp_options.fcut_log=true` |
-| | `--memory-saving` | `off\|compress` | Memory saving for SDDP / cascade (default `compress`): releases the solver between solves, keeps a compressed copy of the LP, and asks the solver to economise memory. `rebuild` is accepted as an alias of `compress`. The former `--low-memory` flag is a deprecated alias |
+| | `--manifest` | `[=bool]` | Write the run manifest `gtopt_manifest.json` (SHA-256 of every input, binary, plugins, options). Same as `--set integrity_options.manifest=true`. See [IntegrityOptions](planning-options.md#integrityoptions-fields) |
+| | `--deterministic` | `[=bool]` | Deterministic audit re-run: one solver thread, fingerprint level 3, manifest on. Same as `--set integrity_options.deterministic=true` |
+| | `--policy` | `FILE` | Verify the approver's minisign signature of the run policy `FILE` (`FILE.minisig`) against the trusted key, then enforce it; any failure is fatal. Same as `--set integrity_options.policy_file=FILE`. See [Security](security.md) |
+| | `--input-verify` | `off\|warn\|strict` | Check of the input-case credential `gtopt_case.cred.json`: `warn` (default; log an unsigned, tampered or expired credential and continue), `strict` (refuse it, and a case without one) or `off`. Same as `--set integrity_options.input_verify=<mode>` |
+| | `--output-cert` | `on\|off` | Write the output certificate `gtopt_output.cert.json` (hashes of every output, the input credential, code and solver identity; signed with `integrity_options.output_sign_key`). Off unless set or implied by `--manifest` / `--input-verify strict`. Same as `--set integrity_options.output_cert=<on\|off>` |
+| | `--memory-saving` | `off\|compress` | Memory saving for SDDP / cascade (default `compress`): releases the solver between solves and keeps a compressed copy of the LP (`sddp_options.low_memory_mode`). It does not set the solver's own memory mode (`solver_options.memory_emphasis`, a separate opt-in). `rebuild` is accepted as an alias of `compress`. The former `--low-memory` flag is a deprecated alias |
+| | `--memory-checksum` | `on\|off` | XXH3-64 integrity checksum of the in-memory LP snapshots (default `on`): a restore whose bytes do not match the hash taken at compress time stops the run instead of solving a corrupt LP. `off` keeps the legacy unchecked buffers (`sddp_options.memory_checksum`) |
 | | `--memory-limit` | `arg` | Process memory limit for work-pool throttling (e.g. `4096`, `300M`, `5G`) |
 | | `--memory-quota` | `arg` | Memory budget as a percentage of the host RAM (e.g. `30`), applied as `--memory-limit`; wins over `--memory-limit` |
 | | `--swap-limit` | `arg` | Work-pool swap gate: throttle task dispatch while the process `VmSwap` is at/above this size **and still growing** (e.g. `2048`, `300M`, `5G`; `0` = off; default `2048` MB). A large but static `VmSwap` never throttles. Same as `--set sddp_options.pool_max_process_swap_mb=<MB>` |
 | | `--swap-growth` | `arg` | `VmSwap` growth per 5 s window that counts as active swapping for `--swap-limit` (e.g. `64`, `256M`; default `64` MB). Same as `--set sddp_options.pool_swap_growth_mb=<MB>` |
-| | `--cpu-factor` | `arg` | Work-pool thread over-commit factor (default: `4.0`) |
+| | `--cpu-factor` | `arg` | Work-pool thread over-commit factor (default: `4.0`; the LP-build pool uses `2.0` unless the flag is given) |
 | | `--cpu-quota` | `arg` | CPU budget as a percentage of the physical cores (e.g. `30`); scales every work pool down. Does not change the LP solver's own thread count |
 | | `--pricing-mode` | `arg` | Nodal prices of a UC (MIP) run: `fixed` (default; integers fixed at the incumbent), `relaxed` (LP relaxation) or `fast_start` (fast-start units relaxed). Dispatch is unchanged; see `pricing.csv` and [Unit Commitment §11.1](unit-commitment.md#111-pricing-modes) |
 | | `--mip-gap` | `arg` | Target relative MIP gap (e.g. `0.01` = 1 %); ignored on LPs. Same as `--set solver_options.mip_gap=<value>` |
@@ -129,7 +147,7 @@ Multiple system files can be provided and will be merged.
 | | `--no-mip` | `[=bool]` | Relax every integer variable (commitment, integer expansion, integer decision variables) to continuous: a quick LP lower bound of a MIP case. Same as `--set model_options.continuous_phases=all` |
 | | `--mip-start` | `[=bool]` | Build a feasible starting solution for the MIP (LP relaxation, propagation dive, fixed-integer LP check, repair) and hand it to the solver. Same as `--set monolithic_options.mip_start.enabled=true`; see [Monolithic method](methods/monolithic.md) |
 | | `--root-basis-cache` | `FILE` | CPLEX only: save the root LP basis of the MIP to `FILE` on the first run and reuse it on later runs |
-| | `--write-out` | `arg` | Which results to write, comma-separated: `solution` (`sol`), `dual`, `reduced_cost` (`rc`), `all` (default), `none`. E.g. `--write-out sol,dual` |
+| | `--write-out` | `arg` | Which results to write, comma-separated: `solution` (`sol`), `dual`, `reduced_cost` (`rc`, `rcost`, `cost`), `extras` (`extra`), `all`, `none`, each optionally limited to element classes (`rc:Generator,Line`). Default: every primal solution and dual, reduced costs of Generator and Line only, no extras. E.g. `--write-out sol,dual`. Same as `--set write_out=<spec>` |
 | | `--build-mode` | `arg` | LP build parallelism: `serial`, `scene-parallel` (default), `full-parallel`, `direct-parallel` |
 | | `--no-scale` | `[=bool]` | Disable every automatic LP scaling (objective, angles, equilibration), to inspect coefficients in physical units |
 | | `--lp-reduction` / `--no-lp-reduction` | `[=bool]` | Drop LP columns and rows that are provably zero (e.g. units with `pmax = pmin = 0`). Off by default; helps solvers with weak presolve. Same as `--set model_options.lp_reduction=<bool>` |
@@ -138,6 +156,8 @@ Multiple system files can be provided and will be merged.
 | | `--constraint-mode` | `arg` | How strictly user-constraint element references are resolved: `strict` (default; error), `normal` (drop a constraint whose terms are all unresolved, with a warning), `debug` (drop unresolved terms) |
 | | `--lp-dump-backward` | `DIR` | Write the SDDP backward-pass LP of every (iteration, scene, phase) to `DIR` (debugging) |
 | | `--async-logger` / `--no-async-logger` | `[=bool]` | Asynchronous logging (default on; forced off with `--trace-log`) |
+| | `--log-flush-interval` | `SECONDS` | Flush the log file (`gtopt_N.log`) and the other log sinks every `SECONDS` (default 5), on every warning / error, and at the phase boundaries (LP build done, solve start / end, write-out start / end), so long runs can be followed and a killed run keeps its log. `0` turns this off (the file then grows in stdio-buffer chunks) |
+| | `--redact-paths` | `[=bool]` | Rewrite absolute paths in every log sink to their last component (`/data/case/x.parquet` -> `.../x.parquet`); default off. A path containing spaces is only redacted up to the first space |
 | | `--set` | `key=value` | Set any planning option (see below) |
 
 > **LP variable/constraint names** are generated automatically whenever
@@ -291,7 +311,8 @@ A config-file value is therefore applied only to the options that neither
 the planning JSON, `--set` nor a CLI flag set (`solver` fills
 `lp_matrix_options.solver_name`, which beats `$GTOPT_SOLVER`).  Keys with
 no JSON counterpart (`lp-file`, `lp-format`, `matrix-eps`, `stats`,
-`json-file`, `trace-log`, `async-logger`) are plain CLI defaults.  The
+`json-file`, `trace-log`, `async-logger`, `log-flush-interval`) are
+plain CLI defaults.  The
 `[solver.<name>]` sections sit below the planning `solver_options` too.
 This is the same rule the Python tools apply to their own sections
 (explicit CLI argument > config file > default).
@@ -323,10 +344,12 @@ Solver and I/O settings:
   "output_format": "csv",
   "input_format": "parquet",
   "input_directory": "system_c0",
-  "use_single_bus": false,
-  "use_kirchhoff": true,
-  "demand_fail_cost": 1000,
-  "scale_objective": 1000,
+  "model_options": {
+    "use_single_bus": false,
+    "use_kirchhoff": true,
+    "demand_fail_cost": 1000,
+    "scale_objective": 1000
+  },
   "lp_matrix_options": {
     "equilibration_method": "ruiz",
     "compute_stats": true
@@ -347,10 +370,10 @@ Solver and I/O settings:
 | `output_format` | string | Output format: `"csv"` or `"parquet"` |
 | `input_format` | string | Input data format: `"csv"` or `"parquet"` |
 | `input_directory` | string | Path to the data directory (relative to the JSON file) |
-| `use_single_bus` | bool | Ignore network topology |
-| `use_kirchhoff` | bool | Use DC power flow (Kirchhoff's laws) |
-| `demand_fail_cost` | float | Penalty cost for unserved demand ($/MWh) |
-| `scale_objective` | float | Objective function scaling factor |
+| `model_options.use_single_bus` | bool | Ignore network topology |
+| `model_options.use_kirchhoff` | bool | Use DC power flow (Kirchhoff's laws) |
+| `model_options.demand_fail_cost` | float | Penalty cost for unserved demand ($/MWh) |
+| `model_options.scale_objective` | float | Objective function scaling factor |
 | `log_directory` | string | Directory for log and error LP files (default: `"logs"`) |
 | `lp_debug` | bool | Save LP debug files to `log_directory` before solving (see below) |
 | `lp_fingerprint` | bool | Write LP structural fingerprint JSON to output directory (see [LP Fingerprint](lp-fingerprint.md)) |
@@ -590,7 +613,7 @@ gtopt system_c0.json --set output_directory=/tmp/c0_results
 On success, GTOpt logs its progress and exits with code 0:
 
 ```text
-[info] starting gtopt 1.2.0
+[info] starting gtopt 1.3.0
 [info] parsing input file system_c0.json
 [info] parsing all json files 0.001s
 [info] creating lp 0.002s
@@ -628,8 +651,8 @@ One row per solved `(scene, phase)` cell:
   **`infeasible_count`**: cumulative solver effort on the cell
   (deterministic ticks, wall seconds, solve calls, non-optimal solves).
 - **`scale_objective`**: objective scale factor the cell LP was built with
-  (`obj_value / scale_objective` is the LP-raw objective).  SDDP and
-  cascade default to 1; monolithic defaults to 1000.
+  (`obj_value / scale_objective` is the LP-raw objective).  The default
+  is 1000 for every method (monolithic, SDDP, cascade).
 - **`gtopt_version`**, **`gtopt_revision`**: the gtopt build that wrote the
   file, the same on every row: its version (`1.2.0`, or `1.3.0-dev`
   between releases) and the `git describe --always --dirty` of its source
@@ -951,8 +974,7 @@ environment variable at it:
 
 gtopt logs the override, warns when it lacks entries of the built-in
 dictionary (probably a stale copy), and falls back to the built-in one
-when the file is missing, empty or invalid.  See
-[naming conventions §12.4a](analysis/naming-conventions.md).
+when the file is missing, empty or invalid.
 
 Every alias is global: the input canonicaliser rewrites it on any element,
 and `--naming-dialect <name>` writes each canonical key with the first
@@ -969,6 +991,32 @@ covers the newer classes where the source tool has a 1:1 name:
 
 `tools/check_naming_dialects.py` reports stale or colliding rows and the
 fields that have no alias.
+
+### SI unit catalog
+
+Every unit string that crosses a file boundary (cut files, inputs,
+outputs, converter metadata) must be an expression of the SI unit catalog
+`share/gtopt/units_catalog.json`, the single source of truth
+shared by C++ (`gtopt::units`, `include/gtopt/units.hpp`, compiled in)
+and Python (`gtopt_shared.units`).  Symbols are case-sensitive and listed
+explicitly — there are no automatic SI prefixes — so `KWh` (K is kelvin)
+and `kwh` are errors, never folded onto `kWh`.  Expressions compose
+symbols with `*` or `.`, `/`, `^n` and parentheses: `USD/MWh`, `m3/s`,
+`MW.s`, `USD/(m3/s)/h`, `1/year`; `1` and the empty string are
+dimensionless.
+
+| Mode | Unknown unit | Case-variant (`KWh`) | Deprecated alias (`$`, `hm³`, `tCO2`) |
+|------|--------------|----------------------|---------------------------------------|
+| `strict` (default) | error | error | error |
+| `lenient` | error | error | warning, normalized (`USD`, `hm3`, `tCO2e`) |
+
+Select it with `model_options.units_mode` (`--set
+model_options.units_mode=lenient`).  A stored quantity certifies its unit
+with a `(unit, scale)` pair, `physical = stored × scale`; the engine
+converts between compatible units and refuses incompatible dimensions.
+From Python: `python -m gtopt_shared.units 'USD/kWh' --convert 1 MWh GJ`.
+The Python side uses pint with a restricted registry; the C++ engine is
+checked against LLNL/units as a test oracle.
 
 ### Merging multiple system files
 
@@ -1006,6 +1054,19 @@ gtopt system.json --quiet
 
 # Use spdlog environment variable for fine-grained control
 SPDLOG_LEVEL=debug gtopt system.json
+```
+
+The log file `<log_directory>/gtopt_N.log` is flushed every 5 seconds,
+on every warning or error, and at each phase boundary (LP build done,
+solve start / end, write-out start / end), so `tail -f` follows a long
+solve and a killed run keeps its log up to the last few seconds.  Change
+the interval with `--log-flush-interval SECONDS` (or
+`log-flush-interval = SECONDS` in `.gtopt.conf`); `0` turns the flushing
+off:
+
+```bash
+# Flush every second while watching a long MIP
+gtopt big_case.json --log-flush-interval 1
 ```
 
 ### Unit commitment

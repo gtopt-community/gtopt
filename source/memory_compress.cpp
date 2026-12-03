@@ -15,6 +15,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <iterator>
@@ -40,6 +41,28 @@
 
 #ifdef GTOPT_HAS_SNAPPY
 #  include <snappy.h>
+#endif
+
+// xxHash 0.8.3, header-only (pinned via CPM, BSD-2-Clause): XXH3-64 for
+// the in-memory snapshot integrity checksum.  XXH_INLINE_ALL keeps every
+// symbol static to this TU (no link dependency, no clash with the copies
+// zstd / Arrow bundle).
+#define XXH_INLINE_ALL
+#include <xxhash.h>
+
+#ifdef GTOPT_XXHASH_DISPATCH
+// Runtime CPU dispatch (CMake `GTOPT_XXHASH_DISPATCH`, x86-64 only):
+// xxHash's xxh_x86dispatch.c, compiled once in
+// source/xxhash_x86dispatch.cpp, picks the AVX512 / AVX2 / SSE2 kernel by
+// CPUID at load time (target attributes, no global -march, so the binary
+// still runs on baseline x86-64).  Its header cannot be included after
+// XXH_INLINE_ALL (that makes XXH_PUBLIC_API `static`), so the two entry
+// points are declared here; they have C linkage in that TU.
+extern "C"
+{
+std::uint64_t XXH3_64bits_dispatch(const void* input, std::size_t len);
+int XXH_featureTest();
+}
 #endif
 
 namespace gtopt
@@ -183,6 +206,12 @@ struct CompressScratch
 std::vector<char> compress_zstd(std::span<const char> data)
 {
   const CompressScratch out {ZSTD_compressBound(data.size())};
+  // Native codec checksum OFF by design: the simple API writes frames with
+  // `ZSTD_c_checksumFlag = 0` (its default).  The XXH3-64 over the ORIGINAL
+  // bytes (`sddp_options.memory_checksum`) is the integrity check; it also
+  // covers the cross-scene XOR-delta base, which a frame checksum of the
+  // delta could not.  A future `ZSTD_CCtx` path must set
+  // `ZSTD_c_checksumFlag = 0` explicitly (pinned by a unit test).
   const auto rc = ZSTD_compress(
       out.data(), out.size, data.data(), data.size(), /*level=*/1);
   if (ZSTD_isError(rc) != 0) {
@@ -219,6 +248,10 @@ std::vector<char> compress_gzip(std::span<const char> data)
   auto* const out_ptr = reinterpret_cast<Bytef*>(out.data());
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
   const auto* const in_ptr = reinterpret_cast<const Bytef*>(data.data());
+  // The zlib format always carries an Adler-32 trailer (no switch in
+  // compress2 / uncompress); dropping it would mean raw deflate, a format
+  // change.  gzip is never the default codec; the XXH3-64 over the
+  // ORIGINAL bytes stays the integrity check.
   const auto rc = ::compress2(
       out_ptr, &out_len, in_ptr, static_cast<uLong>(data.size()), /*level=*/1);
   if (rc != Z_OK) {
@@ -260,6 +293,10 @@ std::vector<char> compress_lz4(std::span<const char> data)
   }
   const auto bound = LZ4_compressBound(static_cast<int>(data.size()));
   const CompressScratch out {static_cast<std::size_t>(bound)};
+  // Native codec checksum OFF by design: the LZ4 BLOCK format has no
+  // checksum at all (only the LZ4F frame format has one, not used here).
+  // The XXH3-64 over the ORIGINAL bytes is the integrity check and also
+  // covers the cross-scene XOR-delta base.
   const auto rc = LZ4_compress_default(
       data.data(), out.data(), static_cast<int>(data.size()), bound);
   if (rc <= 0) {
@@ -298,6 +335,8 @@ std::vector<char> compress_snappy(std::span<const char> data)
 {
   size_t out_len = snappy::MaxCompressedLength(data.size());
   const CompressScratch out {out_len};
+  // Raw snappy has no checksum (the framing format's CRC is not used);
+  // the XXH3-64 over the ORIGINAL bytes is the integrity check.
   snappy::RawCompress(data.data(), data.size(), out.data(), &out_len);
   return out.take(out_len);
 }
@@ -531,25 +570,180 @@ std::vector<char> decompress(std::span<const char> compressed,
   throw std::runtime_error("unknown codec");
 }
 
-// ── Cross-cell dedup ───────────────────────────────────────────────────────
+// ── Integrity checksum ─────────────────────────────────────────────────────
 
-std::vector<char> CompressedBuffer::decompress_data() const
+std::uint64_t memory_checksum(std::span<const char> data) noexcept
 {
-  if (xor_base == nullptr) {
-    return gtopt::decompress(data, original_size, codec);
+#ifdef GTOPT_XXHASH_DISPATCH
+  return XXH3_64bits_dispatch(data.data(), data.size());
+#else
+  return XXH3_64bits(data.data(), data.size());
+#endif
+}
+
+std::uint64_t memory_checksum_reference(std::span<const char> data) noexcept
+{
+  return XXH3_64bits(data.data(), data.size());
+}
+
+namespace
+{
+
+/// "<prefix>:<level>" for an xxHash `XXH_VECTOR` level.
+constexpr std::string_view xxh_impl_name(bool dispatch, int level) noexcept
+{
+  switch (level) {
+    case XXH_SCALAR:
+      return dispatch ? "dispatch:scalar" : "static:scalar";
+    case XXH_SSE2:
+      return dispatch ? "dispatch:sse2" : "static:sse2";
+    case XXH_AVX2:
+      return dispatch ? "dispatch:avx2" : "static:avx2";
+    case XXH_AVX512:
+      return dispatch ? "dispatch:avx512" : "static:avx512";
+    case XXH_NEON:
+      return "static:neon";
+    case XXH_VSX:
+      return "static:vsx";
+    case XXH_SVE:
+      return "static:sve";
+    default:
+      return dispatch ? "dispatch:other" : "static:other";
   }
-  auto raw = xor_base->decompress_data();
+}
+
+}  // namespace
+
+std::string_view memory_checksum_impl() noexcept
+{
+#ifdef GTOPT_XXHASH_DISPATCH
+  // Same CPUID probe the dispatcher's load-time constructor ran.
+  static const int level = XXH_featureTest();
+  return xxh_impl_name(/*dispatch=*/true, level);
+#else
+  return xxh_impl_name(/*dispatch=*/false, XXH_VECTOR);
+#endif
+}
+
+namespace
+{
+
+struct ChecksumAccum
+{
+  std::atomic<std::uint64_t> n_hash {0};
+  std::atomic<std::uint64_t> hash_us {0};
+  std::atomic<std::uint64_t> hash_bytes {0};
+  std::atomic<std::uint64_t> n_verify {0};
+  std::atomic<std::uint64_t> verify_us {0};
+  std::atomic<std::uint64_t> verify_bytes {0};
+  std::atomic<std::uint64_t> n_mismatch {0};
+};
+
+ChecksumAccum& checksum_accum() noexcept
+{
+  static ChecksumAccum acc;
+  return acc;
+}
+
+/// XXH3-64 of @p data, timed into the checksum accumulators.
+std::uint64_t timed_checksum(std::span<const char> data, bool verify) noexcept
+{
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto h = memory_checksum(data);
+  const auto us = static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::steady_clock::now() - t0)
+          .count());
+  auto& acc = checksum_accum();
+  auto& n = verify ? acc.n_verify : acc.n_hash;
+  auto& t = verify ? acc.verify_us : acc.hash_us;
+  auto& b = verify ? acc.verify_bytes : acc.hash_bytes;
+  n.fetch_add(1, std::memory_order_relaxed);
+  t.fetch_add(us, std::memory_order_relaxed);
+  b.fetch_add(data.size(), std::memory_order_relaxed);
+  return h;
+}
+
+#ifdef GTOPT_TEST_HOOKS
+/// Process-wide switch of the test hook (function-local static: no
+/// mutable namespace-scope global).
+std::atomic<bool>& test_corrupt_flag() noexcept
+{
+  static std::atomic<bool> flag {false};
+  return flag;
+}
+
+bool test_corrupt_decompressed() noexcept
+{
+  static const bool from_env = []
+  {
+    const char* const v = std::getenv("GTOPT_TEST_CORRUPT_SNAPSHOT");
+    return v != nullptr && v[0] == '1';
+  }();
+  return from_env || test_corrupt_flag().load(std::memory_order_relaxed);
+}
+#endif
+
+/// TEST-ONLY: flip one low mantissa bit of the last 8-byte word.
+void maybe_test_corrupt([[maybe_unused]] std::vector<char>& raw) noexcept
+{
+#ifdef GTOPT_TEST_HOOKS
+  if (raw.size() >= 8 && test_corrupt_decompressed()) {
+    auto& byte = raw[raw.size() - 8];
+    byte = static_cast<char>(byte ^ 1);
+  }
+#endif
+}
+
+/// Verify a v2 buffer's checksum over its reconstructed bytes.
+void verify_checksum(const CompressedBuffer& buf, std::span<const char> raw)
+{
+  if (!buf.checksum.has_value()) {
+    return;  // header v1: nothing to verify
+  }
+  const auto actual = timed_checksum(raw, /*verify=*/true);
+  if (actual == *buf.checksum) {
+    return;
+  }
+  checksum_accum().n_mismatch.fetch_add(1, std::memory_order_relaxed);
+  throw MemoryChecksumError(std::format(
+      "in-memory snapshot checksum mismatch (XXH3-64): codec {}, {} "
+      "compressed -> {} bytes{}, expected {:016x}, got {:016x}; the "
+      "decompressed LP is corrupt (memory error or a snapshot / dedup bug) "
+      "and is not used",
+      codec_name(buf.codec),
+      buf.data.size(),
+      buf.original_size,
+      buf.xor_base != nullptr ? " (XOR delta against a shared base)" : "",
+      *buf.checksum,
+      actual));
+}
+
+std::vector<char> restore(const CompressedBuffer& buf, bool verify, bool hook);
+
+/// Codec + XOR-delta reconstruction of @p buf, before its own checksum.
+/// The base is verified only when @p buf carries no checksum itself:
+/// with one, the final hash already covers base ^ delta (a corrupt base
+/// fails it), so a second full-size hash per restore would be redundant.
+std::vector<char> reconstruct(const CompressedBuffer& buf)
+{
+  if (buf.xor_base == nullptr) {
+    return gtopt::decompress(buf.data, buf.original_size, buf.codec);
+  }
+  auto raw = restore(*buf.xor_base,
+                     /*verify=*/!buf.checksum.has_value(),
+                     /*hook=*/false);
   // The XOR delta is only defined against a same-size base; `decompress`
   // already pins the delta to `original_size`, so a base of any other
   // size would read past `diff` (or leave a tail un-XORed).
-  if (raw.size() != original_size) {
+  if (raw.size() != buf.original_size) {
     throw std::runtime_error(
         std::format("xor-delta decompress: base holds {} bytes, expected {}",
                     raw.size(),
-                    original_size));
+                    buf.original_size));
   }
-  if (!data.empty()) {
-    const auto diff = gtopt::decompress(data, original_size, codec);
+  if (!buf.data.empty()) {
+    const auto diff = gtopt::decompress(buf.data, buf.original_size, buf.codec);
     for (std::size_t i = 0; i < raw.size(); ++i) {
       raw[i] = static_cast<char>(raw[i] ^ diff[i]);
     }
@@ -557,9 +751,69 @@ std::vector<char> CompressedBuffer::decompress_data() const
   return raw;
 }
 
+/// Reconstruct @p buf; @p hook applies the test corruption (outermost
+/// buffer only, so a base and its delta never flip the same bit twice);
+/// @p verify checks a v2 buffer's checksum.
+std::vector<char> restore(const CompressedBuffer& buf, bool verify, bool hook)
+{
+  auto raw = reconstruct(buf);
+  if (hook) {
+    maybe_test_corrupt(raw);
+  }
+  if (verify) {
+    verify_checksum(buf, raw);
+  }
+  return raw;
+}
+
+}  // namespace
+
+void set_test_corrupt_decompressed([[maybe_unused]] bool enable) noexcept
+{
+#ifdef GTOPT_TEST_HOOKS
+  test_corrupt_flag().store(enable, std::memory_order_relaxed);
+#endif
+}
+
+ChecksumStatsSample get_checksum_stats() noexcept
+{
+  const auto& acc = checksum_accum();
+  return ChecksumStatsSample {
+      .n_hash = acc.n_hash.load(std::memory_order_relaxed),
+      .hash_us = acc.hash_us.load(std::memory_order_relaxed),
+      .hash_bytes = acc.hash_bytes.load(std::memory_order_relaxed),
+      .n_verify = acc.n_verify.load(std::memory_order_relaxed),
+      .verify_us = acc.verify_us.load(std::memory_order_relaxed),
+      .verify_bytes = acc.verify_bytes.load(std::memory_order_relaxed),
+      .n_mismatch = acc.n_mismatch.load(std::memory_order_relaxed),
+  };
+}
+
+CompressedBuffer compress_buffer(std::span<const char> data,
+                                 CompressionCodec codec,
+                                 bool checksum)
+{
+  return CompressedBuffer {
+      .data = compress(data, codec),
+      .original_size = data.size(),
+      .codec = codec,
+      .checksum = checksum
+          ? std::optional {timed_checksum(data, /*verify=*/false)}
+          : std::nullopt,
+  };
+}
+
+// ── Cross-cell dedup ───────────────────────────────────────────────────────
+
+std::vector<char> CompressedBuffer::decompress_data() const
+{
+  return restore(*this, /*verify=*/true, /*hook=*/true);
+}
+
 CompressedBuffer FlatLpDedupRegistry::compress(const std::string& key,
                                                std::span<const char> raw,
-                                               CompressionCodec codec)
+                                               CompressionCodec codec,
+                                               bool checksum)
 {
   std::shared_ptr<const CompressedBuffer> base;
   {
@@ -570,8 +824,8 @@ CompressedBuffer FlatLpDedupRegistry::compress(const std::string& key,
   }
   if (base == nullptr) {
     // Compress outside the lock; on a lost race adopt the winner's base.
-    auto fresh =
-        std::make_shared<const CompressedBuffer>(compress_buffer(raw, codec));
+    auto fresh = std::make_shared<const CompressedBuffer>(
+        compress_buffer(raw, codec, checksum));
     const std::scoped_lock lock(m_mutex_);
     auto& slot = m_bases_[key];
     base = slot.lock();
@@ -583,8 +837,14 @@ CompressedBuffer FlatLpDedupRegistry::compress(const std::string& key,
   // The delta may use a different codec than the base: each buffer
   // carries its own `codec` tag and is decompressed with it.
   if (base->original_size != raw.size() || base->xor_base != nullptr) {
-    return compress_buffer(raw, codec);
+    return compress_buffer(raw, codec, checksum);
   }
+  // Hash the ORIGINAL bytes of this cell (before the XOR): verification
+  // after base ^ delta then covers the codec AND the dedup reconstruction
+  // (a wrong or corrupt base fails it).
+  const auto own_checksum = checksum
+      ? std::optional {timed_checksum(raw, /*verify=*/false)}
+      : std::nullopt;
   auto diff = base->decompress_data();
   bool identical = true;
   for (std::size_t i = 0; i < diff.size(); ++i) {
@@ -595,6 +855,7 @@ CompressedBuffer FlatLpDedupRegistry::compress(const std::string& key,
       .data = {},
       .original_size = raw.size(),
       .codec = codec,
+      .checksum = own_checksum,
       .xor_base = std::move(base),
   };
   if (!identical) {
@@ -618,7 +879,8 @@ std::size_t FlatLpDedupRegistry::live_bases() const
 CompressedBuffer compress_flat_lp(FlatLinearProblem& flp,
                                   CompressionCodec codec,
                                   FlatLpDedupRegistry* registry,
-                                  const std::string& dedup_key)
+                                  const std::string& dedup_key,
+                                  bool checksum)
 {
   const auto effective = select_codec(codec);
   if (effective == CompressionCodec::uncompressed) {
@@ -653,6 +915,11 @@ CompressedBuffer compress_flat_lp(FlatLinearProblem& flp,
   {
     const auto sz =
         vec.size() * sizeof(typename std::decay_t<decltype(vec)>::value_type);
+    // An empty vector's data() may be nullptr; memcpy with a null
+    // pointer is UB even for zero bytes (UBSan flags it).
+    if (sz == 0) {
+      return;
+    }
     std::memcpy(dst, vec.data(), sz);
     dst += sz;
   };
@@ -670,8 +937,8 @@ CompressedBuffer compress_flat_lp(FlatLinearProblem& flp,
   append(flp.row_scales);
 
   auto result = registry != nullptr
-      ? registry->compress(dedup_key, buf, effective)
-      : compress_buffer(buf, effective);
+      ? registry->compress(dedup_key, buf, effective, checksum)
+      : compress_buffer(buf, effective, checksum);
   result.flp_nnz = nnz;
   result.flp_colint_count = colint_count;
   // Preserve col_scales / row_scales sizes so decompress reads
@@ -771,6 +1038,9 @@ void decompress_flat_lp(FlatLinearProblem& flp, const CompressedBuffer& buf)
   auto restore = [&src]<typename T>(std::vector<T>& vec)
   {
     const auto sz = vec.size() * sizeof(T);
+    if (sz == 0) {
+      return;  // empty vector: data() may be nullptr (see append above)
+    }
     std::memcpy(vec.data(), src, sz);
     src += sz;
   };
@@ -817,14 +1087,16 @@ void clear_flat_lp_vectors(FlatLinearProblem& flp)
 
 void LowMemorySnapshot::compress(CompressionCodec codec,
                                  FlatLpDedupRegistry* registry,
-                                 const std::string& dedup_key)
+                                 const std::string& dedup_key,
+                                 bool checksum)
 {
   // Flat LP: compress only on first call (immutable after save_snapshot).
   // Solution vectors are NOT compressed here — they are cached directly
   // on LinearInterface (m_cached_col_sol_ etc.) and never need snapshot
   // compression/decompression.
   if (compressed_lp.empty() && !flat_lp.matbeg.empty()) {
-    compressed_lp = compress_flat_lp(flat_lp, codec, registry, dedup_key);
+    compressed_lp =
+        compress_flat_lp(flat_lp, codec, registry, dedup_key, checksum);
     // compress_flat_lp already clears the numeric vectors
   } else if (!compressed_lp.empty()) {
     // Already have compressed form — just free expanded vectors
@@ -889,6 +1161,14 @@ void reset_compression_stats() noexcept
         acc.decompress_in_bytes.store(0, std::memory_order_relaxed);
         acc.decompress_out_bytes.store(0, std::memory_order_relaxed);
       });
+  auto& ck = checksum_accum();
+  ck.n_hash.store(0, std::memory_order_relaxed);
+  ck.hash_us.store(0, std::memory_order_relaxed);
+  ck.hash_bytes.store(0, std::memory_order_relaxed);
+  ck.n_verify.store(0, std::memory_order_relaxed);
+  ck.verify_us.store(0, std::memory_order_relaxed);
+  ck.verify_bytes.store(0, std::memory_order_relaxed);
+  ck.n_mismatch.store(0, std::memory_order_relaxed);
 }
 
 namespace
@@ -934,6 +1214,21 @@ void log_compression_stats() noexcept
 {
   try {
     const auto samples = get_compression_stats();
+    if (const auto ck = get_checksum_stats(); ck.n_hash + ck.n_verify > 0) {
+      spdlog::info(
+          "memory checksum[xxh3 {}]: {} ops hashed {} in {:.3f}s ({:.0f} "
+          "MB/s); {} ops verified {} in {:.3f}s ({:.0f} MB/s); {} mismatches",
+          memory_checksum_impl(),
+          ck.n_hash,
+          human_bytes(ck.hash_bytes),
+          static_cast<double>(ck.hash_us) / 1e6,
+          throughput_mb_per_s(ck.hash_bytes, ck.hash_us),
+          ck.n_verify,
+          human_bytes(ck.verify_bytes),
+          static_cast<double>(ck.verify_us) / 1e6,
+          throughput_mb_per_s(ck.verify_bytes, ck.verify_us),
+          ck.n_mismatch);
+    }
     if (samples.empty()) {
       return;  // nothing to report — silent
     }

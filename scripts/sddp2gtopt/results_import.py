@@ -288,11 +288,11 @@ class SddpResultsImporter:
             if tu is None:
                 self.warn(f"{SOURCE}: qturbi.csv plant {name} has no turbine")
                 continue
-            assert graf is not None
+            assert graf is not None  # noqa: S101 - invariant / type narrowing
             r.add_blocks("Turbine", "flow_sol", tu, self._blocks(graf, values))
         graf = self._graf("qverti.csv")
         for name, values in (graf.agents if graf else {}).items():
-            assert graf is not None
+            assert graf is not None  # noqa: S101 - invariant / type narrowing
             q = self._blocks(graf, values)
             if not np.any(q):
                 continue
@@ -317,7 +317,7 @@ class SddpResultsImporter:
             if ru is None:
                 self.warn(f"{SOURCE}: valagu.csv plant {name} has no reservoir")
                 continue
-            assert graf is not None
+            assert graf is not None  # noqa: S101 - invariant / type narrowing
             r.add_blocks(
                 "Reservoir", "water_value_dual", ru, self._blocks(graf, values) * 1e3
             )

@@ -66,7 +66,7 @@ _gtopt()
         --sddp-convergence-tol|--sddp-elastic-penalty|--lp-coeff-ratio|\
         --memory-limit|--memory-quota|--cpu-factor|--cpu-quota|\
         --swap-limit|--swap-growth|\
-        --mip-gap|--time-limit)
+        --mip-gap|--time-limit|--log-flush-interval)
             return ;;
         --build-mode)
             COMPREPLY=( $(compgen -W "serial scene-parallel full-parallel direct-parallel" -- "$cur") )
@@ -85,6 +85,7 @@ _gtopt()
             --lp-only -c --lp-debug --lp-compression --lp-coeff-ratio
             --json-file -j
             --stats -S --trace-log -T --async-logger --no-async-logger
+            --log-flush-interval
             --algorithm -a --threads -t --time-limit
             --use-single-bus -b --use-kirchhoff -k
             --no-scale --no-mip --mip-gap

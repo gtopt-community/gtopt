@@ -23,6 +23,12 @@ from gtopt_shared.source_versions import (
     apply_source_version,
 )
 
+from gtopt_operators.tls import (
+    TlsConfigError,
+    add_ca_bundle_argument,
+    apply_ca_bundle,
+)
+
 from cen2gtopt.source_version import SOURCE_FORMAT, detect_version
 
 from cen2gtopt._cen_client import add_insecure_tls_argument, apply_insecure_tls_argument
@@ -43,7 +49,9 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             "Fetch CEN's published real-operation data on demand and "
             "write a canonical operation feed for gtopt-marginal-units. "
-            "v1 is an on-the-spot one-shot CLI; see master plan §9."
+            "v1 is an on-the-spot one-shot CLI; see master plan §9.  "
+            "'cen2gtopt heat-rate {fetch,parse,emit,apply}' builds gtopt "
+            "heat-rate segments from CEN specific-consumption letters."
         ),
     )
     add_insecure_tls_argument(p)
@@ -107,18 +115,29 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Topology JSON (CEN-format or GTOpt planning JSON).",
     )
     add_source_version_argument(p, SOURCE_FORMAT)
+    add_ca_bundle_argument(p)
     p.add_argument("-v", "--verbose", action="count", default=0)
     p.add_argument("-q", "--quiet", action="store_true")
     return p
 
 
 def cli(argv: Optional[list[str]] = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "heat-rate":
+        # Opt-in sub-command: CEN net specific-consumption curves.
+        from cen2gtopt.heat_rate import main as heat_rate_main  # noqa: PLC0415
+
+        return heat_rate_main(argv[1:])
     parser = _build_parser()
     args = parser.parse_args(argv)
     apply_insecure_tls_argument(args)
     _setup_logging(args.verbose, args.quiet)
     try:
+        apply_ca_bundle(args.ca_bundle)
         return _run(args)
+    except TlsConfigError as exc:
+        _LOG.error("%s", exc)
+        return EXIT_INPUT_ERROR
     except _CliError as exc:
         _LOG.error("%s", exc)
         return exc.exit_code
@@ -257,6 +276,7 @@ def _run_sip(
         CenAuthError,
         CenNotFoundError,
         CenServerError,
+        CenTlsError,
     )
     from cen2gtopt._sip_client import (  # noqa: PLC0415
         fetch_centrales,
@@ -277,9 +297,7 @@ def _run_sip(
         )
 
     includes = set(args.include or ()) or {"dispatch", "demand", "lmp"}
-    config = CenApiConfig(
-        user_keys={"sip": api_key},
-    )
+    config = CenApiConfig(user_keys={"sip": api_key})
 
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
@@ -383,7 +401,7 @@ def _run_sip(
                 )
     except CenAuthError as exc:
         raise _CliError(str(exc)) from exc
-    except CenServerError as exc:
+    except (CenServerError, CenTlsError) as exc:
         raise _CliError(str(exc), exit_code=EXIT_NETWORK_ERROR) from exc
 
     # Write each fetched frame to <out>/raw/<name>.parquet.

@@ -108,6 +108,16 @@ azimuths and lengths.  `--line NAME` names the line when the CSV has no
 `line` column; `--min-length M` (default 1 m) merges towers closer than
 that.
 
+| Option | Meaning |
+|--------|---------|
+| `--heights {none,derive}` | `derive`: per-span effective conductor height in a `height` column (attachment minus 2/3 of the sag) |
+| `--geometry FILE` | tower geometry JSON (design calculation) for `derive` |
+| `--phase {low,mid,high}` | phase whose attachment height is used |
+| `--kv KV`, `--line-params FILE`, `--line-defaults FILE` | voltage class and defaults for the heights |
+| `--midspan-ground CSV` | `line,span,elevation`: ground at mid-span [m] (needs tower elevations) |
+| `--heights-detail CSV` | write the per-span height breakdown |
+| `-o FILE` | output CSV (required) |
+
 ### `weather` — per-span hourly weather
 
 | Option | Default | Meaning |
@@ -126,6 +136,10 @@ that.
 | `--grib FILE` (repeatable) | — | ECMWF open-data GRIB2 files (needs `cfgrib`) |
 | `--file FILE` | — | `csv` source: a long weather CSV |
 | `--correction {none}` | `none` | hook for a per-span statistical correction; only `none` exists |
+| `--height-source {scalar,spans}` | `scalar` | one height for every span, or each span's `height` column (`spans --heights derive`) |
+| `--start-date`, `--end-date` | — | Open-Meteo historical archive range (`YYYY-MM-DD`, UTC) |
+| `--snap DEG` | — | Open-Meteo: round span midpoints to this grid and request each point once (e.g. 0.25 for ERA5) |
+| `--retries N` | — | download retries (also `line-params`, `towers`, `history`) |
 | `-o FILE` | required | `.parquet` or `.csv` |
 
 ### `fetch-ecmwf` — archive the latest ECMWF open-data run
@@ -190,6 +204,22 @@ plus the conductor options:
 
 plus the conductor options of `ampacity`.  When the weather has no solar
 irradiance, `emit` writes `solar_mode: none` with a warning.
+
+### Typical-year workflow: `history`, `typical-year`, `to-blocks`, `repeat`
+
+For planning horizons the ratings come from a typical year of
+critical-span weather instead of a forecast:
+
+| Sub-command | What it does | Main options |
+|-------------|--------------|--------------|
+| `history` | multi-year per-span weather (WRF reconstruction or ERA5, optional calibration) | `--spans`, `--critical`, `--years`, `--wind {recon,era5}`, `--era5-model`, `--calibrate {none,wrf}`, `--calib-weather`, `--weather-source {explorador,explorador-solar,open-meteo}`, `--height-source`, `--wind-angle-source {fixed,explorador-eolico}`, `--wind-angle-deg`, `--perpendicular-wind`, `--era5-snap`, `--timezone`, `--dst {off,on}`, `--utc-offset`, `--climatology {off,calendar,month-hour}`, `-o` |
+| `typical-year` | 8760 h typical years (mean and P90 cases) of the critical-span weather | `--history`, `--spans`, `--critical`, `--case`, `--mean-method {tmy,analogue}`, `--p90-method {analogue,month}`, `--selection {nearest,rotate,knn-mean}`, `--analogues`, `--align {exact,conditional}`, `--blend-hours`, `--years`, `--test-years`, `--static-mw`, `--plot PNG`, `--format`, `-o`, plus the conductor options of `ampacity` |
+| `to-blocks` | typical year → blocks + `Line.dlr` schedules | `--block-map`, `--planning`, `--map-hour-base {0,1}`, `--hour-bands`, `--block-hours`, `--block-stat`, `--history`, `--spans`, `--mode {weather,rating,both}`, `--tmax-profile`, `--scenarios`, `--stages`, `--first-month`, `--first-stage`, `--stage-months`, `--first-block`, `--line-uid`, `--uid-base`, `--prefix`, `--format`, `-o`, plus the `emit` and conductor options |
+| `repeat` | tile a month template over a horizon | `--spans`, `--mode`, `--tmax-profile`, `--scenarios`, `--stages`, `--first-month`, `--first-stage`, `--stage-months`, `--first-block`, `--prefix`, `--format`, `-o`, plus the `emit` and conductor options |
+
+`dlr2gtopt <sub-command> --help` lists every option.  The same hours
+and blocks feed the wind and PV profiles of
+[re2gtopt](re2gtopt.md).
 
 ---
 

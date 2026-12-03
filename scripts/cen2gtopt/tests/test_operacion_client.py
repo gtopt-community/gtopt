@@ -42,7 +42,6 @@ def _client() -> CenApiClient:
         CenApiConfig(
             user_keys={"operacion": "k"},
             backoff_base=0.0,
-            verify_tls=False,
         )
     )
 

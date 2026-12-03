@@ -19,8 +19,10 @@
 
 #include <doctest/doctest.h>
 #include <gtopt/process_util.hpp>
+#include <sys/stat.h>
 
 #include "config_test_helpers.hpp"
+#include "log_capture.hpp"
 
 using namespace gtopt;
 
@@ -178,6 +180,19 @@ TEST_CASE("create_exclusive_file")  // NOLINT
   {
     CHECK_FALSE(create_exclusive_file(sc.root / "nope" / "f"));
   }
+
+  SUBCASE("born owner-only, whatever the umask")
+  {
+    // The file is created with mode 0600 by the open itself (it used to
+    // be created with the umask's mode, then chmod'ed by path).
+    const mode_t saved = ::umask(0);
+    const bool made = create_exclusive_file(file);
+    ::umask(saved);
+    REQUIRE(made);
+    const auto perms = fs::status(file).permissions();
+    CHECK((perms & fs::perms::all)
+          == (fs::perms::owner_read | fs::perms::owner_write));
+  }
 }
 
 TEST_CASE("gtopt_environment lists GTOPT_* variables")  // NOLINT
@@ -187,15 +202,34 @@ TEST_CASE("gtopt_environment lists GTOPT_* variables")  // NOLINT
   std::string c = "GTOPT_WEBSERVICE_API_TOKEN=abc";
   std::string d = "GTOPT_ALPHA=1";
   std::string e = "GTOPT_NOVALUE";
-  std::array<char*, 6> envp {
+  std::string f = "GTOPT_DB_PASS=hunter2";
+  std::string g = "GTOPT_X_CREDENTIAL=c";
+  std::string h = "GTOPT_AUTH_HEADER=Bearer x";
+  std::string i = "GTOPT_PRIVATE_DATA=p";
+  std::array<char*, 10> envp {
       a.data(),
       b.data(),
       c.data(),
       d.data(),
       e.data(),
+      f.data(),
+      g.data(),
+      h.data(),
+      i.data(),
       nullptr,
   };
 
+  const auto all = gtopt_environment(envp.data());
+  REQUIRE(all.size() == 7);
+  for (const auto& [name, value] : all) {
+    if (name.contains("PASS") || name.contains("CREDENTIAL")
+        || name.contains("AUTH") || name.contains("PRIVATE"))
+    {
+      CAPTURE(name);
+      CHECK(value == "***");
+    }
+  }
+  envp[5] = nullptr;
   const auto vars = gtopt_environment(envp.data());
   REQUIRE(vars.size() == 3);
   CHECK(vars[0].first == "GTOPT_ALPHA");
@@ -216,4 +250,26 @@ TEST_CASE("log_gtopt_environment runs with test hooks set")  // NOLINT
   const auto vars = gtopt_environment(spawn_environment());
   CHECK(std::ranges::any_of(
       vars, [](const auto& kv) { return kv.first == "GTOPT_PU_VAR"; }));
+}
+
+TEST_CASE("log_gtopt_environment flags test hooks per build")  // NOLINT
+{
+  const test::config::ScopedEnv hook {"GTOPT_TEST_PU_HOOK2", "1"};
+  const gtopt::test::LogCapture logs;
+  log_gtopt_environment();
+  CHECK(logs.contains("GTOPT_TEST_PU_HOOK2=1"));
+  if constexpr (test_hooks_enabled()) {
+    CHECK(logs.contains("test hook; not for production runs"));
+  } else {
+    CHECK(logs.contains("ignored: test hooks are compiled out"));
+  }
+}
+
+TEST_CASE("test_hooks_enabled matches the GTOPT_TEST_HOOKS macro")  // NOLINT
+{
+#ifdef GTOPT_TEST_HOOKS
+  CHECK(test_hooks_enabled());
+#else
+  CHECK_FALSE(test_hooks_enabled());
+#endif
 }

@@ -164,6 +164,15 @@ public:
     return it != conversion_rows.end() ? &it->second : nullptr;
   }
 
+  /// Per-block ``flow ≤ capacity`` rows of a (scenario, stage) (waterway
+  /// mode).  Empty when no capacity is set, or under ``lp_reduction``
+  /// (the capacity is then the waterway column's upper bound).
+  [[nodiscard]] const auto& capacity_rows_at(const ScenarioLP& scenario,
+                                             const StageLP& stage) const
+  {
+    return find_or_empty_inner(capacity_rows, scenario, stage);
+  }
+
   /// Access the turbine-owned flow columns (built-in waterway mode) for a
   /// (scenario, stage).  Returns an empty inner map when the turbine does not
   /// use junctions or every block was elided by the zero-bound skip.

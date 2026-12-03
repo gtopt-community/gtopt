@@ -159,6 +159,11 @@ the `[plp2gtopt]` section of `~/.gtopt.conf` (`--init-config` writes it).
 | `--boundary-max-iterations N` | gtopt (0 = all) | Keep only cuts of the last N PLP iterations |
 | `--cuts-govern-terminal` / `--no-...` | on | With `combined` cuts, drop the soft `efin` slack of cut-covered reservoirs so the cuts alone value the end volume |
 | `--no-boundary-cuts` | off | Write no `boundary_cuts.csv` and no `FutureCost` |
+| `--cut-sign-key KEY` | — | Minisign secret key (`gtopt-cuts keygen`): sign the `boundary_cuts.csv` manifest (status `imported`).  Without it the cuts are written `uncertified`, with a warning.  See [Cut auditing](../cut-auditing.md) |
+| `--cut-validate TAIL_CASE` | — | Costly opt-in lower-bound check of the boundary cuts: solve the tail planning JSON at sampled reservoir states and refuse invalid cuts; with `--cut-sign-key` the status becomes `validated` |
+| `--cut-format {text,parquet}` | `text` | `parquet` also writes `boundary_cuts.parquet` with the manifest and signature embedded and points the `FutureCost` at it |
+| `--no-cut-manifest` | off | Do not write the `boundary_cuts.csv` audit manifest |
+| `--terminal-volume-policy P` | `clamp` | End-of-horizon `efin` from PLP `VolFin`.  `clamp`: previous behaviour, but an `efin` above the last-stage `emax` is clamped (warning), and CFUE reservoirs without cuts that keep a hard `VolFin` are listed in a warning.  `plp`: PLP's rules — a CFUE reservoir no loaded cut covers gets no `efin` (PLP pins only non-CFUE reservoirs, `volfinem.f`), the `plpmanem` last-stage override applies with or without cuts, plus the clamp; use it for monolithic runs without cuts whose `VolFin` is unreachable (e.g. some CEN PLP cases).  `legacy`: the previous behaviour exactly |
 | `--alias-file JSON` | — | `{old_name: new_name}` renames applied to the cut-file header |
 | `--min-iterations N` | `3` | Minimum SDDP iterations before any stop test |
 | `--convergence-confidence P` | `0.99` | Confidence level of the statistical stop test; `0` disables it |
@@ -184,10 +189,14 @@ the `[plp2gtopt]` section of `~/.gtopt.conf` (`--init-config` writes it).
 | `--scale-theta FACTOR` | gtopt (auto) | Voltage-angle scale written to `model_options.scale_theta` |
 | `-L, --use-line-losses` / `--no-use-line-losses` | gtopt (on) | Model line losses |
 | `--line-losses-mode MODE` | `tangent_signed_flow` | Loss formulation; `piecewise_direct` replicates PLP but is **not arbitrage-safe** (see [Line losses](#line-losses-plpcnflidat)) |
-| `--loss-tangents SPEC` | `double` | Tangents per lossy line under `tangent_signed_flow`: `double`, `tramos` or an integer K ≥ 2 |
-| `--loss-secant-segments S` | gtopt | Chord segments of the loss upper bracket (`model_options.loss_secant_segments`) |
+| `--loss-tangents SPEC` | `8` | Pieces K per lossy line under `tangent_signed_flow`, **total** over the signed range: K = 8 (4 per direction); `double`, `tramos` or an integer K ≥ 2 |
+| `--line-losses-pwl SHAPE` | `centered` | `model_options.line_losses_pwl` under `tangent_signed_flow`: `tangent`, `secant` or `centered` (old LP: `--line-losses-pwl tangent --loss-tangents double`) |
+| `--single-tramo-segments K` | `8` | Pieces K of a lossy line with PLP `Num.Tramos = 1`, **total** like `--loss-tangents`: K = 8 (4 per direction).  Written as `loss_segments = K` under `tangent_signed_flow` and ⌈K/2⌉ under the per-direction modes (`piecewise`, `bidirectional`, `adaptive`); `1` = PLP's single secant; `piecewise_direct` always keeps 1 |
+| `--loss-secant-segments S` | gtopt | Chord segments of the loss upper bracket on \|f\|, **per direction** (`model_options.loss_secant_segments`) |
 | `--loss-cost-eps EPS` | gtopt (`0.1`) | $/MWh on the loss columns; `0` disables |
 | `--lift-line-caps NAMES` | — | Widen `Line.loss_envelope` of the named lines: `L1:FACTOR,L2` (default factor 2.0) |
+| `--line-override SPEC` | — | Replace `plpcnfli.dat` data of a line (repeatable): `NAME:tmax=400,x=14.2` or a CSV with `name` + any of `tmax`, `tmax_ab`, `tmax_ba`, `x`, `r`, `voltage`; see [Network data repairs](#network-data-repairs) |
+| `--trafo-rating-repair MODE` | `off` | `raise`: lift the rating of transformers whose `X/V²·tmax` is below `--trafo-xpu-min` (default 0.05 p.u.) to `--trafo-xpu-target / (X/V²)` (default 0.10 p.u.) |
 | `--plp-legacy` | off | PLP-parity bundle: `method=sddp`, `line_losses_mode=piecewise_direct`, explicit `use_line_losses=true`, `pasada_mode=flow-turbine`; explicit flags still win |
 
 ### Costs, demand and reserves
@@ -198,7 +207,7 @@ the `[plp2gtopt]` section of `~/.gtopt.conf` (`--init-config` writes it).
 | `--falla-segments {first,all,split}` | `first` | PLP failure tiers (see [Failure tiers](#failure-tiers---falla-segments)) |
 | `--reserve-fail-cost COST` | not set | Reserve shortfall penalty, $/MWh |
 | `--state-fail-cost COST` | `1000.0` | State-variable violation penalty (`model_options.state_violation_cost`) |
-| `--scale-objective FACTOR` | `1.0` | Objective scaling factor |
+| `--scale-objective FACTOR` | `1000` | Objective scaling factor, written verbatim for every method (PLP's `ScaleObj`; `1` turns it off) |
 
 ### Hydro and storage
 
@@ -209,6 +218,8 @@ the `[plp2gtopt]` section of `~/.gtopt.conf` (`--init-config` writes it).
 | `--tech-overrides SPEC` | — | `name:type` pairs, or a `.json` / `.csv` file |
 | `--mance-split {off,auto,xlsm}` | `off` | Move `plpmance.dat` maintenance derates into `Generator.outage_fraction` (`f = 1 − Pmax/Pnom`, `pmax`/`pmin` back at the nominal unit). `auto`: thermal centrals, stage-uniform `Pmax < Pnom`, leading / trailing zero runs (entry / retirement) and all-zero centrals excluded. `xlsm`: the same rule on the centrals listed in the workbook's `Mant.Mayor…` (or `MantCEN`) sheet. Pair with `model_options.outage_reserve_mode` |
 | `--mance-xlsm FILE` | — | PLP input workbook for `--mance-split xlsm` |
+| `--pmin-clamp {clamp,raw}` (alias `--hydro-pmin`) | `clamp` | PLP has no unit commitment, so a PLP `Pmin` is an always-on `Generator.pmin` on purpose (hydro: minimum downstream / ecological flow; thermal: forced minimum consumption, e.g. inflexible / take-or-pay gas). `clamp` caps it per block at the available `Pmax` (`plpmance` maintenance, entry, retirement; `Pmax = 0` → `0`) for every central type and logs each clamped unit; `raw` writes it unchanged |
+| `--thermal-pmin {keep,drop}` | `keep` | `Pmin` of non-hydro (PLP `termica`) centrals: `keep` writes it as PLP does; `drop` (opt-in) omits the positive floor and logs each unit. Hydro `Pmin` is never dropped |
 | `--tech-list` | — | List the known technology types and exit |
 | `--soft-storage-bounds` / `--no-...` | off | Reservoir `efin` / `emin` soft (slack at `efin_cost`) instead of hard |
 | `--spillway-cost-cap COST` | `500.0` | Cap ($/hm³) on the spill-derived `efin_cost` / `soft_emin_cost` (soft bounds only; `0` = no cap); `--vert-cost-cap` is an alias |
@@ -224,6 +235,8 @@ the `[plp2gtopt]` section of `~/.gtopt.conf` (`--init-config` writes it).
 | `--soft-min-flows [PATH_OR_NAMES]` / `--no-soft-min-flows` | on (bundled whitelist) | Minimum-flow obligations (generator `pmin` of whitelisted centrals, waterway `fmin`) as soft `FlowRight`s; `--pmin-as-flowright` / `--no-pmin-as-flowright` are deprecated aliases |
 | `--embed-reservoir-constraints` / `--no-...` | off | Seepage, discharge-limit and production-factor arrays inside each reservoir |
 | `--reservoir-scale-mode {plp,auto}` | `auto` | Reservoir `energy_scale` from gtopt's auto scaling or from PLP `FEscala` |
+| `--seepage-fix {adjust,raw}` | `adjust` | `adjust`: a seepage segment whose line is negative at its own start volume `v0` gets `v0` moved up to its zero crossing (slope, constant and every other segment kept), with a WARNING per corrected segment; `raw`: keep the PLP segments |
+| `--seepage-mode {max_of_lines,segment_at_start}` | unset (gtopt: `max_of_lines`) | Writes `model_options.seepage_mode`: `max_of_lines` = curve at the end-of-stage volume, no per-stage floor; `segment_at_start` = PLP's segment frozen at the start-of-stage volume |
 | `--reservoir-energy-scale SPEC` | — | Per-reservoir `name:value` scale overrides |
 | `--auto-reservoir-energy-scale` / `--no-...` | off | Emit reservoir scales from PLP `FEscala` / `Escala` |
 | `--battery-energy-scale SPEC` | — | Per-battery `name:value` scale overrides |
@@ -237,6 +250,7 @@ the `[plp2gtopt]` section of `~/.gtopt.conf` (`--init-config` writes it).
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--expand-water-rights` / `--no-...` | off | Laja / Maule irrigation agreements from `plplajam.dat` / `plpmaulen.dat` (rights, user constraints, `laja.pampl` / `maule.pampl`) |
+| `--maule-agreements FILE` | — | JSON with the 2025 Maule agreements that run alongside the 1947 Convenio (savings / return account, deficit caps, seasonal upper-portion agreement); needs `--expand-water-rights` |
 | `--irrigation-couplings` / `--no-...` | on | Physical couplings of the agreements; `--no-...` restores the uncoupled shape |
 | `--pin-agreement-costs` / `--no-...` | on | Keep the agreement costs at their PLP values |
 | `--expand-lng` / `--no-...` | on | `LngTerminal`s from `plpcnfgnl.dat` |
@@ -253,12 +267,21 @@ the `[plp2gtopt]` section of `~/.gtopt.conf` (`--init-config` writes it).
 | `--no-emissions` | off | Strip emission data (fuel factors, emission zones / sources, `emission_rate`) |
 | `--emissions` | — | Deprecated no-op: emission data is always written |
 | `--emissions-file PATH` | bundled IPCC 2006 table | Custom emission-factor JSON |
+| `--ghg-weights {gwp100,unit}` | `gwp100` | Weights of the synthesised `global_ghg` zone: AR6 GWP-100 (CO2 1, CH4 27.9, N2O 273), so emissions and carbon duals are tCO2-eq; `unit` = mass sum (the earlier behaviour). Also re-weights unit-weight entries of a carried `global_ghg` zone |
 | `--emissions-report FILE` | in the output directory | JSON report of the emission fill-in |
 | `--only-emissions` | off | Emissions objective (`model_options.objective_mode = "emissions"`) with a priced emission zone |
-| `--carbon-price USD_PER_TCO2EQ` | `35.0` | Zone price under `--only-emissions` |
-| `--emissions-discount-rate RATE` | `0.05` | Discount rate of the emissions boundary ray under `--only-emissions` |
-| `--emissions-horizon-years YEARS` | perpetuity | Horizon of that ray |
+| `--carbon-price USD_PER_TCO2EQ` | `35.0` | Zone price under `--only-emissions` and of `--carbon-price-schedule constant` |
+| `--carbon-price-schedule {off,constant,psc-cl}` | `off` | Price of `global_ghg` in cost and emissions mode: unchanged; `--carbon-price` in every stage; or the Chilean social price of carbon of each stage's year (SNI/CEPAL, 71.1 USD/tCO2e in 2025 to 264.2 in 2050). See [Social costs](../emissions.md#social-costs) |
+| `--pollutant-prices {gwp100,epa2023-ratio}` | `gwp100` | CH4/N2O under a carbon price: GWP-100 basket, or one zone per gas at the US EPA 2023 SC-gas/SC-CO2 ratio |
+| `--local-pollutants {off,green-tax}` | `off` | MP/NOx/SO2 of every fuel unit at the green-tax rate of its commune (Ley 20.780 art. 8 / Ley 21.210; EMEP/EEA 2023 Tier 1 factors) |
+| `--commune-map CSV` | — | `generator,commune` map of `green-tax` (`tools/build_commune_map.py`) |
+| `--price-start-year YEAR` | — | Calendar year of the first stage (`psc-cl`, `green-tax`) |
+| `--social-costs-file PATH` | bundled Chile tables | Social-price tables |
+| `--emissions-ray-mode MODE` | `volume` | Terminal value of the emissions boundary ray under `--only-emissions`: `volume` = every hm³ kept at the horizon end saves `EPF · 0.5 · 0.95 · 277.78` tCO₂-eq (cut `α ≥ Σ value_r (emax_r − v_r)`, the same value as the overlay's `Reservoir.water_value`); `legacy` = the first perpetual-flow form `EPF · 0.5 · 0.95 · 8760 · NPV`, `rhs` 0 |
+| `--emissions-discount-rate RATE` | `0.05` | Discount rate of the `legacy` ray |
+| `--emissions-horizon-years YEARS` | perpetuity | Horizon of the `legacy` ray |
 | `--plexos-overlay PATH` | — | Adopt heat rates, fuels and emission factors from a plexos2gtopt planning (or `latest`) for generators matched by name |
+| `--plexos-overlay-mode MODE` | `full` | What the overlay adopts. `full`: heat rates, fuels with their PLEXOS prices and offtake limits, VO&M `gcost`, `lossfactor`, `cogen_mode` (a PLP per-stage `gcost` profile is kept next to the priced fuel, so that fuel cost counts twice; a warning lists those units). `emissions`: only the emission accounting (`heat_rate`, `fuel`, `Fuel.heat_content` / `emission_factors`), PLP costs untouched; unmatched fossil units borrow the heat rate and fuel of a PLEXOS sibling (same name stem and fuel token `DIE`/`IFO`/`GNL`/`GN`/`GLP`/…), else of the median unit of their fuel token; aggregate PLP units without a fuel token (`NEHUENCO_1`, `KELAR`) take the median-CO2 unit of their plant, back-up diesel / fuel oil left out. Use `emissions` for long-term cases |
 | `--plexos-overlay-report FILE` | `<output-dir>/plexos_overlay_report.json` | Overlay audit |
 
 ### Diagnostics and misc
@@ -352,7 +375,7 @@ All detected variants are logged and recorded together (e.g.
 | `CEN65` (default) | Core file set `plpblo`, `plpeta`, `plpbar`, `plpcnfli`, `plpcnfce`, `plpdem`, `plpcosce`, `plpmance`, `plpmanli`, `plpaflce`, `plpextrac`, `plpmanem` (detected from `plpcnfce.dat`) | `plp_parser.py` required parsers | every `scripts/cases/plp_*` case |
 | `ESS` | `plpess.dat` + optional `plpmaness.dat` (Fortran `genpdess.f`, the "PLP v6.6 Colbun ESS" build); optional `[DCMod] [CenCarga]` columns and 5 or 6 `plpmaness` fields are accepted | `plp_parser.py` (`plpess` first), `ess_parser.py`, `maness_parser.py` | `plp_min_ess`, `plp_bat_4b_24` |
 | `BESS` | `plpcenbat.dat` + optional `plpmanbat.dat` (Fortran `genpdbaterias.f`); only read when `plpess.dat` is absent | `plp_parser.py` (`elif cenbat_path`) | `plp_min_battery`, `plp_min_bess` |
-| `maule-agreement` | `plpmaulen.dat`; the older layout without the second embalse flag or the trailing "Penalizadores Convenio" line is accepted (defaults 1500 / 1000) | `maule_parser.py` | `plp_min_irrigation`, `test_maule.py` |
+| `maule-agreement` | `plpmaulen.dat`, read list-directed like `LeeMaule` (first N tokens per line, Fortran logicals); the older layout without the second embalse flag or the trailing "Penalizadores Convenio" line is accepted (defaults 1500 / 1000).  CEN 2026-10 layout: `VDerElectAnuMin`, 2 extra Armerillo flags, the 4th Economías field "Activas" and 5 trailing savings-agreement blocks (layout inferred from the file: no public PLP reader) are parsed into `MauleParser.config` but not modelled (WARNING); any other trailing block is reported by WARNING with its comment line | `maule_parser.py` | `plp_min_irrigation`, `test_maule.py`, `test_maule_parser_formats.py` |
 | `laja-agreement` | `plplajam.dat` | `laja_parser.py` | `plp_min_irrigation`, `test_laja.py` |
 | `cenfi-legacy` | `plpcenfi.dat` entries with one `slope constant` line | `cenfi_parser.py` (field count of the line after the reservoir) | `plp_min_cenre` fixture, `test_cenfi_parser.py` |
 | `cenfi-segmented` | `plpcenfi.dat` entries with a segment count + `idx volume slope constant` rows (may be mixed with legacy entries) | `cenfi_parser.py` | `test_cenfi_parser.py` |
@@ -389,6 +412,8 @@ size:
 | `--use-line-losses` | unset (gtopt: true) | `true`, written explicitly |
 | `--pasada-mode` | `auto` | `flow-turbine` |
 | `--soft-storage-bounds` | off | off (PLP's `EmbVMin` / `EmbVFin` are hard) |
+| `--seepage-fix` | `adjust` | `raw` (PLP seepage segments, no `v0` correction) |
+| `--seepage-mode` | unset (gtopt `max_of_lines`) | `segment_at_start` (PLP segment selection) |
 | writer quirks (internal) | off | raw filtration segments (no q(vmin)=0 anchoring), PLP's capped seepage-outlet topology |
 
 An individual flag typed on the command line wins over the profile.  The
@@ -516,7 +541,14 @@ Battery elements:
 - The ESS entry is **excluded** from `battery_array`.
 - A **Reservoir** is created with:
   - `junction` = the paired hydro generator's central number (its junction UID)
-  - `emax` = ESS energy capacity (MWh)
+  - `emax` = `capacity` = the ESS `Emax` converted from MWh to a water
+    volume: `Emax · Rendi_ESS / Rendi_turbine · 0.0036` hm³ (1 MWh at a
+    production factor `pf` MW/(m³/s) is `1/pf` (m³/s)·h = `0.0036/pf`
+    hm³; `Rendi_ESS` is usually 1.0 in published PLP data).  PLP keeps the tank as an
+    energy store on the ESS central (`genpdess.f` GenPDEssBloA /
+    GenPDEssBloFO bound its MWh column by `Emax`), while a gtopt
+    Reservoir holds hm³.  plpmaness.dat `Emin` / `Emax` rows get
+    the same factor (`Reservoir/ess_emin` / `ess_emax`)
   - `annual_standing_loss` = `−12 · ln(1 − mloss/100)` (`mloss` is %/month; `0`
     when `mloss = 0` — a regulation tank never takes the battery default)
   - `daily_cycle = true`
@@ -536,7 +568,9 @@ The turbine's capacity (`pmax`) enforces the joint capacity constraint
 
 **Validation**: `plp2gtopt` raises `ValueError` if the paired generator
 (`CenCarga`) is not a hydro central type (e.g. if it is `termica`), since
-regulation tanks require a hydro junction and turbine.
+regulation tanks require a hydro junction and turbine, and if the paired
+generator has no positive production factor (`Rendi`), which the MWh → hm³
+conversion needs.
 
 #### Example
 
@@ -545,9 +579,10 @@ In `plpess.dat`:
 ANGOSTURA_ERD  1.000 1.000  2.0  800.0  328.1  2  ANGOSTURA
 ```
 
-ANGOSTURA is a "serie" hydro generator (uid=68, 328.1 MW) with junction 68
-and river inflow.  `plp2gtopt` creates a Reservoir named `ANGOSTURA_ERD`
-(800 MWh, daily_cycle) attached to junction 68.  No Battery is created.
+ANGOSTURA is a "serie" hydro generator (uid=68, 328.1 MW, Rendi 0.43
+MW/(m³/s)) with junction 68 and river inflow.  `plp2gtopt` creates a
+Reservoir named `ANGOSTURA_ERD` of 800 · 0.0036 / 0.43 = 6.70 hm³ (the
+800 MWh tank, daily_cycle) attached to junction 68.  No Battery is created.
 
 ### Field order notes
 
@@ -599,6 +634,7 @@ that assembles the GTOpt JSON + Parquet bundle.
 | `plpmat.dat` / `plpplem*.dat`    | `boundary_cuts.csv` / SDDP cut hot-start                    | ✅      |
 | `plpcenpmax.dat` / `plpcenfi.dat`| per-stage capacity / forced outage caps                     | ✅      |
 | `plpidap2.dat`                   | second-axis aperture/scenario indexing                      | ✅      |
+| `plpmanqeco.dat`                 | ecological minimum flows — not converted (WARNING)           | no      |
 
 ### Stages, blocks and scenarios
 
@@ -626,6 +662,56 @@ uniform split; override with `-p`.
 | `Mod.Perd.` × header `FPerdTram` | `Line.use_line_losses` | `true` only when both are `T`, else `false` (PLP models no loss) |
 | `Num.Tramos`                      | `Line.loss_segments`   | See [Line losses](#line-losses-plpcnflidat)    |
 
+#### Network data repairs
+
+PLP and gtopt build the same DC network.  `genpdang.f` writes each AC
+line's KVL coefficient as `1 / (X / V²)` (X in Ω, V the line's `Tension`
+in kV), gtopt uses `X / V²` too, and plp2gtopt copies X, V and the
+ratings unchanged.  So a bad impedance or rating in a PLP base reaches
+the Kirchhoff LP as it is.  The transport model (`--no-use-kirchhoff`)
+never sees it, because there flows are not tied to angles.
+
+One understated element in parallel with others is enough to cap a whole
+load pocket.  Take a 220/110 kV pocket fed by two transformers: a stiff
+one (`x = X/V² = 2.6e-4`) rated 114 MW, and a softer one
+(`x = 4.1e-4`) rated 800 MW.  KVL splits the flow about 60/40 by
+`1/x`, so the stiff element reaches 114 MW when the soft one carries
+only ~75 MW.  The pocket then sheds load although the soft transformer
+is barely loaded.  The transport model serves the same load without
+shedding.
+
+Two opt-in repairs, both off by default (the output is unchanged unless
+asked):
+
+- **`--line-override`**: exact values from a better source, such as a
+  newer PLP base of the same network or the coordinator's equipment
+  registry.  A name that matches no line is an error, and `plpmanli.dat`
+  schedules still apply on top.
+
+  ```bash
+  plp2gtopt -i plp_case --line-override 'A220->B110:tmax=400'
+  plp2gtopt -i plp_case --line-override fixes.csv   # name,tmax,x,...
+  ```
+
+- **`--trafo-rating-repair raise`**: a power transformer's short-circuit
+  impedance on its own rating, `x_pu = X/V² · max(tmax)`, is at least
+  4–12.5 % (IEC 60076-5).  A transformer far below that (default
+  `< 0.05` p.u.) carries a rating that is understated for its impedance,
+  often the rating of one unit on the equivalent of several.  `raise`
+  lifts the rating to `--trafo-xpu-target / (X/V²)` (default 0.10 p.u.).
+  It never lowers a rating, never touches X (so the loop-flow split stays
+  the same), and skips placeholder ratings (`≥ 9000` MW, `0`).  Only
+  elements between buses of different kV count as transformers.
+
+The post-conversion sanity report flags such transformers either way
+(`trafo_low_xpu`, with the rating that would give 10 %).  It also lists
+lines below the zero-impedance tie threshold and lines more than 50×
+off their kV-class median.  In PLP bases those are mostly bus couplers
+(`X = 0.1 Ω` between a bus and its `…Aux` / `…A` section) and very short
+lines.  gtopt turns them into `θ_a = θ_b` ties, which is the limit PLP's
+own stiff row approaches.  They are listed for review and need no
+repair.
+
 #### Line losses (`plpcnfli.dat`)
 
 PLP models a line's losses only when the header flag `FPerdTram` and the
@@ -638,20 +724,46 @@ line's `Mod.Perd.` are both `T` (`leecnfli.f:213-215` otherwise forces
 rows.
 
 plp2gtopt writes `use_line_losses: false` on every line PLP keeps lossless
-(gtopt's default is losses on), and, for lossy lines with `Num.Tramos ≥ 2`,
-a per-line `loss_segments`.  Under the default `tangent_signed_flow` mode
+(gtopt's default is losses on), and a per-line `loss_segments` on every
+lossy line, so gtopt's own default never decides.  A lossy line with
+`Num.Tramos = 1` is a single secant `R·tmax·|f|/V²` in PLP, which books 2-3×
+the AC loss at usual loadings; it gets `--single-tramo-segments` segments
+instead (default K = 8 (4 per direction), the same as the other lossy
+lines; `1` keeps PLP's secant, and `piecewise_direct` always
+keeps 1; see [line-loss accuracy](../methods/line-loss-accuracy.md)).  Under the default `tangent_signed_flow` mode
 (one signed flow column, K tangent rows below the quadratic, a chord row
 above it, `loss_cost_eps` against loss arbitrage), K follows
-`--loss-tangents`:
+`--loss-tangents` and the shape of the loss rows `--line-losses-pwl`.
+
+**Default: `centered` with K = 8 (4 per direction)** on every lossy
+line (`model_options.line_losses_pwl =
+centered`, per-line `loss_segments = 8`).  K is gtopt's `loss_segments`,
+which under `tangent_signed_flow` counts pieces over the whole signed
+range `[−F, +F]`: always read it as "total", half of it per flow
+direction.  `centered` lowers the secants
+by `c·w²/8`, an error of `±c·F²/(8·4²)` per line, with K/2 + 3 loss rows
+per line-block; on IEEE 118 / 300 it gives an LMP MAPE of 0.38 % /
+1.07 % against the AC-OPF and books `c·f²` (0.92–0.96× the AC loss; see
+[tangent_signed_flow PWL shapes](../methods/line-loss-tsf-lower-bound.md)).
+Lines with `Num.Tramos = 1` get the same K = 8 (4 per direction) from
+`--single-tramo-segments`; under a per-direction mode (`piecewise`,
+`bidirectional`, `adaptive`) plp2gtopt writes ⌈K/2⌉ there, since gtopt's
+`loss_segments` counts per direction in those modes.  For
+`Num.Tramos ≥ 2` those modes keep PLP's `Num.Tramos`, which also counts
+per direction.
+The previous default, one tangent per PLP tramo per direction and
+4 pieces in total on `Num.Tramos = 1` lines, is `--line-losses-pwl
+tangent --loss-tangents double --single-tramo-segments 4`.  The tangent table
+below applies with `--line-losses-pwl tangent`:
 
 | `--loss-tangents` | K | Loss rows per line-block | Worst loss under-estimate |
 |---|---|---|---|
 | `tramos` | `Num.Tramos` | K (K − 1 when K is odd: the zero-slope tangent at f = 0 is dropped) + 3 | `R·fmax²/(V²·K²)` |
-| `double` (default) | `2·Num.Tramos` | 2·Num.Tramos + 3 | `R·fmax²/(4·V²·Num.Tramos²)` (= PLP's secant over-estimate) |
+| `double` (previous default) | `2·Num.Tramos` | 2·Num.Tramos + 3 | `R·fmax²/(4·V²·Num.Tramos²)` (= PLP's secant over-estimate) |
 | integer `K` | `K` | as above | `R·fmax²/(V²·K²)` |
 
 The `+ 3` are fixed: two `|f|` rows and the chord upper bound; each lossy
-line-block also has 3 columns (flow, loss, `|f|`).  The default `double`
+line-block also has 3 columns (flow, loss, `|f|`).  `double`
 places one tangent per PLP tramo in each flow direction (PLP's
 `Num.Tramos` counts tramos per direction), so its worst-case loss error
 equals PLP's secant error; `tramos` halves the tangent rows at 4× that
@@ -777,6 +889,37 @@ objective term `CostoReb·edur/(ScaleObj·FactTasa)` unit-for-unit
 ($/(m³/s·h), no `--spillway-cost-cap` clamp).  Keep it off outside
 PLP-parity studies: pricing physical spill inflates the reservoir
 energy-balance duals (marginal water values) wherever spill is active.
+
+#### Seepage segment start volumes (`--seepage-fix`)
+
+PLP and gtopt select the `plpfilemb.dat` segment at the start-of-stage
+volume and keep its line for the stage: `q_filt = c_k + s_k·efin`,
+`q_filt ≥ 0`.  A segment whose zero crossing `z_k = −c_k/s_k` lies
+above its own start volume `v0_k` is negative on `[v0_k, z_k)`: a
+stage that starts there must raise the reservoir to `z_k`.  The
+break-point does not sit at the level where the fitted line reaches
+zero; this is a PLP data artefact, not an operating or
+irrigation-agreement rule.
+
+With `--seepage-fix adjust` (default) such a segment keeps its slope
+and constant and only its `v0` moves up to `z_k`; every other segment
+(slopes, constants, break-points) stays exactly as in PLP, so seepage
+is unchanged wherever the PLP segment is valid.  Each corrected segment
+logs a WARNING with the reservoir, segment index, original and
+corrected `v0`, and the implied floor relative to the segment start.
+A segment whose zero crossing lies at or beyond the next break-point is
+only warned about.  `--seepage-fix raw` (and `--legacy-profile cen`)
+keeps the PLP segments.
+
+On real PLP bases this moves a segment start by under 1 hm³.  It does
+**not** remove the per-stage drawdown floors that a curve with several
+negative constants implies (each below its own `v0`): with a frozen line, a stage that starts in
+segment `k` cannot end below `z_k`, whatever `v0_k` is.  Those floors
+belong to the PLP formulation (`seepage_mode = segment_at_start`); gtopt's
+default `max_of_lines` evaluates the curve at the end-of-stage volume
+(`q ≥ c_k + s_k·efin` for every segment) and has none, while keeping
+PLP's seepage values.  `python -m plp2gtopt.seepage_audit
+<case.json>` lists the PLP-form floors.
 
 `reservoir_energy_scale` is auto-derived from `emax` so SDDP
 state-variable scaling stays well-conditioned; override with
@@ -910,7 +1053,7 @@ similar to the pre-solve statistics printed by the `gtopt` solver:
   Scenarios       : 2
 === Key options ===
   use_single_bus  : False
-  scale_objective : 1
+  scale_objective : 1000
   demand_fail_cost: 0
   input_directory : .
   annual_discount : 0.1

@@ -201,6 +201,9 @@ template<typename T>
   po::options_description desc("GTOpt options");
   desc.add_options()("help,h", "print this help message and exit")  //
       ("solvers", "list available LP solver backends and exit")  //
+      ("list-linear-solvers",
+       "list the sparse LU backends of the AC power flow "
+       "(ac_check_linear_solver) and exit")  //
       ("check-solvers",
        po::value<std::string>().implicit_value(""),
        "run the LinearInterface test suite against all solvers, or a specific "
@@ -212,6 +215,10 @@ template<typename T>
        "Without an argument, dumps every (canonical, dialect, alias, "
        "unit) row.  With an argument, filters by that dialect name "
        "(e.g. --list-dialects plexos).")  //
+      ("show-defaults",
+       "print the built-in option defaults file this binary reads "
+       "(<prefix>/share/gtopt/gtopt-defaults.conf: path, SHA-256, schema "
+       "version) and every validated default, then exit")  //
       ("json-schema",
        po::value<std::string>().implicit_value(""),
        "dump the JSON Schema of the gtopt input model to stdout and "
@@ -233,16 +240,76 @@ template<typename T>
            "manifest, compiled vs runtime solver library version, "
            "LD_LIBRARY_PATH shadowing, another gtopt build): 'warning' "
            "(log and keep loading) or 'error' (refuse the plugin).  "
-           "Overrides $GTOPT_PLUGIN_CHECK.  Default: '")
+           "Overrides $GTOPT_PLUGIN_CHECK; ignored under --plugin-trust "
+           "strict (always 'error').  Default: '")
            + std::string(to_string(k_default_plugin_check_mode))
            + "' (compiled in, CMake GTOPT_PLUGIN_CHECK_DEFAULT).")
       //
+      ("plugin-trust",
+       po::value<std::string>(),
+       std::string(
+           "solver-plugin trust mode: 'standard' (search $GTOPT_PLUGIN_DIR "
+           "and the directories next to the executable) or 'strict' "
+           "(production: load plugins only from the pinned directory, refuse "
+           "plugin files not owned by root or this user or writable by "
+           "group/others, drop solver parameters that name files; every "
+           "failed plugin check is a hard error, exit code 2, and forces "
+           "--plugin-check=error).  "
+           "Overrides $GTOPT_PLUGIN_TRUST.  Default: '")
+           + std::string(to_string(k_default_plugin_trust_mode))
+           + "' (CMake GTOPT_PLUGIN_TRUST_DEFAULT).")
+      //
+      ("security-checks",
+       po::value<std::string>(),
+       "security-check profile: 'full' (every integrity check, including "
+       "the full-file SHA-256 of the solver plugins and libraries at every "
+       "start), 'light' (only the cheap checks: build-id manifest, version "
+       "pins, ownership, shadowing) or 'auto' (full for an installed gtopt, "
+       "light in a build tree).  Overrides $GTOPT_SECURITY_CHECKS and "
+       "options.integrity_options.security_checks.  Default: 'auto'")
+      //
+      ("verify-binary",
+       "before the run, compare the gtopt binary and the solver plugins "
+       "with the install manifest <prefix>/share/gtopt/install-manifest.json "
+       "(SHA-256 of every file, release signature when present); a "
+       "difference or a missing manifest stops the run (exit 2).  Same as "
+       "$GTOPT_VERIFY_BINARY=1; always on with --security-checks full")
+      //
+      ("json-lenient",
+       po::value<bool>().implicit_value(/*v=*/true),
+       "skip the strict JSON input check (integer range, value types, "
+       "number / literal / escape syntax, duplicate members, enum names) "
+       "and parse planning / user-constraint JSON as before.  Same as "
+       "GTOPT_JSON_LENIENT=1.  Default: strict")
+      //
+      ("plugin-allowlist",
+       po::value<std::string>(),
+       "load only solver plugins whose SHA-256 is listed in this file "
+       "(sha256sum format); overrides $GTOPT_PLUGIN_ALLOWLIST")  //
+      ("solver-param-allowlist",
+       po::value<std::string>(),
+       "solver parameter files may set only the parameter names listed in "
+       "this file (one per line); overrides $GTOPT_SOLVER_PARAM_ALLOWLIST")  //
       ("config",
        po::value<std::string>(),
        "read option defaults from this .gtopt.conf-style file instead of "
        "$GTOPT_CONFIG / ~/.gtopt.conf.  A .gtopt.conf in the current "
        "directory is only used when named here (e.g. --config "
        "./.gtopt.conf)")  //
+      ("sandbox-root",
+       po::value<std::string>(),
+       "confine every file the case reads or writes (planning JSON, input "
+       "tables, system/constraint/param files, cuts, basis, outputs, logs, "
+       "dumps) beneath this directory; a path outside it, or escaping it "
+       "through a symlink, is a hard error.  Overrides $GTOPT_SANDBOX_ROOT.  "
+       "Default: no sandbox")  //
+      ("sandbox-read-root",
+       po::value<std::vector<std::string>>(),
+       "extra read-only directory allowed under --sandbox-root (repeatable; "
+       "$GTOPT_SANDBOX_READ_ROOTS, colon-separated)")  //
+      ("sandbox-no-symlinks",
+       "with --sandbox-root: refuse every symlink below the sandbox roots, "
+       "even one that stays inside ($GTOPT_SANDBOX_NO_SYMLINKS=1)")  //
       ("verbose,v", "enable maximum log verbosity (trace level)")  //
       ("quiet,q",
        po::value<bool>().implicit_value(/*v=*/true),
@@ -297,6 +364,13 @@ template<typename T>
        "auto-name `<log_dir>/trace_<N>.log` matching the gtopt_<N>.log "
        "from the same run.  Without `-T` no trace file is written.")
       //
+      ("redact-paths",
+       po::value<bool>().implicit_value(/*v=*/true),
+       "rewrite every absolute path in the log output (console, gtopt_N.log, "
+       "trace log) to its last component, `/home/u/case/x.parquet` -> "
+       "`.../x.parquet`, so shared or service logs do not reveal user names "
+       "or directory layouts.  Off by default.")
+      //
       ("async-logger",
        po::value<bool>().implicit_value(/*v=*/true),
        "enable (default) or disable the spdlog async logger wrapper.  "
@@ -311,6 +385,15 @@ template<typename T>
        "line lands on disk (the bounded async queue's overrun_oldest "
        "policy would silently drop trace bursts).")  //
       ("no-async-logger", "shorthand for `--async-logger=false`.")
+      //
+      ("log-flush-interval",
+       po::value<double>(),
+       "seconds between periodic flushes of the log file (gtopt_N.log) "
+       "and the other log sinks, so a long run can be followed and a "
+       "killed run keeps its log (default 5).  Also flushes at once on "
+       "warnings / errors and at the phase boundaries (LP build done, "
+       "solve start / end, write-out start / end).  `0` turns all of "
+       "this off (the file then grows in stdio-buffer chunks).")
       //
       ("lp-dump-backward",
        po::value<std::string>(),
@@ -335,6 +418,71 @@ template<typename T>
        "shorthand for --set sddp_options.fcut_log=<bool> (default when "
        "flag is given without value: true)")
       //
+      ("manifest",
+       po::value<bool>().implicit_value(/*v=*/true),
+       "write gtopt_manifest.json: SHA-256 of every input file, the "
+       "binary and solver plugins, resolved options, argv and GTOPT_* "
+       "environment; adds an audit block to solver_status.json and "
+       "gtopt.manifest_id to Parquet outputs.  Shorthand for --set "
+       "integrity_options.manifest=<bool> (verify with "
+       "gtopt_check_fingerprint manifest verify)")
+      //
+      ("deterministic",
+       po::value<bool>().implicit_value(/*v=*/true),
+       "deterministic re-run mode for audits: one solver thread per LP, "
+       "LP fingerprint level >= 3 (exact flat-LP hash) and the run "
+       "manifest on; compare two runs with gtopt_check_fingerprint "
+       "reproduce.  Shorthand for --set "
+       "integrity_options.deterministic=<bool>")
+      //
+      ("policy",
+       po::value<std::string>(),
+       "signed run policy (JSON) the run must satisfy: its minisign "
+       "signature FILE.minisig is verified against the trusted key "
+       "(compiled in, or root-owned /etc/gtopt/policy.pub) before "
+       "solving, and every rule is enforced; failures are fatal.  "
+       "Shorthand for --set integrity_options.policy_file=FILE (see "
+       "docs/security.md)")
+      //
+      ("input-verify",
+       po::value<std::string>(),
+       "verification of the input-case credential gtopt_case.cred.json "
+       ": off, warn (default: log an unsigned, tampered or expired "
+       "credential and continue) or strict (refuse it, and a case without "
+       "one).  Shorthand for --set integrity_options.input_verify=MODE "
+       "(see docs/case-credentials.md)")
+      //
+      ("output-cert",
+       po::value<std::string>(),
+       "output certificate gtopt_output.cert.json (on / off): hashes of "
+       "every output, the input credential and hashes, code and solver "
+       "identity, signed with integrity_options.output_sign_key or "
+       "$GTOPT_OUTPUT_SIGN_KEY.  Off unless set, or implied by --manifest / "
+       "--input-verify strict.  Shorthand for --set "
+       "integrity_options.output_cert=on|off")
+      //
+      ("decrypt-key-file",
+       po::value<std::string>(),
+       "operator X25519 secret key file (gtopt-seal keygen; 0600, "
+       "owner-only, no symlink) that opens sealed inputs (*.gtseal) in "
+       "memory and enters confidential market mode.  Default "
+       "$GTOPT_DECRYPT_KEY_FILE, else integrity_options.decrypt_key_file "
+       "(see docs/security/encrypted-inputs.md)")
+      //
+      ("bidder-keys-dir",
+       po::value<std::string>(),
+       "directory of minisign public keys (*.pub) of the bidders and the "
+       "operator: every sealed input must carry a valid signature "
+       "<file>.gtseal.minisig from one of them "
+       "(integrity_options.require_bidder_signature, default true)")
+      //
+      ("encrypt-outputs",
+       po::value<bool>().implicit_value(true),
+       "confidential mode: seal every output file to the operator key "
+       "(and integrity_options.seal_recipients); read them with "
+       "`gtopt-seal decrypt`.  Shorthand for --set "
+       "integrity_options.encrypt_outputs=true")
+      //
       ("sddp-num-apertures",
        po::value<int>(),
        "SDDP backward-pass apertures per phase: unset (default) = every "
@@ -355,21 +503,36 @@ template<typename T>
        "or 0 = formula `A_max × S / (2 × cores)`).  Deprecated as a "
        "mode selector when --aperture-chunk-mode is not given: "
        "-1=per_scene, 1=per_aperture, K>1=chunked K")  //
+      ("hot-start",
+       po::value<bool>().implicit_value(/*v=*/true),
+       "SDDP hot start: load saved cuts (sddp_options.cuts_input_file, "
+       "else the output cut directory).  Keeps a cut_recovery_mode set "
+       "in the JSON / --set (keep | append | replace), else replace.  "
+       "Implies cut-only recovery (recovery_mode = cuts) unless --recover "
+       "is given; --hot-start --recover=false loads nothing")  //
       ("recover",
        po::value<bool>().implicit_value(/*v=*/true),
        "enable recovery from a previous SDDP run (loads cuts and state "
        "variables according to JSON recovery_mode; default: off)")  //
       ("memory-saving",
        po::value<std::string>(),
-       "coordinated memory-saving (arg = off | compress, default compress "
-       "for SDDP/cascade): sets both the SDDP flat-LP release policy "
-       "(sddp_options.low_memory_mode) AND the solver-native memory "
-       "hint (solver_options.memory_emphasis, e.g. CPLEX "
-       "CPX_PARAM_MEMORYEMPHASIS).  `compress` releases the solver and "
-       "keeps a compressed flat LP — the best balance.  The legacy "
+       "memory-saving (arg = off | compress, default compress for "
+       "SDDP/cascade): sets the SDDP flat-LP release policy "
+       "(sddp_options.low_memory_mode).  It never touches the solver's "
+       "own memory mode (solver_options.memory_emphasis, e.g. CPLEX "
+       "CPX_PARAM_MEMORYEMPHASIS), which stays a separate opt-in.  "
+       "`compress` releases the solver and keeps a compressed flat LP "
+       "— the best balance.  The legacy "
        "`rebuild` value is accepted as a back-compat alias for "
        "`compress`.  Overridden by direct JSON settings for either "
        "option.")  //
+      ("memory-checksum",
+       po::value<bool>().implicit_value(/*v=*/true),
+       "integrity checksum of the in-memory LP snapshots (arg = on | off, "
+       "default on): every compressed snapshot stores an XXH3-64 hash of "
+       "its original bytes and a restore that does not match it stops the "
+       "run instead of solving a corrupt LP "
+       "(sddp_options.memory_checksum).  off = legacy unchecked buffers")  //
       // Deprecated alias for `--memory-saving` — hidden from help.
       ("low-memory",
        po::value<std::string>(),
@@ -531,7 +694,14 @@ template<typename T>
        "domain_rules.commitment_logic, domain_rules.peak_injection.enabled, "
        "domain_rules.peak_injection.peak_window.{start,end}, "
        "domain_rules.peak_injection.solar_window.{start,end}, "
-       "scip_repair.enabled, inject.effort, from_file=<path> to replay a "
+       "scip_repair.enabled, unserved_guard.enabled, "
+       "unserved_guard.drop_on_fail, unserved_guard.tolerance, "
+       "unserved_guard.repair_rounds, unserved_check.enabled, "
+       "unserved_check.tighten, unserved_check.max_rounds, "
+       "unserved_check.gap_fraction, unserved_check.min_gap, "
+       "unserved_check.min_unserved, unserved_check.tolerance (post-MIP "
+       "check, runs without a start too), inject.effort, from_file=<path> to "
+       "replay a "
        "dumped start, dump_file=<path> to persist this solve's integers for a "
        "later cross-solver replay.")
       //
@@ -1052,8 +1222,15 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
     }
   }
   if (opts.sddp_hot_start) {
-    planning.options.sddp_options.cut_recovery_mode =
-        *opts.sddp_hot_start ? HotStartMode::replace : HotStartMode::none;
+    // `--hot-start` keeps a mode already chosen in the JSON / `--set`
+    // (keep / append / replace) and defaults to `replace` otherwise;
+    // `--hot-start=false` turns hot start off.
+    auto& mode = planning.options.sddp_options.cut_recovery_mode;
+    if (!*opts.sddp_hot_start) {
+      mode = HotStartMode::none;
+    } else if (mode.value_or(HotStartMode::none) == HotStartMode::none) {
+      mode = HotStartMode::replace;
+    }
   }
 
   // `--fcut-log` is a permanent CLI shorthand for
@@ -1062,11 +1239,63 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
     planning.options.sddp_options.fcut_log = opts.fcut_log;
   }
 
+  // `--manifest` / `--deterministic`: CLI shorthands for the
+  // `integrity_options` members.
+  if (opts.run_manifest) {
+    planning.options.integrity_options.manifest = opts.run_manifest;
+  }
+  if (opts.deterministic) {
+    planning.options.integrity_options.deterministic = opts.deterministic;
+  }
+  if (opts.policy_file) {
+    planning.options.integrity_options.policy_file = opts.policy_file;
+  }
+  if (opts.input_verify) {
+    planning.options.integrity_options.input_verify = opts.input_verify;
+  }
+  if (opts.output_cert) {
+    planning.options.integrity_options.output_cert = opts.output_cert;
+  }
+  if (opts.decrypt_key_file) {
+    planning.options.integrity_options.decrypt_key_file = opts.decrypt_key_file;
+  }
+  if (opts.encrypt_outputs) {
+    planning.options.integrity_options.encrypt_outputs = opts.encrypt_outputs;
+  }
+  if (opts.bidder_keys_dir) {
+    planning.options.integrity_options.bidder_keys_dir = opts.bidder_keys_dir;
+  }
+
   // --recover gates whether recovery happens at all.
   // When not passed (or explicitly false), force recovery_mode to "none"
-  // so JSON config alone cannot trigger recovery.
+  // so JSON config alone cannot trigger recovery.  `--hot-start` is the
+  // explicit CLI request to load cuts: without `--recover` it enables
+  // cut-only recovery (`recovery_mode = cuts`, no state variables).
+  // `--hot-start --recover=false` keeps the old no-load behaviour.  A hot
+  // start that ends up with recovery off is never silent: it warns.
   if (!opts.recover.value_or(false)) {
-    planning.options.sddp_options.recovery_mode = RecoveryMode::none;
+    auto& sddp = planning.options.sddp_options;
+    const bool hot = sddp.cut_recovery_mode.value_or(HotStartMode::none)
+        != HotStartMode::none;
+    if (hot && opts.sddp_hot_start.value_or(false) && !opts.recover) {
+      sddp.recovery_mode = RecoveryMode::cuts;
+      spdlog::info(
+          "--hot-start: loading cuts (cut_recovery_mode = {}, "
+          "recovery_mode = cuts)",
+          enum_name(sddp.cut_recovery_mode.value_or(HotStartMode::none)));
+    } else {
+      sddp.recovery_mode = RecoveryMode::none;
+      if (hot || sddp.cuts_input_file.has_value()) {
+        spdlog::warn(
+            "SDDP hot start requested (cut_recovery_mode = {}{}) but "
+            "recovery is off, so NO cut is loaded: pass --hot-start "
+            "(cut-only recovery) or --recover",
+            enum_name(sddp.cut_recovery_mode.value_or(HotStartMode::none)),
+            sddp.cuts_input_file
+                ? std::format(", cuts_input_file = '{}'", *sddp.cuts_input_file)
+                : std::string {});
+      }
+    }
   }
 
   if (opts.no_mip.value_or(false)) {
@@ -1145,7 +1374,8 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
     planning.options.lp_matrix_options.equilibration_method =
         LpEquilibrationMethod::none;
     // Kill switch for the per-element auto-scale heuristics in
-    // `PlanningLP::auto_scale_theta / _reservoirs / _lng_terminals`
+    // `PlanningLP::auto_scale_theta / _reservoirs / _lng_terminals /
+    // _storage`
     // — without this the reservoir energy/flow variable_scales would
     // still be computed and applied at LP construction.
     planning.options.model_options.auto_scale = false;
@@ -1175,16 +1405,12 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
     // side of the equation.
     planning.options.sddp_options.low_memory_mode =
         require_enum<LowMemoryMode>("memory-saving", *opts.memory_saving);
-    // Coordinated effect #2: hint the solver backends to compact
-    // internal data structures (CPLEX CPX_PARAM_MEMORYEMPHASIS=1; other
-    // backends silently ignore when they have no equivalent).  Only
-    // write the default when the user hasn't already set memory_emphasis
-    // explicitly in the planning JSON — JSON takes precedence.
-    if (*opts.memory_saving != "off"
-        && !planning.options.solver_options.memory_emphasis.has_value())
-    {
-      planning.options.solver_options.memory_emphasis = true;
-    }
+    // solver_options.memory_emphasis (CPLEX CPX_PARAM_MEMORYEMPHASIS) is
+    // NOT implied: it trades solve speed for memory and stays a separate
+    // opt-in (`--set solver_options.memory_emphasis=true`).
+  }
+  if (opts.memory_checksum) {
+    planning.options.sddp_options.memory_checksum = *opts.memory_checksum;
   }
 
   // CPU quota: clamp `physical_concurrency()` once for the rest of the
@@ -1348,8 +1574,17 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
         }
         return get_opt<bool>(vm, "async-logger");
       }(),
+      .log_flush_interval = get_opt<double>(vm, "log-flush-interval"),
       .lp_dump_backward = get_opt<std::string>(vm, "lp-dump-backward"),
       .fcut_log = get_opt<bool>(vm, "fcut-log"),
+      .run_manifest = get_opt<bool>(vm, "manifest"),
+      .deterministic = get_opt<bool>(vm, "deterministic"),
+      .policy_file = get_opt<std::string>(vm, "policy"),
+      .input_verify = get_opt<std::string>(vm, "input-verify"),
+      .output_cert = get_opt<std::string>(vm, "output-cert"),
+      .decrypt_key_file = get_opt<std::string>(vm, "decrypt-key-file"),
+      .bidder_keys_dir = get_opt<std::string>(vm, "bidder-keys-dir"),
+      .encrypt_outputs = get_opt<bool>(vm, "encrypt-outputs"),
       .cut_directory = get_opt<std::string>(vm, "cut-directory"),
       .log_directory = get_opt<std::string>(vm, "log-directory"),
       .sddp_max_iterations = get_opt<int>(vm, "sddp-max-iterations"),
@@ -1365,12 +1600,14 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
           get_opt<std::string>(vm, "aperture-chunk-size")
               .and_then([](const std::string& s)
                         { return parse_aperture_chunk_size(s); }),
+      .sddp_hot_start = get_opt<bool>(vm, "hot-start"),
       .recover = get_opt<bool>(vm, "recover"),
       // Prefer the new `--memory-saving` name; fall back to the
       // deprecated `--low-memory` alias for backward compatibility.
       .memory_saving =
           get_opt<std::string>(vm, "memory-saving")
               .or_else([&] { return get_opt<std::string>(vm, "low-memory"); }),
+      .memory_checksum = get_opt<bool>(vm, "memory-checksum"),
       .memory_limit = get_opt<std::string>(vm, "memory-limit"),
       .memory_quota = get_opt<double>(vm, "memory-quota"),
       .swap_limit = get_opt<std::string>(vm, "swap-limit"),
@@ -1501,10 +1738,10 @@ template<typename T>
     seen.insert(key);
     if (const auto kv = section.find(key); kv != section.end()) {
       const auto& v = kv->second;
-      if (v == "true" || v == "1" || v == "yes") {
+      if (v == "true" || v == "1" || v == "yes" || v == "on") {
         return true;
       }
-      if (v == "false" || v == "0" || v == "no") {
+      if (v == "false" || v == "0" || v == "no" || v == "off") {
         return false;
       }
       bad_value("gtopt", key, v, "boolean (true/false/yes/no/1/0)");
@@ -1565,6 +1802,7 @@ template<typename T>
   opts.print_stats = get_bool("stats");
   opts.trace_log = get_str("trace-log");
   opts.async_logger = get_bool("async-logger");
+  opts.log_flush_interval = get_dbl("log-flush-interval");
   opts.lp_dump_backward = get_str("lp-dump-backward");
   opts.fcut_log = get_bool("fcut-log");
 
@@ -1591,6 +1829,7 @@ template<typename T>
   if (!opts.memory_saving) {
     opts.memory_saving = get_str("low-memory");
   }
+  opts.memory_checksum = get_bool("memory-checksum");
   opts.memory_limit = get_str("memory-limit");
   opts.memory_quota = get_dbl("memory-quota");
   opts.swap_limit = get_str("swap-limit");
@@ -1774,6 +2013,7 @@ inline void merge_config_defaults(MainOptions& opts,
   merge(opts.print_stats, defaults.print_stats);
   merge(opts.trace_log, defaults.trace_log);
   merge(opts.async_logger, defaults.async_logger);
+  merge(opts.log_flush_interval, defaults.log_flush_interval);
   merge(opts.lp_dump_backward, defaults.lp_dump_backward);
   merge(opts.fcut_log, defaults.fcut_log);
   merge(opts.cut_directory, defaults.cut_directory);
@@ -1788,6 +2028,7 @@ inline void merge_config_defaults(MainOptions& opts,
   merge(opts.sddp_aperture_chunk_mode, defaults.sddp_aperture_chunk_mode);
   merge(opts.sddp_aperture_chunk_size, defaults.sddp_aperture_chunk_size);
   merge(opts.memory_saving, defaults.memory_saving);
+  merge(opts.memory_checksum, defaults.memory_checksum);
   merge(opts.no_scale, defaults.no_scale);
   merge(opts.lp_reduction, defaults.lp_reduction);
   merge(opts.no_lp_reduction, defaults.no_lp_reduction);
@@ -1826,10 +2067,11 @@ inline void merge_config_defaults(MainOptions& opts,
  *
  * - keys with no planning-JSON counterpart (`lp-file`,
  *   `lp-format`, `matrix-eps`, `json-file`, `stats`, `trace-log`,
- *   `async-logger`) and the `[solver.<name>]` sections are merged into
- *   @p opts only where the CLI left them unset (`merge_config_defaults`
- *   semantics; the `[solver.<name>]` values are later overlaid UNDER the
- *   planning `solver_options`, see `prepare_matrix_options`);
+ *   `async-logger`, `log-flush-interval`) and the `[solver.<name>]`
+ *   sections are merged into @p opts only where the CLI left them unset
+ *   (`merge_config_defaults` semantics; the `[solver.<name>]` values are
+ *   later overlaid UNDER the planning `solver_options`, see
+ *   `prepare_matrix_options`);
  * - every other key is stored in `opts.config_defaults` and applied by
  *   `apply_config_file_defaults()` to the options the planning JSON left
  *   unset, before `--set` and the CLI flags.
@@ -1850,6 +2092,7 @@ inline void split_config_defaults(MainOptions& opts, const MainOptions& conf)
   merge(opts.print_stats, conf.print_stats);
   merge(opts.trace_log, conf.trace_log);
   merge(opts.async_logger, conf.async_logger);
+  merge(opts.log_flush_interval, conf.log_flush_interval);
   for (const auto& [name, sopts] : conf.solver_configs) {
     if (!opts.solver_configs.contains(name)) {
       opts.solver_configs[name] = sopts;
@@ -1865,6 +2108,7 @@ inline void split_config_defaults(MainOptions& opts, const MainOptions& conf)
   layer.print_stats.reset();
   layer.trace_log.reset();
   layer.async_logger.reset();
+  layer.log_flush_interval.reset();
   layer.solver_configs.clear();
   layer.config_defaults.reset();
   opts.config_defaults = std::make_shared<const MainOptions>(std::move(layer));
@@ -1923,6 +2167,7 @@ inline void apply_config_file_defaults(Planning& planning,
   drop_if_set(c.sddp_aperture_chunk_mode, so.aperture_chunk_mode);
   drop_if_set(c.sddp_aperture_chunk_size, so.aperture_chunk_size);
   drop_if_set(c.memory_saving, so.low_memory_mode);
+  drop_if_set(c.memory_checksum, so.memory_checksum);
   drop_if_set(c.memory_limit, so.pool_memory_limit_mb);
   drop_if_set(c.memory_quota, so.pool_memory_limit_mb);
   drop_if_set(c.swap_limit, so.pool_max_process_swap_mb);

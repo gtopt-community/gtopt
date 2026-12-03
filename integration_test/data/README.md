@@ -58,8 +58,8 @@ is not used.
 
 ## Sister converters
 
-`scripts/nrel118_to_gtopt/` (Sienna `118-Bus/`) and
-`scripts/rts_gmlc_to_gtopt/` (GridMod RTS-GMLC) likewise download their
+`scripts/nrel2gtopt/` (Sienna `118-Bus/`) and
+`scripts/rtsgmlc2gtopt/` (GridMod RTS-GMLC) likewise download their
 data on first use into `~/.cache/gtopt/<port>/`.  `scripts/cucdata2gtopt/`
 (the unlicensed [CUC-data](https://github.com/datejada/CUC-data) clustered
 UC benchmark, pinned commit `624abbbd…` + SHA-256 manifest in

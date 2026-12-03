@@ -592,8 +592,10 @@ def test_st_schedule_scenario_tag_active_overrides_default(tmp_path: Path) -> No
 # --------------------------------------------------------------------------- #
 # Reg_SouthZone: an RHS *value* row tagged with an INACTIVE scenario is a
 # losing override and must NOT be folded into the per-block RHS profile —
-# but a constraint whose ONLY RHS row is inactive-tagged keeps that value
-# (PLEXOS still applies it as the effective RHS).
+# A constraint whose ONLY RHS row is inactive-tagged keeps that value only
+# under ``--plexos-row-resolution legacy``; with tags classified by class
+# (``plexos``) such a row does not exist, and a lone Data-File-tagged row is
+# a base row that is kept.
 #
 # Input shape (``Reg_SouthZone``): base RHS=320 + an untagged H11-17→230
 # timeslice row are applied, while H9-10→196.6 and H18-20→187.42 carry an
@@ -708,22 +710,56 @@ def test_rhs_inactive_scenario_tag_suppressed(tmp_path: Path) -> None:
     assert profile[10] == 230.0  # H11 — untagged override applied
 
 
-def test_rhs_lone_inactive_scenario_tag_kept(tmp_path: Path) -> None:
-    """When the ONLY RHS row is inactive-scenario-tagged, PLEXOS still
-    applies its value (the row IS the effective RHS) — the converter must
-    keep it rather than drop the whole constraint.
+def test_rhs_lone_inactive_scenario_tag_kept_in_legacy(tmp_path: Path) -> None:
+    """``--plexos-row-resolution legacy``: when the ONLY RHS row is
+    inactive-tagged the converter keeps its value (the pre-fix shortcut).
+    """
+    xml_path = tmp_path / "DBSEN_PRGDIARIO.xml"
+    xml_path.write_text(_RHS_SCENARIO_TAG_XML)
+    bundle = PlexosBundle(root=tmp_path, source=tmp_path)
+    db = load_xml(xml_path)
+    db.row_resolution = "legacy"
+    by_name = {c.name: c for c in extract_user_constraints(db, bundle)}
+    assert "UC_OnlyInactiveTag" in by_name
+    uc = by_name["UC_OnlyInactiveTag"]
+    assert uc.active is not False
+    assert "293" in uc.expression
+
+
+def test_rhs_lone_inactive_scenario_row_does_not_exist(tmp_path: Path) -> None:
+    """``plexos`` (default): a row tagged only with a Scenario outside the
+    Model does not exist, even when it is the only RHS row -- its 293 never
+    reaches the emitted row.
     """
     xml_path = tmp_path / "DBSEN_PRGDIARIO.xml"
     xml_path.write_text(_RHS_SCENARIO_TAG_XML)
     bundle = PlexosBundle(root=tmp_path, source=tmp_path)
     db = load_xml(xml_path)
     by_name = {c.name: c for c in extract_user_constraints(db, bundle)}
-    # UC_OnlyInactiveTag carries a single RHS=293 tagged with InactiveScen;
-    # it must still be emitted with that RHS (active, not dropped).
+    uc = by_name.get("UC_OnlyInactiveTag")
+    assert uc is None or "293" not in uc.expression
+
+
+def test_rhs_lone_data_file_tagged_row_kept(tmp_path: Path) -> None:
+    """A lone RHS row tagged with a Data File (not a Scenario) is a base row:
+    kept in ``plexos`` mode (the case the old shortcut was written for)."""
+    xml = _RHS_SCENARIO_TAG_XML.replace(
+        "<t_class><class_id>80</class_id><name>Model</name></t_class>",
+        "<t_class><class_id>80</class_id><name>Model</name></t_class>\n"
+        "  <t_class><class_id>90</class_id><name>Data File</name></t_class>\n"
+        "  <t_object><object_id>400</object_id><class_id>90</class_id>"
+        "<name>DF</name></t_object>",
+    ).replace(
+        "<t_tag><data_id>7</data_id><object_id>201</object_id></t_tag>",
+        "<t_tag><data_id>7</data_id><object_id>400</object_id></t_tag>",
+    )
+    xml_path = tmp_path / "DBSEN_PRGDIARIO.xml"
+    xml_path.write_text(xml)
+    bundle = PlexosBundle(root=tmp_path, source=tmp_path)
+    db = load_xml(xml_path)
+    by_name = {c.name: c for c in extract_user_constraints(db, bundle)}
     assert "UC_OnlyInactiveTag" in by_name
-    uc = by_name["UC_OnlyInactiveTag"]
-    assert uc.active is not False
-    assert "293" in uc.expression
+    assert "293" in by_name["UC_OnlyInactiveTag"].expression
 
 
 # --------------------------------------------------------------------------- #
@@ -1482,7 +1518,12 @@ def test_gen_bat_load_bat_shutoff_artifact_emits_inactive(tmp_path: Path) -> Non
     xml_path.write_text(_GEN_BAT_SHUTOFF_XML)
     bundle = PlexosBundle(root=tmp_path, source=tmp_path)
     emitted = {"Battery": frozenset({"BAT_VICTOR_JARA_FV"})}
-    ucs = extract_user_constraints(load_xml(xml_path), bundle, emitted_names=emitted)
+    ucs = extract_user_constraints(
+        load_xml(xml_path),
+        bundle,
+        emitted_names=emitted,
+        zero_uc_shutoff="shape",
+    )
     by_name = {c.name: c for c in ucs}
     assert by_name["GEN_BAT_VICTOR_JARA_FV"].active is False, by_name[
         "GEN_BAT_VICTOR_JARA_FV"
@@ -1565,6 +1606,11 @@ def test_generator_shutoff_artifact_emits_inactive(tmp_path: Path) -> None:
     xml_path.write_text(_GEN_SHUTOFF_XML)
     bundle = PlexosBundle(root=tmp_path, source=tmp_path)
     emitted = {"Generator": frozenset({"PEHUENCHE_U2"})}
-    ucs = extract_user_constraints(load_xml(xml_path), bundle, emitted_names=emitted)
+    ucs = extract_user_constraints(
+        load_xml(xml_path),
+        bundle,
+        emitted_names=emitted,
+        zero_uc_shutoff="shape",
+    )
     by_name = {c.name: c for c in ucs}
     assert by_name["PEHUENCHE_GENT7def"].active is False, by_name["PEHUENCHE_GENT7def"]

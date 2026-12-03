@@ -624,7 +624,7 @@ ResolveColResult resolve_col_to_row(const SystemContext& sc,
 
 [[nodiscard]] std::optional<double> resolve_single_param(
     const SystemContext& sc,
-    [[maybe_unused]] const ScenarioLP& scenario,
+    const ScenarioLP& scenario,
     const StageLP& stage,
     const BlockLP& block,
     const ElementRef& ref)
@@ -728,7 +728,7 @@ ResolveColResult resolve_col_to_row(const SystemContext& sc,
       initial_attr += std::string_view {ref.attribute}.substr(
           0, ref.attribute.size() - std::string_view {"_prev"}.size());
       if (const auto fn = sc.find_ampl_param(ref.element_type, initial_attr)) {
-        if (auto v = fn(sc, *uid_opt, suid, buid)) {
+        if (auto v = fn(sc, *uid_opt, scenario.uid(), suid, buid)) {
           return v;
         }
       }
@@ -771,7 +771,7 @@ ResolveColResult resolve_col_to_row(const SystemContext& sc,
     // legacy per-class if/else chain.  Adding a new (class, attribute)
     // means registering one function pointer — no change here.
     if (const auto fn = sc.find_ampl_param(ref.element_type, attr)) {
-      return fn(sc, *uid_opt, suid, buid);
+      return fn(sc, *uid_opt, scenario.uid(), suid, buid);
     }
     return std::nullopt;
   } catch (const std::exception& ex) {
@@ -1056,7 +1056,7 @@ DroppedTermKind classify_dropped_term(const SystemContext& sc,
   const auto param_at = [&](std::string_view attr) -> std::optional<double>
   {
     if (const auto fn = sc.find_ampl_param(ref.element_type, attr)) {
-      return fn(sc, uid, stage.uid(), block.uid());
+      return fn(sc, uid, scenario.uid(), stage.uid(), block.uid());
     }
     return std::nullopt;
   };

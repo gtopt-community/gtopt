@@ -1,0 +1,47 @@
+# tools/cppcheck.supp -- suppressions for tools/run_cppcheck.sh
+# (cppcheck --suppressions-list).  Format: id[:file[:line]], one per line;
+# every entry carries a one-line reason in the comment above it.
+# Prefer fixing the code, then an inline `// cppcheck-suppress id` at the
+# site; use this file for findings that are parser limitations or appear
+# at several sites.
+
+# --- passedByValue: small trivially-copyable value types ------------------
+# LPClassName (constexpr name + 48-char buffer, no heap) is passed by value
+# by design across the LP layer; clang-tidy's
+# performance-unnecessary-value-param agrees (it only flags types with a
+# non-trivial copy).
+passedByValue:*/include/gtopt/capacity_object_lp.hpp
+passedByValue:*/include/gtopt/integer_variable.hpp
+passedByValue:*/include/gtopt/object_lp.hpp
+passedByValue:*/include/gtopt/update_context.hpp
+# LPClassName and StateVariable::Key (uids + string_view + LPClassName).
+passedByValue:*/include/gtopt/state_variable.hpp
+passedByValue:*/include/gtopt/system_lp.hpp
+# DefaultRange: 2 doubles + 2 bools in consteval schema builders.
+passedByValue:*/include/gtopt/defaults_schema.hpp
+# SddpSummary: plain doubles / ints / bools, copied into the member.
+passedByValue:*/include/gtopt/planning_lp.hpp
+# StorageOptions: bools + optional enum, defaulted `= {}` parameter.
+passedByValue:*/include/gtopt/storage_lp.hpp
+# FlowNames: five std::string_view.
+passedByValue:*/source/flow_right_lp.cpp
+# sparse_lu::Options: doubles + bools.
+passedByValue:*/source/sparse_lu.cpp
+passedByValueCallback:*/include/gtopt/ac_power_flow.hpp
+
+# --- returnByReference ----------------------------------------------------
+# LineDlrLP::spans() returns a std::span view over the member vector, not
+# a copy of it.
+returnByReference:*/include/gtopt/line_dlr_lp.hpp
+
+# --- lifetime false positives ---------------------------------------------
+# CompressScratch::take() copies the produced bytes into a fresh vector;
+# cppcheck assumes the result borrows from the local scratch (4 codecs).
+returnDanglingLifetime:*/source/memory_compress.cpp
+# SystemContext::element() is `auto&&` forwarding get_element()'s
+# `const Element&` into the collection, not a temporary; cppcheck does not
+# follow the deduced reference (generator / capacitor pointers).
+danglingTemporaryLifetime:*/source/reserve_provision_ac_lp.cpp
+# open_verified() hands the fd to a VerifiedFile on the next line; its
+# destructor closes it on every early return (RAII, not tracked by cppcheck).
+resourceLeak:*/source/sealed_loader.cpp

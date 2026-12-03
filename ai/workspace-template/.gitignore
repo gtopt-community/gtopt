@@ -1,0 +1,7 @@
+# Machine-local report of install.sh --ai (paths, tool versions).
+.gtopt-ai-env.json
+# Solver outputs and logs: regenerate them; commit results only where
+# the solver licence allows it.
+cases/*/output/
+cases/*/out/
+cases/*/logs/

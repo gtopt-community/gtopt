@@ -172,6 +172,23 @@ exact final bound is required; with `-1` watch for a negative gap
 (LB > UB) at the full level, the signature of an over-tight
 inherited cut.
 
+**Expansion cases.**  `gtopt-net reduce` gives every equivalent line a
+new `uid` and writes only its impedance and `tmax`: line candidates
+(`expcap`, `expmod`, `capmax`, costs, `replaces`) and tap ranges are
+dropped.  A reduced level of a case with LINE expansion therefore has
+no line-capacity state (its cuts carry no line information), and a
+candidate of zero capacity becomes a line the level cannot build: the
+level is then MORE constrained than the full network with that build,
+not a relaxation, and its cuts can cut off the full optimum.  (In
+general a cut coefficient whose key does not resolve in the next level
+is dropped, which evaluates the cut at zero for that state; for a
+capacity state that over-tightens the cut.)  For radial distribution feeders use
+`opendss2gtopt.vad_cascade.prune_laterals` instead: it keeps the trunk
+lines with their `uid` and candidates and moves the elements of the
+pruned laterals to their trunk bus, an exact relaxation of a lossless
+LinDistFlow case (see
+[multi-year VAD](distribution-expansion.md#multi-year-vad-sddp-and-the-cascade)).
+
 ### 2.6 Per-Level Outputs
 
 By default only the last active level writes a solution; intermediate
@@ -301,6 +318,7 @@ The option resolution chain is:
 | `sddp_options` | SddpOptions | (none) | Global SDDP defaults; `max_iterations` = global budget |
 | `level_array` | array | `[]` | Array of CascadeLevel objects |
 | `write_level_outputs` | bool | `false` | Write a full output set per intermediate level to `<output_directory>/<level name>/` (Section 2.6) |
+| `model_options_inherit` | string | `"cumulative"` | Default for every level's `model_options_inherit` (Section 4.6) |
 
 When `level_array` is empty, a single default level is created that
 passes through all options, making the cascade solver equivalent to a
@@ -314,6 +332,7 @@ plain SDDP solver.
 | `name` | string | `"level_N"` | Human-readable name (for logging) |
 | `active` | bool | `true` | `false` skips the level entirely |
 | `model_options` | ModelOptions | (absent) | LP formulation overrides; absent = reuse previous LP |
+| `model_options_inherit` | string | from global | `"cumulative"`: merge `model_options` onto the previous level's effective options; `"base"`: onto the cascade base only (Section 4.6) |
 | `system_file` | string | (absent) | JSON whose `system` replaces the network for this level (Section 2.5) |
 | `aperture_system_file` | string | (absent) | Simplified system for this level's backward-pass apertures |
 | `sddp_options` | CascadeLevelMethod | (absent) | Per-level solver parameters |
@@ -333,9 +352,13 @@ plain SDDP solver.
 | `aperture_solve_mode` | string | from global | `cold`, `warm`, `reduced_cost`, `dual_shared`, `screened` |
 | `aperture_screen_count` | int | from global | `screened` only: synthesised cuts re-solved exactly |
 | `aperture_seed_basis` | bool | from global | Seed each iteration's first aperture from the previous basis |
+| `aperture_infeasibility` | string | from global | `feasibility_cut` (alias `fcut`, default) or `drop` for proven-infeasible apertures (see [SDDP §4.4](sddp.md#feasibility-cuts-for-infeasible-apertures-aperture_infeasibility)) |
+| `aperture_fcut_after_drops` | int | from global | Drops of an aperture before it switches to feasibility cuts on this level (counters restart at every level) |
+| `aperture_fcut_sharing` | bool | from global | Install aperture feasibility cuts on every scene |
 | `convergence_tol` | real | from global | Relative gap tolerance |
 | `stationary_tol` | real | from global | ΔUB stationarity tolerance |
 | `stationary_window` | int | from global | Stationarity look-back window |
+| `stationary_bound` | string | from global | Signal the stationary stop watches: `ub_best`, `ub`, `lb`, `either`, `both`, `off` |
 | `stationary_gap_ceiling` | real | from global | Gap ceiling for a stationary stop |
 | `elastic_mode` | string | from global | Elastic-filter mode of this level |
 | `elastic_penalty` | real | from global | Elastic slack penalty of this level |
@@ -347,6 +370,12 @@ plain SDDP solver.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `inherit_optimality_cuts` | int | `0` | `0` = do not inherit; `-1` = inherit and keep forever; `N > 0` = inherit, then forget after N training iterations |
+| `inherit_cuts_missing_key` | string | `"skip_cut"` | Inherited cut with a state key `(class, var, uid)` that does not resolve in this level: `"skip_cut"` leaves the cut out (valid), `"drop"` drops the coefficient and keeps the cut (the behaviour before 2026-11; over-tightens a capacity cut), `"error"` fails the level (Section 4.7) |
+| `inherit_cuts_key_match` | string | `"uid_or_name"` | `"uid_or_name"`: a key whose uid does not resolve is matched by the element name recorded in the cut file (a renumbered element keeps its cuts); `"uid"`: uid only (the behaviour before 2026-11) |
+| `inherit_cuts_key_mismatch` | string | `"error"` | A key whose uid resolves to an element of ANOTHER name (a reused uid): `"error"` fails the level; `"warn"` re-resolves it by name |
+| `inherit_cuts_state_map_file` | string | unset | CSV state map `x_prev = M · x_this` of the transition (Section 4.8); `gtopt-net reduce` writes `<out>.state_map.csv` |
+| `inherit_cuts_max_loss` | real | `0.10` | Fraction of inherited cuts that may be lost before the transfer report is logged at ERROR level |
+| `inherit_cuts_lb_tol` | real | `1e-4` | Inherited-bound check: after the level's first iteration, LB above UB by more than this (relative) is an ERROR; negative disables |
 
 #### Cut Forgetting Semantics
 
@@ -361,6 +390,167 @@ in two phases:
 
 This prevents over-reliance on potentially inaccurate cuts from a
 simplified LP while still benefiting from the warm-start.
+
+### 4.6 Level model options: cumulative or base
+
+A level's `model_options` are merged onto the previous level's
+**effective** options by default (`model_options_inherit =
+"cumulative"`): an option set by an earlier level stays in force on
+every later level that does not restate it.  A lossless level 0
+(`line_losses_mode: "none"`) followed by a final level that sets only
+`continuous_phases: "none"` therefore solves the final MIP lossless
+too.  With `"base"` the level merges onto the cascade base
+(the planning `model_options` plus `cascade_options.model_options`) and
+ignores the earlier levels.
+
+Cumulative stays the default, for compatibility: the shipped cascades
+(`plp2gtopt`) set each option only on the level where it changes.  In
+cumulative mode the cascade logs one warning per level that names every
+option it inherits from an earlier level's override, the level that set
+it, and the base value:
+
+```
+Cascade [L1_mip]: model_options inherited from earlier levels
+(model_options_inherit = cumulative): line_losses_mode="none"
+(from L0_lossless, base unset).  Restate them on this level or set
+model_options_inherit = base
+```
+
+A level's own `model_options_inherit` wins over the cascade-wide one.
+
+### 4.7 Inherited cut transfer: keys, report and checks
+
+An inherited cut `α ≥ a + Σ b_k · x_prev[k]` names its states by
+`(class, var, uid)`.  The cut file also carries a fingerprint: the
+element name behind every key, the scene and phase layout, the cut
+space and `scale_objective`.  Each level resolves every coefficient in
+this order:
+
+1. **by uid** — the same element.  If the fingerprint names another
+   element under that uid (a reused uid), the load fails
+   (`inherit_cuts_key_mismatch = "error"`, default): the cut would act
+   on the wrong element.  `"warn"` re-resolves it by name instead.
+2. **by name** (`inherit_cuts_key_match = "uid_or_name"`, default) — a
+   renumbered element keeps its cuts.
+3. **through the state map** (`inherit_cuts_state_map_file`, Section
+   4.8) — aggregated, split or merged elements.
+4. otherwise **unmapped**: `inherit_cuts_missing_key` decides (below).
+
+Multicut α columns are keyed by the writer's scene index; the loader
+re-routes each by its scene uid, so a reordered scene array keeps every
+cut on its own scene.  Coefficients and rhs are physical ($ and state
+units), so a level with another `scale_objective` or other column
+scales reads them exactly — no rescaling is needed, and a file that is
+not in physical space is refused.
+
+Every level that inherits cuts logs one transfer report when anything
+was lost, re-resolved or re-routed:
+
+```
+Cascade [L1_full]: inherited-cut transfer (from ...)
+    8 cut row(s) read, 8 installed, 0 LOST (0.0%: 0 skipped for
+    unresolved keys, 0 unknown phase, 0 unknown scene)
+    coefficients: 664 = 88 by uid + 576 by name + 0 through the state map
+    + 0 UNMAPPED (0.0%)
+```
+
+When more than `inherit_cuts_max_loss` (10 %) of the cuts are lost
+(unresolved keys, phases or scenes this level does not have), the block
+is an ERROR: the level inherits almost nothing.  After the level's
+first iteration the cascade checks that the inherited lower bound does
+not exceed the upper bound (`inherit_cuts_lb_tol`); if it does, an
+ERROR names the transition and how its coefficients were resolved.
+Foreign boundary cuts (a `boundary_cuts_file` from another system) are
+the known exception: their negative gap is expected.  Every
+plp2gtopt case loads the PLP boundary cuts through
+`system.future_cost_array`, so a small LB > UB on a plp cascade level is
+this effect, not a transfer error.  Example: a 23-year PLP case, first
+12 stages, 1 hydrology, default 4-level plp2gtopt cascade: every
+inherited coefficient resolves by identity (66 cuts / 484 coefficients
+into L1, 99 / 749 into L2, 132 into L3, none lost or unmapped), and L1
+`uninodal` ends at gap −0.07 % from the boundary cuts.  The counts are
+also written to the level's `level_summary.json` (`inherited_cuts`) and
+to `cascade_levels.csv` (`inherited_installed`, `inherited_lost`,
+`inherited_coeffs_unmapped`, `inherited_lb_check_failed`).
+
+`transition.inherit_cuts_missing_key` decides what happens to a cut
+with an unmapped coefficient:
+
+- `"skip_cut"` (default): leave out every cut with an unmapped key.
+  A subset of valid cuts is still valid, so the lower bound stays a
+  bound.
+- `"drop"` (the behaviour before 2026-11): drop the coefficient and
+  keep the cut.  The cut is then evaluated as if that state were zero.
+  For a state whose cost-to-go decreases as it grows (installed
+  capacity, stored energy), this is not a relaxation: the bound
+  over-tightens and can exceed the optimum.
+- `"error"`: fail the level, naming the keys (for production
+  cascades that must not lose a coefficient).
+
+The non-cascade cut loaders (`cuts_input_file`, `--recover` hot start)
+use the same resolution and report, with `"drop"` for unmapped keys as
+before.
+
+Why cuts become incompatible between levels:
+
+| Cause | Effect | Handling |
+|-------|--------|----------|
+| `gtopt-net reduce` aggregates lines into corridors with fresh uids (original max + 100001) | corridor keys unresolved in the full level | Σ state map (`<out>.state_map.csv`) |
+| levels with different element sets (single-bus, pruned feeder, reduced candidate list) | fine → coarse: keys of removed states unresolved; coarse → fine: nothing lost (no coefficient on the new states) | report; `skip_cut` |
+| levels with different phases | whole rows dropped | counted as lost, reported |
+| uid reused by a different element | silent wrong coefficient before 2026-11 | fingerprint name check: error |
+| multicut α keyed by scene index | cut on the wrong scene's α before 2026-11 when scenes reorder | re-routed by scene uid |
+| scenes that differ | rows dropped | counted as lost, reported |
+| `scale_objective` / column scales differ | none: cuts are physical | `cut_space` check |
+| costs, discounting or penalties differ, or the earlier level is not a relaxation | cut not a lower bound | inherited-bound check (LB > UB) |
+
+Example: IEEE 123, 5 years, a lossless LP level 0 on the pruned feeder
+with every line renumbered (same names), then the full MIP level
+(2 MIP iterations).  The 8 inherited cuts reference 576 line
+coefficients whose uids do not resolve.  With uid-only matching and
+`"drop"` the MIP level's lower bound is 16.62 M, 11 % above the
+monolithic optimum (14.96 M): the bound is wrong, and the gap is
+negative.  With `"skip_cut"` the 8 cuts are left out and the bound is
+14.94 M, but the first MIP iteration starts from a 78.9 % gap.  With
+name matching (default) all 8 cuts transfer (664 coefficients: 88 by
+uid, 576 by name, none unmapped): the first iteration starts from a
+1.3 % gap, the bound after 2 iterations is 14.94 M (valid, below the
+14.96 M optimum).
+
+### 4.8 State maps between levels
+
+When a level models a state differently — an aggregated corridor, a
+split candidate, merged storages — give its transition a state map, a
+CSV file with one row per term of `x_prev[from] = Σ coeff · x_this[to]`:
+
+```
+from_class,from_var,from_uid,to_class,to_var,to_uid,coeff
+Line,*,100001,Line,*,12,1.0
+Line,*,100001,Line,*,15,1.0
+```
+
+A `*` var maps every variable of the element onto the same variable of
+each target.  Substituting the map turns an inherited cut
+`α ≥ a + bᵀ x_prev` into `α ≥ a + (Mᵀ b)ᵀ x_this`; the rhs is unchanged.
+A coefficient is mapped only when every term of its row resolves.
+
+Validity: the mapped cut is a lower bound of this level's cost-to-go
+when `V_prev(M·x) ≤ V_this(x)` for every state `x` of this level.
+
+- identity: exact when both levels model the element the same way,
+  valid when the earlier level is a relaxation (lossless, transport, LP
+  relaxation, pruned feeder).
+- sum (`x_coarse = Σ x_fine`: a corridor of summed capacity, merged
+  storages): valid when the coarse level is a relaxation for the summed
+  state (it can carry every flow its members can, at no higher cost).
+  An equivalent-reactance DC corridor is not guaranteed to be one.
+- split and other maps: valid only under the same condition; gtopt
+  counts mapped coefficients separately so they can be audited.
+
+Cuts never transfer validly from a finer level to a relaxation of it.
+`gtopt-net reduce` writes the Σ rows of its inter-cluster corridors and
+parallel merges; series merges (capacity = minimum, not sum) get none,
+so their coefficients stay unmapped.
 
 ```mermaid
 flowchart LR
@@ -668,9 +858,11 @@ After solving, `level_stats()` returns a vector of
 Each level inherits the full convergence machinery from the SDDP solver,
 including the **stationary-gap secondary criterion** (see
 [SDDP_SOLVER.md §4.5](sddp.md#45-convergence-check)).  Per-level
-`sddp_options` can set `stationary_tol` and `stationary_window` to
-enable secondary convergence detection at that level — useful when
-simplified models converge to a non-zero gap plateau.
+`sddp_options` can set `stationary_tol`, `stationary_window` and
+`stationary_bound` to enable secondary convergence detection at that
+level — useful when simplified models converge to a non-zero gap
+plateau, or when the UB keeps moving without getting lower
+(`stationary_bound = ub_best`, the default).
 
 ```mermaid
 flowchart TD

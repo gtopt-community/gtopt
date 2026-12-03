@@ -42,8 +42,10 @@
 #include <gtopt/lp_context.hpp>
 #include <gtopt/lp_debug_writer.hpp>
 #include <gtopt/memory_compress.hpp>
+#include <gtopt/path_sandbox.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/sddp_aperture.hpp>
+#include <gtopt/sddp_convergence_check.hpp>
 #include <gtopt/sddp_cut_io.hpp>
 #include <gtopt/sddp_cut_sharing.hpp>
 #include <gtopt/sddp_forward_crossover.hpp>
@@ -78,13 +80,11 @@ void SDDPMethod::update_max_kappa(SceneIndex scene_index,
   }
   const double kappa = *kappa_opt;
 
-  relaxed_max(m_max_kappa_[scene_index][phase_index], kappa);
-  // Track which iter this observation belongs to so the per-iter log
-  // clause can filter to "kappa observed *this iter*" instead of
-  // re-displaying the historical max every iteration (the CPLEX
-  // barrier-no-crossover case where only the LP-construction probe
-  // ever returned a value).
-  relaxed_store(m_max_kappa_iter_[scene_index][phase_index], iteration_index);
+  // Running max + this iteration's max: the per-iter log clause shows
+  // "kappa observed *this iter*" instead of re-displaying the
+  // historical max every iteration (the CPLEX barrier-no-crossover case
+  // where only the LP-construction probe ever returned a value).
+  record_kappa(scene_index, phase_index, iteration_index, kappa);
 
   const auto& sim = planning_lp().planning().simulation;
   const auto mode = sim.kappa_warning.value_or(KappaWarningMode::warn);
@@ -110,7 +110,7 @@ void SDDPMethod::update_max_kappa(SceneIndex scene_index,
       (mode == KappaWarningMode::save_lp || mode == KappaWarningMode::diagnose);
   if (should_save_lp && !m_options_.log_directory.empty()) {
     std::error_code dir_ec;  // failure → write_lp reports it below
-    std::filesystem::create_directories(m_options_.log_directory, dir_ec);
+    sandbox_create_directories(m_options_.log_directory, dir_ec);
     const auto stem = (std::filesystem::path(m_options_.log_directory)
                        / as_label("kappa",
                                   uid_of(scene_index),
@@ -662,10 +662,8 @@ auto SDDPMethod::backward_pass_single_phase(SceneIndex scene_index,
       constexpr double kStrengthenedMipGapAbs = 1e-6;
       mip_opts.mip_gap = kStrengthenedMipGap;
       mip_opts.mip_gap_abs = kStrengthenedMipGapAbs;
-      if (!mip_opts.time_limit.has_value()) {
-        constexpr double kStrengthenedMipTimeLimit = 30.0;  // seconds
-        mip_opts.time_limit = kStrengthenedMipTimeLimit;
-      }
+      mip_opts.time_limit = strengthened_mip_time_limit(
+          m_options_.strengthened_mip_time_limit, mip_opts.time_limit);
       strengthened = build_strengthened_benders_cut(src_alpha_col,
                                                     src_state.outgoing_links,
                                                     tgt_li,
@@ -2083,12 +2081,21 @@ void SDDPMethod::finalize_iteration_result(
       // shrinks to 0 right when the cuts overshoot, blowing the
       // relative metric up to thousands of percent).  See
       // :member:`SDDPIterationResult::gap_change`.
-      const double old_ub = (pos < seed_n)
-          ? m_seed_prior_history_[pos].upper_bound
-          : results[pos - seed_n].upper_bound;
-      ir.gap_change =
-          std::abs(ir.upper_bound - old_ub) / std::max(1e-10, std::abs(old_ub));
+      const PriorIterBounds old = (pos < seed_n)
+          ? m_seed_prior_history_[pos]
+          : PriorIterBounds {
+                .upper_bound = results[pos - seed_n].upper_bound,
+                .lower_bound = results[pos - seed_n].lower_bound,
+            };
+      ir.gap_change = relative_bound_change(ir.upper_bound, old.upper_bound);
+      // LB twin of the ΔUB signal, read by the bound-stall stop
+      // (``SDDPOptions::stationary_bound``).
+      ir.lb_change = relative_bound_change(ir.lower_bound, old.lower_bound);
     }
+    // Best-UB improvement (``stationary_bound = ub_best``) over this
+    // solve's OWN iterations only: a seeded previous-level UB (another
+    // model) must not pin the running minimum.
+    ir.ub_best_change = ub_best_improvement(results, ir.upper_bound, window);
   }
 
   // Convergence semantics: this function only computes ``ir.gap`` and
@@ -2145,8 +2152,12 @@ void SDDPMethod::finalize_iteration_result(
           "{:.4f} of E|opex| (threshold {:.2e}) — some cut claims more "
           "future cost than the forward pass realises (invalid / foreign "
           "cuts on intermediate phases, shared cuts across non-identical "
-          "scenes, or numerical overshoot).  Refusing to declare "
-          "[CONVERGED] until it resolves.",
+          "scenes, forward scenes drawn from another distribution than "
+          "the backward apertures — the LB is the aperture expectation — "
+          "or numerical overshoot).  The gap test will not declare "
+          "[CONVERGED] while it persists; bound stationarity "
+          "(stationary_tol > 0) still can while the signed gap stays "
+          "above stationary_gap_floor.",
           gtopt::uid_of(iteration_index),
           format_si(bd.overestimation),
           bd.overestimation_vs_ub(),
@@ -2157,8 +2168,10 @@ void SDDPMethod::finalize_iteration_result(
     SPDLOG_WARN(
         "SDDP Iter [i{}]: SIGNIFICANT negative gap = {:.6f} "
         "(ub={}, lb={}) — lb > ub by more than {:.4f} of ub; "
-        "cuts likely overshoot the optimum. Refusing to declare "
-        "[CONVERGED] until the bound asymmetry resolves.",
+        "cuts likely overshoot the optimum. The gap test will not "
+        "declare [CONVERGED] while it persists; bound stationarity "
+        "(stationary_tol > 0) still can while the gap stays above "
+        "stationary_gap_floor.",
         gtopt::uid_of(iteration_index),
         ir.gap,
         format_si(ir.upper_bound),
@@ -2206,12 +2219,16 @@ void SDDPMethod::finalize_iteration_result(
   // INFO-level subset duplicated the iteration-summary line.
   SPDLOG_TRACE(
       "SDDP iter {}: LB={:.4f} UB={:.4f} gap={:.6f} gap_change={:.6f} "
-      "cuts={} infeas_cuts={} fwd={:.3f}s bwd={:.3f}s total={:.3f}s{}",
+      "lb_change={:.6f} ub_best_change={:.6f} cuts={} infeas_cuts={} "
+      "fwd={:.3f}s bwd={:.3f}s "
+      "total={:.3f}s{}",
       iteration_index,
       ir.lower_bound,
       ir.upper_bound,
       ir.gap,
       ir.gap_change,
+      ir.lb_change,
+      ir.ub_best_change,
       ir.cuts_added,
       ir.infeasible_cuts_added,
       ir.forward_pass_s,
@@ -2277,6 +2294,9 @@ void SDDPMethod::maybe_write_api_status(
       .aperture_infeasible = apertures.infeasible,
       .aperture_failed = apertures.failed,
       .aperture_dropped_last_iteration = apertures.dropped_in_last_iteration,
+      .aperture_fcuts = apertures.fcuts,
+      .aperture_fcut_fallbacks = apertures.fcut_fallbacks,
+      .aperture_fcut_switched = apertures.switched_to_hard,
   };
   write_solver_status(status_file, results, elapsed, snapshot, monitor);
 }

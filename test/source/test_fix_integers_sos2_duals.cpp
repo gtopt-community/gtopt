@@ -64,10 +64,12 @@
 #include <gtopt/planning.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/planning_options_lp.hpp>
+#include <gtopt/process_util.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/solver_registry.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "config_test_helpers.hpp"
 #include "log_capture.hpp"
 
 using namespace gtopt;
@@ -852,12 +854,7 @@ namespace
 /// destruction so no other test observes it.
 struct ForcedBailEnv
 {
-  ForcedBailEnv() { ::setenv("GTOPT_TEST_FORCE_SOS_BAIL", "1", 1); }
-  ~ForcedBailEnv() { ::unsetenv("GTOPT_TEST_FORCE_SOS_BAIL"); }
-  ForcedBailEnv(const ForcedBailEnv&) = delete;
-  ForcedBailEnv& operator=(const ForcedBailEnv&) = delete;
-  ForcedBailEnv(ForcedBailEnv&&) = delete;
-  ForcedBailEnv& operator=(ForcedBailEnv&&) = delete;
+  gtopt::test::config::ScopedEnv env {"GTOPT_TEST_FORCE_SOS_BAIL", "1"};
 };
 
 /// Long-form leaf value for element `uid` in a hive-partitioned output
@@ -1014,6 +1011,10 @@ TEST_CASE(
     "forced bail (portable path): resolve + write_out publishes the MIP "
     "primal, skips every dual/rc stem, and warns — no crash")  // NOLINT
 {
+  if (!gtopt::test_hooks_enabled()) {
+    MESSAGE("GTOPT_TEST_* hooks compiled out (Release) — skipping");
+    return;
+  }
   auto& reg = SolverRegistry::instance();
   reg.load_all_plugins();
   if (!reg.has_solver("cbc") || !reg.supports_mip("cbc")) {
@@ -1084,6 +1085,10 @@ TEST_CASE(
     "write_out publishes the SOS2-feasible MIP incumbent, skips dual "
     "outputs — no crash")  // NOLINT
 {
+  if (!gtopt::test_hooks_enabled()) {
+    MESSAGE("GTOPT_TEST_* hooks compiled out (Release) — skipping");
+    return;
+  }
   if (!sos2_available()) {
     MESSAGE("Skipping CPLEX forced-bail test — no SOS2-capable backend");
     return;

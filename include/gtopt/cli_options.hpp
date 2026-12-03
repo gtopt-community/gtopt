@@ -206,10 +206,10 @@ public:
           if constexpr (std::is_same_v<T, std::string>) {
             return s;
           } else if constexpr (std::is_same_v<T, bool>) {
-            if (s == "1" || s == "true" || s == "yes") {
+            if (s == "1" || s == "true" || s == "yes" || s == "on") {
               return true;
             }
-            if (s == "0" || s == "false" || s == "no") {
+            if (s == "0" || s == "false" || s == "no" || s == "off") {
               return false;
             }
             throw parse_error(std::format("invalid boolean value: '{}'", s));

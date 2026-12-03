@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getJob, softStopJob, stopJob } from "@/lib/jobs";
+import { getAuthorizedJob, softStopJob, stopJob } from "@/lib/jobs";
 import { createLogger } from "@/lib/logger";
+import { JOB_KEY_HEADER } from "@/lib/jobaccess";
 
 const log = createLogger("api/jobs/token/stop");
 
@@ -24,7 +25,7 @@ export async function POST(
   const { searchParams } = request.nextUrl;
   const mode = searchParams.get("mode") ?? "soft";
 
-  const job = await getJob(token);
+  const job = await getAuthorizedJob(token, request.headers.get(JOB_KEY_HEADER));
   if (!job) {
     log.warn(`POST /api/jobs/${token}/stop: job not found`);
     return NextResponse.json({ error: "Job not found" }, { status: 404 });

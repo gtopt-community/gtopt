@@ -16,7 +16,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gtopt-scripts"
-version = "1.3.0.dev0"
+version = "1.3.0"
 description = "GTOpt (Generation, Transmission and storage Optimization) conversion, diagram and utility scripts (gtopt_compare, cvs2parquet, gtopt_diagram, gtopt_check_lp, gtopt_check_json, gtopt_check_fingerprint, gtopt2pp, igtopt, plp2gtopt, pp2gtopt, ts2gtopt)"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -31,7 +31,7 @@ dependencies = [
     "openpyxl>=3.1.0",
     "pandas>=2.0.0,<3.0",
     "pandapower>=2.13.0",
-    "pyarrow>=23.0.1",
+    "pyarrow>=26,<27",  # = tools/dep_audit.lock Arrow pin
     "pyvis>=0.3",
     "rich>=15.0",
     "zstandard>=0.22.0",
@@ -42,12 +42,19 @@ dependencies = [
     "scipy>=1.10",
     "urllib3>=2.8.0",
     "xlrd>=2.0.1",  # psse2gtopt --nomenclatura (.xls)
+    "pynacl>=1.5.0",  # gtopt_check_fingerprint policy: Ed25519 (minisign)
+    "defusedxml>=0.7.1",  # openpyxl hardens its XML parsing only when present
+    "certifi>=2024.2.2",  # gtopt_operators.tls: CA roots for every HTTPS client
 ]
 
 [project.scripts]
 gtopt_compare         = "gtopt_compare.main:main"
 gtopt_compare_runs    = "gtopt_compare_runs.main:main"
 gtopt_usage           = "gtopt_usage.main:main"
+gtopt-cuts            = "gtopt_cuts._cli:main"
+gtopt-case            = "gtopt_check_fingerprint._case:main"
+gtopt-verify-install  = "gtopt_sealed._cli:verify_main"
+gtopt-sealed-install  = "gtopt_sealed._install:main"
 cvs2parquet           = "cvs2parquet.cvs2parquet:main"
 gtopt_diagram         = "gtopt_diagram:main"
 gtopt_check_lp        = "gtopt_check_lp.gtopt_check_lp:main"
@@ -55,7 +62,9 @@ gtopt_compress_lp     = "gtopt_compress_lp.gtopt_compress_lp:main"
 igtopt                = "igtopt.igtopt:main"
 plp2gtopt             = "plp2gtopt.main:main"
 pp2gtopt              = "pp2gtopt.main:main"
-nrel118_to_gtopt      = "nrel118_to_gtopt.__main__:main"
+nrel2gtopt            = "nrel2gtopt.__main__:main"
+# Deprecated alias (renamed); prints a note and runs nrel2gtopt.
+nrel118_to_gtopt      = "nrel2gtopt.__main__:legacy_main"
 plexos2gtopt          = "plexos2gtopt.main:main"
 plexos2gtopt-line-lifts = "plexos2gtopt.line_lift_report:main"
 sddp2gtopt            = "sddp2gtopt.main:main"
@@ -65,6 +74,13 @@ gtopt2plexos          = "gtopt2plexos.main:main"
 gasnet2gtopt          = "gasnet2gtopt.__main__:main"
 psse2gtopt            = "psse2gtopt.main:main"
 opendss2gtopt         = "opendss2gtopt.main:main"
+opendss2gtopt-atd     = "opendss2gtopt.atd_study:main"
+opendss2gtopt-vad-decomp = "opendss2gtopt.vad_decomp_run:main"
+opendss2gtopt-vad-days = "opendss2gtopt.vad_days:main"
+opendss2gtopt-bench-itdep = "opendss2gtopt.bench_itdep:main"
+opendss2gtopt-bench-tsodso = "opendss2gtopt.bench_tsodso:main"
+opendss2gtopt-vad-stochastic = "opendss2gtopt.vad_stochastic:main"
+opendss2gtopt-vad-cascade = "opendss2gtopt.vad_cascade:main"
 gtopt2opendss         = "gtopt2opendss.main:main"
 gtopt2pp              = "gtopt2pp.main:main"
 gtopt_check_json      = "gtopt_check_json.gtopt_check_json:main"
@@ -85,8 +101,14 @@ gtopt_results_summary = "gtopt_results_summary.main:main"
 gtopt_pricing_uplift  = "gtopt_pricing_uplift.main:main"
 gtopt_cost_recovery   = "gtopt_cost_recovery.main:main"
 gtopt_private_eval    = "gtopt_private_eval.main:main"
+gtopt_unit_study      = "gtopt_unit_study.main:main"
+gtopt_emission_dual   = "gtopt_emission_dual.main:main"
+gtopt_sced            = "gtopt_sced.main:main"
+gtopt_opsim           = "gtopt_opsim.main:main"
+gtopt-daily           = "gtopt_daily.main:main"
 gtopt2pbi             = "gtopt2pbi.main:main"
 gtopt_timeseries_export = "gtopt_timeseries_export.main:main"
+gtopt-mcp             = "gtopt_mcp.main:main"
 gtopt-marginal-units  = "gtopt_marginal_units.main:cli"
 cen2gtopt             = "cen2gtopt.main:cli"
 cen2gtopt-marginal-period  = "cen2gtopt.marginal_period:main"
@@ -95,6 +117,7 @@ cen2gtopt-cache            = "cen2gtopt.cache:main"
 cen2gtopt-pcp-archive      = "cen2gtopt.pcp_archive:main"
 cen2gtopt-pcp-inputs       = "cen2gtopt.pcp_inputs:main"
 cen2gtopt-pcp-solution     = "cen2gtopt.pcp_solution:main"
+cen2gtopt-heat-rate        = "cen2gtopt.heat_rate:main"
 gtopt-net                  = "gtopt_reduce_network.main:main"
 gtopt-fetch                = "gtopt_operators.fetch.cli:main"
 sienna2gtopt               = "sienna2gtopt.__main__:main"
@@ -103,8 +126,16 @@ sienna_to_gtopt            = "sienna2gtopt.__main__:legacy_main"
 cucdata2gtopt              = "cucdata2gtopt.__main__:main"
 dlr2gtopt                  = "dlr2gtopt.__main__:main"
 tcheby2gtopt               = "tcheby2gtopt.main:main"
-rts_gmlc_to_gtopt          = "rts_gmlc_to_gtopt.__main__:main"
+mpdist2gtopt               = "mpdist2gtopt.main:main"
+rtsgmlc2gtopt              = "rtsgmlc2gtopt.__main__:main"
+# Deprecated alias (renamed); prints a note and runs rtsgmlc2gtopt.
+rts_gmlc_to_gtopt          = "rtsgmlc2gtopt.__main__:legacy_main"
 re2gtopt                   = "re2gtopt.__main__:main"
+gtopt_weather              = "gtopt_weather.__main__:main"
+infotec2gtopt              = "infotec2gtopt:main"
+# Sealed reserve-market inputs (encrypted offers).
+gtopt-seal                 = "gtopt_shared.seal_cli:main"
+gtopt-rm-mapping           = "gtopt_shared.rm_mapping:main"
 
 
 [project.optional-dependencies]
@@ -132,6 +163,10 @@ dev = [
     # instead of skipping (keep in step with `re` below)
     "pvlib>=0.11",
     "windpowerlib>=0.2.2",
+    # the `units` extra: gtopt_shared.units pint bridge + parity test
+    "pint>=0.24",
+    # the `mcp` extra: gtopt_mcp server + its protocol tests
+    "mcp>=2.3,<3; python_version >= '3.10'",
 ]
 # Repo-wide linters that are not Python packages themselves but ship as
 # self-contained PyPI wheels, so `pip install -e "./scripts[lint]"`
@@ -160,10 +195,16 @@ lint = [
 #            types fall back to generic curves of the same specific power
 #   matpower pp2gtopt --matpower .m input (matpowercaseframes) and
 #            --profiles-spec YAML files (PyYAML)
+#   units    gtopt_shared.units.pint_registry() / to_pint(): a restricted
+#            pint registry built from share/gtopt/units_catalog.json;
+#            validation and conversion do not need it
 # opendss2gtopt / gtopt2opendss AC validation (DSS C-API engine); the
 # AC-comparison tests skip without it.
 opendss = [
     "opendssdirect.py>=0.9",
+]
+units = [
+    "pint>=0.24",
 ]
 re = [
     "pvlib>=0.11",
@@ -190,6 +231,11 @@ figures = [
     "cairosvg>=2.7",
     "playwright>=1.40",
 ]
+# gtopt-mcp: the MCP server (official Model Context Protocol Python SDK,
+# 2.x API: mcp.server.mcpserver.MCPServer).  Also in `dev` for the tests.
+mcp = [
+    "mcp>=2.3,<3; python_version >= '3.10'",
+]
 matpower = [
     "matpowercaseframes>=1.0",
     "PyYAML>=6.0",
@@ -211,7 +257,7 @@ include-package-data = true
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["gtopt_compare*", "gtopt_compare_runs*", "gtopt_usage*", "gtopt_check_cases*", "cvs2parquet*", "gtopt_diagram*", "gtopt_field_extractor*", "gtopt_check_lp*", "gtopt_check_output*", "gtopt_check_pampl*", "gtopt_compress_lp*", "gtopt_check_json*", "gtopt_check_solvers*", "gtopt_check_topology*", "gtopt_config*", "gtopt_check_fingerprint*", "gtopt_expand*", "gtopt_shared*", "igtopt*", "nrel118_to_gtopt*", "plp2gtopt*", "plp_compress_case*", "plexos_compress_case*", "plexos2gtopt*", "pp2gtopt*", "gtopt2pp*", "rts_gmlc_to_gtopt*", "run_gtopt*", "gtopt_monitor*", "ts2gtopt*", "cen_demanda*", "gtopt_results_summary*", "gtopt_pricing_uplift*", "gtopt_cost_recovery*", "gtopt_timeseries_export*", "sddp2gtopt*", "gtopt2sddp*", "gtopt2plp*", "gtopt2plexos*", "gasnet2gtopt*", "psse2gtopt*", "opendss2gtopt*", "gtopt2opendss*", "gtopt_canonical_feed*", "gtopt_marginal_units*", "cen2gtopt*", "gtopt_operators*", "gtopt_reduce_network*", "gtopt2pbi*", "sienna2gtopt*", "cucdata2gtopt*", "dlr2gtopt*", "re2gtopt*", "tcheby2gtopt*", "gtopt_private_eval*"]
+include = ["gtopt_cuts*", "gtopt_compare*", "gtopt_compare_runs*", "gtopt_usage*", "gtopt_check_cases*", "cvs2parquet*", "gtopt_diagram*", "gtopt_field_extractor*", "gtopt_check_lp*", "gtopt_check_output*", "gtopt_check_pampl*", "gtopt_compress_lp*", "gtopt_check_json*", "gtopt_check_solvers*", "gtopt_check_topology*", "gtopt_config*", "gtopt_check_fingerprint*", "gtopt_sealed*", "gtopt_expand*", "gtopt_shared*", "igtopt*", "nrel2gtopt*", "nrel118_to_gtopt*", "plp2gtopt*", "plp_compress_case*", "plexos_compress_case*", "plexos2gtopt*", "pp2gtopt*", "gtopt2pp*", "rtsgmlc2gtopt*", "rts_gmlc_to_gtopt*", "run_gtopt*", "gtopt_monitor*", "ts2gtopt*", "cen_demanda*", "gtopt_results_summary*", "gtopt_pricing_uplift*", "gtopt_cost_recovery*", "gtopt_timeseries_export*", "sddp2gtopt*", "gtopt2sddp*", "gtopt2plp*", "gtopt2plexos*", "gasnet2gtopt*", "psse2gtopt*", "opendss2gtopt*", "gtopt2opendss*", "gtopt_canonical_feed*", "gtopt_marginal_units*", "cen2gtopt*", "gtopt_operators*", "gtopt_reduce_network*", "gtopt2pbi*", "sienna2gtopt*", "cucdata2gtopt*", "dlr2gtopt*", "re2gtopt*", "tcheby2gtopt*", "mpdist2gtopt*", "gtopt_private_eval*", "gtopt_emission_dual*", "gtopt_opsim*", "gtopt_sced*", "gtopt_daily*", "gtopt_mcp*", "gtopt_unit_study*", "gtopt_weather*", "infotec2gtopt*"]
 
 [tool.setuptools.package-data]
 # Non-Python assets that must ship in wheels (pip install ./scripts).
@@ -226,11 +272,14 @@ include = ["gtopt_compare*", "gtopt_compare_runs*", "gtopt_usage*", "gtopt_check
 #   defaults, the CEN-Chile
 #   emissions overlay (emissions/cen_chile.json) and the CEN cogen
 #   reference list (cogen/cen_chile_cogen.csv) and the per-country
-#   regulatory defaults (countries/<cc>.toml).
+#   regulatory defaults (countries/<cc>.toml), and the byte copy of
+#   share/gtopt/gtopt-defaults.conf (gtopt-defaults.conf, the built-in
+#   option defaults).
 # opendss2gtopt/data: VAD study parameter set (vad_params.json, public
 #   CNE / NTD / NREL sources with URLs and date).
 # plexos2gtopt/data: PLEXOS-HARD user-constraint list
-#   (cen_pcp_hard_ucs.txt) — without it ~100 CEN UCs turn soft.
+#   (cen_pcp_hard_ucs.txt) — without it ~100 CEN UCs turn soft;
+#   CEN line lifts of the cen source profile (cen_line_lifts.json).
 # {plexos2gtopt,plp2gtopt}/solvers: curated solver param files copied
 #   next to every converted case.
 # gtopt_operators/<op>/sources.toml: per-operator data-source registries
@@ -239,9 +288,10 @@ include = ["gtopt_compare*", "gtopt_compare_runs*", "gtopt_usage*", "gtopt_check
 #   servers omit from their TLS chain (gtopt_operators.tls).
 # gtopt_expand/templates: PAMPL/TSON templates + RoR / pmin-as-flowright
 #   whitelists (also the default for plp2gtopt --ror-as-reservoirs).
-"gtopt_shared" = ["data/*.json", "data/emissions/*.json", "data/cogen/*.csv", "data/countries/*.toml"]
-"plexos2gtopt" = ["data/*.txt", "solvers/*.prm", "solvers/*.opts"]
+"gtopt_shared" = ["data/*.json", "data/*.conf", "data/emissions/*.json", "data/cogen/*.csv", "data/countries/*.toml", "data/social_costs/*.json", "data/social_costs/*.csv"]
+"plexos2gtopt" = ["data/*.txt", "data/*.json", "solvers/*.prm", "solvers/*.opts"]
 "opendss2gtopt" = ["data/*.json"]
+"infotec2gtopt" = ["templates/*.csv"]
 "plp2gtopt" = ["solvers/*.prm", "solvers/*.opts"]
 "gasnet2gtopt" = ["cases/*.json", "cases/literature/*.json", "cases/literature/*.md"]
 "gtopt_operators.aemo" = ["sources.toml"]
@@ -265,12 +315,14 @@ testpaths = [
     "gtopt_compare/tests",
     "gtopt_compare_runs/tests",
     "gtopt_usage/tests",
+    "gtopt_cuts/tests",
     "cvs2parquet/tests",
     "gtopt_diagram/tests",
     "gtopt_field_extractor/tests",
     "gtopt_check_lp/tests",
     "gtopt_compress_lp/tests",
     "gtopt_check_fingerprint/tests",
+    "gtopt_sealed/tests",
     "gtopt_check_json/tests",
     "gtopt_check_topology/tests",
     "gtopt_check_pampl/tests",
@@ -282,6 +334,12 @@ testpaths = [
     "gtopt_pricing_uplift/tests",
     "gtopt_cost_recovery/tests",
     "gtopt_private_eval/tests",
+    "gtopt_mcp/tests",
+    "gtopt_unit_study/tests",
+    "gtopt_emission_dual/tests",
+    "gtopt_sced/tests",
+    "gtopt_opsim/tests",
+    "gtopt_daily/tests",
     "gtopt_timeseries_export/tests",
     "gtopt2pp/tests",
     "gtopt2pbi/tests",
@@ -312,11 +370,14 @@ testpaths = [
     "cucdata2gtopt/tests",
     "dlr2gtopt/tests",
     "re2gtopt/tests",
+    "gtopt_weather/tests",
+    "infotec2gtopt/tests",
     "cen_demanda/tests",
-    "nrel118_to_gtopt/tests",
-    "rts_gmlc_to_gtopt/tests",
+    "nrel2gtopt/tests",
+    "rtsgmlc2gtopt/tests",
     "plp_compress_case/tests",
     "tcheby2gtopt/tests",
+    "mpdist2gtopt/tests",
     "tests",
 ]
 addopts = "-v --import-mode=importlib -n auto"
@@ -341,8 +402,10 @@ source = [
     "gtopt2pbi",
     "gtopt2pp",
     "gtopt_canonical_feed",
+    "infotec2gtopt",
     "gtopt_check_cases",
     "gtopt_check_fingerprint",
+    "gtopt_sealed",
     "gtopt_check_json",
     "gtopt_check_lp",
     "gtopt_check_output",
@@ -352,22 +415,30 @@ source = [
     "gtopt_compare",
     "gtopt_compare_runs",
     "gtopt_usage",
+    "gtopt_cuts",
     "gtopt_compress_lp",
     "gtopt_config",
     "gtopt_diagram",
     "gtopt_expand",
     "gtopt_field_extractor",
     "gtopt_marginal_units",
+    "gtopt_mcp",
     "gtopt_monitor",
     "gtopt_operators",
     "gtopt_pricing_uplift",
     "gtopt_cost_recovery",
     "gtopt_private_eval",
+    "gtopt_unit_study",
+    "gtopt_emission_dual",
+    "gtopt_opsim",
+    "gtopt_daily",
     "gtopt_reduce_network",
+    "gtopt_sced",
     "gtopt_results_summary",
     "gtopt_shared",
     "gtopt_timeseries_export",
     "igtopt",
+    "nrel2gtopt",
     "nrel118_to_gtopt",
     "plexos2gtopt",
     "plexos_compress_case",
@@ -378,6 +449,8 @@ source = [
     "opendss2gtopt",
     "gtopt2opendss",
     "re2gtopt",
+    "rtsgmlc2gtopt",
+    "gtopt_weather",
     "rts_gmlc_to_gtopt",
     "run_gtopt",
     "sddp2gtopt",
@@ -387,6 +460,7 @@ source = [
     "gasnet2gtopt",
     "sienna2gtopt",
     "tcheby2gtopt",
+    "mpdist2gtopt",
     "ts2gtopt",
 ]
 omit = ["*/test*", "*/tests/*", "*/__pycache__/*", "*/venv/*"]
@@ -416,32 +490,19 @@ total_min = 95.0
 profile = "black"
 line_length = 88
 skip_gitignore = true
-known_first_party = ["cucdata2gtopt", "cvs2parquet", "dlr2gtopt", "re2gtopt", "gtopt_check_cases", "gtopt_compare", "gtopt_compare_runs", "gtopt_usage", "gtopt_diagram", "gtopt_field_extractor", "gtopt2pp", "gtopt2pbi", "gtopt_check_json", "gtopt_check_lp", "gtopt_check_output", "gtopt_check_pampl", "gtopt_check_solvers", "gtopt_compress_lp", "gtopt_config", "gtopt_check_fingerprint", "gtopt_expand", "gtopt_pricing_uplift", "gtopt_cost_recovery", "gtopt_results_summary", "gtopt_timeseries_export", "igtopt", "plp2gtopt", "plp_compress_case", "plexos_compress_case", "plexos2gtopt", "pp2gtopt", "run_gtopt", "gtopt_monitor", "sddp2gtopt", "gtopt2sddp", "gtopt2plp", "gtopt2plexos", "gasnet2gtopt", "psse2gtopt", "opendss2gtopt", "gtopt2opendss", "ts2gtopt", "gtopt_canonical_feed", "gtopt_marginal_units", "cen2gtopt", "gtopt_operators", "gtopt_reduce_network", "tcheby2gtopt", "gtopt_private_eval"]
+known_first_party = ["gtopt_cuts", "cucdata2gtopt", "cvs2parquet", "dlr2gtopt", "re2gtopt", "gtopt_check_cases", "gtopt_compare", "gtopt_compare_runs", "gtopt_usage", "gtopt_diagram", "gtopt_field_extractor", "gtopt2pp", "gtopt2pbi", "gtopt_check_json", "gtopt_check_lp", "gtopt_check_output", "gtopt_check_pampl", "gtopt_check_solvers", "gtopt_compress_lp", "gtopt_config", "gtopt_check_fingerprint", "gtopt_sealed", "gtopt_expand", "gtopt_pricing_uplift", "gtopt_cost_recovery", "gtopt_results_summary", "gtopt_timeseries_export", "igtopt", "plp2gtopt", "plp_compress_case", "plexos_compress_case", "plexos2gtopt", "pp2gtopt", "run_gtopt", "gtopt_monitor", "sddp2gtopt", "gtopt2sddp", "gtopt2plp", "gtopt2plexos", "gasnet2gtopt", "psse2gtopt", "opendss2gtopt", "gtopt2opendss", "ts2gtopt", "gtopt_canonical_feed", "gtopt_marginal_units", "cen2gtopt", "gtopt_operators", "gtopt_reduce_network", "tcheby2gtopt", "mpdist2gtopt", "gtopt_private_eval", "gtopt_emission_dual", "gtopt_opsim", "gtopt_sced", "gtopt_daily", "gtopt_mcp", "gtopt_unit_study", "gtopt_weather", "infotec2gtopt"]
 
 [tool.ruff]
 line-length = 88
 
 [tool.ruff.lint]
 # S = flake8-bandit (security), B = flake8-bugbear.  Reviewed baseline:
-# the rules below are ignored repo-wide on purpose; everything else is
-# fixed or carries a line-level ``# noqa: <code>`` with its reason.
+# nothing is ignored repo-wide except E501.  Every remaining S finding
+# carries a line-level ``# noqa: <code> - <reason>`` (assert used for
+# type narrowing, subprocess with an argument list and no shell, a tool
+# resolved on PATH by design, ...).
 select = ["E", "F", "W", "S", "B"]
-ignore = [
-    "E501",
-    # assert is used for invariants / type narrowing, not for security
-    # checks (which raise explicit exceptions).
-    "S101",
-    # subprocess with an argument list (no shell) is the safe form; every
-    # call site passes a list.
-    "S603",
-    # External tools (gtopt, mdb-export, dot, ...) are resolved on PATH by
-    # design; GTOPT_BIN and friends override.
-    "S607",
-    # zip() without strict= keeps the pre-3.10 truncating semantics the
-    # code was written for (same behaviour as the >=3.8 target, where the
-    # rule does not apply).
-    "B905",
-]
+ignore = ["E501"]
 
 [tool.ruff.lint.per-file-ignores]
 # Tests use fixed fixture paths, dummy credentials, pickles of their own
@@ -449,6 +510,8 @@ ignore = [
 "**/tests/**" = ["S", "B"]
 "**/test_*.py" = ["S", "B"]
 "**/conftest.py" = ["S", "B"]
+# pytest helper library (imported only by tests): asserts are the API.
+"gtopt_shared/testing/**" = ["S101"]
 
 [tool.ruff.lint.flake8-bugbear]
 # Frozen (immutable) default factories are safe as argument defaults.
@@ -556,7 +619,9 @@ module = [
     "gtopt2plexos.*",
     "gtopt_compare_runs.*",
     "gtopt_usage.*",
+    "gtopt_cuts.*",
     "gtopt_writer.*",
+    "gtopt_opsim.*",
 ]
 check_untyped_defs = true
 disallow_any_generics = true

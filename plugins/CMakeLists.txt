@@ -154,6 +154,35 @@ else()
   message(STATUS "Solver plugin: SCIP skipped (SCIP not found; set SCIP_ROOT_DIR or -DGTOPT_DISABLE_SCIP=ON to silence)")
 endif()
 
+# ---- Ipopt NLP plugin (libgtopt_nlp_ipopt.so; AC-OPF `ac_opf_solver = ipopt`) ----
+# Optional.  Ipopt (EPL-2.0) is linked dynamically into the plugin only.
+# Found by pkg-config `ipopt` (Ubuntu coinor-libipopt-dev, or a prefix in
+# IPOPT_ROOT_DIR / PKG_CONFIG_PATH).  Disable with -DGTOPT_DISABLE_IPOPT=ON.
+
+option(GTOPT_DISABLE_IPOPT "Do not build the Ipopt NLP plugin" OFF)
+if(NOT GTOPT_DISABLE_IPOPT)
+  find_package(PkgConfig QUIET)
+  if(PKG_CONFIG_FOUND)
+    if(IPOPT_ROOT_DIR OR DEFINED ENV{IPOPT_ROOT_DIR})
+      set(_ipopt_root "${IPOPT_ROOT_DIR}")
+      if(NOT _ipopt_root)
+        set(_ipopt_root "$ENV{IPOPT_ROOT_DIR}")
+      endif()
+      set(ENV{PKG_CONFIG_PATH} "${_ipopt_root}/lib/pkgconfig:$ENV{PKG_CONFIG_PATH}")
+    endif()
+    pkg_check_modules(IPOPT QUIET IMPORTED_TARGET "ipopt >= 3.14")
+  endif()
+endif()
+if(GTOPT_STATIC_BUILD)
+  message(STATUS "NLP plugin: Ipopt skipped (sealed build loads no module)")
+elseif(IPOPT_FOUND AND TARGET PkgConfig::IPOPT)
+  set(IPOPT_LINK_LIBRARIES PkgConfig::IPOPT)
+  message(STATUS "NLP plugin: Ipopt enabled (${IPOPT_VERSION} at ${IPOPT_PREFIX})")
+  add_subdirectory(ipopt)
+else()
+  message(STATUS "NLP plugin: Ipopt skipped (pkg-config ipopt >= 3.14 not found; install coinor-libipopt-dev or set IPOPT_ROOT_DIR)")
+endif()
+
 if(highs_FOUND OR HIGHS_FOUND)
   # Config-mode sets the highs::highs imported target.
   # Legacy Find-module mode sets HIGHS_INCLUDE_DIRS / HIGHS_LIBRARIES.
@@ -190,4 +219,21 @@ if(highs_FOUND OR HIGHS_FOUND)
   add_subdirectory(highs)
 else()
   message(STATUS "Solver plugin: HiGHS skipped (HiGHS not found; set CMAKE_PREFIX_PATH)")
+endif()
+
+# ---- Sparse LU backends (libgtopt_sparse_lu_*.so, see sparse_lu.hpp) ----
+# Not in a sealed build: it loads no module (builtin / Eigen LU only).
+if(NOT GTOPT_STATIC_BUILD)
+  add_subdirectory(sparse_lu)
+endif()
+
+# ---- Build provenance: solver libraries the plugins link ----
+gtopt_provenance_dependency(highs VERSION_VARS HIGHS_VERSION highs_VERSION)
+gtopt_provenance_dependency(cplex VERSION_VARS CPLEX_VERSION)
+gtopt_provenance_dependency(cuopt VERSION_VARS CUOPT_VERSION_FULL CUOPT_VERSION)
+gtopt_provenance_dependency(scip VERSION_VARS SCIP_VERSION)
+
+# ---- Sealed static build: the table of built-in solver backends ----
+if(GTOPT_STATIC_BUILD)
+  gtopt_finalize_builtin_solvers()
 endif()

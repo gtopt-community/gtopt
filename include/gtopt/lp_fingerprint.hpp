@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <map>
 #include <string>
 #include <string_view>
@@ -55,9 +56,48 @@ struct FingerprintStats
   std::map<std::string, size_t> rows_by_class;
 };
 
+/// Merkle digest of the values (bounds, costs, coefficients, RHS) of one
+/// element `(class, uid)`: SHA-256 over its columns and rows in build
+/// order, each keyed by its LP label (`class_variable_uid_ctx...`), with
+/// the coefficients of a row sorted by the label of their column.
+/// `exact` hashes the IEEE-754 bit patterns, `rounded` the values printed
+/// with 12 significant digits (insensitive to last-bit noise).
+struct FingerprintElementDigest
+{
+  Uid uid {unknown_uid};
+  std::size_t cols {0};
+  std::size_t rows {0};
+  std::string exact;
+  std::string rounded;
+};
+
+/// Per-class Merkle node: SHA-256 over the `uid:digest\n` lines of its
+/// elements (uid ascending), for both variants.
+struct FingerprintClassDigest
+{
+  std::string class_name;
+  std::string exact;
+  std::string rounded;
+  std::vector<FingerprintElementDigest> elements;
+};
+
+/// Nonzero count of one (row class, column class) pair.
+struct FingerprintIncidence
+{
+  std::string row_class;
+  std::string col_class;
+  std::size_t nnz {0};
+
+  auto operator<=>(const FingerprintIncidence&) const = default;
+};
+
 /// Complete LP fingerprint for one LP phase.
 struct LpFingerprint
 {
+  /// Depth computed (see IntegrityOptions::fingerprint_level); the JSON
+  /// file is version 1 for level 1 and version 2 above.
+  int level {1};
+
   // ── Structural (used for comparison) ────────────────────────────────────
   std::vector<FingerprintEntry> col_template;  ///< sorted, unique
   std::vector<FingerprintEntry> row_template;  ///< sorted, unique
@@ -69,7 +109,27 @@ struct LpFingerprint
 
   // ── Stats (informational only) ──────────────────────────────────────────
   FingerprintStats stats;
+
+  // ── Level 2: incidence + value Merkle tree ──────────────────────────────
+  std::vector<FingerprintIncidence> incidence;  ///< sorted
+  std::vector<FingerprintClassDigest> value_classes;  ///< by class name
+  std::string values_exact;  ///< root: SHA-256 of `class:digest\n` lines
+  std::string values_rounded;
+
+  // ── Level 3: exact hash of the flat LP handed to the solver ─────────────
+  std::string flat_hash;
+  std::size_t flat_nnz {0};
 };
+
+struct FlatLinearProblem;
+
+/// Level-3 digest: SHA-256 over the flat LP exactly as loaded into the
+/// solver (dimensions, column-major matrix, bounds, objective, integer
+/// columns, scale factors and objective scale), raw little-endian bytes.
+[[nodiscard]] std::string flat_lp_hash(const FlatLinearProblem& flat);
+
+/// Compact JSON object of the cell's hashes, for the run manifest.
+[[nodiscard]] std::string fingerprint_summary_json(const LpFingerprint& fp);
 
 // sha256_hex() (FIPS 180-4) lives in <gtopt/sha256.hpp>, included below
 // for the callers that used it from here.
@@ -82,14 +142,16 @@ struct LpFingerprint
 /// Compute the LP fingerprint from raw LP columns and rows.
 /// @param cols  Vector of SparseCol (from LinearProblem)
 /// @param rows  Vector of SparseRow (from LinearProblem)
+/// @param level 1 = structural template only (default); >= 2 also
+///              computes the incidence and the value Merkle tree.
 [[nodiscard]] auto compute_lp_fingerprint(const std::vector<SparseCol>& cols,
-                                          const std::vector<SparseRow>& rows)
-    -> LpFingerprint;
+                                          const std::vector<SparseRow>& rows,
+                                          int level = 1) -> LpFingerprint;
 
 /// Same, from `LinearProblem`'s stable row / column storage.
 [[nodiscard]] auto compute_lp_fingerprint(const StableVector<SparseCol>& cols,
-                                          const StableVector<SparseRow>& rows)
-    -> LpFingerprint;
+                                          const StableVector<SparseRow>& rows,
+                                          int level = 1) -> LpFingerprint;
 
 /// Write an LP fingerprint to a JSON file.
 /// @param fingerprint  The fingerprint to serialize

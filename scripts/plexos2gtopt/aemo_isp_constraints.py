@@ -555,7 +555,7 @@ def _emit_purchasers(view: CaseView, opts: ConstraintOptions) -> None:
                     "lmax": "lmax",
                 }
             )
-            assert p.fixed is not None
+            assert p.fixed is not None  # noqa: S101 - invariant / type narrowing
             view.sched[("Demand", "lmax")][uid] = p.fixed
         elif opts.h2_model == "native":
             item: dict[str, Any] = {
@@ -760,7 +760,7 @@ def _add_term(  # pylint: disable=too-many-branches,too-many-return-statements
             units = res.scalar(parent, "Units", view.day0, default=0.0) or 0.0
             cap = res.scalar(parent, "Max Capacity", view.day0, default=0.0) or 0.0
             mw = units * cap + view.aug_built.get(parent, 0.0)
-            assert ev.const is not None
+            assert ev.const is not None  # noqa: S101 - invariant / type narrowing
             ev.const += np.asarray(c) * mw
             ev.dropped["capacity_folded" if mw else "capacity_zero"] += 1
             return
@@ -817,7 +817,7 @@ def _add_term(  # pylint: disable=too-many-branches,too-many-return-statements
                 )
                 ev.dropped["capacity_variable"] += 1
                 return
-            assert ev.const is not None
+            assert ev.const is not None  # noqa: S101 - invariant / type narrowing
             ev.const += np.asarray(c) * units * pmax
             ev.dropped["capacity_folded" if units * pmax else "capacity_zero"] += 1
             return
@@ -863,7 +863,7 @@ def _add_term(  # pylint: disable=too-many-branches,too-many-return-statements
         if load is None:
             ev.dropped["object_not_in_case"] += 1
             return
-        assert ev.const is not None
+        assert ev.const is not None  # noqa: S101 - invariant / type narrowing
         ev.const += np.asarray(c) * load
         ev.dropped["node_load_folded"] += 1
         return
@@ -873,7 +873,7 @@ def _add_term(  # pylint: disable=too-many-branches,too-many-return-statements
             ev.dropped["object_not_in_case"] += 1
             return
         if p.kind == "fixed":
-            assert ev.const is not None and p.fixed is not None
+            assert ev.const is not None and p.fixed is not None  # noqa: S101 - invariant / type narrowing
             ev.const += np.asarray(c) * p.fixed
             ev.fixed_loads.append((name, float(np.max(c))))
             ev.dropped["fixed_load_folded"] += 1
@@ -894,7 +894,7 @@ def _add_term(  # pylint: disable=too-many-branches,too-many-return-statements
         # unadjusted ``heat_rate`` (which also drives the fuel cost), so
         # the terms are spelled out per generator.
         for g in sorted(users, key=lambda u: u.name):
-            assert g.heat_rate is not None
+            assert g.heat_rate is not None  # noqa: S101 - invariant / type narrowing
             k = g.heat_rate / max(1.0 - g.aux, _EPS)
             ev.terms.append(
                 Term(
@@ -1099,7 +1099,7 @@ def _capacity_constraint(
     if row is None or row.data_file is not None:
         groups[group]["skipped: no RHS live in the window"] += 1
         return None
-    assert ev.const is not None
+    assert ev.const is not None  # noqa: S101 - invariant / type narrowing
     if any(isinstance(t.coef, np.ndarray) for t in ev.terms):
         groups[group]["skipped: time-varying capacity coefficient"] += 1
         return None
@@ -1141,7 +1141,7 @@ def _to_user_constraint(  # pylint: disable=too-many-return-statements,too-many-
 ) -> dict[str, Any] | None:
     """Translate an evaluated constraint into a gtopt UserConstraint."""
     op = SENSE_OP.get(ev.sense, "<=")
-    assert ev.const is not None
+    assert ev.const is not None  # noqa: S101 - invariant / type narrowing
     desc = f"PLEXOS Constraint '{ev.name}' [{ev.category}], {ev.rhs_kind}"
     uc: dict[str, Any] = {"name": f"isp_{_slug(ev.name)}", "description": desc}
     if ev.rhs_kind in PERIOD_RHS:
@@ -1245,7 +1245,7 @@ def _constant_only(
     ev: EvalConstraint, rhs: float, groups: dict[str, Counter[str]]
 ) -> None:
     """A constraint with no variable term left: check it, never emit it."""
-    assert ev.const is not None
+    assert ev.const is not None  # noqa: S101 - invariant / type narrowing
     ok = {
         -1: 0.0 <= rhs + 1e-6,
         0: abs(rhs) <= 1e-6,
@@ -1552,13 +1552,13 @@ def build_rez_buses(  # pylint: disable=too-many-locals,too-many-branches,too-ma
             prof = view.res.hourly(
                 _constraint_oid(view, ev.name), ev.rhs_kind, view.day0, view.days
             )
-            assert prof is not None and ev.const is not None
+            assert prof is not None and ev.const is not None  # noqa: S101 - invariant / type narrowing
             from .aemo_isp import _fill_nan_from_day_neighbours  # pylint: disable=import-outside-toplevel
 
             const = ev.const.copy()
             for pname, c in ev.fixed_loads:
                 fixed = view.purchasers[pname].fixed
-                assert fixed is not None
+                assert fixed is not None  # noqa: S101 - invariant / type narrowing
                 const -= c * fixed  # the fixed load moves to the REZ bus
                 elems.add(("Purchaser", pname))
             limits[side] = _fill_nan_from_day_neighbours(prof) - const

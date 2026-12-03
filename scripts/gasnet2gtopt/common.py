@@ -250,7 +250,6 @@ def planning_skeleton(nblocks: int) -> dict[str, Any]:
                 "use_single_bus": False,
                 "use_kirchhoff": True,
                 "scale_objective": 1000,
-                "demand_fail_cost": 1000,
             },
         },
         "simulation": {

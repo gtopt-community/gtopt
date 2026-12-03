@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -23,10 +24,16 @@
 
 #include <daw/daw_read_file.h>
 #include <daw/json/daw_json_link.h>
+#include <gtopt/confidential_mode.hpp>
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/json/json_parse_policy.hpp>
 #include <gtopt/json/json_planning.hpp>
+#include <gtopt/json/json_strict.hpp>
 #include <gtopt/json_canonicalize.hpp>
+#include <gtopt/path_sandbox.hpp>
+#include <gtopt/run_manifest.hpp>
+#include <gtopt/sealed_file.hpp>
+#include <sodium.h>
 #include <spdlog/spdlog.h>
 #include <spdlog/stopwatch.h>
 
@@ -47,7 +54,30 @@ namespace
     bool verbose)
 {
   std::filesystem::path fpath(planning_file);
+  // A sealed planning file is named explicitly (`delta.json.gtseal`) or
+  // found next to a missing plaintext one (`-s delta` -> delta.json.gtseal).
+  if (fpath.extension() == seal::file_suffix) {
+    if (!std::filesystem::exists(fpath) && input_directory.has_value()) {
+      auto alt =
+          std::filesystem::path(input_directory.value()) / fpath.filename();
+      if (std::filesystem::exists(alt)) {
+        fpath = std::move(alt);
+      }
+    }
+    return fpath;
+  }
   fpath.replace_extension(".json");
+  const auto sealed_twin = [](const std::filesystem::path& p)
+  {
+    auto s = p;
+    s += seal::file_suffix;
+    return s;
+  };
+  if (!std::filesystem::exists(fpath)
+      && std::filesystem::exists(sealed_twin(fpath)))
+  {
+    return sealed_twin(fpath);
+  }
 
   if (!std::filesystem::exists(fpath) && input_directory.has_value()) {
     auto alt =
@@ -105,9 +135,58 @@ namespace
       context.push_back(c);
     }
   }
+  // Under a path sandbox the file may belong to another tenant: report the
+  // position only, never its bytes.
+  if (path_sandbox_active()) {
+    result +=
+        std::format(" \nlocation: near line: {} col: {}", line_no, col_no);
+    return result;
+  }
   result += std::format(
       " \nlocation: near line: {} col: {}\n\"{}\"", line_no, col_no, context);
   return result;
+}
+
+/// Decrypt a sealed planning file in memory and parse it.  Errors never
+/// echo the document (no context snippet, as under a path sandbox).
+[[nodiscard]] std::expected<Planning, std::string> parse_sealed_planning_file(
+    const std::filesystem::path& fpath, std::string_view enforce_dialect)
+{
+  auto name = fpath.filename();
+  name.replace_extension();  // drop .gtseal
+  const auto role = std::format("planning:{}", name.string());
+  auto plain = ConfidentialMode::instance().open_sealed(
+      fpath,
+      role,
+      manifest_role::planning_json,
+      "json",
+      std::numeric_limits<std::size_t>::max() / 2);
+  if (!plain) {
+    return std::unexpected(std::move(plain.error()));
+  }
+  spdlog::info("  Parsing sealed input file {}", fpath.string());
+  auto canonical = canonicalize_json_keys((*plain)->view(), enforce_dialect);
+  const auto wipe = [&canonical]
+  { ::sodium_memzero(canonical.data(), canonical.size()); };
+  if (auto err = validate_json_input(
+          canonical, JsonStrictRoot::planning, /*redact=*/true))
+  {
+    wipe();
+    return std::unexpected(std::format(
+        "Invalid JSON in sealed file '{}' {}", fpath.string(), *err));
+  }
+  try {
+    auto plan = daw::json::from_json<Planning>(json_document(canonical),
+                                               StrictParsePolicy);
+    wipe();
+    return plan;
+  } catch (const daw::json::json_exception& jex) {
+    wipe();
+    return std::unexpected(
+        std::format("JSON parsing error in sealed file '{}': reason: {}",
+                    fpath.string(),
+                    jex.reason()));
+  }
 }
 
 }  // namespace
@@ -119,8 +198,10 @@ Planning parse_planning_json(std::string_view json_content)
   // before the strict daw::json parser sees the document.  See
   // include/gtopt/json_canonicalize.hpp and
   // docs/analysis/naming-conventions.md §9 / §10.
-  const auto canonical = canonicalize_json_keys(json_content);
-  return daw::json::from_json<Planning>(canonical, StrictParsePolicy);
+  auto canonical = canonicalize_json_keys(json_content);
+  check_json_strict(canonical, JsonStrictRoot::planning, "<input>");
+  return daw::json::from_json<Planning>(json_document(canonical),
+                                        StrictParsePolicy);
 }
 
 std::expected<Planning, std::string> parse_planning_files(
@@ -140,6 +221,17 @@ std::expected<Planning, std::string> parse_planning_files(
             std::format("Input file '{}' does not exist", fpath.string()));
       }
 
+      if (auto ok = sandbox_check(fpath, SandboxAccess::read); !ok) {
+        return std::unexpected(ok.error());
+      }
+      if (fpath.extension() == seal::file_suffix) {
+        auto sealed = parse_sealed_planning_file(fpath, enforce_dialect);
+        if (!sealed) {
+          return std::unexpected(std::move(sealed.error()));
+        }
+        my_planning.merge(std::move(*sealed));
+        continue;
+      }
       const auto json_result = daw::read_file(fpath.string());
 
       if (!json_result) {
@@ -148,6 +240,7 @@ std::expected<Planning, std::string> parse_planning_files(
       }
 
       spdlog::info("  Parsing input file {}", fpath.string());
+      record_input_file(manifest_role::planning_json, fpath);
 
       // `canonical` must outlive the catch block: `daw::json::json_exception`
       // carries raw pointers into the buffer it was parsed from, and
@@ -156,12 +249,22 @@ std::expected<Planning, std::string> parse_planning_files(
       // pre-canonicalisation source) made daw's `to_formatted_string`
       // segfault when the canonicalisation shifted byte offsets — see the
       // `BAT_ALICANTO` reproducer on the `plp_2y` case (gtopt-cases).
-      const auto canonical =
+      auto canonical =
           canonicalize_json_keys(json_result.value(), enforce_dialect);
+      if (auto err = validate_json_input(
+              canonical, JsonStrictRoot::planning, path_sandbox_active()))
+      {
+        return std::unexpected(
+            std::format("Invalid JSON in file '{}' {}", fpath.string(), *err));
+      }
       try {
-        auto plan =
-            daw::json::from_json<Planning>(canonical, StrictParsePolicy);
+        auto plan = daw::json::from_json<Planning>(json_document(canonical),
+                                                   StrictParsePolicy);
         my_planning.merge(std::move(plan));
+        // A plaintext planning file may name the decrypt key of the
+        // sealed planning files listed after it (lowest precedence).
+        ConfidentialMode::instance().offer_options(
+            my_planning.options.integrity_options);
       } catch (const daw::json::json_exception& jex) {
         return std::unexpected(
             std::format("JSON parsing error in file '{}': {}",
@@ -193,6 +296,9 @@ PlanningDirectoryPeek peek_planning_directories(
           planning_file, input_directory, /*verbose=*/false);
       if (!std::filesystem::exists(fpath)) {
         continue;  // parse_planning_files reports the missing file later
+      }
+      if (!sandbox_check(fpath, SandboxAccess::read)) {
+        continue;  // parse_planning_files reports the violation later
       }
       const auto json_result = daw::read_file(fpath.string());
       if (!json_result) {

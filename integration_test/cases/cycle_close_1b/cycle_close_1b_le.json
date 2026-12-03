@@ -1,0 +1,128 @@
+{
+  "options": {
+    "annual_discount_rate": 0.0,
+    "input_directory": ".",
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "model_options": {
+      "use_single_bus": true,
+      "scale_objective": 1,
+      "demand_fail_cost": 1000
+    }
+  },
+  "simulation": {
+    "block_array": [
+      {
+        "uid": 1,
+        "duration": 6
+      },
+      {
+        "uid": 2,
+        "duration": 6
+      },
+      {
+        "uid": 3,
+        "duration": 6
+      },
+      {
+        "uid": 4,
+        "duration": 6
+      },
+      {
+        "uid": 5,
+        "duration": 6
+      },
+      {
+        "uid": 6,
+        "duration": 6
+      },
+      {
+        "uid": 7,
+        "duration": 6
+      },
+      {
+        "uid": 8,
+        "duration": 6
+      }
+    ],
+    "stage_array": [
+      {
+        "uid": 1,
+        "first_block": 0,
+        "count_block": 4
+      },
+      {
+        "uid": 2,
+        "first_block": 4,
+        "count_block": 4
+      }
+    ],
+    "scenario_array": [
+      {
+        "uid": 1,
+        "probability_factor": 1
+      }
+    ]
+  },
+  "system": {
+    "name": "cycle_close_1b_le",
+    "bus_array": [
+      {
+        "uid": 1,
+        "name": "b1"
+      }
+    ],
+    "generator_array": [
+      {
+        "uid": 1,
+        "name": "g1",
+        "bus": 1,
+        "pmin": 0,
+        "pmax": 100,
+        "gcost": 50,
+        "capacity": 100
+      }
+    ],
+    "demand_array": [
+      {
+        "uid": 1,
+        "name": "d1",
+        "bus": 1,
+        "lmax": 10,
+        "capacity": 100
+      }
+    ],
+    "battery_array": [
+      {
+        "uid": 1,
+        "name": "BAT",
+        "bus": 1,
+        "input_efficiency": 0.95,
+        "output_efficiency": 0.95,
+        "emin": 0,
+        "emax": 100,
+        "eini": 50,
+        "capacity": 100,
+        "pmax_charge": [
+          [
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            20,
+            20,
+            20,
+            20
+          ]
+        ],
+        "pmax_discharge": 20,
+        "cycle_close": [
+          "le",
+          "equal"
+        ]
+      }
+    ]
+  }
+}

@@ -61,6 +61,17 @@ In quiet mode the tool:
 Quiet mode is used by the ``gtopt`` binary to run the diagnostic after an
 infeasibility event without risking a stall or a non-zero exit code.
 
+Solver timeout
+--------------
+Each solver may run ``--timeout`` seconds (config ``timeout``; default
+7200 s = 2 h; values above 7 days are clamped with a warning, values
+below 1 are rejected).  A solver that hits the budget is killed and
+reported as "<solver> stopped by timeout after N s (--timeout); no
+conflict/IIS obtained" -- never as a solver error or an infeasibility
+verdict -- and a final "Solver timeout" summary closes the console
+output and the ``--output`` report.  Exit code 3 then (0 with
+``--quiet``).
+
 Usage
 -----
 ::
@@ -80,10 +91,14 @@ Usage
 
 from __future__ import annotations
 
+import contextlib
+import io
 import logging
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
+
+from gtopt_shared.parallel import Task, detected_cores, resolve_workers, run_ordered
 
 # ---------------------------------------------------------------------------
 # Sub-module imports
@@ -103,6 +118,7 @@ from ._benchmark import (
 from ._checker import (
     _find_latest_error_lp,
     _format_iis_report,
+    _format_timeout_summary,
     _write_report,
 )
 from ._cli import _build_parser
@@ -133,6 +149,13 @@ from ._solvers import (
     run_local_cplex,  # noqa: F401  (re-exported for tests)
     run_local_highs_binary,  # noqa: F401  (re-exported for tests)
     run_all_solvers as _run_all_solvers,
+)
+from ._timeout import (
+    DEFAULT_SOLVER_TIMEOUT,
+    EXIT_SOLVER_TIMEOUT,
+    clamp_solver_timeout,
+    config_timeout,
+    find_solver_timeouts,
 )
 
 log = logging.getLogger(__name__)
@@ -253,12 +276,14 @@ def check_lp(  # pylint: disable=too-many-arguments
     barrier_eps: float = 0.0,
     email: str = "",
     neos_url: str = _NEOS_DEFAULT_URL,
-    timeout: int = 5,
+    timeout: int = DEFAULT_SOLVER_TIMEOUT,
     output_file: Optional[Path] = None,
     ai: Optional[AiOptions] = None,
     quiet: bool = False,
     no_neos: bool = False,
     full: bool = False,
+    presolve: bool = True,
+    threads: int = 0,
 ) -> int:
     """
     Run the full infeasibility analysis pipeline on *lp_path*.
@@ -295,7 +320,10 @@ def check_lp(  # pylint: disable=too-many-arguments
     neos_url:
         NEOS XML-RPC endpoint.
     timeout:
-        Maximum seconds to wait for any local/NEOS solver (default 5).
+        Maximum seconds each local/NEOS solver may run (default 7200,
+        clamped to 7 days).  A solver that hits it is reported as
+        "stopped by timeout" (never as a solver error) and the function
+        returns :data:`~._timeout.EXIT_SOLVER_TIMEOUT` (0 in quiet mode).
     output_file:
         If set, write the full report to this file (ANSI codes stripped).
     ai:
@@ -316,12 +344,21 @@ def check_lp(  # pylint: disable=too-many-arguments
         * Static-analysis exceptions produce a warning and return 0.
     no_neos:
         When True, skip NEOS submissions even if an e-mail is configured.
+    threads:
+        Solver threads for CPLEX and highspy (0 = automatic, all cores).
+    presolve:
+        Keep solver presolve on (default).  False (``--no-presolve``)
+        disables it before the IIS / conflict run, as older versions did.
 
     Returns
     -------
-    0 on success (or always in quiet mode), 1 on fatal error.
+    0 on success (or always in quiet mode), 1 on fatal error,
+    :data:`~._timeout.EXIT_SOLVER_TIMEOUT` (3) when a solver stopped by
+    timeout.
     """
     ai_opts = ai if ai is not None else AiOptions()
+    timeout = clamp_solver_timeout(timeout)
+    timeouts: list[tuple[str, int]] = []
 
     # Suppress NEOS by clearing the email when requested.  Using a local
     # variable avoids shadowing the caller's `email` parameter.
@@ -427,6 +464,8 @@ def check_lp(  # pylint: disable=too-many-arguments
                 email=filtered_email,
                 neos_url=neos_url,
                 timeout=timeout,
+                presolve=presolve,
+                threads=threads,
             )
         except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
             if quiet:
@@ -441,6 +480,7 @@ def check_lp(  # pylint: disable=too-many-arguments
         screen_report, ai_report = _format_iis_report(solver_name, ok, out, full=full)
         print(screen_report)
         report_parts.append(ai_report)
+        timeouts = find_solver_timeouts(out)
 
         # Quiet mode: when no local solver and no NEOS email, give targeted
         # advice.
@@ -497,9 +537,18 @@ def check_lp(  # pylint: disable=too-many-arguments
             else:
                 raise
 
+    # 4 -- Final timeout summary: printed last so it is never buried by
+    # fallback-solver or AI output.
+    if timeouts:
+        summary = _format_timeout_summary(timeouts)
+        print(summary)
+        report_parts.append(summary)
+
     if output_file:
         _write_report(output_file, report_parts)
 
+    if timeouts and not quiet:
+        return EXIT_SOLVER_TIMEOUT
     return 0
 
 
@@ -577,7 +626,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         args.solver if args.solver is not None else cfg.get("solver", "auto")
     )
     effective_timeout = (
-        args.timeout if args.timeout is not None else int(cfg.get("timeout", "5"))
+        args.timeout
+        if args.timeout is not None
+        else config_timeout(cfg.get("timeout", str(DEFAULT_SOLVER_TIMEOUT)))
     )
     effective_neos_url = (
         args.solver_url
@@ -648,13 +699,32 @@ def main(argv: Optional[list[str]] = None) -> int:
             )
             return 1
         print(f"Auto-selected LP file: {_c(_BOLD, str(lp_path))}")
-    elif args.lp_file is not None:
-        lp_path = Path(args.lp_file)
+    elif len(args.lp_file or []) > 1:
+        lp_path = None
+    elif args.lp_file:
+        lp_path = Path(args.lp_file[0])
     else:
         parser.print_help()
         return 1
 
     output_file = Path(args.output) if args.output else None
+
+    if lp_path is None:
+        return _main_many(
+            args,
+            output_file,
+            effective_solver,
+            effective_email,
+            effective_neos_url,
+            effective_timeout,
+            AiOptions(
+                enabled=effective_ai_enabled,
+                provider=effective_ai_provider,
+                model=effective_ai_model,
+                prompt=effective_ai_prompt,
+                key=effective_ai_key,
+            ),
+        )
 
     # -- Benchmark mode --------------------------------------------------------
     if args.benchmark:
@@ -684,6 +754,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         quiet=args.quiet,
         no_neos=args.no_neos,
         full=args.full,
+        presolve=not args.no_presolve,
+        threads=args.threads,
         ai=AiOptions(
             enabled=effective_ai_enabled,
             provider=effective_ai_provider,
@@ -691,6 +763,117 @@ def main(argv: Optional[list[str]] = None) -> int:
             prompt=effective_ai_prompt,
             key=effective_ai_key,
         ),
+    )
+
+
+def combine_exit_codes(codes: list[int]) -> int:
+    """One exit code for several files: 1 (an error) beats
+    :data:`EXIT_SOLVER_TIMEOUT` beats 0."""
+    if 1 in codes:
+        return 1
+    if EXIT_SOLVER_TIMEOUT in codes:
+        return EXIT_SOLVER_TIMEOUT
+    return max(codes, default=0)
+
+
+def _check_one_captured(
+    lp_path: Path, use_color: bool, kwargs: dict[str, Any]
+) -> tuple[int, str, str]:
+    """Process worker: :func:`check_lp` of one file, its stdout / stderr
+    captured (the worker owns its streams, so nothing interleaves)."""
+    global _USE_COLOR  # noqa: PLW0603
+    _USE_COLOR = use_color
+    _col.USE_COLOR = use_color
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = check_lp(lp_path, **kwargs)
+    return code, out.getvalue(), err.getvalue()
+
+
+def check_many(
+    lp_paths: list[Path],
+    workers: int,
+    output_files: list[Path | None] | None = None,
+    **kwargs: Any,
+) -> int:
+    """:func:`check_lp` of every file of *lp_paths* (``output_files[i]``
+    is the ``output_file`` of file *i*); the combined exit code
+    (:func:`combine_exit_codes`).
+
+    ``workers`` <= 1: one after the other in this process (the serial
+    path).  Otherwise a bounded pool of PROCESSES -- the static analysis
+    is pure-Python parsing that holds the GIL, and each worker captures
+    its own stdout / stderr -- and the reports are printed whole, in
+    argument order.  ``threads=0`` (solver default: all cores) becomes
+    ``cores // workers`` per file so the solvers do not oversubscribe the
+    host.  No timeout besides the solver's own ``--timeout``."""
+    outs = output_files if output_files is not None else [None] * len(lp_paths)
+    if workers <= 1:
+        return combine_exit_codes(
+            [check_lp(p, output_file=o, **kwargs) for p, o in zip(lp_paths, outs)]
+        )
+    if not kwargs.get("threads"):
+        kwargs["threads"] = max(1, detected_cores() // workers)
+    tasks = [
+        Task(str(p), _check_one_captured, (p, _USE_COLOR, {**kwargs, "output_file": o}))
+        for p, o in zip(lp_paths, outs)
+    ]
+    codes = []
+    for code, out, err in run_ordered(tasks, workers, "process"):
+        sys.stdout.write(out)
+        sys.stdout.flush()
+        sys.stderr.write(err)
+        sys.stderr.flush()
+        codes.append(code)
+    return combine_exit_codes(codes)
+
+
+def _main_many(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    args: Any,
+    output_file: Path | None,
+    solver: str,
+    email: str,
+    neos_url: str,
+    timeout: int,
+    ai: AiOptions,
+) -> int:
+    """``gtopt_check_lp A.lp B.lp ...``: every file, ``--workers`` at a
+    time; ``--output R.txt`` writes one report per file,
+    ``R.<lp file name>.txt``.  ``--benchmark`` runs the files in turn."""
+    paths = [Path(p) for p in args.lp_file]
+    if args.benchmark:
+        for lp_path in paths:
+            print(f"\nBenchmarking: {_c(_BOLD, str(lp_path))}")
+            table = format_benchmark_table(
+                run_benchmark(lp_path, timeout=timeout), use_color=_USE_COLOR
+            )
+            print(table)
+        return 0
+    outs: list[Path | None] = [
+        None
+        if output_file is None
+        else output_file.with_name(f"{output_file.stem}.{p.name}{output_file.suffix}")
+        for p in paths
+    ]
+    return check_many(
+        paths,
+        resolve_workers(args.workers),
+        outs,
+        analyze_only=args.analyze_only,
+        solver=solver,
+        algo=args.algo or "",
+        optimal_eps=args.optimal_eps or 0.0,
+        feasible_eps=args.feasible_eps or 0.0,
+        barrier_eps=args.barrier_eps or 0.0,
+        email=email,
+        neos_url=neos_url,
+        timeout=timeout,
+        quiet=args.quiet,
+        no_neos=args.no_neos,
+        full=args.full,
+        presolve=not args.no_presolve,
+        threads=args.threads,
+        ai=ai,
     )
 
 

@@ -132,7 +132,35 @@ struct json_data_contract<ReserveZone>
                         jvtl_TBRealFieldSched>,
       json_variant_null<"drsurplus_cost",
                         OptTBRealFieldSched,
-                        jvtl_TBRealFieldSched>>;
+                        jvtl_TBRealFieldSched>,
+      json_variant_null<"reactive_req",
+                        OptTBRealFieldSched,
+                        jvtl_TBRealFieldSched>,
+      json_variant_null<"reactive_absorb_req",
+                        OptTBRealFieldSched,
+                        jvtl_TBRealFieldSched>,
+      json_variant_null<"reactive_cost",
+                        OptTBRealFieldSched,
+                        jvtl_TBRealFieldSched>,
+      json_string_null<"reactive_kind", OptName>,
+      json_variant_null<"fault_level_req",
+                        OptTBRealFieldSched,
+                        jvtl_TBRealFieldSched>,
+      json_variant_null<"fault_level_cost",
+                        OptTBRealFieldSched,
+                        jvtl_TBRealFieldSched>,
+      json_variant_null<"scr_min", OptTBRealFieldSched, jvtl_TBRealFieldSched>,
+      json_array_null<"ibr_generators",
+                      gtopt::Array<SingleId>,
+                      json_variant_no_name<SingleId, jvtl_SingleId>>,
+      json_variant_null<"fault_level_base",
+                        OptTBRealFieldSched,
+                        jvtl_TBRealFieldSched>,
+      json_array_null<"buses",
+                      gtopt::Array<SingleId>,
+                      json_variant_no_name<SingleId, jvtl_SingleId>>,
+      json_variant_null<"pilot_bus", OptSingleId, jvtl_SingleId>,
+      json_bool_null<"auto_calibrate", OptBool>>;
 
   constexpr static auto to_json_data(ReserveZone const& obj)
   {
@@ -164,7 +192,19 @@ struct json_data_contract<ReserveZone>
                                  obj.contingency_includes_reserve,
                                  obj.requirement_sense,
                                  obj.ursurplus_cost,
-                                 obj.drsurplus_cost);
+                                 obj.drsurplus_cost,
+                                 obj.reactive_req,
+                                 obj.reactive_absorb_req,
+                                 obj.reactive_cost,
+                                 obj.reactive_kind,
+                                 obj.fault_level_req,
+                                 obj.fault_level_cost,
+                                 obj.scr_min,
+                                 obj.ibr_generators,
+                                 obj.fault_level_base,
+                                 obj.buses,
+                                 obj.pilot_bus,
+                                 obj.auto_calibrate);
   }
 };
 

@@ -24,6 +24,20 @@ Revenues
 * **co2** — only when the carbon price is in the cash flow (the green
   tax is *not* in the marginal cost in Chile; default off, reported as a
   sensitivity).
+* **supply contract** (``supply_contract.enabled``; default off) — a
+  PPA / *licitación* contract: the customer pays the contract price for
+  the contracted withdrawals and the generator settles them at CMg in
+  the transfer balance (it buys them there; its own injections are
+  already sold at CMg in ``energy``):
+  ``contract_energy = p_E(y)·Σ w·h`` and ``contract_withdrawals_cmg =
+  −Σ CMg·w·h`` (CMg capped at the scarcity cap); with a capacity price
+  ``contract_capacity = p_P(y)·D_c·12·1000`` and
+  ``contract_capacity_withdrawals = −P_nudo·D_c·12·1000`` (the capacity
+  balance charges the customers' peak demand at the node price).
+  ``p(y) = p·(1 + indexation_pct)^(y−1)`` for ``years`` (None = life).
+  Withdrawal profile ``w``: ``flat`` (baseload), ``load`` (the case's
+  load shape: a distributor's regulated customers) or ``generation``
+  (pay-as-produced).
 
 Costs
 
@@ -50,20 +64,27 @@ Costs
 * **withdrawal_charges** — the prorata of operating overcosts, SSCC
   provision and green-tax compensations is paid by the withdrawals that
   supply final customers: ``rate × ppa_withdrawal_share × energy``
-  (default share 0: a merchant project selling to the spot market).
+  (default share 0: a merchant project selling to the spot market; the
+  contracted volume when ``supply_contract`` is on — so are the bond and
+  the CEN guarantee).
 """
 
 from __future__ import annotations
 
 import fnmatch
 from collections.abc import Callable, Mapping
+from dataclasses import replace
+from typing import Any
 
-from ..case_data import PKey, ProjectData, SystemData
+from ..case_data import PKey, ProjectData, Row, SystemData
 from ..finance import crf
 from ..peak import PeakHours, peak_hours
 from .base import Component, Components, EvalContext, MarketModel, interp_factor
 
 KW_MONTH_TO_MW_YEAR = 12.0 * 1000.0
+
+#: withdrawal shapes of a supply contract
+CONTRACT_PROFILES = ("flat", "load", "generation")
 
 
 def peak_unit_price(pu: dict[str, float]) -> float:
@@ -86,6 +107,10 @@ def peak_unit_price(pu: dict[str, float]) -> float:
     )
     base = inv * float(pu.get("cf", 1.0)) + float(pu.get("cfijo_usd_kw_month", 0.0))
     return base * (1.0 + float(pu.get("mrt", 0.0))) * (1.0 + float(pu.get("fp", 0.0)))
+
+
+def _constant(q: float) -> Callable[[Row], float]:
+    return lambda _r: q
 
 
 class Chile(MarketModel):
@@ -412,6 +437,197 @@ class Chile(MarketModel):
                 total += max(r.price - cap, 0.0) * r.net * r.hours
         return total
 
+    # ── supply contract (PPA / licitación) ──────────────────────────
+    def supply_contract(self) -> Mapping[str, Any] | None:
+        """The ``supply_contract`` block when enabled, else None."""
+        c = self.get("supply_contract", {}) or {}
+        if not c.get("enabled"):
+            return None
+        profile = str(c.get("profile", "load"))
+        if profile not in CONTRACT_PROFILES:
+            raise ValueError(
+                f"supply_contract.profile {profile!r}: expected one of"
+                f" {', '.join(CONTRACT_PROFILES)}"
+            )
+        out: Mapping[str, Any] = c
+        return out
+
+    def contracted_mwh(self, ctx: EvalContext, proj: ProjectData) -> float:
+        """Yearly energy withdrawn under contract [MWh/yr].
+
+        Without ``supply_contract``: ``ppa_withdrawal_share`` × energy
+        (the share that carries the final-customer charges).  With it:
+        ``volume_mwh_year``, else ``contract_mw`` × the hours of the
+        year, else ``share`` (default ``ppa_withdrawal_share``) × the
+        project's energy — fixed once per project (a contract volume
+        does not follow the hydrology, see :meth:`_per_project`).
+        """
+        if self.supply_contract() is None:
+            share = float(self.get("ppa_withdrawal_share", 0.0))
+            return share * proj.energy_mwh()
+        return self._per_project(ctx, "volume", proj, self._volume)
+
+    def _volume(self, ctx: EvalContext, proj: ProjectData) -> float:
+        c = self.supply_contract() or {}
+        del ctx
+        if c.get("volume_mwh_year") is not None:
+            return float(c["volume_mwh_year"])
+        if c.get("contract_mw") is not None:
+            return float(c["contract_mw"]) * sum(r.hours for r in proj.rows)
+        share = c.get("share")
+        if share is None:
+            share = self.get("ppa_withdrawal_share", 0.0)
+        return float(share) * proj.energy_mwh()
+
+    def mean_load(self, ctx: EvalContext) -> float:
+        """Time- and probability-weighted mean load of the case [MW]."""
+        if "cl_mean_load" not in ctx.cache:
+            num = den = 0.0
+            for p, w in ctx.sysd.periods:
+                h = p.duration * w
+                num += ctx.sysd.load.get((p.scenario, p.stage, p.block), 0.0) * h
+                den += h
+            ctx.cache["cl_mean_load"] = num / den if den > 0 else 0.0
+        val: float = ctx.cache["cl_mean_load"]
+        return val
+
+    def withdrawal_fn(
+        self, ctx: EvalContext, proj: ProjectData
+    ) -> Callable[[Row], float]:
+        """Contract withdrawal [MW] of a period of the project.
+
+        Mean ``q`` = volume / hours of the year (fixed per project);
+        ``flat``: ``q``; ``load``: ``q·L_t / L̄`` (flat when the case has
+        no load); ``generation``: ``(volume / energy)·g_t``.
+        """
+        c = self.supply_contract() or {}
+        volume = self.contracted_mwh(ctx, proj)
+        hours = self._per_project(
+            ctx, "hours", proj, lambda _c, p: sum(r.hours for r in p.rows)
+        )
+        q = volume / hours if hours > 0 else 0.0
+        profile = str(c.get("profile", "load"))
+        if profile == "generation":
+            energy = self._per_project(
+                ctx, "energy", proj, lambda _c, p: p.energy_mwh()
+            )
+            share = volume / energy if energy > 0 else 0.0
+            return lambda r: share * r.gen
+        mean = self.mean_load(ctx) if profile == "load" else 0.0
+        if mean <= 0:
+            return lambda r: q
+        load = ctx.sysd.load
+        return lambda r: q * load.get(r.key, 0.0) / mean
+
+    def contract_peak_mw(self, ctx: EvalContext, proj: ProjectData) -> float:
+        """Contracted peak withdrawal [MW] for the capacity balance:
+        ``contract_peak_mw``, else ``q`` (flat), ``q·D_peak / L̄`` (load)
+        or the volume share × definitive sufficiency (generation)."""
+        c = self.supply_contract() or {}
+        if c.get("contract_peak_mw") is not None:
+            return float(c["contract_peak_mw"])
+        volume = self.contracted_mwh(ctx, proj)
+        hours = self._per_project(
+            ctx, "hours", proj, lambda _c, p: sum(r.hours for r in p.rows)
+        )
+        q = volume / hours if hours > 0 else 0.0
+        profile = str(c.get("profile", "load"))
+        if profile == "generation":
+            energy = self._per_project(
+                ctx, "energy", proj, lambda _c, p: p.energy_mwh()
+            )
+            share = volume / energy if energy > 0 else 0.0
+            return share * self.definitive_mw(ctx, proj)
+        mean = self.mean_load(ctx)
+        if profile == "load" and mean > 0:
+            return q * self.peak_demand(ctx) / mean
+        return q
+
+    def contract_term(
+        self, ctx: EvalContext, proj: ProjectData, value: float, indexed: bool
+    ) -> Component:
+        """``value`` over the contract ``years`` (None = life), escalated
+        by ``indexation_pct`` per year when ``indexed``, then 0."""
+        c = self.supply_contract() or {}
+        life = ctx.life[proj.name]
+        years = c.get("years")
+        rate = float(c.get("indexation_pct", 0.0) or 0.0) if indexed else 0.0
+        if not rate:
+            return ctx.contract(None if years is None else int(years), life, value)
+        n = life if years is None else min(int(years), life)
+        out = [value * (1.0 + rate) ** y for y in range(max(n, 0))]
+        return out + [0.0] if n < life else out
+
+    def withdrawals_at_cmg(
+        self, ctx: EvalContext, proj: ProjectData, rows: list[Row] | None = None
+    ) -> float:
+        """Σ min(CMg, cap)·w·h of the contract withdrawals [$/yr]."""
+        w = self.withdrawal_fn(ctx, proj)
+        total = 0.0
+        for r in proj.rows if rows is None else rows:
+            cap = self.period_cap(ctx.sysd, r.key)
+            price = r.price if cap is None else min(r.price, cap)
+            total += price * w(r) * r.hours
+        return total
+
+    def contract_revenues(self, ctx: EvalContext, proj: ProjectData) -> Components:
+        """Contract cash flow of the generator (see the module doc)."""
+        c = self.supply_contract()
+        if c is None:
+            return {}
+        price = c.get("energy_price_usd_mwh")
+        if price is None:
+            raise ValueError("supply_contract: energy_price_usd_mwh is required")
+        w = self.withdrawal_fn(ctx, proj)
+        volume = sum(w(r) * r.hours for r in proj.rows)
+        out: Components = {
+            "contract_energy": self.contract_term(
+                ctx, proj, float(price) * volume, True
+            ),
+            "contract_withdrawals_cmg": self.contract_term(
+                ctx, proj, -self.withdrawals_at_cmg(ctx, proj), False
+            ),
+        }
+        cap = c.get("capacity_price_usd_kw_month")
+        if cap is not None:
+            cp = self.capacity_price_kw_month() if cap == "node" else float(cap)
+            peak = self.contract_peak_mw(ctx, proj)
+            out["contract_capacity"] = self.contract_term(
+                ctx, proj, cp * KW_MONTH_TO_MW_YEAR * peak, True
+            )
+            out["contract_capacity_withdrawals"] = self.contract_term(
+                ctx, proj, -self.capacity_price_mw_year() * peak, False
+            )
+        return out
+
+    def fuel_adjust(
+        self,
+        ctx: EvalContext,
+        proj: ProjectData,
+        revenues: Components,
+        fuel: Any,
+        scen: str | None = None,
+    ) -> Components:
+        """Contract withdrawals at the fuel-scaled CMg of each year."""
+        if "contract_withdrawals_cmg" not in revenues:
+            return revenues
+        w = self.withdrawal_fn(ctx, proj)
+        rows = []
+        for r in proj.rows:
+            cap = self.period_cap(ctx.sysd, r.key)
+            price = r.price if cap is None else min(r.price, cap)
+            rows.append(replace(r, gen=w(r), dem=0.0, price=price))
+        yearly = fuel.energy(replace(proj, rows=rows), scen)
+        if yearly is None:
+            return revenues
+        term = self.contract_term(ctx, proj, 1.0, False)
+        mask = [term] * len(yearly) if isinstance(term, float) else list(term)
+        out = dict(revenues)
+        out["contract_withdrawals_cmg"] = [
+            -v * mask[min(y, len(mask) - 1)] for y, v in enumerate(yearly)
+        ]
+        return out
+
     # ── interface ───────────────────────────────────────────────────
     def revenues(self, ctx: EvalContext, proj: ProjectData) -> Components:
         out = super().revenues(ctx, proj)
@@ -425,6 +641,7 @@ class Chile(MarketModel):
             sscc = self.sscc(ctx, proj)
             if sscc:
                 out["sscc"] = sscc
+        out.update(self.contract_revenues(ctx, proj))
         return out
 
     def toll(self, ctx: EvalContext, proj: ProjectData) -> Component:
@@ -466,16 +683,20 @@ class Chile(MarketModel):
         g = self.get("cen_guarantee", {}) or {}
         if "amount_usd" in g:
             return float(g["amount_usd"])
-        share = float(self.get("ppa_withdrawal_share", 0.0))
         hours = sum(r.hours for r in proj.rows)
         if hours <= 0:
             return 0.0
         if g.get("contract_mw") is not None:  # baseload contract [MW]
             q = float(g["contract_mw"])
         else:
-            q = share * proj.energy_mwh() / hours
+            q = self.contracted_mwh(ctx, proj) / hours
         if q <= 0:
             return 0.0
+        wd = (
+            self.withdrawal_fn(ctx, proj)
+            if self.supply_contract() is not None and g.get("contract_mw") is None
+            else _constant(q)
+        )
         capacity = max(
             (q - self.definitive_mw(ctx, proj))
             * self.capacity_price_kw_month()
@@ -489,9 +710,9 @@ class Chile(MarketModel):
             for r in proj.rows:
                 month = sysd.stage_month[r.key[1]]
                 scen = by.setdefault(r.key[0], {})
-                scen[month] = scen.get(month, 0.0) + r.price * (q - r.net) * r.dur * (
-                    sysd.scale
-                )
+                scen[month] = scen.get(month, 0.0) + r.price * (
+                    wd(r) - r.net
+                ) * r.dur * (sysd.scale)
             n = int(round(months))
             worst = max(
                 (
@@ -502,7 +723,7 @@ class Chile(MarketModel):
             )
             return worst + months * capacity
         # withdrawals at CMg minus own net position at CMg, per month
-        energy = sum(r.price * (q - r.net) * r.hours for r in proj.rows) / 12.0
+        energy = sum(r.price * (wd(r) - r.net) * r.hours for r in proj.rows) / 12.0
         factor = float(g.get("peak_month_factor", 1.0))
         return months * factor * (max(energy, 0.0) + capacity)
 
@@ -512,18 +733,17 @@ class Chile(MarketModel):
         ``uf_per_gwh`` × contracted GWh/yr × ``uf_usd`` × ``fee_pct``
         during the first ``months`` of supply (CNE supply-tender bases).
         """
-        share = float(self.get("ppa_withdrawal_share", 0.0))
+        mwh = self.contracted_mwh(ctx, proj)
         b = self.get("supply_contract_bond", {}) or {}
         fee = float(b.get("fee_pct", 0.0))
-        if share <= 0 or not fee:
+        if mwh <= 0 or not fee:
             return 0.0
-        gwh = share * proj.energy_mwh() / 1000.0
+        gwh = mwh / 1000.0
         cost = float(b.get("uf_per_gwh", 0.0)) * gwh * float(b.get("uf_usd", 0.0))
         cost *= fee
         months = float(b.get("months", 0.0))
         full, part = int(months // 12), (months % 12) / 12.0
         years = [cost] * full + ([cost * part] if part else [])
-        del ctx
         return years + [0.0] if years else 0.0
 
     def costs(self, ctx: EvalContext, proj: ProjectData) -> Components:
@@ -544,10 +764,10 @@ class Chile(MarketModel):
         toll = self.toll(ctx, proj)
         if toll:
             out["transmission_injection"] = toll
-        share = float(self.get("ppa_withdrawal_share", 0.0))
+        mwh = self.contracted_mwh(ctx, proj)
         rate = float(self.get("withdrawal_charges_usd_mwh", 0.0))
-        if share and rate:
-            out["withdrawal_charges"] = rate * share * proj.energy_mwh()
+        if mwh and rate:
+            out["withdrawal_charges"] = rate * mwh
         return out
 
     def details(self, ctx: EvalContext, proj: ProjectData) -> dict[str, float]:
@@ -564,6 +784,11 @@ class Chile(MarketModel):
             capacity_price_usd_kw_month=self.capacity_price_kw_month(),
             cen_guarantee_usd=self.cen_guarantee_amount(ctx, proj),
         )
+        c = self.supply_contract()
+        if c is not None:
+            out["contract_mwh"] = self.contracted_mwh(ctx, proj)
+            out["contract_peak_mw"] = self.contract_peak_mw(ctx, proj)
+            out["contract_price_usd_mwh"] = float(c.get("energy_price_usd_mwh") or 0)
         if self.from_case:
             out["dry_scenarios"] = float(len(self.dry_scenarios(ctx)))
             out["peak_blocks"] = float(self.peak_blocks(ctx))
@@ -581,4 +806,17 @@ class Chile(MarketModel):
             f" method: {self.get('sufficiency_method', 'factors')}",
             f"transmission: {self.get('transmission', 'regulated')} "
             f"(rate {self.get('regulated_rate')})",
+        ] + self._contract_notes()
+
+    def _contract_notes(self) -> list[str]:
+        c = self.supply_contract()
+        if c is None:
+            return []
+        cap = c.get("capacity_price_usd_kw_month")
+        return [
+            f"supply contract: {c.get('energy_price_usd_mwh')} $/MWh"
+            + ("" if cap is None else f" + capacity {cap} $/kW-month")
+            + f", profile {c.get('profile', 'load')}, indexation"
+            f" {100 * float(c.get('indexation_pct', 0.0) or 0.0):g} %/yr, term"
+            f" {c.get('years') or 'life'}; withdrawals settled at CMg"
         ]

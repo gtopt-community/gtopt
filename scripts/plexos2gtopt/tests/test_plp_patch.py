@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from gtopt_shared.safe_archive import ArchiveLimitError
+
 from plexos2gtopt._plp_patch import (
     PlpEmbalsesEntry,
     auto_detect_embalses,
@@ -133,6 +135,15 @@ def test_load_embalses_csv_xz(embalses_csv_xz: Path) -> None:
     assert pil.vmin == pytest.approx(0.0)
     assert pil.vmax == pytest.approx(289680.30)
     assert pil.fact_rendim == pytest.approx(0.905)
+
+
+def test_load_embalses_csv_xz_respects_extract_budget(
+    embalses_csv_xz: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decompressed size above ``$GTOPT_MAX_EXTRACT_BYTES`` is refused."""
+    monkeypatch.setenv("GTOPT_MAX_EXTRACT_BYTES", "16")
+    with pytest.raises(ArchiveLimitError):
+        load_embalses_csv(embalses_csv_xz)
 
 
 def test_load_embalses_csv_missing(tmp_path: Path) -> None:

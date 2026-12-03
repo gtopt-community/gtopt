@@ -46,8 +46,12 @@ template<typename Value>
     return 0.0;
   }
   const double x = delta / step;
-  const auto j = std::min(static_cast<std::size_t>(std::ceil(x - kTimeEps)),
-                          n);  // segment ((j−1)h, jh]
+  // segment ((j−1)h, jh]; `kTimeEps` is in hours while `x` is in steps,
+  // so for `step > 1` a `delta` in (kTimeEps, step·kTimeEps] rounds to
+  // j = 0: clamp into [1, n] (value(0) / value(j − 1) would read out of
+  // range).
+  const auto j = std::clamp<std::size_t>(
+      static_cast<std::size_t>(std::max(std::ceil(x - kTimeEps), 0.0)), 1, n);
   const double y_lo = j == 1 ? p0 : value(j - 1);
   const double y_hi = value(j);
   const double frac = x - static_cast<double>(j - 1);

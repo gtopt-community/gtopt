@@ -9,11 +9,14 @@
  * A `Plant` groups two or more `Generator` configuration variants of the
  * same physical machine (e.g. combined-cycle plant with `_ConfTGA`,
  * `_ConfTGB`, `_ConfTV` configs, or a fuel-band family with `_GN_A`,
- * `_GN_B`, `_DIE`).  Emits up to three native LP rows per stage:
+ * `_GN_B`, `_DIE`).  Emits up to three kinds of native LP rows:
  *
  *   1. ``plant_cap_<name>``    — Σ generation ≤ pmax  (per stage × block)
- *   2. ``plant_commit_<name>`` — Σ commit_coeff·status ≤ n_units (per stage)
- *   3. ``plant_uniq_<name>``   — Σ status ≤ 1         (per stage)
+ *   2. ``plant_commit_<name>`` — Σ commit_coeff·status ≤ n_units
+ *   3. ``plant_uniq_<name>``   — Σ status ≤ 1
+ *
+ * Rows 2 and 3 are per commitment period: one per block under per-block
+ * status, one per `commitment_period` window otherwise.
  *
  * Replaces the synthesized ``PlantCap_<stem>`` UserConstraints emitted
  * by `plexos2gtopt` and the per-plant ``<plant>_Uniq`` MIP exclusion
@@ -53,7 +56,7 @@ namespace gtopt
  *
  * Designed as a passive descriptor — the LP wrapper (`PlantLP`) reads
  * the field set at `add_to_lp` time, resolves the named generators to
- * their already-built `generation_cols` / commitment `status_cols`, and
+ * their already-built `generation_cols` / commitment status columns, and
  * appends the cap / commit / uniq rows directly.  No new LP columns
  * are introduced.
  */
@@ -77,7 +80,8 @@ struct Plant
   OptReal pmax {};
 
   /// Number of physical units the plant can commit.  When set, the
-  /// LP emits one ``plant_commit_<name>`` row per stage:
+  /// LP emits one ``plant_commit_<name>`` row per commitment period
+  /// (per block under per-block status):
   /// ``Σ commit_coeffs[i] · status[i] ≤ n_units``.  Empty → row
   /// not emitted (typical when uniq_mutex covers the constraint).
   OptInt n_units {};
@@ -88,7 +92,8 @@ struct Plant
   /// commit budget.
   Array<Real> commit_coeffs {};
 
-  /// When true, the LP emits one ``plant_uniq_<name>`` row per stage:
+  /// When true, the LP emits one ``plant_uniq_<name>`` row per
+  /// commitment period (per block under per-block status):
   /// ``Σ status[i] ≤ 1``.  Models the PLEXOS-style "at most one
   /// configuration active" mutex (combined-cycle plants where TGA /
   /// TGB / TV variants of the same machine cannot run in parallel).

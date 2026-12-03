@@ -933,7 +933,7 @@ def cmd_typical_year(args: argparse.Namespace) -> int:
         ty.write_frame(ty.typical_frame(typ, sources=args.source_columns), path)
         rep = ty.verify(typ, h)
         if test_years and full is not None:
-            assert typ.line_mw is not None
+            assert typ.line_mw is not None  # noqa: S101 - invariant / type narrowing
             rep["holdout"] = ty.holdout_errors(
                 typ.line_mw, full, test_years, args.static_mw
             )

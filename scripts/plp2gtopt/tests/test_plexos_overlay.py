@@ -832,3 +832,209 @@ def test_overlay_no_emission_arrays_in_source_no_op() -> None:
     # No emission infrastructure auto-sprouted; nothing was carried.
     assert not report.emissions_carried
     assert not report.emission_zones_carried
+
+
+# ---------------------------------------------------------------------------
+# mode="emissions" (--plexos-overlay-mode emissions)
+# ---------------------------------------------------------------------------
+
+
+def _priced_source() -> dict[str, Any]:
+    return _plexos_source(
+        generators=[
+            {
+                "uid": 1,
+                "name": "COAL_1",
+                "fuel": "Carbon_1",
+                "heat_rate": 0.37,
+                "gcost": 3.0,
+                "lossfactor": 0.05,
+                "cogen_mode": "must_run",
+            },
+            {
+                "uid": 2,
+                "name": "PLANT-TG_U3_DIE",
+                "fuel": "Diesel_P",
+                "heat_rate": 0.35,
+            },
+            {"uid": 3, "name": "OTHER-TG_DIE", "fuel": "Diesel_O", "heat_rate": 0.25},
+            {"uid": 4, "name": "THIRD-TG_DIE", "fuel": "Diesel_T", "heat_rate": 0.30},
+            {"uid": 5, "name": "GAS_GNL_A", "fuel": "Gnl_A", "heat_rate": 0.19},
+        ],
+        fuels=[
+            {
+                "uid": 1,
+                "name": "Carbon_1",
+                "price": 118.7,
+                "heat_content": 25.8,
+                "max_offtake": 0.0,
+                "emission_factors": [{"emission": "co2", "combustion": 0.0961}],
+            },
+            {"uid": 2, "name": "Diesel_P", "price": 900.0, "heat_content": 43.0},
+            {"uid": 3, "name": "Diesel_O", "price": 900.0, "heat_content": 43.0},
+            {"uid": 4, "name": "Diesel_T", "price": 900.0, "heat_content": 43.0},
+            {"uid": 5, "name": "Gnl_A", "price": 500.0, "heat_content": 48.0},
+        ],
+    )
+
+
+def test_emissions_mode_keeps_plp_costs() -> None:
+    """Only heat rate, fuel, heat content and emission factors are adopted."""
+    planning = _plp_planning(
+        generators=[{"uid": 1, "name": "COAL_1", "gcost": "gcost", "type": "thermal"}]
+    )
+    report = PlexosOverlay(_priced_source(), Path("p.json"), mode="emissions").apply(
+        planning
+    )
+    gen = planning["system"]["generator_array"][0]
+    assert gen["gcost"] == "gcost"  # PLP profile untouched
+    assert gen["fuel"] == "Carbon_1"
+    assert gen["heat_rate"] == pytest.approx(0.37)
+    assert "lossfactor" not in gen
+    assert "cogen_mode" not in gen
+    fuel = planning["system"]["fuel_array"][0]
+    assert set(fuel) == {"uid", "name", "heat_content", "emission_factors"}
+    assert report.matched == ("COAL_1",)
+
+
+def test_full_mode_still_copies_prices() -> None:
+    planning = _plp_planning(
+        generators=[{"uid": 1, "name": "COAL_1", "gcost": 7.0, "type": "thermal"}]
+    )
+    PlexosOverlay(_priced_source(), Path("p.json")).apply(planning)
+    gen = planning["system"]["generator_array"][0]
+    assert gen["gcost"] == pytest.approx(3.0)
+    assert gen["cogen_mode"] == "must_run"
+    fuel = planning["system"]["fuel_array"][0]
+    assert fuel["price"] == pytest.approx(118.7)
+    assert fuel["max_offtake"] == 0.0
+
+
+def test_emissions_mode_sibling_and_fuel_class_default() -> None:
+    """Unmatched fossil units borrow a sibling's (or the fuel class's) data."""
+    planning = _plp_planning(
+        generators=[
+            {"uid": 1, "name": "PLANT-TG_U1_DIE", "type": "thermal"},
+            {"uid": 2, "name": "LONE_DIE", "type": "thermal"},
+            {"uid": 3, "name": "MYSTERY_1", "type": "thermal"},
+            {"uid": 4, "name": "SUN_FV", "type": "solar"},
+            {"uid": 5, "name": "MILL", "type": "thermal:cogen"},
+            {"uid": 6, "name": "GAS_GN_A", "type": "gas"},
+        ]
+    )
+    report = PlexosOverlay(_priced_source(), Path("p.json"), mode="emissions").apply(
+        planning
+    )
+    gens = {g["name"]: g for g in planning["system"]["generator_array"]}
+    # Same stem + fuel token: the sibling.
+    assert gens["PLANT-TG_U1_DIE"]["fuel"] == "Diesel_P"
+    assert gens["PLANT-TG_U1_DIE"]["heat_rate"] == pytest.approx(0.35)
+    # Fuel token only: the median-heat-rate DIE unit (0.25, 0.30, 0.35).
+    assert gens["LONE_DIE"]["fuel"] == "Diesel_T"
+    assert gens["LONE_DIE"]["heat_rate"] == pytest.approx(0.30)
+    # GN is not GNL: no candidate, so unaccounted.
+    assert "fuel" not in gens["GAS_GN_A"]
+    assert report.sibling_matched == {
+        "PLANT-TG_U1_DIE": "PLANT-TG_U3_DIE",
+        "LONE_DIE": "THIRD-TG_DIE",
+    }
+    assert report.fossil_unaccounted == ("MYSTERY_1", "GAS_GN_A")
+    # Non-fossil units are left alone and not reported.
+    assert "fuel" not in gens["SUN_FV"]
+    assert "fuel" not in gens["MILL"]
+    # The borrowed fuels are synthesized (emission data only).
+    fuel_names = {f["name"] for f in planning["system"]["fuel_array"]}
+    assert {"Diesel_P", "Diesel_T"} <= fuel_names
+    summary = report.to_dict()["summary"]
+    assert summary["sibling_matched"] == 2
+    assert summary["fossil_unaccounted"] == 2
+
+
+def test_full_mode_has_no_sibling_fallback() -> None:
+    planning = _plp_planning(
+        generators=[{"uid": 1, "name": "PLANT-TG_U1_DIE", "type": "thermal"}]
+    )
+    report = PlexosOverlay(_priced_source(), Path("p.json")).apply(planning)
+    assert "fuel" not in planning["system"]["generator_array"][0]
+    assert not report.sibling_matched
+
+
+def test_unknown_overlay_mode_rejected() -> None:
+    with pytest.raises(ValueError, match="not one of"):
+        PlexosOverlay(_priced_source(), Path("p.json"), mode="bogus")
+
+
+def test_full_mode_warns_on_double_counted_fuel_cost(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A kept PLP gcost profile plus a priced fuel is reported."""
+    src = _write_json(tmp_path / "px.json", _priced_source())
+    planning = _plp_planning(
+        generators=[{"uid": 1, "name": "COAL_1", "gcost": "gcost", "type": "thermal"}]
+    )
+    with caplog.at_level("WARNING"):
+        apply_plexos_overlay(planning, src)
+    assert "counted twice" in caplog.text
+    caplog.clear()
+    planning = _plp_planning(
+        generators=[{"uid": 1, "name": "COAL_1", "gcost": "gcost", "type": "thermal"}]
+    )
+    with caplog.at_level("WARNING"):
+        apply_plexos_overlay(planning, src, mode="emissions")
+    assert "counted twice" not in caplog.text
+
+
+def _aggregate_source() -> dict[str, Any]:
+    co2 = [{"emission": "co2", "combustion": 0.0561}]
+    return _plexos_source(
+        generators=[
+            {"uid": 1, "name": "PLANT_1-TG+TV_GN_A", "fuel": "Gn", "heat_rate": 0.16},
+            {"uid": 2, "name": "PLANT_1-TG+TV_GNL_A", "fuel": "Gnl", "heat_rate": 0.15},
+            {"uid": 3, "name": "PLANT_1-TG+TV_DIE", "fuel": "Die", "heat_rate": 0.30},
+            {"uid": 4, "name": "BIG-TG1A_GN_D", "fuel": "Gn", "heat_rate": 0.20},
+            {"uid": 5, "name": "NUEVA_RENCA_GN_A", "fuel": "Gn", "heat_rate": 0.25},
+            {"uid": 6, "name": "OIL_U2_HFO", "fuel": "Hfo", "heat_rate": 0.27},
+        ],
+        fuels=[
+            {"uid": 1, "name": "Gn", "heat_content": 48.0, "emission_factors": co2},
+            {"uid": 2, "name": "Gnl", "heat_content": 48.0, "emission_factors": co2},
+            {"uid": 3, "name": "Die", "heat_content": 43.0, "emission_factors": co2},
+            {"uid": 4, "name": "Hfo", "heat_content": 40.0, "emission_factors": co2},
+        ],
+    )
+
+
+def test_emissions_mode_aggregate_units() -> None:
+    """Aggregate PLP units take a PLEXOS unit of their plant."""
+    planning = _plp_planning(
+        generators=[
+            {"uid": 1, "name": "PLANT_1", "type": "thermal"},
+            {"uid": 2, "name": "BIG_1", "type": "thermal"},
+            {"uid": 3, "name": "NUEVA_TOCOPILLA_1", "type": "thermal"},
+            {"uid": 4, "name": "ANDES_U1_FO6", "type": "thermal"},
+        ]
+    )
+    report = PlexosOverlay(_aggregate_source(), Path("p.json"), mode="emissions").apply(
+        planning
+    )
+    # Token prefix match, diesel back-up left out, lower median of the
+    # gas units by intensity (GNL 0.15 < GN 0.16).
+    assert report.sibling_matched["PLANT_1"] == "PLANT_1-TG+TV_GNL_A"
+    # No prefix match: same first token.
+    assert report.sibling_matched["BIG_1"] == "BIG-TG1A_GN_D"
+    # A generic first word is not a plant: no match.
+    assert "NUEVA_TOCOPILLA_1" in report.fossil_unaccounted
+    # FO6 and HFO are the same fuel class.
+    assert report.sibling_matched["ANDES_U1_FO6"] == "OIL_U2_HFO"
+
+
+def test_emissions_mode_backup_only_plant_keeps_diesel() -> None:
+    src = _aggregate_source()
+    src["system"]["generator_array"] = [
+        g for g in src["system"]["generator_array"] if g["name"].endswith("_DIE")
+    ]
+    planning = _plp_planning(
+        generators=[{"uid": 1, "name": "PLANT_1", "type": "thermal"}]
+    )
+    report = PlexosOverlay(src, Path("p.json"), mode="emissions").apply(planning)
+    assert report.sibling_matched == {"PLANT_1": "PLANT_1-TG+TV_DIE"}

@@ -99,6 +99,12 @@ FILES: dict[str, str] = {
         "        run: mypy alpha beta shared gamma --ignore-missing-imports\n"
     ),
     "docs/index.md": "",
+    "docs/elements/network.md": "",
+    "docs/modelling-catalog.md": "",
+    "docs/input-data.md": "",
+    "docs/formulation/mathematical-formulation.md": "",
+    "docs/planning-options.md": "",
+    "share/gtopt/gtopt-defaults.conf": "",
     "README.md": "",
 }
 
@@ -375,6 +381,46 @@ def test_docs_are_ignored(repo: Path) -> None:
     for bucket in (sel.cpp_unit, sel.integration, sel.python, sel.tools):
         assert bucket.empty
     assert len(sel.ignored) == 3
+
+
+def _add_sync_tests(root: Path) -> None:
+    """The drift tests, in the working tree only (no new package for the
+    package-count tests of the shared fixture)."""
+    tests = root / "scripts" / "gtopt_shared" / "tests"
+    tests.mkdir(parents=True)
+    for name in ("test_element_catalog_sync.py", "test_builtin_defaults_sync.py"):
+        (tests / name).write_text("", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("path", "test"),
+    [
+        ("docs/elements/network.md", "test_element_catalog_sync.py"),
+        ("docs/modelling-catalog.md", "test_element_catalog_sync.py"),
+        ("docs/input-data.md", "test_element_catalog_sync.py"),
+        (
+            "docs/formulation/mathematical-formulation.md",
+            "test_element_catalog_sync.py",
+        ),
+        ("docs/planning-options.md", "test_builtin_defaults_sync.py"),
+        ("share/gtopt/gtopt-defaults.conf", "test_builtin_defaults_sync.py"),
+    ],
+)
+def test_synced_docs_select_drift_tests(repo: Path, path: str, test: str) -> None:
+    _add_sync_tests(repo)
+    sel = select(repo, path)
+    target = f"scripts/gtopt_shared/tests/{test}"
+    assert list(sel.python.targets) == [target]
+    assert path not in sel.ignored
+    assert at.pytest_args(sel.python) == [f"gtopt_shared/tests/{test}"]
+    for bucket in (sel.cpp_unit, sel.integration, sel.tools):
+        assert bucket.empty
+
+
+def test_synced_doc_without_its_test_is_ignored(repo: Path) -> None:
+    sel = select(repo, "docs/elements/network.md")
+    assert sel.python.empty
+    assert sel.ignored == {"docs/elements/network.md": "documentation"}
 
 
 def test_workflow_change_escalates_everything(repo: Path) -> None:

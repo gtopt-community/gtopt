@@ -106,6 +106,166 @@ inline constexpr auto line_thermal_limit_mode_entries =
   return std::span {line_thermal_limit_mode_entries};
 }
 
+// ─── LineLossPwl ──────────────────────────────────────────────
+
+/**
+ * @brief PWL shape of the `tangent_signed_flow` loss rows
+ *        (`line_losses_pwl`; formerly `line_losses_lower_bound`).
+ *
+ * `tangent_signed_flow` bounds the loss `ℓ` of a line from above by a
+ * chord on the |f| proxy `v` and from below by K rows, K =
+ * `loss_segments` counted over the WHOLE signed range `[−F, +F]`
+ * (K = 8 means 4 pieces per flow direction).  Both shapes are stamped as
+ * `ℓ ≥ …` rows and, since `ℓ` is minimized, `ℓ` equals the chosen PWL;
+ * only `tangent` is a lower bound of the physics `c·f²`:
+ *
+ * - `tangent` (0, default): outer approximation.  K tangents
+ *   `ℓ ≥ 2c·t_k·f − c·t_k²` at `t_k = F·(2k − K − 1)/K` (placement:
+ *   `line_losses_tangent_points`).  The max of the tangents lies BELOW
+ *   `c·f²`: it underestimates by at most `c·(F/K)²` and is not exact at
+ *   `0` (even K) nor at `±F`.  Historical LP, unchanged.
+ * - `secant` (1): inner approximation.  Per direction `m = ⌈K/2⌉`
+ *   equal pieces of `[0, F]` with nodes `x_j = j·F/m` and rows
+ *   `ℓ ≥ c·(x_{j−1} + x_j)·v − c·x_{j−1}·x_j`, j = 1..m: the lines
+ *   through consecutive nodes of `c·v²`, whose max is the convex
+ *   secant PWL.  It overestimates by at most `c·F²/(4m²)` (at the piece
+ *   midpoints) and is exact at `0`, at the nodes and at the rating `F`.
+ * - `centered` (2): the `secant` rows shifted down by `c·w_j²/8`,
+ *   `w_j` the width of piece j (`w = F/m` on the uniform inner
+ *   pieces): `ℓ ≥ c·(x_{j−1} + x_j)·v − c·x_{j−1}·x_j − c·w_j²/8`.
+ *   With the `ℓ ≥ 0` floor it stays exact at `0`; elsewhere the error
+ *   equi-oscillates at `±c·w²/8 = ±c·F²/(8m²)` (over at the piece
+ *   midpoints, under at the nodes and at `F`), half the bound of
+ *   `secant` or of the `midpoint` tangents.  Same rows and columns as
+ *   `secant`.  Shifting by `c·w²/4` would give exactly the midpoint
+ *   tangents; `c·w²/8` is the minimax in absolute error.
+ *
+ * Resolution: per-line `Line.line_losses_pwl`, else
+ * `model_options.line_losses_pwl`, else `tangent`.  Only
+ * `tangent_signed_flow` reads it.
+ */
+enum class LineLossPwl : uint8_t
+{
+  tangent = 0,  ///< K tangent rows (underestimate; default)
+  secant = 1,  ///< ⌈K/2⌉ secant rows per direction (overestimate)
+  centered = 2,  ///< secants shifted down by c·w²/8 (± c·w²/8 error)
+};
+
+inline constexpr auto line_loss_pwl_entries =
+    std::to_array<EnumEntry<LineLossPwl>>({
+        {.name = "tangent", .value = LineLossPwl::tangent},
+        {.name = "secant", .value = LineLossPwl::secant},
+        {.name = "centered", .value = LineLossPwl::centered},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(LineLossPwl /*tag*/) noexcept
+{
+  return std::span {line_loss_pwl_entries};
+}
+
+/// Downward shift of a `tangent_signed_flow` secant row, in units of
+/// `c·w²` for a piece of width `w`: 0 for `secant`, 1/8 for `centered`
+/// (the minimax shift), unused for `tangent`.
+[[nodiscard]] constexpr double tsf_secant_shift(LineLossPwl pwl) noexcept
+{
+  return pwl == LineLossPwl::centered ? 0.125 : 0.0;
+}
+
+/// True when `pwl` stamps secant-family rows on the |f| proxy (`secant`
+/// or `centered`) instead of the K tangents.
+[[nodiscard]] constexpr bool tsf_uses_secant_rows(LineLossPwl pwl) noexcept
+{
+  return pwl == LineLossPwl::secant || pwl == LineLossPwl::centered;
+}
+
+// ─── LineLossTangentPoints ───────────────────────────────────────────
+
+/**
+ * @brief Tangent points of the `tangent_signed_flow` tangent PWL.
+ *        Applies only with `line_losses_pwl = tangent`; ignored under
+ *        `secant`.
+ *
+ * `ℓ ≥ 0` already is the tangent of `c·f²` at `f = 0`, so a placement
+ * that leaves 0 out gets that tangent for free.  With K =
+ * `loss_segments` (whole signed range) and `m = ⌈K/2⌉` points per
+ * direction on `[0, F]`:
+ *
+ * - `midpoint` (0, default): `t_k = F·(2k − K − 1)/K`, k = 1..K (per
+ *   direction `(2j − 1)·F/(2m)` for even K).  Max underestimate
+ *   `c·(F/K)²`, also at `F`.  Historical LP, unchanged.
+ * - `rating` (1): `t_j = ±j·F/m`, j = 1..m.  Exact at 0 (the free
+ *   tangent) and at the rating `F`, where congested lines sit; max
+ *   underestimate `c·(F/(2m))²` (same as `midpoint` for even K).
+ * - `minimax` (2): `t_j = ±j·F/(m + ½)`, j = 1..m.  Together with the
+ *   free tangent at 0 the error equi-oscillates: max underestimate
+ *   `c·F²/(2m + 1)²` at every tangent intersection and at `F`
+ *   (K = 8: 1/81 of `c·F²` vs 1/64; K = 16: 1/289 vs 1/256).
+ *
+ * Resolution: per-line `Line.line_losses_tangent_points`, else
+ * `model_options.line_losses_tangent_points`, else `midpoint`.
+ */
+enum class LineLossTangentPoints : uint8_t
+{
+  midpoint = 0,  ///< t_k = F·(2k − K − 1)/K (default)
+  rating = 1,  ///< t_j = ±j·F/m: exact at 0 and at F
+  minimax = 2,  ///< t_j = ±j·F/(m + ½): equi-oscillating error
+};
+
+inline constexpr auto line_loss_tangent_points_entries =
+    std::to_array<EnumEntry<LineLossTangentPoints>>({
+        {.name = "midpoint", .value = LineLossTangentPoints::midpoint},
+        {.name = "rating", .value = LineLossTangentPoints::rating},
+        {.name = "minimax", .value = LineLossTangentPoints::minimax},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(
+    LineLossTangentPoints /*tag*/) noexcept
+{
+  return std::span {line_loss_tangent_points_entries};
+}
+
+// ─── Sos2Fallback ────────────────────────────────────────────────────
+
+/**
+ * @brief What the LP build does with an SOS2 set when the LP backend
+ *        has no native SOS2 (`model_options.sos2_fallback`).
+ *
+ * Native SOS2: CPLEX, Gurobi, SCIP (`SolverBackend::supports_sos2`).
+ * HiGHS, CBC and MindOpt have none.  Consumed by the SOS2 λ-form of
+ * the `tangent_signed_flow` loss model (`loss_use_sos2`).
+ *
+ * - `error` (0, default): always declare the native SOS2 set; a backend
+ *   without SOS2 rejects it at LP-load time with a structured error
+ *   (never a silent drop).
+ * - `binary` (1): on a backend WITHOUT native SOS2, emit the equivalent
+ *   binary segment-selector encoding instead: for the `n` ladder
+ *   weights `λ_0..λ_{n−1}` add `n−1` binaries `z_s` (segment `s` =
+ *   `[b_s, b_{s+1}]`), `Σ z_s = 1` and `λ_l ≤ z_{l−1} + z_l`.  Exactly
+ *   the SOS2 feasible set (Vielma 2015 §3, "convex combination with
+ *   binaries"); a MIP, so it still needs a MIP backend (HiGHS, CBC).
+ *   Backends WITH native SOS2 keep the native declaration.
+ * - `binary_always` (2): emit the binary encoding on every backend
+ *   (cross-checks native vs binary on one solver).
+ */
+enum class Sos2Fallback : uint8_t
+{
+  error = 0,  ///< native SOS2; unsupporting backend errors (default)
+  binary = 1,  ///< binary encoding on backends without native SOS2
+  binary_always = 2,  ///< binary encoding on every backend
+};
+
+inline constexpr auto sos2_fallback_entries =
+    std::to_array<EnumEntry<Sos2Fallback>>({
+        {.name = "error", .value = Sos2Fallback::error},
+        {.name = "binary", .value = Sos2Fallback::binary},
+        {.name = "binary_always", .value = Sos2Fallback::binary_always},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(Sos2Fallback /*tag*/) noexcept
+{
+  return std::span {sos2_fallback_entries};
+}
+
 // ─── LineFlowDirection ───────────────────────────────────────────────
 
 /**
@@ -241,6 +401,72 @@ inline constexpr auto line_dlr_limit_mode_entries =
 [[nodiscard]] constexpr auto enum_entries(LineDlrLimitMode /*tag*/) noexcept
 {
   return std::span {line_dlr_limit_mode_entries};
+}
+
+// ─── CandidateKvlIndicator ──────────────────────────────────────────
+
+/**
+ * @brief Build indicator `u` of the disjunctive candidate-line KVL
+ *        (`model_options.candidate_line_kvl_indicator`).
+ *
+ * `integer_expmod` candidates always use the binary.  For continuous
+ * modules: `fraction` (default) keeps a pure LP with
+ * `u = capainst / C_max` (a partly built line relaxes its voltage law in
+ * proportion to the unbuilt fraction); `binary` adds the `kvlbuild`
+ * binary with `capainst ≤ C_max·u`, so the law is exact once built.
+ */
+enum class CandidateKvlIndicator : uint8_t
+{
+  fraction = 0,  ///< u = capainst / C_max (LP)
+  binary = 1,  ///< u ∈ {0,1}, capainst ≤ C_max·u (MIP)
+};
+
+inline constexpr auto candidate_kvl_indicator_entries =
+    std::to_array<EnumEntry<CandidateKvlIndicator>>({
+        {.name = "fraction", .value = CandidateKvlIndicator::fraction},
+        {.name = "binary", .value = CandidateKvlIndicator::binary},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(
+    CandidateKvlIndicator /*tag*/) noexcept
+{
+  return std::span {candidate_kvl_indicator_entries};
+}
+
+// ─── ExpansionCapacityBoundMode ─────────────────────────────────────
+
+/**
+ * @brief Finite bound of an expansion line whose `capacity` is unset
+ *        and whose expansion has no finite limit
+ *        (`model_options.expansion_capacity_bound_mode`).
+ *
+ * Used only where the formulation needs a finite number (today the
+ * `C_max` of the disjunctive candidate KVL):
+ * - `by_voltage` (default): the loadability of one circuit at the
+ *   line's kV (3·SIL, `loadability_bound_mw`), else
+ *   `default_expansion_capacity_bound` when no kV is known;
+ * - `fixed`: always `default_expansion_capacity_bound`;
+ * - `off`: no bound (the candidate keeps its plain KVL equality, the
+ *   behaviour before the option).
+ */
+enum class ExpansionCapacityBoundMode : uint8_t
+{
+  by_voltage = 0,  ///< 3·SIL at the line kV, else the fixed fallback
+  fixed = 1,  ///< default_expansion_capacity_bound
+  off = 2,  ///< no bound (plain KVL equality kept)
+};
+
+inline constexpr auto expansion_capacity_bound_mode_entries =
+    std::to_array<EnumEntry<ExpansionCapacityBoundMode>>({
+        {.name = "by_voltage", .value = ExpansionCapacityBoundMode::by_voltage},
+        {.name = "fixed", .value = ExpansionCapacityBoundMode::fixed},
+        {.name = "off", .value = ExpansionCapacityBoundMode::off},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(
+    ExpansionCapacityBoundMode /*tag*/) noexcept
+{
+  return std::span {expansion_capacity_bound_mode_entries};
 }
 
 // ─── LineDlrSolarMode ────────────────────────────────────────────────
@@ -607,7 +833,7 @@ inline constexpr auto line_pwl_layout_entries =
  *   theta pinned at 0 to fix the gauge.  Required for line expansion
  *   that changes topology per stage and for phase-shift transformers.
  *
- * - `cycle_basis` (1, default): the loop-flow form — eliminates theta
+ * - `cycle_basis` (1): the loop-flow form — eliminates theta
  *   entirely and replaces per-line KVL with one equality per
  *   fundamental cycle:
  *     `Σ_{l∈C} ε_l · x_l · (f_p − f_n)  =  Σ_{l∈C} ε_l · φ_l`
@@ -617,7 +843,7 @@ inline constexpr auto line_pwl_layout_entries =
  *   grids.  PyPSA-style; reference: Hörsch et al., "PyPSA: Python for
  *   Power System Analysis", 2018.
  *
- * Default: `cycle_basis`.  Selected via `model_options.kirchhoff_mode`
+ * Default: `node_angle`.  Selected via `model_options.kirchhoff_mode`
  * (string) or the `--kirchhoff-mode` CLI flag.  See
  * `kirchhoff_node_angle.hpp` for the row-assembly helper.
  */
@@ -668,6 +894,201 @@ inline constexpr auto network_model_entries =
   return std::span {network_model_entries};
 }
 
+// ─── PowerScaleMode ──────────────────────────────────────────────────
+
+/**
+ * @brief Per-area power base for LinDistFlow zones
+ *        (`model_options.power_scale_mode`).
+ *
+ * - `off` (0, default): every power column in MW (column scale 1).
+ * - `area` (1): each LinDistFlow area gets the column scale
+ *   `s_a = 1 / median(|kr| + |kx|)` (power of two, clamped to
+ *   [1e-4, 1e3]) on its power columns, so the median voltage-drop
+ *   coefficient is O(1).  Only columns are scaled, so duals and outputs
+ *   keep their units.
+ */
+enum class PowerScaleMode : uint8_t
+{
+  off = 0,
+  area = 1,
+};
+
+inline constexpr auto power_scale_mode_entries =
+    std::to_array<EnumEntry<PowerScaleMode>>({
+        {.name = "off", .value = PowerScaleMode::off},
+        {.name = "area", .value = PowerScaleMode::area},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(PowerScaleMode /*tag*/) noexcept
+{
+  return std::span {power_scale_mode_entries};
+}
+
+// ─── LdfLoopRows ─────────────────────────────────────────────────────
+
+/**
+ * @brief Loop (KVL) rows of the LinDistFlow model on meshed networks
+ *        (`model_options.ldf_loop_rows`).
+ *
+ * LinDistFlow has no angle variables: on a radial feeder the flows
+ * follow from the balances alone, but around a loop the split between
+ * the parallel paths is undetermined.  `auto` adds the linearised angle
+ * drop `θ_a − θ_b = (x·P − r·Q)/(V²·v0²) + φ` on the lines of the
+ * loops (form: `ldf_mesh_form`; disjunctive big-M for candidate,
+ * switchable or replaced lines).
+ *
+ * - `off` (default): no loop rows; today's LP.
+ * - `auto`: loop rows on every cycle (none on a radial network).
+ */
+enum class LdfLoopRows : uint8_t
+{
+  off = 0,  ///< no loop rows (default)
+  automatic = 1,  ///< one row per fundamental cycle and block
+};
+
+inline constexpr auto ldf_loop_rows_entries =
+    std::to_array<EnumEntry<LdfLoopRows>>({
+        {.name = "off", .value = LdfLoopRows::off},
+        {.name = "auto", .value = LdfLoopRows::automatic},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(LdfLoopRows /*tag*/) noexcept
+{
+  return std::span {ldf_loop_rows_entries};
+}
+
+// ─── LdfMeshForm ─────────────────────────────────────────────────────
+
+/**
+ * @brief Form of the LinDistFlow loop (KVL) rows
+ *        (`model_options.ldf_mesh_form`, with `ldf_loop_rows = auto`).
+ *
+ * - `angle` (default): an angle column per meshed bus and block and one
+ *   row per meshed line, `θ_a − θ_b = (x·P − r·Q)/(V²·v0²) + φ`
+ *   (disjunctive big-M for candidate / switchable / replaced lines, as
+ *   in DC transmission expansion).  A candidate that opens or closes a
+ *   loop touches only its own rows [Kocuk et al. 2016].
+ * - `cycle`: one row per fundamental cycle (no angle columns), the
+ *   smaller form for LPs without candidates [Hörsch et al. 2018]; a
+ *   cycle through a non-fixed line is disjunctive.
+ */
+enum class LdfMeshForm : uint8_t
+{
+  angle = 0,  ///< node angles on meshed buses (default)
+  cycle = 1,  ///< one row per fundamental cycle
+};
+
+inline constexpr auto ldf_mesh_form_entries =
+    std::to_array<EnumEntry<LdfMeshForm>>({
+        {.name = "angle", .value = LdfMeshForm::angle},
+        {.name = "cycle", .value = LdfMeshForm::cycle},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(LdfMeshForm /*tag*/) noexcept
+{
+  return std::span {ldf_mesh_form_entries};
+}
+
+// ─── LdfBoundaryQ ───────────────────────────────────────────────────
+
+/**
+ * @brief Reactive power at the DC / LinDistFlow boundary branches of the
+ *        mixed per-zone model (`model_options.ldf_boundary_q`).
+ *
+ * - `pf_band` (default): `|Q| ≤ tan(acos pf) · (P⁺ + P⁻)` per boundary
+ *   branch, pf = `ldf_boundary_pf` (0.95).
+ * - `free`: no limit beyond the branch MVA polygon.
+ */
+enum class LdfBoundaryQ : uint8_t
+{
+  pf_band = 0,  ///< power-factor band (default)
+  free = 1,  ///< unlimited reactive exchange
+};
+
+inline constexpr auto ldf_boundary_q_entries =
+    std::to_array<EnumEntry<LdfBoundaryQ>>({
+        {.name = "pf_band", .value = LdfBoundaryQ::pf_band},
+        {.name = "free", .value = LdfBoundaryQ::free},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(LdfBoundaryQ /*tag*/) noexcept
+{
+  return std::span {ldf_boundary_q_entries};
+}
+
+// ─── LdfDisjunction ─────────────────────────────────────────────────
+
+/**
+ * @brief Formulation of the LinDistFlow replacement disjunction
+ *        (`model_options.ldf_disjunction`).
+ *
+ * - `big_m` (default): each alternative and the replaced line keep their
+ *   own drop row, relaxed by big-M when not in service.
+ * - `hull`: one exact drop row over the replaced line and its
+ *   alternatives, `w_a/t² − w_b = Σ_k (2r_k P_k + 2x_k Q_k)/V²`; with
+ *   Σ y_k = 1 and the per-alternative polygons scaled by y_k this is the
+ *   convex hull.  Needs equal fixed taps; elsewhere (tap variables,
+ *   parallel candidates, switchable lines) `big_m` applies.
+ */
+enum class LdfDisjunction : uint8_t
+{
+  big_m = 0,  ///< big-M drop pairs (default)
+  hull = 1,  ///< convex hull of the replacement
+};
+
+inline constexpr auto ldf_disjunction_entries =
+    std::to_array<EnumEntry<LdfDisjunction>>({
+        {.name = "big_m", .value = LdfDisjunction::big_m},
+        {.name = "hull", .value = LdfDisjunction::hull},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(LdfDisjunction /*tag*/) noexcept
+{
+  return std::span {ldf_disjunction_entries};
+}
+
+// ─── LdfBigM ────────────────────────────────────────────────────────
+
+/// Big-M of the LinDistFlow replacement drop rows
+/// (`model_options.ldf_big_m`).
+enum class LdfBigM : uint8_t
+{
+  bounds = 0,  ///< from the w bounds (default)
+  circuit = 1,  ///< the largest drop of the circuit in service instead
+};
+
+inline constexpr auto ldf_big_m_entries = std::to_array<EnumEntry<LdfBigM>>({
+    {.name = "bounds", .value = LdfBigM::bounds},
+    {.name = "circuit", .value = LdfBigM::circuit},
+});
+
+[[nodiscard]] constexpr auto enum_entries(LdfBigM /*tag*/) noexcept
+{
+  return std::span {ldf_big_m_entries};
+}
+
+// ─── LdfRadialityForm ───────────────────────────────────────────────
+
+/// Radiality rows (`model_options.ldf_radiality_form`).
+enum class LdfRadialityForm : uint8_t
+{
+  scf = 0,  ///< single-commodity flow + edge count (default)
+  st_scf = 1,  ///< spanning-tree parent rows + directed SCF
+  mcf_st = 2,  ///< spanning tree + multi-commodity flow
+};
+
+inline constexpr auto ldf_radiality_form_entries =
+    std::to_array<EnumEntry<LdfRadialityForm>>({
+        {.name = "scf", .value = LdfRadialityForm::scf},
+        {.name = "st_scf", .value = LdfRadialityForm::st_scf},
+        {.name = "mcf_st", .value = LdfRadialityForm::mcf_st},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(LdfRadialityForm /*tag*/) noexcept
+{
+  return std::span {ldf_radiality_form_entries};
+}
+
 // ─── TinyReactanceMode ───────────────────────────────────────────────
 
 /**
@@ -710,6 +1131,46 @@ inline constexpr auto tiny_reactance_mode_entries =
 [[nodiscard]] constexpr auto enum_entries(TinyReactanceMode /*tag*/) noexcept
 {
   return std::span {tiny_reactance_mode_entries};
+}
+
+/**
+ * @brief Big-M rule of the disjunctive KVL rows of switchable
+ *        (`LineCommitment`) and candidate lines.
+ *
+ * `M_l` [rad] bounds the KVL deviation of line `l` while it is open
+ * (`u_l = 0`, `f_l = 0`).  `Line.kvl_big_m` / `LineCommitment.kvl_big_m`
+ * cap it in every mode.  `P_l` below is the shortest path between the
+ * ends of `l` in the always-on existing network (lines that are neither
+ * switchable nor candidates, in service in every block of the stage)
+ * with edge length `|x_τ_e|·F_e + |φ_e|`, plus `|φ_l|`
+ * (Binato, Pereira, Granville 2001; Fattahi, Lavaei, Atamtürk 2019);
+ * `P_l = +inf` when no such path exists.
+ *
+ * - `per_cycle` (0): `cycle_basis`: `M_l = Σ_{e ∈ C, e ≠ l} |x_τ_e|·F_e +
+ *   |Σ_e ε_e φ_e|` (`F_e` the flow-column bound of edge `e` at the
+ *   block).  `node_angle`: the bus-angle span `2·θ_max + |φ_l|`.
+ * - `global_theta` (1): legacy `cycle_basis` `M_C = 2·θ_max·|C| +
+ *   Σ_e |φ_e|`; `node_angle` `2·θ_max + |φ_l|`.
+ * - `shortest_path` (2, default): `min(per_cycle rule, P_l)`; the
+ *   `per_cycle` value when `P_l` is infinite.
+ */
+enum class KvlBigMMode : uint8_t
+{
+  per_cycle = 0,  ///< cycle's own Σ |x_τ|·F (cycle_basis), angle span
+  global_theta = 1,  ///< legacy 2·θ_max·|C| + Σ|φ|
+  shortest_path = 2,  ///< min(per_cycle, existing-network path bound)
+};
+
+inline constexpr auto kvl_big_m_mode_entries =
+    std::to_array<EnumEntry<KvlBigMMode>>({
+        {.name = "per_cycle", .value = KvlBigMMode::per_cycle},
+        {.name = "global_theta", .value = KvlBigMMode::global_theta},
+        {.name = "shortest_path", .value = KvlBigMMode::shortest_path},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(KvlBigMMode /*tag*/) noexcept
+{
+  return std::span {kvl_big_m_mode_entries};
 }
 
 /// How the Kirchhoff assemblers treat one line at one stage.

@@ -20,7 +20,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <map>
 #include <optional>
+#include <span>
 #include <tuple>
 #include <vector>
 
@@ -58,13 +60,27 @@ public:
   static constexpr std::string_view QflowName {"qflow"};
   /// LinDistFlow tapped sending voltage `y = w_a/t²` (optimised taps).
   static constexpr std::string_view VsqTapName {"vsqtap"};
+  static constexpr std::string_view IacName {"iac"};
+  static constexpr std::string_view LossAcName {"lossac"};
+  /// AC check (`model_options.ac_check`): the larger terminal apparent
+  /// power [MVA].
+  static constexpr std::string_view SacName {"sac"};
   /// LinDistFlow voltage-drop row.
   static constexpr std::string_view VdropName {"vdrop"};
   static constexpr std::string_view VdropCapName {"vdropcap"};
+  static constexpr std::string_view ReplaceName {"replace"};
+  static constexpr std::string_view SwitchName {"switch"};
   /// LinDistFlow MVA-polygon rows.
   static constexpr std::string_view MvaName {"mva"};
   /// LinDistFlow tap-range rows.
   static constexpr std::string_view TapName {"tap"};
+  /// Mixed per-zone model: power-factor band and |Q| of a boundary branch.
+  static constexpr std::string_view BoundaryQName {"bndq"};
+  static constexpr std::string_view BoundaryQAbsName {"bndqabs"};
+  static constexpr std::string_view QLossDirName {"qlossdir"};
+  static constexpr std::string_view QLossSegName {"qlossseg"};
+  static constexpr std::string_view TapSelName {"tapsel"};
+  static constexpr std::string_view TapStepName {"tapstep"};
   static constexpr std::string_view FloweName {"flowe"};
   /// Internal-only LP variable names used during ``add_to_lp`` (not
   /// emitted in default output stems; consumers read ``flow_sol`` /
@@ -93,6 +109,11 @@ public:
   /// label encodes the breakpoint position ``b_l = (l − L) · w``
   /// on ``[−fmax, +fmax]``.
   static constexpr std::string_view FlowLambdaName {"flow_lambda"};
+  /// Binary segment selector ``z_s`` of the λ ladder, emitted instead
+  /// of the native SOS2 set under ``sos2_fallback = binary`` (backend
+  /// without SOS2) / ``binary_always``.  ``n−1`` cols per (line,
+  /// block), indexed ``0..n−2`` (segment ``[b_s, b_{s+1}]``).
+  static constexpr std::string_view FlowLambdaSegName {"flow_lambda_seg"};
   static constexpr std::string_view LosspName {"lossp"};
   static constexpr std::string_view LossnName {"lossn"};
   /// Consolidated per-(line, block) loss output emitted as
@@ -164,6 +185,12 @@ public:
     double bound {0.0};
   };
   static constexpr std::string_view ThetaName {"theta"};
+  /// ``≥`` half of the disjunctive KVL pair of a candidate line
+  /// (``model_options.candidate_line_kvl_disjunctive``).
+  static constexpr std::string_view ThetaMinusName {"theta_minus"};
+  /// Binary build indicator of a candidate line with integer modules
+  /// (column) and its link ``capainst ≤ C_max·u`` (row).
+  static constexpr std::string_view KvlBuildName {"kvlbuild"};
   /// Overload-slack column emitted only when ``Line.tmax_normal_ab`` and
   /// ``Line.overload_penalty`` are configured.  Equals ``max(0, flowp −
   /// tmax_normal_ab)`` and is bounded by ``tmax_ab − tmax_normal_ab``.
@@ -234,6 +261,21 @@ public:
     return line().bus_a == line().bus_b;
   }
 
+  /// True unless ``in_service`` (stage, block) or ``scenario_in_service``
+  /// (scenario, stage, block) resolves to ``0`` for this block: an open
+  /// line emits no flow column, loss, balance, KVL or LinDistFlow row.
+  [[nodiscard]] bool is_in_service(const ScenarioLP& scenario,
+                                   const StageLP& stage,
+                                   BlockUid buid) const
+  {
+    if (in_service.at(stage.uid(), buid).value_or(True) == False) {
+      return false;
+    }
+    return scenario_in_service.at(scenario.uid(), stage.uid(), buid)
+               .value_or(True)
+        != False;
+  }
+
   /// Effective flow direction of this line: an explicit
   /// `flow_direction = "ab" | "ba" | "both"` wins; otherwise (unset or
   /// `"auto"`) the structural decision computed by `SystemLP` from
@@ -242,6 +284,18 @@ public:
       const SystemContext& sc) const;
 
   explicit LineLP(const Line& pline, const InputContext& ic);
+
+  /// Finite bound [MW] of an expansion line with `capacity` unset whose
+  /// `capainst` column has no finite upper bound
+  /// (`model_options.expansion_capacity_bound_mode`): sets that bound on
+  /// the column of @p stage and warns once per line, naming @p reason.
+  /// Returns the bound, or nullopt when the line does not qualify (or
+  /// the mode is `off`).  Call only where the formulation needs a
+  /// finite number.
+  std::optional<double> bound_unset_expansion(SystemContext& sc,
+                                              const StageLP& stage,
+                                              LinearProblem& lp,
+                                              std::string_view reason) const;
 
   bool add_to_lp(SystemContext& sc,
                  const ScenarioLP& scenario,
@@ -267,6 +321,152 @@ public:
   {
     return find_or_empty_inner(qflow_cols, scenario, stage);
   }
+  /// In-service status of the line in the LinDistFlow radiality rows:
+  /// `constant + Σ coef·col` ∈ [0, 1] (1 for a fixed line, the switch
+  /// column, α = C/C_max for a candidate, 1 − Σα for a replaced line).
+  struct LdfStatus
+  {
+    double constant {0.0};
+    std::vector<std::pair<ColIndex, double>> terms {};
+  };
+  /// nullopt when the line has no LinDistFlow rows in (scenario, stage).
+  [[nodiscard]] std::optional<LdfStatus> ldf_status(
+      const ScenarioLP& scenario,
+      const StageLP& stage,
+      const LinearProblem& lp) const;
+  /// Linearised angle drop of one block, `θ_a − θ_b ≈ Σ coef·col + φ`
+  /// with `Σ coef·col = (x·P − r·Q)/(V²·v0²)`, for the LinDistFlow loop rows
+  /// (`model_options.ldf_loop_rows`).  `bound` caps `|Σ coef·col|`
+  /// [rad] from the line rating (π/2 for an unrated line).
+  struct LdfAngle
+  {
+    std::vector<std::pair<ColIndex, double>> terms {};
+    double phi_rad {0.0};
+    double bound {0.0};
+  };
+  /// nullptr when the line recorded no angle drop for the block.
+  [[nodiscard]] const LdfAngle* ldf_angle(const ScenarioLP& scenario,
+                                          const StageLP& stage,
+                                          BlockUid buid) const
+  {
+    const auto it = m_ldf_angle_.find({scenario.uid(), stage.uid(), buid});
+    return it == m_ldf_angle_.end() ? nullptr : &it->second;
+  }
+  /// Switch status column of a `switchable` line (nullopt otherwise).
+  [[nodiscard]] std::optional<ColIndex> ldf_switch_col(
+      const ScenarioLP& scenario, const StageLP& stage) const
+  {
+    const auto it = m_ldf_switch_cols_.find({scenario.uid(), stage.uid()});
+    if (it == m_ldf_switch_cols_.end()) {
+      return std::nullopt;
+    }
+    return it->second;
+  }
+
+  /// Data of one block for the in-process AC check (recorded only when
+  /// `model_options.ldf_ac_check` is on; see `lindistflow_ac.hpp`).
+  struct LdfAcRec
+  {
+    Uid bus_a {unknown_uid};
+    Uid bus_b {unknown_uid};
+    /// line columns in the active / reactive balance of bus A and B:
+    /// (column, coefficient at A, coefficient at B)
+    std::vector<std::tuple<ColIndex, double, double>> pterms {};
+    std::vector<std::tuple<ColIndex, double, double>> qterms {};
+    /// active draw of the reactive-loss secants (`ldf_q_loss_segments`),
+    /// same layout: power that leaves the bus into the line and part of
+    /// the line's own LP loss, which the SLP replaces by the AC loss
+    /// (the sending-end half moved to the receiving end)
+    std::vector<std::tuple<ColIndex, double, double>> lossterms {};
+    std::optional<ColIndex> ycol {};  ///< y = w_a/t² (optimised tap)
+    double tap {1.0};  ///< fixed tap
+    double r_pu {0.0};  ///< r/V² [p.u. on 1 MVA]
+    double x_pu {0.0};
+    double cap_max {0.0};  ///< candidate: C_max (α = C/C_max)
+    double offset {0.0};  ///< the `ldf_drop_offset` already in the rows
+    std::vector<RowIndex> drop_rows {};  ///< rows holding the drop law
+    /// active-flow columns of the drop row (column, sign of P) and the
+    /// reactive-flow column (coefficients −kr·sign, −kx)
+    std::vector<std::pair<ColIndex, double>> drop_p {};
+    std::optional<ColIndex> drop_q {};
+    /// constant withdrawals booked by the `ldf_*loss_*` fields
+    double booked_pa {0.0};
+    double booked_pb {0.0};
+    double booked_qa {0.0};
+    double booked_qb {0.0};
+    /// line charging `shunt_q` [MVAr at 1 p.u.] in the reactive rows
+    double charging {0.0};
+  };
+  [[nodiscard]] const LdfAcRec* ldf_ac_rec(const ScenarioLP& scenario,
+                                           const StageLP& stage,
+                                           BlockUid block) const
+  {
+    const auto it = m_ldf_ac_.find({scenario.uid(), stage.uid(), block});
+    return it == m_ldf_ac_.end() ? nullptr : &it->second;
+  }
+  /// Every row holding the drop law of the block (the row itself, the
+  /// relaxed pair of a candidate / switch / replaced line).
+  [[nodiscard]] std::vector<RowIndex> ldf_ac_drop_rows(
+      const ScenarioLP& scenario, const StageLP& stage, BlockUid block) const;
+  /// In-service status in [0, 1] at the solution `sol` (1 fixed line,
+  /// switch value, α = C/C_max, 1 − Σα of the alternatives).
+  [[nodiscard]] double ldf_ac_status(const ScenarioLP& scenario,
+                                     const StageLP& stage,
+                                     BlockUid block,
+                                     std::span<const double> sol) const;
+  /// AC check results of a block (series current [kA], losses [MW]).
+  void set_ac_result(const ScenarioLP& scenario,
+                     const StageLP& stage,
+                     BlockUid block,
+                     double current_ka,
+                     double loss_mw) const
+  {
+    m_iac_[{scenario.uid(), stage.uid()}][block] = current_ka;
+    m_lossac_[{scenario.uid(), stage.uid()}][block] = loss_mw;
+  }
+  /// AC check (`model_options.ac_check`) results of a block: series
+  /// current [kA], losses [MW] and the larger terminal flow [MVA].
+  void set_ac_result(const ScenarioLP& scenario,
+                     const StageLP& stage,
+                     BlockUid block,
+                     double current_ka,
+                     double loss_mw,
+                     double s_mva) const
+  {
+    set_ac_result(scenario, stage, block, current_ka, loss_mw);
+    m_sac_[{scenario.uid(), stage.uid()}][block] = s_mva;
+  }
+  /// AC check results of a block (nullopt: not checked / out).
+  [[nodiscard]] std::optional<double> ac_loss(const ScenarioLP& scenario,
+                                              const StageLP& stage,
+                                              BlockUid block) const
+  {
+    return lookup_inner(m_lossac_, scenario, stage, block);
+  }
+  [[nodiscard]] std::optional<double> ac_mva(const ScenarioLP& scenario,
+                                             const StageLP& stage,
+                                             BlockUid block) const
+  {
+    return lookup_inner(m_sac_, scenario, stage, block);
+  }
+
+  /// The line's columns in the active balance rows of its buses, per
+  /// block, recorded at build time when `model_options.ac_check` is on
+  /// (else empty): (column, coefficient at bus A, at bus B).  Their sum
+  /// at the solution is minus the LP's loss of the line.
+  using AcTerms = std::vector<std::tuple<ColIndex, double, double>>;
+  [[nodiscard]] const AcTerms* ac_terms(const ScenarioLP& scenario,
+                                        const StageLP& stage,
+                                        BlockUid block) const
+  {
+    const auto it = m_ac_terms_.find({scenario.uid(), stage.uid()});
+    if (it == m_ac_terms_.end()) {
+      return nullptr;
+    }
+    const auto bit = it->second.find(block);
+    return bit == it->second.end() ? nullptr : &bit->second;
+  }
+
   [[nodiscard]] constexpr const auto& vsqtap_cols_at(const ScenarioLP& scenario,
                                                      const StageLP& stage) const
   {
@@ -613,6 +813,42 @@ public:
   {
     return lim(security_limit_ba, s, b);
   }
+  /// Post-contingency ratings [MW] (`model_options.contingency_mode`);
+  /// nullopt = unset.
+  [[nodiscard]] std::optional<double> param_ste_rating_ab(StageUid s,
+                                                          BlockUid b) const
+  {
+    return lim(ste_rating_ab, s, b);
+  }
+  [[nodiscard]] std::optional<double> param_ste_rating_ba(StageUid s,
+                                                          BlockUid b) const
+  {
+    return lim(ste_rating_ba, s, b);
+  }
+  [[nodiscard]] std::optional<double> param_lte_rating_ab(StageUid s,
+                                                          BlockUid b) const
+  {
+    return lim(lte_rating_ab, s, b);
+  }
+  [[nodiscard]] std::optional<double> param_lte_rating_ba(StageUid s,
+                                                          BlockUid b) const
+  {
+    return lim(lte_rating_ba, s, b);
+  }
+  /// Base-case hard limit [MW] of the block (A→B, B→A): the static
+  /// rating parts with the capacity, the overload band's emergency cap
+  /// and the DLR rating applied, as built by `add_to_lp`.  Recorded only
+  /// when `model_options.contingency_mode` is not `off` (the "normal"
+  /// post-contingency rating); `DblMax` = no finite limit.
+  [[nodiscard]] std::optional<std::pair<double, double>> normal_limit(
+      const ScenarioLP& scenario, const StageLP& stage, BlockUid buid) const
+  {
+    const auto& m = find_or_empty_inner(normal_limits, scenario, stage);
+    if (const auto it = m.find(buid); it != m.end()) {
+      return it->second;
+    }
+    return std::nullopt;
+  }
   [[nodiscard]] auto param_tcost(StageUid s, BlockUid b) const
   {
     return tcost.at(s, b);
@@ -656,7 +892,8 @@ private:
       const BusLP& bus_a_lp,
       const BusLP& bus_b_lp,
       const BIndexHolder<std::vector<std::pair<ColIndex, double>>>& flow,
-      std::optional<ColIndex> capacity_col);
+      std::optional<ColIndex> capacity_col,
+      const BIndexHolder<double>& dlr_rating);
 
   /// Schedule value at (s, b); nullopt when unset or not finite (a NaN /
   /// missing cell means "no limit", never 0).  ``negate`` flips PLEXOS
@@ -691,9 +928,15 @@ private:
   OptTBRealSched equipment_rating_ba;
   OptTBRealSched security_limit_ab;
   OptTBRealSched security_limit_ba;
+  OptTBRealSched ste_rating_ab;
+  OptTBRealSched ste_rating_ba;
+  OptTBRealSched lte_rating_ab;
+  OptTBRealSched lte_rating_ba;
   /// True when any rating / classified limit is set (``Line::
   /// has_rating_limits``): the line reports per-part limit duals.
   bool m_rating_limits_ {false};
+  /// `bound_unset_expansion` warned for this line already.
+  mutable bool m_expansion_bound_warned_ {false};
   /// True when a conductor rating is set (the default DLR target).
   bool m_has_conductor_ {false};
   /// Per-(stage, block) in-service flag (PLEXOS ``Line.Units``).  When a
@@ -701,23 +944,95 @@ private:
   /// column, capacity row, loss segment, balance contribution, or KVL
   /// row is emitted.  Absent ⇒ in service in every block.
   OptTBIntBoolSched in_service;
+  /// Per-(scenario, stage, block) in-service flag; ``0`` opens the line
+  /// in that scenario and block only (see ``Line.scenario_in_service``).
+  OptSTBIntBoolSched scenario_in_service;
   OptTBRealSched tmax_normal_ba;
   OptTBRealSched tmax_normal_ab;
   OptTBRealSched tcost;
   OptTBRealSched overload_penalty;
   OptTBRealSched lossfactor;
+  OptTBRealSched ldf_rating_factor;
   OptTRealSched reactance;
   OptTRealSched voltage;
   OptTRealSched resistance;
   OptTRealSched loss_envelope;
   OptTRealSched tap_ratio;
   OptTRealSched phase_shift_deg;
+  /// AC correction terms of the LinDistFlow rows (`Line::ldf_*`).
+  OptTBRealSched ldf_drop_offset;
+  OptTBRealSched ldf_ploss_a;
+  OptTBRealSched ldf_ploss_b;
+  OptTBRealSched ldf_qloss_a;
+  OptTBRealSched ldf_qloss_b;
 
   STBIndexHolder<ColIndex> flowp_cols;
   STBIndexHolder<ColIndex> flown_cols;
   STBIndexHolder<ColIndex> qflow_cols;  ///< LinDistFlow reactive flow
   STBIndexHolder<ColIndex> vsqtap_cols;  ///< LinDistFlow y = w_a/t²
   STBIndexHolder<RowIndex> vdrop_rows;  ///< LinDistFlow voltage drop
+  STIndexHolder<ColIndex> m_ldf_switch_cols_;  ///< `switchable` status
+  /// Angle drops for the loop rows (filled only when they are on).
+  std::map<std::tuple<ScenarioUid, StageUid, BlockUid>, LdfAngle> m_ldf_angle_;
+  /// Relaxed drop rows of a replacement alternative (`ldf_big_m =
+  /// circuit`), re-scaled by the replaced line as alternatives register.
+  struct LdfAltRows
+  {
+    RowIndex up {};  ///< `… + (M/C)·cap ≤ M`
+    RowIndex lo {};  ///< `… − (M/C)·cap ≥ −M`
+    ColIndex cap {};  ///< capacity column
+    double cap_max {1.0};  ///< C
+    double m_bounds {0.0};  ///< M from the w bounds (an upper limit)
+    double d_max {0.0};  ///< largest |drop| through this circuit
+    double rhs {0.0};  ///< drop-row RHS (−`ldf_drop_offset`) [p.u.²]
+  };
+  std::map<std::tuple<ScenarioUid, StageUid, BlockUid>, LdfAltRows>
+      m_ldf_alt_rows_;
+  /// LinDistFlow rows of one block of a non-candidate line, kept for
+  /// the replacement alternatives (`Line::replaces`) that relax them.
+  struct LdfReplaceRows
+  {
+    RowIndex drop {};  ///< the vdrop row (`≤ 0` once replaced)
+    std::optional<RowIndex> drop_lo {};  ///< its `≥ 0` copy (once replaced)
+    RowIndex mva_first {};  ///< first MVA polygon row (contiguous)
+    int mva_count {0};  ///< number of polygon rows
+    double rating {0.0};  ///< polygon RHS (or max capacity) [MVA]
+    double big_m {0.0};  ///< bound of |w_a/t² − w_b| [p.u.²]
+    double drop_per_mva {0.0};  ///< largest |drop| per MVA [p.u.²/MVA]
+    /// Alternatives registered so far (`ldf_big_m = circuit`).
+    std::vector<LdfAltRows> alts {};
+    double rhs {0.0};  ///< drop-row RHS (−`ldf_drop_offset`) [p.u.²]
+  };
+  /// Hull-form alternative (`ldf_disjunction = hull`): its drop terms
+  /// `Σ coef·col` per block, added to the replaced line's drop row.
+  std::map<std::tuple<ScenarioUid, StageUid, BlockUid>,
+           std::vector<std::pair<ColIndex, double>>>
+      m_ldf_hull_terms_;
+  /// Filled by this line's `add_lindistflow`; the alternatives that
+  /// replace it, built later in `line_array`, add their α columns.
+  mutable std::map<std::tuple<ScenarioUid, StageUid, BlockUid>, LdfReplaceRows>
+      m_ldf_replace_rows_;
+  /// Per (scenario, stage): the `Σ α ≤ 1` row over the alternatives.
+  mutable std::map<std::tuple<ScenarioUid, StageUid>, RowIndex>
+      m_ldf_replace_sum_rows_;
+  /// In-process AC check records (`ldf_ac_check` on), the
+  /// alternatives' (capacity column, 1/C_max) of a replaced line, and
+  /// the AC results written by `add_to_output`.
+  std::map<std::tuple<ScenarioUid, StageUid, BlockUid>, LdfAcRec> m_ldf_ac_;
+  mutable std::map<std::tuple<ScenarioUid, StageUid>,
+                   std::vector<std::pair<ColIndex, double>>>
+      m_ldf_alt_terms_;
+  mutable STBIndexHolder<double> m_iac_;
+  mutable STBIndexHolder<double> m_lossac_;
+  mutable STBIndexHolder<double> m_sac_;
+  STBIndexHolder<AcTerms> m_ac_terms_;  ///< `ac_check` balance terms
+  /// Couple this candidate's capacity column to the line it replaces.
+  void add_ldf_replacement(const SystemContext& sc,
+                           const ScenarioLP& scenario,
+                           const StageLP& stage,
+                           LinearProblem& lp,
+                           ColIndex capacity_col,
+                           double cap_max) const;
   /// Per-direction LINEAR loss factors, keyed identically to
   /// `flowp_cols` / `flown_cols` (`(scenario, stage) → (buid →
   /// double)`).  Populated ONLY under `LineLossesMode::linear`, where
@@ -765,6 +1080,8 @@ private:
   STBIndexHolder<std::vector<RowIndex>> span_rows;
   STBIndexHolder<std::vector<DlrDualRef>> dlr_dual_refs;
   STBIndexHolder<LimitRef> limitp_refs;
+  /// Per-block base-case hard limit (see `normal_limit`).
+  STBIndexHolder<std::pair<double, double>> normal_limits;
   STBIndexHolder<LimitRef> limitn_refs;
   bool m_dlr_never_critical_logged_ {false};
 };

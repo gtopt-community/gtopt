@@ -7,6 +7,8 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from gtopt_shared.parallel import Task, run_ordered
+
 from ._loss_arbitrage import (
     EPS_INVALIDATED,
     LossArbitrageReport,
@@ -14,6 +16,40 @@ from ._loss_arbitrage import (
     detect_loss_eps_invalidated,
     format_table_lines,
 )
+from ._battery_simultaneity import (
+    CHECK_ID as BATTERY_SIMULTANEITY_CHECK_ID,
+    DEFAULT_TOL as DEFAULT_BATTERY_SIMULTANEITY_TOL,
+    compute_battery_simultaneity,
+    format_simultaneity_lines,
+)
+from ._loss_exposure import (
+    CHECK_ID as LOSS_EXPOSURE_CHECK_ID,
+    compute_loss_eps_exposure,
+    format_exposure_lines,
+)
+from ._negative_dual_attribution import (
+    compute_negative_dual_attribution,
+    format_attribution_lines,
+)
+from ._negative_duals import (
+    CHECK_ID as NEG_DUAL_CHECK_ID,
+    DEFAULT_NEG_DUAL_TOL,
+    DEFAULT_NEG_DUAL_TOP_N,
+    DEFAULT_NEG_DUAL_WARN_SHARE,
+    LOSS_ARBITRAGE_HINT,
+    compute_negative_dual_stats,
+    format_negative_dual_lines,
+    status_line,
+    top_buses_line,
+)
+from ._seepage_floor import (
+    CHECK_ID as SEEPAGE_FLOOR_CHECK_ID,
+    detect_seepage_floor,
+    detect_seepage_slack,
+    format_slack_hits as format_seepage_slack_hits,
+    format_hits as format_seepage_floor_hits,
+)
+from . import _sealed
 from ._reader import (
     dataset_layout,
     dataset_uid_cols,
@@ -32,6 +68,8 @@ from ._reader import (
 )
 
 log = logging.getLogger(__name__)
+
+_SEVERITY_ORDER = {"INFO": 0, "WARNING": 1, "CRITICAL": 2}
 
 
 @dataclass
@@ -90,7 +128,8 @@ def check_expected_files(results_dir: Path) -> list[Finding]:
                 return True
             if any(parent.glob(f"{name}_s*_p*{ext}")):
                 return True
-        return False
+        # Sealed (confidential market mode): present, maybe unreadable.
+        return _sealed.stream_present(results_dir, stem)
 
     for stem, label in required:
         if not _stem_present(stem):
@@ -388,10 +427,22 @@ def compute_congestion_ranking(
     return findings
 
 
-def compute_lmp_statistics(results_dir: Path, planning: dict) -> list[Finding]:
+def compute_lmp_statistics(
+    results_dir: Path,
+    planning: dict,
+    *,
+    legacy_negative_count: bool = True,
+    aggregate_only: bool = False,
+) -> list[Finding]:
     """Compute LMP (locational marginal price) statistics per bus.
     Streaming: aggregates min/max/sum/count/negative-count per record
-    batch via pyarrow; never materialises the wide LMP table."""
+    batch via pyarrow; never materialises the wide LMP table.
+
+    ``legacy_negative_count`` keeps the historical one-line WARNING with
+    the bare count of negative values; ``run_all_checks`` turns it off
+    when the detailed :func:`check_negative_duals` report runs.
+    ``aggregate_only`` (``encrypt_outputs`` runs) prints the system mean
+    only: min / max / spread are single bus values."""
     findings: list[Finding] = []
     lmp_ds = open_dataset(results_dir, "Bus/balance_dual")
     if lmp_ds is None:
@@ -406,27 +457,29 @@ def compute_lmp_statistics(results_dir: Path, planning: dict) -> list[Finding]:
     overall_min = stats["min"]
     spread = overall_max - overall_min
 
-    findings.append(
-        Finding(
-            "lmp_stats",
-            "INFO",
+    if aggregate_only:
+        text = f"LMP statistics: mean={overall_mean:.2f} $/MWh (aggregates only)"
+    else:
+        text = (
             f"LMP statistics: mean={overall_mean:.2f}, "
-            f"min={overall_min:.2f}, max={overall_max:.2f}, spread={spread:.2f} $/MWh",
+            f"min={overall_min:.2f}, max={overall_max:.2f}, spread={spread:.2f} $/MWh"
         )
-    )
+    findings.append(Finding("lmp_stats", "INFO", text))
 
     if spread > 100:
         findings.append(
             Finding(
                 "lmp_stats",
                 "WARNING",
-                f"high LMP spread ({spread:.1f} $/MWh) suggests network congestion",
+                "high LMP spread suggests network congestion"
+                if aggregate_only
+                else f"high LMP spread ({spread:.1f} $/MWh) suggests network congestion",
             )
         )
 
-    # Negative LMPs
+    # Negative LMPs (legacy bare count)
     neg_count = stats.get("n_neg", 0)
-    if neg_count > 0:
+    if legacy_negative_count and neg_count > 0:
         findings.append(
             Finding(
                 "lmp_stats",
@@ -436,6 +489,131 @@ def compute_lmp_statistics(results_dir: Path, planning: dict) -> list[Finding]:
         )
 
     return findings
+
+
+def check_negative_duals(
+    results_dir: Path,
+    planning: dict,
+    *,
+    tol: float = DEFAULT_NEG_DUAL_TOL,
+    warn_share: float = DEFAULT_NEG_DUAL_WARN_SHARE,
+    top_n: int = DEFAULT_NEG_DUAL_TOP_N,
+    attribution: bool = True,
+    aggregate_only: bool = False,
+    workers: int = 1,
+) -> tuple[list[Finding], dict]:
+    """Negative bus-dual statistics with an OK/WARN status line.
+
+    The first finding is always the status line (``negative duals: OK
+    (...)`` INFO, or ``negative duals: WARN (...)`` WARNING when the
+    share of bus-hours below ``-tol`` exceeds ``warn_share``; the default
+    ``warn_share = 0`` warns on ANY negative bus-hour).  A WARN adds the
+    top-N buses and, with ``attribution`` (default on), the split of the
+    negative cells into A (KVL angular coupling) / B (other, actionable,
+    with the binding element) / unattributed -- see
+    :mod:`._negative_dual_attribution` -- at the status severity; the
+    detail lines follow as INFO.  Negative LMPs are legitimate signals
+    (KVL coupling, activated soft-constraint penalties) and the cause of
+    loss arbitrage, so they are reported, never clipped.  The returned
+    indicator dict (stats + ``status`` / ``warn_share``) is what
+    ``run_all_checks`` stores under ``indicators["negative_duals"]``.
+    ``aggregate_only`` (``encrypt_outputs`` runs) prints averages, counts
+    and shares only, never a per-bus LMP (the indicator keeps the full
+    statistics: it only reaches the SEALED summary).  ``workers`` > 1
+    runs the attribution's (scene, phase) partitions in parallel (same
+    result).
+    """
+    stats = compute_negative_dual_stats(results_dir, planning, tol=tol, top_n=top_n)
+    severity, message = status_line(stats, warn_share, aggregate_only)
+    findings = [Finding(NEG_DUAL_CHECK_ID, severity, message)]
+    indicator: dict = {
+        "status": "WARN" if severity == "WARNING" else "OK",
+        "message": message,
+        "warn_share": warn_share,
+        "tol": tol,
+    }
+    if stats is None:
+        indicator["status"] = "N/A"
+        return findings, indicator
+    indicator.update(stats)
+    if severity == "WARNING":
+        findings.append(
+            Finding(NEG_DUAL_CHECK_ID, "WARNING", top_buses_line(stats, aggregate_only))
+        )
+    if attribution and stats["neg_cells"]:
+        attr = compute_negative_dual_attribution(
+            results_dir, planning, dual_tol=tol, top_n=top_n, workers=workers
+        )
+        indicator["attribution"] = attr
+        findings.extend(
+            Finding(NEG_DUAL_CHECK_ID, severity, line)
+            for line in format_attribution_lines(attr)
+        )
+    if severity == "WARNING":
+        findings.append(Finding(NEG_DUAL_CHECK_ID, "WARNING", LOSS_ARBITRAGE_HINT))
+    if stats["neg_cells"]:
+        findings.extend(
+            Finding(NEG_DUAL_CHECK_ID, "INFO", f"  {line}")
+            for line in format_negative_dual_lines(
+                stats, top_n=top_n, aggregate_only=aggregate_only
+            )
+        )
+    return findings, indicator
+
+
+def check_loss_eps_exposure(
+    results_dir: Path, planning: dict, *, workers: int = 1
+) -> tuple[list[Finding], dict]:
+    """Residual exposure of the ``loss_cost_eps`` guard.
+
+    Counts the (line, block) cells with a negative LMP at either end
+    (or a negative dual sum) where ``ε < ½·|λ_a + λ_b|`` -- the region
+    where ε no longer rules out loss arbitrage -- per loss mode, lists
+    the worst lines and says whether fictitious loss or phantom
+    bidirectional flow is actually realised there (see
+    :mod:`._loss_exposure`).  One streaming pass over the written
+    output; missing streams give a "not available" INFO line.  The
+    first finding is the status line; the indicator dict is stored under
+    ``indicators["loss_eps_exposure"]``.  ``workers`` > 1: partitions
+    on a pool, same result.
+    """
+    stats = compute_loss_eps_exposure(results_dir, planning, workers=workers)
+    severity = "WARNING" if stats["status"] == "WARN" else "INFO"
+    findings = [Finding(LOSS_EXPOSURE_CHECK_ID, severity, stats["message"])]
+    findings.extend(
+        Finding(LOSS_EXPOSURE_CHECK_ID, "INFO", f"  {line}")
+        for line in format_exposure_lines(stats)
+    )
+    return findings, stats
+
+
+def check_battery_simultaneity(
+    results_dir: Path,
+    planning: dict,
+    *,
+    tol: float = DEFAULT_BATTERY_SIMULTANEITY_TOL,
+    workers: int = 1,
+) -> tuple[list[Finding], dict]:
+    """Battery blocks that charge and discharge at once.
+
+    Flags every (battery, block) with ``min(p_c, p_d) > tol`` MW, the MWh
+    it cycles and burns (``min(p_c, p_d)·Δt·(1/η_out − η_in)``), and
+    joins the bus ``balance_dual`` so the negative-price blocks -- where
+    the battery is paid to burn energy -- are told apart from degenerate
+    LP ties (see :mod:`._battery_simultaneity`).  WARNING only when a
+    flagged block has a negative bus price.  The indicator dict is
+    stored under ``indicators["battery_simultaneity"]``.
+    """
+    stats = compute_battery_simultaneity(
+        results_dir, planning, tol=tol, workers=workers
+    )
+    severity = "WARNING" if stats["status"] == "WARN" else "INFO"
+    findings = [Finding(BATTERY_SIMULTANEITY_CHECK_ID, severity, stats["message"])]
+    findings.extend(
+        Finding(BATTERY_SIMULTANEITY_CHECK_ID, "INFO", f"  {line}")
+        for line in format_simultaneity_lines(stats)
+    )
+    return findings, stats
 
 
 def _scalar_from_planning_field(value: object, fallback: float = 0.0) -> float:
@@ -903,6 +1081,42 @@ def check_reservoir_levels(results_dir: Path, planning: dict) -> list[Finding]:
     return findings
 
 
+def check_seepage_floor(results_dir: Path, planning: dict) -> list[Finding]:
+    """Stages where efin sits at the hidden seepage floor with a nonzero
+    seepage dual."""
+    hits, skipped = detect_seepage_floor(results_dir, planning)
+    findings: list[Finding] = []
+    if skipped is not None:
+        findings.append(Finding(SEEPAGE_FLOOR_CHECK_ID, "INFO", f"skipped: {skipped}"))
+    elif not hits:
+        findings.append(
+            Finding(
+                SEEPAGE_FLOOR_CHECK_ID,
+                "INFO",
+                "no stage held at an implied seepage floor",
+            )
+        )
+    else:
+        findings.append(
+            Finding(SEEPAGE_FLOOR_CHECK_ID, "WARNING", format_seepage_floor_hits(hits))
+        )
+    # max_of_lines: flag a non-tight envelope.
+    slack, slack_skipped = detect_seepage_slack(results_dir, planning)
+    if slack:
+        findings.append(
+            Finding(SEEPAGE_FLOOR_CHECK_ID, "WARNING", format_seepage_slack_hits(slack))
+        )
+    elif slack_skipped is None:
+        findings.append(
+            Finding(
+                SEEPAGE_FLOOR_CHECK_ID,
+                "INFO",
+                "max_of_lines seepage envelope tight in every stage",
+            )
+        )
+    return findings
+
+
 def check_renewable_curtailment(
     results_dir: Path, planning: dict, top_n: int = 10
 ) -> tuple[list[Finding], dict]:
@@ -1119,52 +1333,257 @@ def check_loss_eps(
 # ---------------------------------------------------------------------------
 
 
-def run_all_checks(
+def run_all_checks(  # pylint: disable=too-many-arguments
     results_dir: Path,
     planning: dict,
     *,
     loss_arbitrage_tol: float = 1e-3,
     circulation_factor: float = 3.0,
+    negative_dual_stats: bool = True,
+    neg_dual_tol: float = DEFAULT_NEG_DUAL_TOL,
+    neg_dual_warn_share: float = DEFAULT_NEG_DUAL_WARN_SHARE,
+    neg_dual_top_n: int = DEFAULT_NEG_DUAL_TOP_N,
+    neg_dual_attribution: bool = True,
+    loss_eps_exposure: bool = True,
+    battery_simultaneity: bool = True,
+    battery_simultaneity_tol: float = DEFAULT_BATTERY_SIMULTANEITY_TOL,
+    workers: int = 1,
 ) -> OutputReport:
-    """Run all output checks and return an aggregated report."""
+    """Run all output checks and return an aggregated report.
+
+    ``negative_dual_stats=False`` restores the legacy behaviour (a bare
+    negative-LMP count inside ``lmp_stats``, no ``negative_duals``
+    check or indicator); ``neg_dual_warn_share`` (default 0: any negative
+    bus-hour warns; 0.01 = the old 1 % threshold) and
+    ``neg_dual_attribution=False`` (no A/B split) tune it.
+    ``loss_eps_exposure=False`` skips the
+    residual ε-guard exposure check; ``battery_simultaneity=False``
+    the battery simultaneous charge/discharge check.
+
+    ``workers`` > 1 runs the independent checks concurrently on a thread
+    pool (:class:`_ParallelStepRunner`) and the negative-dual attribution
+    partitions on its own pool; the report (findings order, indicators,
+    redaction, SKIPPED lines) is identical to ``workers = 1``, the
+    serial path."""
     report = OutputReport()
-
-    report.findings.extend(check_expected_files(results_dir))
-    report.findings.extend(check_load_shedding(results_dir, planning))
-    report.findings.extend(check_generation_vs_demand(results_dir, planning))
-
-    energy_findings, energy_by_type = compute_energy_by_type(results_dir, planning)
-    report.findings.extend(energy_findings)
-    report.indicators["energy_by_type"] = energy_by_type
-
-    curtailment_findings, curtailment_data = check_renewable_curtailment(
-        results_dir, planning
+    run: _StepRunner = (
+        _ParallelStepRunner(report, workers) if workers > 1 else _StepRunner(report)
     )
-    report.findings.extend(curtailment_findings)
-    report.indicators["renewable_curtailment"] = curtailment_data
+    # encrypt_outputs: every output is sealed -- plaintext shows no dual
+    # value and no per-bus LMP, only averages, counts and shares.
+    aggregate_only = run.ctx.info.encrypt_outputs
 
-    report.findings.extend(compute_congestion_ranking(results_dir, planning))
-    report.findings.extend(compute_lmp_statistics(results_dir, planning))
-    report.findings.extend(compute_cost_breakdown(results_dir, planning))
-    report.findings.extend(check_battery_soc(results_dir, planning))
-    report.findings.extend(check_reservoir_levels(results_dir, planning))
+    run("expected_files", lambda: check_expected_files(results_dir))
+    run("load_shedding", lambda: check_load_shedding(results_dir, planning))
+    run("generation_balance", lambda: check_generation_vs_demand(results_dir, planning))
+    run(
+        "energy_by_type",
+        lambda: compute_energy_by_type(results_dir, planning),
+        indicator="energy_by_type",
+    )
+    run(
+        "renewable_curtailment",
+        lambda: check_renewable_curtailment(results_dir, planning),
+        indicator="renewable_curtailment",
+    )
+    run("congestion", lambda: compute_congestion_ranking(results_dir, planning))
+    run(
+        "lmp_stats",
+        lambda: compute_lmp_statistics(
+            results_dir,
+            planning,
+            legacy_negative_count=not negative_dual_stats,
+            aggregate_only=aggregate_only,
+        ),
+    )
+    if negative_dual_stats:
+        run(
+            NEG_DUAL_CHECK_ID,
+            lambda: check_negative_duals(
+                results_dir,
+                planning,
+                tol=neg_dual_tol,
+                warn_share=neg_dual_warn_share,
+                top_n=neg_dual_top_n,
+                attribution=neg_dual_attribution,
+                aggregate_only=aggregate_only,
+                workers=workers,
+            ),
+            indicator="negative_duals",
+        )
+    if loss_eps_exposure:
+        run(
+            LOSS_EXPOSURE_CHECK_ID,
+            lambda: check_loss_eps_exposure(results_dir, planning, workers=workers),
+            indicator="loss_eps_exposure",
+        )
+    run("cost_breakdown", lambda: compute_cost_breakdown(results_dir, planning))
+    run("battery_soc", lambda: check_battery_soc(results_dir, planning))
+    if battery_simultaneity:
+        run(
+            BATTERY_SIMULTANEITY_CHECK_ID,
+            lambda: check_battery_simultaneity(
+                results_dir, planning, tol=battery_simultaneity_tol, workers=workers
+            ),
+            indicator="battery_simultaneity",
+        )
+    run("reservoir_levels", lambda: check_reservoir_levels(results_dir, planning))
+    run(SEEPAGE_FLOOR_CHECK_ID, lambda: check_seepage_floor(results_dir, planning))
 
-    losses_findings, losses_indicators = check_transmission_losses(
-        results_dir, planning
-    )
-    report.findings.extend(losses_findings)
-    report.indicators["losses"] = losses_indicators.get("losses", {})
+    def _losses() -> tuple[list[Finding], dict]:
+        findings, indicators = check_transmission_losses(results_dir, planning)
+        return findings, indicators.get("losses", {})
 
-    la_findings, la_report = check_loss_arbitrage(
-        results_dir,
-        planning,
-        tol=loss_arbitrage_tol,
-        circulation_factor=circulation_factor,
+    run("transmission_losses", _losses, indicator="losses")
+    run(
+        "loss_arbitrage",
+        lambda: check_loss_arbitrage(
+            results_dir,
+            planning,
+            tol=loss_arbitrage_tol,
+            circulation_factor=circulation_factor,
+        ),
+        indicator="loss_arbitrage",
     )
-    report.findings.extend(la_findings)
-    report.indicators["loss_arbitrage"] = la_report
-    report.findings.extend(
-        check_loss_eps(results_dir, planning, tol=loss_arbitrage_tol)
+    run(
+        "loss_eps",
+        lambda: check_loss_eps(results_dir, planning, tol=loss_arbitrage_tol),
     )
+    run.finish()
 
     return report
+
+
+class _StepRunner:
+    """Runs the checks one step at a time under the sealed-output context.
+
+    Each step's reads are attributed to it (:mod:`._sealed`).  In
+    confidential mode a step that read a decrypted price-revealing stream
+    whose values it may show gets its findings replaced by one redacted
+    line per check id and its indicator dropped; :meth:`finish` adds one
+    SKIPPED warning per stream a step needed but could not read (sealed
+    without a key, undecryptable, or omitted)."""
+
+    def __init__(self, report: OutputReport) -> None:
+        self.report = report
+        self.ctx = _sealed.current()
+        self.redacted: dict[str, list[str]] = {}
+
+    def __call__(self, name: str, call, indicator: str | None = None) -> None:
+        with self.ctx.in_step(name):
+            out = call()
+        self._apply(name, out, indicator, self.ctx)
+
+    def _apply(
+        self, name: str, out, indicator: str | None, ctx: _sealed.SealedContext
+    ) -> None:
+        """Record the output *out* of step *name* (bookkeeping in *ctx*)."""
+        start = len(self.report.findings)
+        if isinstance(out, tuple):
+            findings, value = out
+            if indicator is not None:
+                self.report.indicators[indicator] = value
+        else:
+            findings = out
+        self.report.findings.extend(findings)
+        stems = ctx.tainted(name)
+        if stems:
+            self._redact(name, start, stems, indicator)
+
+    def _redact(
+        self, name: str, start: int, stems: list[str], indicator: str | None
+    ) -> None:
+        group = self.report.findings[start:]
+        del self.report.findings[start:]
+        self.redacted[name] = stems
+        if indicator is not None:
+            self.report.indicators.pop(indicator, None)
+        worst: dict[str, str] = {}
+        for f in group:
+            prev = worst.get(f.check, "INFO")
+            if _SEVERITY_ORDER[f.severity] >= _SEVERITY_ORDER[prev]:
+                worst[f.check] = f.severity
+        for check, severity in worst.items():
+            self.report.findings.append(
+                Finding(
+                    check,
+                    severity,
+                    f"{check}: values redacted (confidential mode: computed "
+                    f"from sealed {', '.join(stems)})",
+                )
+            )
+
+    def finish(self) -> None:
+        """Add the SKIPPED lines and the ``sealed_outputs`` indicator."""
+        ctx = self.ctx
+        skipped = []
+        for stem, entry in sorted(ctx.unavailable.items()):
+            steps = ", ".join(sorted(entry.steps)) or "-"
+            files = entry.files[: _sealed.MAX_FILES_LISTED]
+            more = len(entry.files) - len(files)
+            listed = ", ".join(files) + (f", ... ({more} more)" if more > 0 else "")
+            msg = f"SKIPPED {steps}: {stem} {entry.reason}"
+            if listed:
+                msg += f" [{listed}]"
+            self.report.findings.append(Finding(_sealed.CHECK_ID, "WARNING", msg))
+            skipped.append(
+                {
+                    "stem": stem,
+                    "reason": entry.reason,
+                    "checks": sorted(entry.steps),
+                    "files": files,
+                    "n_files": len(entry.files),
+                }
+            )
+        info = ctx.info
+        if info.confidential or skipped or ctx.decrypted:
+            self.report.indicators["sealed_outputs"] = {
+                "confidential": info.confidential,
+                "encrypt_outputs": info.encrypt_outputs,
+                "evidence": info.evidence,
+                "decrypted": ctx.key is not None and bool(ctx.decrypted),
+                "skipped": skipped,
+                "redacted": dict(sorted(self.redacted.items())),
+            }
+
+
+def _run_step(parent: _sealed.SealedContext, name: str, call) -> tuple:
+    """Run one step in a worker thread under its own child context."""
+    child = parent.child(name)
+    with _sealed.using(child):
+        return call(), child
+
+
+class _ParallelStepRunner(_StepRunner):
+    """:class:`_StepRunner` that queues the steps and runs them together
+    on a THREAD pool in :meth:`finish`, then records them in step order.
+
+    Threads, not processes: the steps share the in-memory planning dict
+    and, in confidential mode, read sealed streams decrypted in memory
+    with the key -- neither is pickled to another process.  Their work is
+    pyarrow dataset scans and Arrow / NumPy kernels, which release the
+    GIL; the one pandas-heavy step (the negative-dual attribution) runs
+    its partitions on its own pool.  Each step reads under a child
+    :class:`._sealed.SealedContext` (its own step name and records),
+    folded back into the parent in step order, so redaction and the
+    SKIPPED lines match the serial run exactly."""
+
+    def __init__(self, report: OutputReport, workers: int) -> None:
+        super().__init__(report)
+        self.workers = workers
+        self.pending: list[tuple[str, object, str | None]] = []
+
+    def __call__(self, name: str, call, indicator: str | None = None) -> None:
+        self.pending.append((name, call, indicator))
+
+    def finish(self) -> None:
+        tasks = [
+            Task(name, _run_step, (self.ctx, name, call))
+            for name, call, _ in self.pending
+        ]
+        outs = run_ordered(tasks, self.workers, "thread")
+        for (name, _, indicator), (out, child) in zip(self.pending, outs):
+            self.ctx.merge_child(child)
+            self._apply(name, out, indicator, child)
+        self.pending.clear()
+        super().finish()

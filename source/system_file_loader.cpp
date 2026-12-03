@@ -13,6 +13,8 @@
 
 #include <daw/daw_read_file.h>
 #include <gtopt/gtopt_json_io.hpp>
+#include <gtopt/path_sandbox.hpp>
+#include <gtopt/run_manifest.hpp>
 #include <gtopt/system_file_loader.hpp>
 
 namespace gtopt
@@ -48,11 +50,13 @@ LoadedSystem load_system_with_model_options(std::string_view file,
     throw std::runtime_error(std::format(
         "system_file '{}' not found (resolved to '{}')", file, path.string()));
   }
+  sandbox_require(path, SandboxAccess::read, "system_file");
   const auto contents = daw::read_file(path.string());
   if (!contents) {
     throw std::runtime_error(
         std::format("Failed to read system_file '{}'", path.string()));
   }
+  record_input_file(manifest_role::system_file, path);
   auto loaded = parse_planning_json(contents.value());
   return LoadedSystem {
       .system = std::move(loaded.system),

@@ -33,6 +33,9 @@ from gtopt_shared.json_planning import (  # noqa: F401  pylint: disable=unused-i
     write_planning,  # re-exported for back-compat
 )
 
+from gtopt_shared.system_builder import demand, element, generator
+from gtopt_shared.time_grid import TimeGrid
+
 from .entities import BusSpec, PsseCase
 from .overlay import GenCost, GenKey, LineKey, split_segments
 from .raw_parser import floor_reactance, rating_to_tmax
@@ -90,11 +93,14 @@ def _ref(names: dict[int, str], number: int) -> str:
 def build_options(
     *,
     use_single_bus: bool,
-    demand_fail_cost: float,
+    demand_fail_cost: float | None,
     scale_objective: float,
 ) -> dict[str, Any]:
-    """Top-level ``options`` block (DC OPF defaults)."""
-    return {
+    """Top-level ``options`` block (DC OPF defaults).
+
+    ``demand_fail_cost`` unset leaves gtopt's default (1000) in force.
+    """
+    options: dict[str, Any] = {
         "annual_discount_rate": 0.0,
         "output_format": "csv",
         "output_compression": "uncompressed",
@@ -105,15 +111,14 @@ def build_options(
             "scale_objective": scale_objective,
         },
     }
+    if demand_fail_cost is None:
+        del options["model_options"]["demand_fail_cost"]
+    return options
 
 
 def build_simulation() -> dict[str, Any]:
     """Single stage / block / scenario ``simulation`` block."""
-    return {
-        "block_array": [{"uid": 1, "duration": _BLOCK_HOURS}],
-        "stage_array": [{"uid": 1, "first_block": 0, "count_block": 1, "active": 1}],
-        "scenario_array": [{"uid": 1, "probability_factor": 1}],
-    }
+    return TimeGrid(1, block_hours=int(_BLOCK_HOURS)).simulation()
 
 
 def build_buses(
@@ -203,15 +208,15 @@ def build_generators(
         base = f"g{gen.bus}_{gen.ident}".strip()
         for k, (width, cost) in enumerate(blocks):
             out.append(
-                {
-                    "uid": uid,
-                    "name": base if k == 0 else f"{base}_s{k + 1}",
-                    "bus": _ref(names, gen.bus),
-                    "pmin": min(pmin, width) if k == 0 else 0.0,
-                    "pmax": width,
-                    "gcost": cost,
-                    "capacity": width,
-                }
+                generator(
+                    uid,
+                    base if k == 0 else f"{base}_s{k + 1}",
+                    _ref(names, gen.bus),
+                    pmin=min(pmin, width) if k == 0 else 0.0,
+                    pmax=width,
+                    gcost=cost,
+                    capacity=width,
+                )
             )
             uid += 1
     return out, matched, len(out)
@@ -247,12 +252,12 @@ def build_demands(
         if load.bus not in live or p_mw <= 0.0:
             continue
         out.append(
-            {
-                "uid": uid,
-                "name": f"d{load.bus}_{load.ident}".strip(),
-                "bus": _ref(names, load.bus),
-                "lmax": [[p_mw]],
-            }
+            demand(
+                uid,
+                f"d{load.bus}_{load.ident}".strip(),
+                _ref(names, load.bus),
+                lmax=[[p_mw]],
+            )
         )
         uid += 1
     return out
@@ -274,15 +279,15 @@ def build_load_injections(
         if load.bus not in live or p_mw >= 0.0:
             continue
         out.append(
-            {
-                "uid": uid,
-                "name": f"inj{load.bus}_{load.ident}".strip(),
-                "bus": _ref(names, load.bus),
-                "pmin": -p_mw,
-                "pmax": -p_mw,
-                "gcost": 0.0,
-                "capacity": -p_mw,
-            }
+            generator(
+                uid,
+                f"inj{load.bus}_{load.ident}".strip(),
+                _ref(names, load.bus),
+                pmin=-p_mw,
+                pmax=-p_mw,
+                gcost=0.0,
+                capacity=-p_mw,
+            )
         )
         uid += 1
     return out
@@ -298,15 +303,16 @@ def _line(
     names: dict[int, str],
 ) -> dict[str, Any]:
     """Build one gtopt ``line_array`` entry (symmetric tmax)."""
-    return {
-        "uid": uid,
-        "name": name,
-        "bus_a": _ref(names, bus_a),
-        "bus_b": _ref(names, bus_b),
-        "reactance": floor_reactance(reactance),
-        "tmax_ab": tmax,
-        "tmax_ba": tmax,
-    }
+    return element(
+        "line_array",
+        uid,
+        name,
+        bus_a=_ref(names, bus_a),
+        bus_b=_ref(names, bus_b),
+        reactance=floor_reactance(reactance),
+        tmax_ab=tmax,
+        tmax_ba=tmax,
+    )
 
 
 def build_lines(
@@ -411,7 +417,7 @@ def build_planning(
     name: str,
     gcost: float = 10.0,
     gcost_step: float = 1.0,
-    demand_fail_cost: float = 1000.0,
+    demand_fail_cost: float | None = None,
     scale_objective: float = 1000.0,
     single_bus: bool = False,
     rating_set: str = "A",

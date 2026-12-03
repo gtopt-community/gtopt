@@ -69,6 +69,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from sienna2gtopt._reader import SiennaCase
+from sienna2gtopt._common import make_simulation
 
 VALID_SUBCASES = ("b", "c", "d", "e", "f")
 
@@ -182,7 +183,7 @@ def build_battery_degeneracy(
         )
     spec = SUBCASE_SPECS[subcase]
     n_blocks = len(spec.wind_profile)
-    assert len(spec.target_profile) == n_blocks
+    assert len(spec.target_profile) == n_blocks  # noqa: S101 - invariant / type narrowing
 
     bus_array = [{"uid": 1, "name": "nodeA"}]
 
@@ -267,11 +268,7 @@ def build_battery_degeneracy(
         "battery_array": [battery],
     }
 
-    simulation = {
-        "block_array": [{"uid": i + 1, "duration": 1.0} for i in range(n_blocks)],
-        "stage_array": [{"uid": 1, "first_block": 0, "count_block": n_blocks}],
-        "scenario_array": [{"uid": 0, "probability_factor": 1.0}],
-    }
+    simulation = make_simulation(n_blocks)
 
     return {
         "options": {

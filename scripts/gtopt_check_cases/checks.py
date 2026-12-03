@@ -21,7 +21,7 @@ collection (it publishes inputs only).
 from __future__ import annotations
 
 import json
-import shlex
+import resource
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -120,6 +120,16 @@ def gtopt_command(
     return cmd
 
 
+def enable_core_dumps() -> None:
+    """Raise this process's core-file limit to its hard limit.
+
+    The equivalent of ``ulimit -c unlimited`` for a non-root user; child
+    processes inherit it, so a crashing gtopt leaves a core to inspect.
+    """
+    _soft, hard = resource.getrlimit(resource.RLIMIT_CORE)
+    resource.setrlimit(resource.RLIMIT_CORE, (hard, hard))
+
+
 def run_gtopt(
     spec: RunSpec,
     case_json: Path,
@@ -135,11 +145,11 @@ def run_gtopt(
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     cmd = gtopt_command(spec, case_json, profile, out_dir, lp_only=lp_only)
-    shell = "ulimit -c unlimited; exec " + shlex.join(cmd)
+    enable_core_dumps()  # inherited by the child (no shell wrapper needed)
     log = out_dir / ("lp_only.log" if lp_only else "solve.log")
     with log.open("w", encoding="utf-8") as fh:
-        rc = subprocess.run(
-            ["bash", "-c", shell],
+        rc = subprocess.run(  # noqa: S603 - argument list, no shell
+            cmd,
             cwd=out_dir,
             stdout=fh,
             stderr=subprocess.STDOUT,

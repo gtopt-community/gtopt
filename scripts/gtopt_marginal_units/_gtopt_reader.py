@@ -113,7 +113,7 @@ def topology_from_planning(
     # CO2-equivalent in the case's unit: tCO2eq / MWh, the gtopt
     # convention of ``EmissionSource.rate`` and ``Generator.emission_rate``.  Falls back to the
     # per-gen ``emission_rate`` JSON field when no sources exist
-    # (legacy plexos2gtopt / nrel118_to_gtopt converters that bake
+    # (legacy plexos2gtopt / nrel2gtopt converters that bake
     # the factor into the generator directly).
     # Malformed zone / zone-emission entries are dropped with a warning,
     # consistent with the malformed ``emission_source_array`` rows below
@@ -292,8 +292,8 @@ def topology_from_planning(
     #
     #   rate_g [tCO2eq / MWh] = heat_rate_g       [fuel-unit / MWh]
     #                        × heat_content_f    [GJ / fuel-unit]
-    #                        × Σ_e ( combustion_{f,e} [tCO2 / GJ]
-    #                              × weight_{z,e}   [tCO2eq / tCO2] )
+    #                        × Σ_e ( (combustion_{f,e} + upstream_{f,e})
+    #                                [tCO2 / GJ] × weight_{z,e} [tCO2eq / tCO2] )
     #
     # This keeps the per-pollutant decomposition intact: changing the
     # zone's GWP horizon (e.g. AR5 → AR6, GWP100 → GWP20) or adding a
@@ -337,7 +337,13 @@ def topology_from_planning(
                 w = zone_pollutant_weights.get(str(ef.get("emission", "")), 0.0)
                 if w == 0.0:
                     continue
-                agg += float(ef.get("combustion", 0.0) or 0.0) * w
+                # Combustion + upstream, as the LP's EmissionSource α
+                # (``weight · (rate + upstream)``): dropping the upstream
+                # leg under-counted LNG by ~15 % against emissions_sol.
+                agg += (
+                    float(ef.get("combustion", 0.0) or 0.0)
+                    + float(ef.get("upstream", 0.0) or 0.0)
+                ) * w
             if agg <= 0.0:
                 continue
             co2eq_per_fuel_unit = agg * hc  # tCO2eq / fuel-unit
@@ -709,6 +715,27 @@ def _is_cogen(g: dict) -> bool:
     return False
 
 
+#: Flat (family-only) technology tags that are not combustion units.
+#: Mirrors ``plp2gtopt.tech_classify`` HYDRO / RENEWABLE / STORAGE sets
+#: (PLP raw names included); geothermal follows ``renewable:geothermal``.
+_FLAT_TYPE_KIND: dict[str, str] = {
+    **dict.fromkeys(
+        (
+            "embalse",
+            "serie",
+            "pasada",
+            "hydro_reservoir",
+            "hydro_ror",
+            "hydro_small",
+            "hydro_pumped",
+        ),
+        "hydro",
+    ),
+    **dict.fromkeys(("solar", "wind", "eolic", "csp", "geothermal"), "profile"),
+    **dict.fromkeys(("bateria", "storage"), "battery"),
+}
+
+
 def _classify_kind(g: dict, fuel_kind_by_ref: dict[object, str]) -> str:
     """Map a Generator's plexos2gtopt-style ``type`` tag (and, as a
     fallback, its ``fuel`` reference) onto one of the 4 buckets the
@@ -732,6 +759,10 @@ def _classify_kind(g: dict, fuel_kind_by_ref: dict[object, str]) -> str:
       * bare ``thermal``        → fallback to fuel.type lookup, then
                                   "thermal"
       * ``battery``             → "battery"
+      * flat plp2gtopt tags (``solar``, ``wind``, ``hydro_ror``,
+        ``hydro_reservoir``, PLP ``embalse`` / ``serie`` / ``pasada``,
+        ``geothermal``, ``bateria``) → "profile" / "hydro" / "battery"
+        (``_FLAT_TYPE_KIND``)
       * anything else / unset   → fallback to fuel.type lookup, then
                                   "thermal" (safe LP default)
 
@@ -798,6 +829,16 @@ def _classify_kind(g: dict, fuel_kind_by_ref: dict[object, str]) -> str:
         return _from_fuel() or "profile"
     if family in ("hydro", "battery", "profile"):
         return family
+    if not sub:
+        # Flat technology tags (plp2gtopt `tech_classify`, PLP raw
+        # types): without this, every solar / wind / run-of-river /
+        # reservoir unit of a PLP-converted case fell through to
+        # "thermal" with no emission rate, so cells it set were
+        # attributed EF = 0 instead of being walked up to the thermal
+        # actually setting the price.
+        flat = _FLAT_TYPE_KIND.get(family)
+        if flat is not None:
+            return flat
     # Unknown / missing type — try fuel, default thermal.
     return _from_fuel() or "thermal"
 

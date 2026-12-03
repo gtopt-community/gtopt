@@ -17,11 +17,14 @@
 #include <string>
 #include <utility>
 
+#include <gtopt/confidential_mode.hpp>
 #include <gtopt/domain_rules.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/log_flush.hpp>
 #include <gtopt/mip_start.hpp>
 #include <gtopt/mip_start_dive.hpp>
+#include <gtopt/scope_exit.hpp>
 #include <gtopt/solver_options.hpp>
 #include <spdlog/spdlog.h>
 
@@ -623,23 +626,8 @@ FixedLpResult solve_fixed_integer_lp(LinearInterface& li,
     idx[k] = ColIndex {int_cols[k]};
     vals[k] = round_clamp(candidate[j], old_lo[k], old_up[k]);
   }
-  li.set_col_bounds_raw(idx, lu, vals);
-
-  bool ok = false;
-  try {
-    const auto rr = li.resolve(opts);
-    ok = rr.has_value() && li.is_optimal();
-  } catch (const std::exception& e) {
-    spdlog::warn("MIP-start[dive]: fixed-integer LP solve threw: {}", e.what());
-  }
-  if (ok) {
-    res.feasible = true;
-    res.obj = li.get_obj_value();
-    const auto sol = li.get_col_sol_raw();
-    res.solution.assign(sol.begin(), sol.end());
-  }
-
-  // Restore the original integer-column bounds.
+  // Restore the original integer-column bounds on every exit (also an
+  // exception out of the solve or the solution read-back).
   std::vector<ColIndex> ridx;
   std::vector<char> rlu;
   std::vector<double> rvals;
@@ -654,7 +642,23 @@ FixedLpResult solve_fixed_integer_lp(LinearInterface& li,
     rlu.push_back('U');
     rvals.push_back(old_up[k]);
   }
-  li.set_col_bounds_raw(ridx, rlu, rvals);
+  li.set_col_bounds_raw(idx, lu, vals);
+  const ScopeExit restore_bounds {[&]
+                                  { li.set_col_bounds_raw(ridx, rlu, rvals); }};
+
+  bool ok = false;
+  try {
+    const auto rr = li.resolve(opts);
+    ok = rr.has_value() && li.is_optimal();
+  } catch (const std::exception& e) {
+    spdlog::warn("MIP-start[dive]: fixed-integer LP solve threw: {}", e.what());
+  }
+  if (ok) {
+    res.feasible = true;
+    res.obj = li.get_obj_value();
+    const auto sol = li.get_col_sol_raw();
+    res.solution.assign(sol.begin(), sol.end());
+  }
   return res;
 }
 
@@ -685,6 +689,8 @@ std::vector<double> solve_elastic_lp(LinearInterface& li,
     }
   }
   li.set_obj_coeffs_raw(mod);
+  // Restore the objective on every exit.
+  const ScopeExit restore_obj {[&] { li.set_obj_coeffs_raw(orig); }};
   std::vector<double> sol;
   try {
     const auto rr = li.resolve(opts);
@@ -695,7 +701,6 @@ std::vector<double> solve_elastic_lp(LinearInterface& li,
   } catch (const std::exception& e) {
     spdlog::warn("MIP-start[dive]: elastic LP solve threw: {}", e.what());
   }
-  li.set_obj_coeffs_raw(orig);
   return sol;
 }
 
@@ -707,9 +712,7 @@ namespace
 /// must not lose its diagnosis.
 void flush_log()
 {
-  if (const auto logger = spdlog::default_logger(); logger) {
-    logger->flush();
-  }
+  flush_default_logger_best_effort();
 }
 
 /// Log `rows` grouped by label family (top entries only).
@@ -772,6 +775,13 @@ void log_families(const LinearInterface& li,
     rvals.push_back(up[j]);
   }
   li.set_col_bounds_raw(idx, lu, vals);
+  // Undo the fixings and re-relax on every exit (the dive runs on the
+  // relaxed LP; an exception must not leave integers fixed or restored).
+  const ScopeExit undo {[&]
+                        {
+                          li.set_col_bounds_raw(ridx, rlu, rvals);
+                          (void)li.relax_integers();
+                        }};
   li.restore_integers(int_cols);
   std::vector<double> sol;
   try {
@@ -784,8 +794,6 @@ void log_families(const LinearInterface& li,
   } catch (const std::exception& e) {
     spdlog::warn("MIP-start[dive]: repair sub-MIP threw: {}", e.what());
   }
-  li.set_col_bounds_raw(ridx, rlu, rvals);
-  (void)li.relax_integers();
   return sol;
 }
 
@@ -800,7 +808,8 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
   { return std::chrono::duration<double>(clock::now() - t0).count(); };
 
   auto& li = ctx.li;
-  const auto sol0 = li.get_col_sol_raw();
+  const auto sol0 =
+      ctx.relax_sol.empty() ? li.get_col_sol_raw() : ctx.relax_sol;
   if (sol0.empty()) {
     return std::nullopt;
   }
@@ -956,9 +965,9 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
       summary.start_obj = fx.obj;
       spdlog::info(
           "MIP-start[dive]: start VERIFIED feasible after {} repair round(s) "
-          "— fixed-integer LP obj={:.10g} ({:.1f}s)",
+          "— fixed-integer LP obj={} ({:.1f}s)",
           r,
-          fx.obj.value_or(0.0),
+          confidential_value(fx.obj.value_or(0.0), 10),
           secs());
       return std::move(fx.solution);
     }
@@ -1075,8 +1084,8 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
         summary.start_obj = fx.obj;
         spdlog::info(
             "MIP-start[dive]: start VERIFIED feasible by the repair sub-MIP — "
-            "fixed-integer LP obj={:.10g} ({:.1f}s)",
-            fx.obj.value_or(0.0),
+            "fixed-integer LP obj={} ({:.1f}s)",
+            confidential_value(fx.obj.value_or(0.0), 10),
             secs());
         return std::move(fx.solution);
       }

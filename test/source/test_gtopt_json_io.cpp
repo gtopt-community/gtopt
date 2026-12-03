@@ -19,11 +19,14 @@
  * coverage closes the corner-case gaps the integration test misses.
  */
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <string>
 
 #include <doctest/doctest.h>
 #include <gtopt/gtopt_json_io.hpp>
+#include <gtopt/json/json_strict.hpp>
 #include <gtopt/planning.hpp>
 
 using namespace gtopt;
@@ -401,13 +404,26 @@ TEST_CASE("parse_planning_files: malformed JSON returns error")  // NOLINT
 
   const auto result = parse_planning_files({bad_path});
   REQUIRE_FALSE(result.has_value());
-  // Error message mentions the offending file path.
+  // Error message mentions the offending file path and the position
+  // (the strict JSON check reports it first).
   CHECK(result.error().contains("bad.json"));
-  // ... and the error position, rendered without reading outside the
-  // document (daw's to_formatted_string read 1 byte before it whenever
-  // the error was within the first 50 characters).
-  CHECK(result.error().contains("near line: 1 col: "));
-  CHECK(result.error().contains("\"{"));
+  CHECK(result.error().contains("line 1, column 3"));
+
+  // Under --json-lenient daw reports it: the error position, rendered
+  // without reading outside the document (daw's to_formatted_string read
+  // 1 byte before it whenever the error was within the first 50
+  // characters).
+  {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe)
+    ::setenv(std::string {k_json_lenient_env}.c_str(), "1", 1);
+    const auto lenient = parse_planning_files({bad_path});
+    // NOLINTNEXTLINE(concurrency-mt-unsafe)
+    ::unsetenv(std::string {k_json_lenient_env}.c_str());
+    REQUIRE_FALSE(lenient.has_value());
+    CHECK(lenient.error().contains("bad.json"));
+    CHECK(lenient.error().contains("near line: 1 col: "));
+    CHECK(lenient.error().contains("\"{"));
+  }
 
   std::filesystem::remove_all(dir);
 }

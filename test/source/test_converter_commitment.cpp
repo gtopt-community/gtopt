@@ -571,6 +571,96 @@ TEST_CASE(  // NOLINT
   CHECK(col_sol[gen_cols.at(make_uid<Block>(2))] >= 6.0 - 1e-6);
 }
 
+TEST_CASE(  // NOLINT
+    "Battery.commitment: floors outside the power envelope still charge")
+{
+  // UC.jl case14-storage (unit su3): when-charging /
+  // when-discharging floors 5.1 / 4.1 MW with ratings 10.1 / 8.1 MW lie
+  // OUTSIDE the power envelope together (5.1/10.1 + 4.1/8.1 > 1), and the
+  // SoC must rise from eini = 20 to efin = 21.  With the charge demand
+  // gated by the discharge status (shared u, fixed in c3498a622) a block
+  // could only idle or run both floors at once — the envelope forbids
+  // that, so the SoC could never rise and the MIP was infeasible while
+  // its LP relaxation solved.  With independent mode binaries the
+  // battery charges in one block and discharges at its floor in the
+  // other (g1 = 10 $/MWh, demand 40 MW in both 1 h blocks): the SoC
+  // closes at efin with c = (1 + 4.1/0.85)/0.8 = 7.2794 MW, so
+  //   obj = 10 · (80 + 7.2794 − 4.1) = 831.794 $.
+  Battery battery {
+      .uid = Uid {1},
+      .name = "bat1",
+      .bus = Uid {1},
+      .input_efficiency = 0.8,
+      .output_efficiency = 0.85,
+      .annual_standing_loss = 0.0,
+      .emin = 10.0,
+      .emax = 100.0,
+      .eini = 20.0,
+      .efin = 21.0,
+      .pmax_charge = 10.1,
+      .pmax_discharge = 8.1,
+      .pmin_charge = 5.1,
+      .pmin_discharge = 4.1,
+      .use_state_variable = true,
+      .daily_cycle = false,
+      .commitment = true,
+  };
+  System system {
+      .name = "EnvelopeFloors",
+      .bus_array = {{.uid = Uid {1}, .name = "b1"}},
+      .demand_array =
+          {{.uid = Uid {1}, .name = "d1", .bus = Uid {1}, .lmax = 40.0}},
+      .generator_array =
+          {
+              {
+                  .uid = Uid {1},
+                  .name = "g1",
+                  .bus = Uid {1},
+                  .gcost = 10.0,
+                  .capacity = 200.0,
+              },
+          },
+      .battery_array = {std::move(battery)},
+  };
+  system.expand_batteries();
+  const auto simulation = make_two_block_simulation();
+  PlanningOptions opts;
+  opts.model_options.demand_fail_cost = 1000.0;
+  opts.lp_matrix_options.solver_name = solver_test::first_mip_solver();
+  PlanningOptionsLP options {opts};
+  SimulationLP sim_lp(simulation, options);
+  SystemLP sys_lp(system, sim_lp);
+
+  auto&& lp = sys_lp.linear_interface();
+  const auto rc = lp.resolve();
+  REQUIRE(rc.has_value());
+  REQUIRE(rc.value() == 0);  // feasible MIP (was infeasible)
+  constexpr double charge_mw = (1.0 + (4.1 / 0.85)) / 0.8;
+  CHECK(lp.get_obj_value()
+        == doctest::Approx(10.0 * (80.0 + charge_mw - 4.1)).epsilon(1e-6));
+
+  const auto col_sol = lp.get_col_sol();
+  auto&& load_cols = charge_load_cols(sys_lp, sim_lp);
+  auto&& gen_cols = discharge_gen_cols(sys_lp, sim_lp);
+  REQUIRE(load_cols.size() == 2);
+  REQUIRE(gen_cols.size() == 2);
+  double charged = 0.0;
+  double discharged = 0.0;
+  for (const auto b : {1, 2}) {
+    const double c = col_sol[load_cols.at(make_uid<Block>(b))];
+    const double d = col_sol[gen_cols.at(make_uid<Block>(b))];
+    CAPTURE(b);
+    // One mode per block, each at or above its floor when on.
+    CHECK((c <= 1e-6 || d <= 1e-6));
+    CHECK((c <= 1e-6 || c >= 5.1 - 1e-6));
+    CHECK((d <= 1e-6 || d >= 4.1 - 1e-6));
+    charged += c;
+    discharged += d;
+  }
+  CHECK(charged == doctest::Approx(charge_mw).epsilon(1e-6));
+  CHECK(discharged == doctest::Approx(4.1).epsilon(1e-6));
+}
+
 namespace
 {
 

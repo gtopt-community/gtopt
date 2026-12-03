@@ -12,9 +12,12 @@
 
 #include <algorithm>
 #include <mutex>
+#include <optional>
 #include <set>
+#include <variant>
 
 #include <gtopt/as_label.hpp>
+#include <gtopt/battery_flow_mode.hpp>
 #include <gtopt/bus_island.hpp>
 #include <gtopt/converter.hpp>
 #include <gtopt/demand.hpp>
@@ -131,11 +134,48 @@ namespace
 
 void System::setup_reference_bus(const PlanningOptionsLP& options)
 {
+  // Mixed per-zone model: the LinDistFlow-zone buses carry no DC angle
+  // columns or KVL rows (their lines get the LinDistFlow rows instead).
+  if (options.ldf_mixed()) {
+    for (auto& bus : bus_array) {
+      if (options.ldf_zone(bus)) {
+        bus.use_kirchhoff = false;
+      }
+    }
+  }
   detect_islands_and_fix_references(bus_array, line_array, options);
 }
 
-void System::expand_batteries()
+void System::expand_batteries(bool uniform_commitment,
+                              const OptName& default_flow_mode)
 {
+  // Battery-mode Commitments: `battery` + `mode` ->
+  // indices into commitment_array (indices, not pointers: the loop
+  // below appends synthesized commitments).
+  const auto refers_to_battery =
+      [](const Commitment& c, const Battery& bat) noexcept
+  {
+    if (!c.battery) {
+      return false;
+    }
+    if (const auto* u = std::get_if<Uid>(&*c.battery)) {
+      return *u == bat.uid;
+    }
+    const auto* n = std::get_if<Name>(&*c.battery);
+    return n != nullptr && *n == bat.name;
+  };
+  const auto find_mode_commitment =
+      [&](const Battery& bat, bool charge) -> std::optional<std::size_t>
+  {
+    for (std::size_t i = 0; i < commitment_array.size(); ++i) {
+      const auto& c = commitment_array[i];
+      if (refers_to_battery(c, bat) && c.is_charge_mode() == charge) {
+        return i;
+      }
+    }
+    return std::nullopt;
+  };
+
   // Compute starting UIDs for auto-generated elements.
   // These must be computed before appending to avoid shifting during iteration.
   auto gen_uid = next_uid(generator_array);
@@ -147,6 +187,19 @@ void System::expand_batteries()
   for (auto& battery : battery_array) {
     if (!battery.bus.has_value()) {
       continue;  // traditional multi-element definition — skip
+    }
+    // `single` flow mode: the battery couples to its bus directly
+    // (BatteryLP), no synthetic elements.
+    const auto& own_mode = battery.flow_mode;
+    if (resolve_battery_flow_mode(
+            own_mode ? std::optional<std::string_view> {*own_mode}
+                     : std::nullopt,
+            default_flow_mode
+                ? std::optional<std::string_view> {*default_flow_mode}
+                : std::nullopt)
+        == BatteryFlowMode::single)
+    {
+      continue;
     }
 
     // Every schedule copied onto a synthesized element goes through
@@ -168,6 +221,16 @@ void System::expand_batteries()
     const auto active = inherit(battery.active);
     // Floors gated by mode binaries (true) vs hard every-block floors.
     const bool battery_commitment = battery.commitment.value_or(false);
+    // Explicit per-mode Commitments of this battery.
+    const auto user_dis = find_mode_commitment(battery, false);
+    const auto user_chg = find_mode_commitment(battery, true);
+    // `battery_commitment_model = "commitment"`: the bool is sugar for two
+    // binary mode Commitments instead of the Converter's `u_charge`.
+    const bool sugar_uniform = battery_commitment && uniform_commitment;
+    // The mode floor moves onto the mode's commitment (gated by its u)
+    // whenever that mode is committed; otherwise it stays a hard floor.
+    const bool dis_committed = battery_commitment || user_dis.has_value();
+    const bool chg_committed = sugar_uniform || user_chg.has_value();
 
     const auto gen_name = battery.name + "_gen";
     const auto dem_name = battery.name + "_dem";
@@ -237,10 +300,10 @@ void System::expand_batteries()
         .name = gen_name,
         .active = active,
         .bus = *battery.bus,
-        .pmin = battery_commitment ? OptTBRealFieldSched {}
-                                   : inherit(battery.pmin_discharge),
+        .pmin = dis_committed ? OptTBRealFieldSched {}
+                              : inherit(battery.pmin_discharge),
         .pmax = inherit(battery.pmax_discharge),
-        .gcost = inherit(battery.discharge_cost),
+        .gcost = to_tbstb_field_sched(inherit(battery.discharge_cost)),
     });
 
     // Charge demand: power absorbed from the charge bus.
@@ -272,7 +335,9 @@ void System::expand_batteries()
         .active = active,
         .bus = charge_bus,
         .lmax = inherit(battery.pmax_charge),
-        .lmin = inherit(battery.pmin_charge),
+        // A charge-mode Commitment carries the floor (gated by its u).
+        .lmin = chg_committed ? OptTBRealFieldSched {}
+                              : inherit(battery.pmin_charge),
         .fcost = std::move(dem_fcost),
     });
 
@@ -306,7 +371,9 @@ void System::expand_batteries()
         .economic_life = inherit(battery.economic_life),
         .wacc = inherit(battery.wacc),
         .fixed_om_cost = inherit(battery.power_fixed_om_cost),
-        .commitment = battery.commitment,
+        // Legacy `u_charge` path only; under the uniform model the charge
+        // binary is the `uc_<bat>_dem` Commitment status.
+        .commitment = uniform_commitment ? OptBool {} : battery.commitment,
         .exclusive_charge_discharge = battery.exclusive_charge_discharge,
         .energy_power_ratio = battery.energy_power_ratio,
     });
@@ -355,7 +422,42 @@ void System::expand_batteries()
     if (battery_commitment && battery.pmin_discharge.has_value()) {
       bat_commit.pmin = inherit(battery.pmin_discharge);
     }
-    commitment_array.push_back(std::move(bat_commit));
+    if (user_dis) {
+      // An explicit discharge-mode Commitment replaces the synthetic one
+      // (one status per mode): point it at the discharge generator.
+      auto& c = commitment_array[*user_dis];
+      c.generator = Name {gen_name};
+      c.battery.reset();
+      c.mode.reset();
+      if (!c.pmin && battery.pmin_discharge) {
+        c.pmin = inherit(battery.pmin_discharge);
+      }
+    } else {
+      commitment_array.push_back(std::move(bat_commit));
+    }
+
+    // Charge mode: explicit Commitment, or the uniform-model sugar.
+    if (user_chg) {
+      auto& c = commitment_array[*user_chg];
+      c.demand = Name {dem_name};
+      c.battery.reset();
+      c.mode.reset();
+      if (!c.pmin && battery.pmin_charge) {
+        c.pmin = inherit(battery.pmin_charge);
+      }
+    } else if (sugar_uniform) {
+      Commitment chg_commit {
+          .uid = cmt_uid++,
+          .name = "uc_" + dem_name,
+          .active = active,
+          .demand = Name {dem_name},
+          .relax = OptBool {false},
+      };
+      if (battery.pmin_charge) {
+        chg_commit.pmin = inherit(battery.pmin_charge);
+      }
+      commitment_array.push_back(std::move(chg_commit));
+    }
 
     SPDLOG_TRACE(
         std::format("Expanded battery '{}': gen='{}' dem='{}' conv='{}'",
@@ -366,6 +468,48 @@ void System::expand_batteries()
 
     // Clear bus so re-expansion is idempotent
     battery.bus.reset();
+  }
+
+  // Multi-element batteries (no `bus`): resolve the remaining
+  // battery-mode Commitments through the battery's Converter.  The
+  // Generator / Demand bounds stay the user's (use `Commitment.pmin` with
+  // `Generator.pmin` / `Demand.lmin` = 0 for a gated floor).
+  for (auto& c : commitment_array) {
+    if (!c.battery) {
+      continue;
+    }
+    for (const auto& bat : battery_array) {
+      if (!refers_to_battery(c, bat)) {
+        continue;
+      }
+      const auto conv = std::ranges::find_if(
+          converter_array,
+          [&](const Converter& cv)
+          {
+            if (const auto* u = std::get_if<Uid>(&cv.battery)) {
+              return *u == bat.uid;
+            }
+            const auto* n = std::get_if<Name>(&cv.battery);
+            return n != nullptr && *n == bat.name;
+          });
+      if (conv == converter_array.end()) {
+        break;
+      }
+      if (c.is_charge_mode()) {
+        c.demand = conv->demand;
+      } else {
+        c.generator = conv->generator;
+      }
+      c.battery.reset();
+      c.mode.reset();
+      break;
+    }
+    if (c.battery) {
+      SPDLOG_WARN(
+          "Commitment '{}': battery mode could not be resolved (no such "
+          "battery or no Converter links it)",
+          c.name);
+    }
   }
 }
 
@@ -959,6 +1103,7 @@ void System::merge(System&& sys)
   gtopt::merge(capacity_profile_array, std::move(sys.capacity_profile_array));
 
   gtopt::merge(battery_array, std::move(sys.battery_array));
+  gtopt::merge(capacitor_array, std::move(sys.capacitor_array));
   gtopt::merge(converter_array, std::move(sys.converter_array));
   gtopt::merge(lng_terminal_array, std::move(sys.lng_terminal_array));
   gtopt::merge(gas_node_array, std::move(sys.gas_node_array));
@@ -983,6 +1128,7 @@ void System::merge(System&& sys)
   gtopt::merge(hydrogen_node_array, std::move(sys.hydrogen_node_array));
   gtopt::merge(hydrogen_storage_array, std::move(sys.hydrogen_storage_array));
   gtopt::merge(hydrogen_demand_array, std::move(sys.hydrogen_demand_array));
+  gtopt::merge(reserve_market_array, std::move(sys.reserve_market_array));
   gtopt::merge(ammonia_node_array, std::move(sys.ammonia_node_array));
   gtopt::merge(ammonia_storage_array, std::move(sys.ammonia_storage_array));
   gtopt::merge(carrier_converter_array, std::move(sys.carrier_converter_array));
@@ -990,6 +1136,7 @@ void System::merge(System&& sys)
   gtopt::merge(commitment_array, std::move(sys.commitment_array));
   gtopt::merge(simple_commitment_array, std::move(sys.simple_commitment_array));
   gtopt::merge(line_commitment_array, std::move(sys.line_commitment_array));
+  gtopt::merge(contingency_array, std::move(sys.contingency_array));
 
   gtopt::merge(inertia_zone_array, std::move(sys.inertia_zone_array));
   gtopt::merge(inertia_provision_array, std::move(sys.inertia_provision_array));

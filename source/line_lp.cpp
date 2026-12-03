@@ -2,15 +2,18 @@
 #include <cmath>
 #include <format>
 #include <limits>
+#include <numbers>
 #include <set>
 #include <utility>
 #include <vector>
 
+#include <gtopt/expansion_capacity_bound.hpp>
 #include <gtopt/kirchhoff_node_angle.hpp>
 #include <gtopt/line_losses.hpp>
 #include <gtopt/line_lp.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/solver_registry.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/utils.hpp>
 #include <gtopt/warn_once.hpp>
@@ -52,10 +55,20 @@ LineLP::LineLP(const Line& pline, const InputContext& ic)
           ic, Element::class_name, id(), std::move(line().security_limit_ab))
     , security_limit_ba(
           ic, Element::class_name, id(), std::move(line().security_limit_ba))
+    , ste_rating_ab(
+          ic, Element::class_name, id(), std::move(line().ste_rating_ab))
+    , ste_rating_ba(
+          ic, Element::class_name, id(), std::move(line().ste_rating_ba))
+    , lte_rating_ab(
+          ic, Element::class_name, id(), std::move(line().lte_rating_ab))
+    , lte_rating_ba(
+          ic, Element::class_name, id(), std::move(line().lte_rating_ba))
     , m_rating_limits_(pline.has_rating_limits())
     , m_has_conductor_(pline.conductor_rating_ab.has_value()
                        || pline.conductor_rating_ba.has_value())
     , in_service(ic, Element::class_name, id(), std::move(line().in_service))
+    , scenario_in_service(
+          ic, Element::class_name, id(), std::move(line().scenario_in_service))
     , tmax_normal_ba(
           ic, Element::class_name, id(), std::move(line().tmax_normal_ba))
     , tmax_normal_ab(
@@ -69,6 +82,8 @@ LineLP::LineLP(const Line& pline, const InputContext& ic)
           std::move(line().overload_penalty ? line().overload_penalty
                                             : line().limit_penalty))
     , lossfactor(ic, Element::class_name, id(), std::move(line().lossfactor))
+    , ldf_rating_factor(
+          ic, Element::class_name, id(), std::move(line().ldf_rating_factor))
     , reactance(ic, Element::class_name, id(), std::move(line().reactance))
     , voltage(ic, Element::class_name, id(), std::move(line().voltage))
     , resistance(ic, Element::class_name, id(), std::move(line().resistance))
@@ -77,6 +92,12 @@ LineLP::LineLP(const Line& pline, const InputContext& ic)
     , tap_ratio(ic, Element::class_name, id(), std::move(line().tap_ratio))
     , phase_shift_deg(
           ic, Element::class_name, id(), std::move(line().phase_shift_deg))
+    , ldf_drop_offset(
+          ic, Element::class_name, id(), std::move(line().ldf_drop_offset))
+    , ldf_ploss_a(ic, Element::class_name, id(), std::move(line().ldf_ploss_a))
+    , ldf_ploss_b(ic, Element::class_name, id(), std::move(line().ldf_ploss_b))
+    , ldf_qloss_a(ic, Element::class_name, id(), std::move(line().ldf_qloss_a))
+    , ldf_qloss_b(ic, Element::class_name, id(), std::move(line().ldf_qloss_b))
 {
   if (auto& dlr = line().dlr; dlr.has_value()) {
     m_dlr_.emplace(std::move(dlr.value()),
@@ -230,7 +251,7 @@ struct LimitParts
               "$/MWh.  Set model_options.loss_overflow_cost or "
               "demand_fail_cost explicitly.",
               raw_line.name,
-              PlanningOptionsLP::default_demand_fail_cost);
+              PlanningOptionsLP::default_demand_fail_cost.value());
   }
 
   // L-secant chord controls (issue #504): per-line override wins,
@@ -258,12 +279,43 @@ struct LimitParts
                                          use_sos2,
                                          loss_overflow_cost,
                                          loss_flow_abs_cost);
+  // Single secant sized by the rating: the loss factor
+  // ``R·fmax/V²`` is the loss fraction AT the rating, applied to every
+  // flow.  On an unrated line (``tmax`` far above the actual flow) it
+  // overstates the loss many times over, and once it nears 1 delivering
+  // 1 MW costs more than 1 MW, so the LP can shed load.  Warn per line
+  // when the secant books >= 20 % of the flow; an explicit
+  // ``lossfactor`` is the user's own number and stays silent.
+  if (config.mode == LineLossesMode::linear && !(lf > 0.0)
+      && config.lossfactor >= line_losses::secant_lossfactor_warn)
+  {
+    warn_once_per_key(
+        std::format("Line:{}:secant_lossfactor", raw_line.name),
+        "line_losses: line '{}' uses a single loss secant (loss_segments "
+        "= {}) with loss factor R*fmax/V^2 = {:.3g} at fmax = {:.6g} MW; "
+        "the secant books {:.3g} % of every MW as loss, far above the "
+        "quadratic loss of flows below the rating, and can shed load.  "
+        "Use loss_segments >= 4, or a realistic tmax / loss_envelope.",
+        raw_line.name,
+        nseg,
+        config.lossfactor,
+        fmax,
+        100.0 * config.lossfactor);
+  }
+
   // Thermal limit vs losses: per-line override beats
   // ``model_options.line_thermal_limit_mode`` (default ``flow``: the
   // limit bounds the flow variable only).
   config.thermal_limit = raw_line.line_thermal_limit_mode_enum().value_or(
       sc.options().line_thermal_limit_mode());
   config.segment_flow_cap = sc.options().loss_segment_bound();
+  // ``tangent_signed_flow`` lower-bound rows and tangent placement:
+  // per-line override beats ``model_options`` (defaults ``tangent`` /
+  // ``midpoint``: the historical LP).
+  config.pwl =
+      raw_line.line_losses_pwl_enum().value_or(sc.options().line_losses_pwl());
+  config.tangent_points = raw_line.line_losses_tangent_points_enum().value_or(
+      sc.options().line_losses_tangent_points());
   return config;
 }
 
@@ -285,6 +337,81 @@ line_direction::Verdict LineLP::effective_flow_direction(
     }
   }
   return sc.line_decision(uid()).verdict;
+}
+
+// ── bound_unset_expansion ──────────────────────────────────────────
+
+std::optional<double> LineLP::bound_unset_expansion(
+    SystemContext& sc,
+    const StageLP& stage,
+    LinearProblem& lp,
+    std::string_view reason) const
+{
+  const auto col = capacity_col_at(stage);
+  if (!col || !expansion_marked() || !capacity_unset(stage)) {
+    return std::nullopt;
+  }
+  const double uppb = lp.get_col_uppb(*col);
+  if (uppb < std::min(lp.infinity(), expansion_unbounded_threshold)) {
+    return std::nullopt;  // the expansion itself is finite
+  }
+  const auto& opts = sc.options();
+  const auto& bus_a = sc.element<BusLP>(bus_a_sid()).bus();
+  const auto& bus_b = sc.element<BusLP>(bus_b_sid()).bus();
+  const auto bound =
+      expansion_capacity_bound(opts.expansion_capacity_bound_mode(),
+                               opts.default_expansion_capacity_bound(),
+                               param_voltage(stage.uid()),
+                               bus_a.voltage,
+                               bus_b.voltage);
+  if (!bound) {
+    return std::nullopt;  // mode off
+  }
+  lp.set_col_uppb(*col, bound->mw);
+
+  if (!m_expansion_bound_warned_) {
+    m_expansion_bound_warned_ = true;
+    std::string why;
+    switch (bound->source) {
+      case ExpansionBoundSource::voltage: {
+        std::string from {"bus voltage"};
+        if (bound->kv.from_line) {
+          from = "Line.voltage";
+        } else if (bound->kv.transformer) {
+          from = std::format(
+              "bus kVs {:g}/{:g} differ (transformer): the lower one",
+              bus_a.voltage.value_or(0.0),
+              bus_b.voltage.value_or(0.0));
+        }
+        why = std::format(
+            "3*SIL at {:g} kV ({}; St. Clair short-line loadability)",
+            bound->kv.kv.value_or(0.0),
+            from);
+        break;
+      }
+      case ExpansionBoundSource::no_kv_fallback:
+        why =
+            "no kV known (Line.voltage / Bus.voltage unset): "
+            "default_expansion_capacity_bound";
+        break;
+      case ExpansionBoundSource::fixed:
+        why =
+            "expansion_capacity_bound_mode=fixed: "
+            "default_expansion_capacity_bound";
+        break;
+    }
+    spdlog::warn(
+        "line '{}': capacity unset and no finite expansion limit; "
+        "{:.6g} MW used as the capainst bound for {} ({}).  A build "
+        "above it is cut at the bound.  Set Line.capmax (or a finite "
+        "expmod), or model_options.expansion_capacity_bound_mode / "
+        "default_expansion_capacity_bound",
+        line().name,
+        bound->mw,
+        reason,
+        why);
+  }
+  return bound->mw;
 }
 
 // ── add_to_lp ───────────────────────────────────────────────────────
@@ -335,8 +462,8 @@ bool LineLP::add_to_lp(SystemContext& sc,
   const auto& balance_rows_b = bus_b_lp.balance_rows_at(scenario, stage);
   const auto& blocks = stage.blocks();
 
-  const auto [opt_capacity, capacity_col] = capacity_and_col(stage, lp);
-  const double stage_capacity = opt_capacity.value_or(LinearProblem::DblMax);
+  auto [opt_capacity, capacity_col] = capacity_and_col(stage, lp);
+  double stage_capacity = opt_capacity.value_or(LinearProblem::DblMax);
   // ``tcost`` is per-(stage, block) since 2026-05-18 — read inside the
   // block loop below.  Kept here only as the per-stage-availability
   // sentinel (loss_config still wants a stage-scoped number; resolve
@@ -371,7 +498,7 @@ bool LineLP::add_to_lp(SystemContext& sc,
         m_dlr_->voltage().value_or(param_voltage(stage.uid()).value_or(0.0));
     dlr_block.resize(blocks.size());
     for (const auto& [bi, block] : enumerate(blocks)) {
-      if (in_service.at(stage.uid(), block.uid()).value_or(True) == False) {
+      if (!is_in_service(scenario, stage, block.uid())) {
         continue;
       }
       auto& br = dlr_block[static_cast<std::size_t>(bi)];
@@ -418,6 +545,45 @@ bool LineLP::add_to_lp(SystemContext& sc,
                           /*has_expansion=*/capacity_col.has_value(),
                           /*dlr_fmax_fallback=*/dlr_env,
                           dlr_replace);
+  // Every loss mode spreads its segments / tangents / chord over the
+  // flow range F = capacity.  An expansion line with `capacity` unset
+  // and no finite expansion limit has none: use the fallback bound
+  // (by voltage, else default_expansion_capacity_bound) as F and as
+  // the capainst bound, so the loss model covers every buildable flow.
+  if (loss_config.mode != LineLossesMode::none && capacity_col) {
+    if (const auto b = bound_unset_expansion(sc, stage, lp, "line losses")) {
+      opt_capacity = b;
+      stage_capacity = *b;
+      loss_config = resolve_loss_config(*this,
+                                        line(),
+                                        sc,
+                                        stage,
+                                        blocks,
+                                        opt_capacity,
+                                        /*has_expansion=*/true,
+                                        /*dlr_fmax_fallback=*/dlr_env,
+                                        dlr_replace);
+    }
+  }
+  // SOS2 fallback: on a backend without native SOS2 the
+  // λ-ladder SOS2 is either rejected at load time (``error``, default)
+  // or replaced by its binary encoding (``binary``); ``binary_always``
+  // forces the binary encoding on every backend.  ``lp.solver_name()``
+  // is the backend this LP is flattened for (empty = default solver);
+  // the registry caches the answer, one probe per solver name.
+  if (loss_config.use_sos2) {
+    switch (sc.options().sos2_fallback()) {
+      case Sos2Fallback::error:
+        break;
+      case Sos2Fallback::binary:
+        loss_config.sos2_binary =
+            !SolverRegistry::instance().supports_sos2(lp.solver_name());
+        break;
+      case Sos2Fallback::binary_always:
+        loss_config.sos2_binary = true;
+        break;
+    }
+  }
   if (oneway_ab) {
     loss_config.one_way_sign = +1;
   } else if (oneway_ba) {
@@ -491,6 +657,11 @@ bool LineLP::add_to_lp(SystemContext& sc,
   BIndexHolder<std::vector<DlrDualRef>> dlr_refs_b;
   BIndexHolder<LimitRef> limp_b;
   BIndexHolder<LimitRef> limn_b;
+  // Base-case hard limits for the contingency check (recorded only when
+  // `contingency_mode` is on; the LP is the same either way).
+  const bool record_normal_limit =
+      sc.options().model_options().contingency_mode.value_or("off") != "off";
+  BIndexHolder<std::pair<double, double>> nlim_b;
   std::vector<bool> span_critical(dlr_on ? m_dlr_->spans().size() : 0, false);
   if (soft_cap_enabled) {
     map_reserve(opcols, blocks.size());
@@ -506,6 +677,20 @@ bool LineLP::add_to_lp(SystemContext& sc,
   // also bind on the segment widths, a degenerate tie that splits the
   // limit dual arbitrarily between the flow bound and the segments.
   // Static limit parts of one direction in block ``buid``.
+  // `angle_max_deg`: |θ_a − θ_b| ≤ δ is |f| ≤ V²·δ/(x·tap) in the DC
+  // model, a corridor cap in both directions (reported as `security`)
+  const double angle_cap = [&]
+  {
+    const double deg = line().angle_max_deg.value_or(0.0);
+    const double x = std::abs(param_reactance(stage.uid()).value_or(0.0));
+    if (!(deg > 0.0) || !(x > 0.0)) {
+      return LinearProblem::DblMax;
+    }
+    const double v = param_voltage(stage.uid()).value_or(1.0);
+    const double tap = param_tap_ratio(stage.uid()).value_or(1.0);
+    return v * v * (deg * std::numbers::pi / 180.0)
+        / (x * (tap > 0.0 ? tap : 1.0));
+  }();
   const auto parts_at = [&](BlockUid buid, bool fwd)
   {
     const double pen_block = soft_cap_enabled
@@ -540,7 +725,8 @@ bool LineLP::add_to_lp(SystemContext& sc,
     p.outage = out_block ? get(outage_max_rating, outage_min_rating) : inf;
     p.conductor = get2(conductor_rating_ab, conductor_rating_ba);
     p.equipment = get2(equipment_rating_ab, equipment_rating_ba);
-    p.security = get2(security_limit_ab, security_limit_ba);
+    p.security =
+        std::min(get2(security_limit_ab, security_limit_ba), angle_cap);
     if (replace_conductor) {
       p.conductor = inf;
     }
@@ -561,6 +747,8 @@ bool LineLP::add_to_lp(SystemContext& sc,
       }
     }
   }
+  // Per-block DLR hard rating [MW] (LinDistFlow caps the MVA with it).
+  BIndexHolder<double> ldf_dlr_rating;
   for (const auto& [block_idx, block] : enumerate(blocks)) {
     const auto buid = block.uid();
     // Per-block in-service flag (PLEXOS ``Line.Units`` / ``Lin_Units.csv``).
@@ -571,7 +759,7 @@ bool LineLP::add_to_lp(SystemContext& sc,
     // the two buses are genuinely decoupled — a true open circuit, not a
     // ``tmax=0`` short (which would instead pin θ_a = θ_b).  Absent
     // schedule ⇒ in service.
-    if (in_service.at(stage.uid(), buid).value_or(True) == False) {
+    if (!is_in_service(scenario, stage, buid)) {
       continue;
     }
     auto& brow_a = lp.row_at(balance_rows_a.at(buid));
@@ -781,6 +969,7 @@ bool LineLP::add_to_lp(SystemContext& sc,
       const double min_hard = hard_r[static_cast<std::size_t>(k_hard)];
       const double min_norm = br.normal[static_cast<std::size_t>(dlr_k_norm)];
       dlr_min_hard = min_hard;
+      ldf_dlr_rating[buid] = min_hard;
       hard_ab = std::min(block_tmax_ab, min_hard);
       hard_ba = std::min(block_tmax_ba, min_hard);
       if (emerg_tier) {
@@ -1001,6 +1190,9 @@ bool LineLP::add_to_lp(SystemContext& sc,
     };
     attach_limit(/*forward=*/true, parts_ab, hard_ab, limp_b);
     attach_limit(/*forward=*/false, parts_ba, hard_ba, limn_b);
+    if (record_normal_limit) {
+      nlim_b[buid] = {hard_ab, hard_ba};
+    }
 
     // Compress the eight near-identical "if present, store" clauses.
     const auto store_opt = [&](auto& dst, const auto& src)
@@ -1264,6 +1456,7 @@ bool LineLP::add_to_lp(SystemContext& sc,
   cond_assign(dlr_dual_refs, std::move(dlr_refs_b));
   cond_assign(limitp_refs, std::move(limp_b));
   cond_assign(limitn_refs, std::move(limn_b));
+  cond_assign(normal_limits, std::move(nlim_b));
 
   // ``rows`` mode: report spans that never bind in this (scenario,
   // stage) — candidates to drop from the critical-span list.
@@ -1326,6 +1519,55 @@ bool LineLP::add_to_lp(SystemContext& sc,
     theta_rows[st_key] = std::move(trows);
   }
 
+  // ── AC check (`model_options.ac_check`): the line's balance terms ──
+  // Recorded only when the check is on (no LP change either way).
+  if (sc.options().model_options().ac_check.value_or("off") != "off") {
+    const auto coef =
+        [&](const BIndexHolder<RowIndex>& rows, BlockUid buid, ColIndex col)
+    {
+      const auto it = rows.find(buid);
+      if (it == rows.end()) {
+        return 0.0;
+      }
+      const auto& cm = lp.row_at(it->second).cmap;
+      const auto c = cm.find(col);
+      return c == cm.end() ? 0.0 : c->second;
+    };
+    BIndexHolder<AcTerms> terms;
+    for (const auto& block : stage.blocks()) {
+      const auto buid = block.uid();
+      AcTerms t;
+      const auto add = [&](ColIndex col)
+      {
+        const double ca = coef(balance_rows_a, buid, col);
+        const double cb = coef(balance_rows_b, buid, col);
+        if (ca != 0.0 || cb != 0.0) {
+          t.emplace_back(col, ca, cb);
+        }
+      };
+      for (const auto* h :
+           {&flowp_cols, &flown_cols, &flows_cols, &lossp_cols, &lossn_cols})
+      {
+        const auto& inner = find_or_empty_inner(*h, scenario, stage);
+        if (const auto it = inner.find(buid); it != inner.end()) {
+          add(it->second);
+        }
+      }
+      for (const auto* h : {&flowp_seg_cols, &flown_seg_cols}) {
+        const auto& inner = find_or_empty_inner(*h, scenario, stage);
+        if (const auto it = inner.find(buid); it != inner.end()) {
+          std::ranges::for_each(it->second, add);
+        }
+      }
+      if (!t.empty()) {
+        terms[buid] = std::move(t);
+      }
+    }
+    if (!terms.empty()) {
+      m_ac_terms_[st_key] = std::move(terms);
+    }
+  }
+
   // ── Register PAMPL-visible columns ────────────────────────────────
   // `capainst` is registered centrally by CapacityBase::add_to_lp.
   //
@@ -1369,7 +1611,11 @@ bool LineLP::add_to_lp(SystemContext& sc,
   accumulate_flow(flowp_seg_cols, +1.0);
   accumulate_flow(flown_seg_cols, -1.0);
   accumulate_flow(flows_cols, +1.0);
-  if (sc.options().use_lindistflow()) {
+  // Mixed per-zone model: a line between two DC-zone buses keeps only
+  // the DC rows.
+  if (sc.options().use_lindistflow()
+      && !(bus_a_lp.ldf_dc_zone(sc) && bus_b_lp.ldf_dc_zone(sc)))
+  {
     add_lindistflow(sc,
                     scenario,
                     stage,
@@ -1377,7 +1623,8 @@ bool LineLP::add_to_lp(SystemContext& sc,
                     bus_a_lp,
                     bus_b_lp,
                     flow_weighted,
-                    capacity_col);
+                    capacity_col,
+                    ldf_dlr_rating);
   }
   if (!flow_weighted.empty()) {
     sc.add_ampl_variable(
@@ -1503,7 +1750,14 @@ bool LineLP::add_to_output(OutputContext& out) const
         // its primal is 0 and its rc tells us only about its OWN
         // lower-bound dual (irrelevant for the saturation question
         // on the SIGNED flow).
-        if (signed_flow > 0.0) {
+        //
+        // Single SIGNED column (``add_none``: ``flowp`` with
+        // ``lowb = -tmax_ba``, no ``flown``): its rc already is the rc
+        // of the signed flow for both directions — ``rc < 0`` at the
+        // A→B cap, ``rc > 0`` at the B→A cap — exactly as the
+        // ``tangent_signed_flow`` pass-through below.  Taking
+        // ``-rcn`` there (rcn = 0) dropped the B→A limit dual.
+        if (!has_flown_cell || signed_flow > 0.0) {
           dst_c[buid] = rcp;
         } else if (signed_flow < 0.0) {
           dst_c[buid] = -rcn;
@@ -1880,6 +2134,16 @@ bool LineLP::add_to_output(OutputContext& out) const
   }
   if (!vsqtap_cols.empty()) {
     out.add_col_sol(cname, VsqTapName, pid, vsqtap_cols);
+  }
+  if (!m_ldf_switch_cols_.empty()) {  // reconfiguration status (0/1)
+    out.add_col_sol(cname, SwitchName, pid, m_ldf_switch_cols_);
+  }
+  if (!m_iac_.empty()) {  // in-process AC check (`ldf_ac_check`)
+    out.add_col_sol_values(cname, IacName, pid, m_iac_);
+    out.add_col_sol_values(cname, LossAcName, pid, m_lossac_);
+  }
+  if (!m_sac_.empty()) {  // transmission AC check (`ac_check`)
+    out.add_col_sol_values(cname, SacName, pid, m_sac_);
   }
 
   return CapacityBase::add_to_output(out);

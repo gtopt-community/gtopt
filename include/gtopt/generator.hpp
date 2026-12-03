@@ -26,6 +26,7 @@
  * Fields that accept a `number/array/string` value can hold:
  * - A scalar constant (e.g. `100`)
  * - A 2-D inline array indexed by `[stage][block]` (e.g. `[[100, 90], [95]]`)
+ * - `gcost` only: a 3-D inline array indexed by `[scenario][stage][block]`
  * - A filename string referencing a Parquet/CSV schedule in the
  *   `input_directory/Generator/` directory (e.g. `"pmax"`)
  */
@@ -57,13 +58,14 @@ struct GeneratorAttrs
                                       ///< per-(stage, block).  Accepts a
                                       ///< scalar (broadcast), a 2-D nested
                                       ///< array, or a file-backed schedule.
-  OptTBRealFieldSched gcost {};  ///< Variable generation cost [$/MWh]
-                                 ///< per-(stage, block).  Accepts a scalar
-                                 ///< (broadcast), a 2-D nested array
-                                 ///< ``[[block0, block1, ...], ...]``, or a
-                                 ///< file-backed schedule.  Non-fuel adder
-                                 ///< when ``fuel``+``heat_rate`` are set;
-                                 ///< see ``Generator`` docstring.
+  /// Variable generation cost [$/MWh] per (stage, block), optionally per
+  /// scenario.  Accepts a scalar (broadcast), a 2-D nested array
+  /// ``[[block0, block1, ...], ...]`` (per stage, same for every
+  /// scenario), a 3-D nested array ``[scenario][stage][block]``, or a
+  /// file-backed schedule (long table; an optional ``scenario`` column
+  /// makes it scenario-indexed, absent = broadcast).  Non-fuel adder
+  /// when ``fuel``+``heat_rate`` are set; see ``Generator`` docstring.
+  OptTBSTBRealFieldSched gcost {};
 
   /// Optional penalty cost [$/MWh] that turns the `pmin` lower bound
   /// into a SOFT constraint.  When set (> 0), the hard floor
@@ -182,6 +184,31 @@ struct GeneratorAttrs
 };
 
 /**
+ * @struct VoltVar
+ * @brief Volt-var droop of an inverter (LinDistFlow only)
+ *
+ * Ties the reactive output of a generator to the voltage of its bus,
+ * `Q = −slope·C·d`, with `C` the generator capacity [MW] and
+ * `d = (w − v_ref²)/(2·v_ref) ≈ |V| − v_ref` the first-order voltage
+ * deviation in terms of the squared voltage `w = |V|²`.  With a
+ * `deadband` δ the droop acts only outside `|d| ≤ δ`
+ * (`Q = −slope·C·(d ∓ δ)`), which needs two binaries per block.  The
+ * reactive output still obeys the capability (`q_capability_pu`,
+ * `s_rating_pu`, `qmin` / `qmax`): a droop that would exceed it limits
+ * the voltage instead (choose `slope` so the droop saturates at or
+ * beyond the bus voltage limits).
+ */
+struct VoltVar
+{
+  OptReal v_ref {};  ///< Reference voltage [p.u.] (unset → 1)
+  OptReal slope {};  ///< Droop [p.u. of capacity per p.u. voltage]
+  OptReal deadband {};  ///< Half-width of the dead band [p.u. voltage];
+                        ///< set (> 0) → two binaries per block
+};
+
+using OptVoltVar = std::optional<VoltVar>;
+
+/**
  * @struct Generator
  * @brief Represents a generation unit (thermal, renewable, hydro) at a bus
  *
@@ -218,10 +245,10 @@ struct Generator
                                       ///< per-(stage, block).  Accepts a
                                       ///< scalar (broadcast), a 2-D nested
                                       ///< array, or a file-backed schedule.
-  OptTBRealFieldSched gcost {};  ///< Variable generation cost [$/MWh]
-                                 ///< per-(stage, block); see
-                                 ///< ``GeneratorAttrs::gcost`` for accepted
-                                 ///< JSON shapes.
+  OptTBSTBRealFieldSched gcost {};  ///< Variable generation cost [$/MWh]
+                                    ///< per (scenario,) stage, block; see
+                                    ///< ``GeneratorAttrs::gcost`` for the
+                                    ///< accepted JSON shapes.
 
   /// Optional penalty cost [$/MWh] making `pmin` soft via an
   /// ``unserved`` slack.  See ``GeneratorAttrs::pmin_fcost``.
@@ -391,7 +418,45 @@ struct Generator
   OptReal qmin {};  ///< Minimum reactive output [MVAr]
   OptReal qmax {};  ///< Maximum reactive output [MVAr]
   OptReal power_factor {};  ///< Fixed signed power factor [p.u.]
+
+  /// Inverter reactive capability `|Q| ≤ q_capability_pu·C`, with `C`
+  /// the capacity (installed plus expansion column), so it scales with
+  /// the built capacity.  Makes Q a variable.  Unset → no capability.
+  OptReal q_capability_pu {};
+  /// Inverter apparent-power rating `√(P² + Q²) ≤ s_rating_pu·C`, as
+  /// the `mva_polygon_sides`-gon (8 when that option is < 3).  Makes Q
+  /// a variable unless `power_factor` fixes it (then it caps P).
+  OptReal s_rating_pu {};
+  /// Volt-var droop (see `VoltVar`); needs a fixed `capacity`.
+  OptVoltVar volt_var {};
   /// @}
+
+  /// @name AC data (optional; unset → the LP and outputs are unchanged)
+  /// @{
+  /// Voltage set-point [p.u.] of the unit's bus: a PV bus in the AC
+  /// check (`model_options.ac_check`), its reactive output free within
+  /// [`qmin`, `qmax`] (else ±√(smax² − P²), else unlimited) and switched
+  /// to PQ at the limit.  With `model_options.ldf_use_vset` LinDistFlow
+  /// fixes the bus `w = vset²`.
+  OptReal vset {};
+  /// Apparent-power capability [MVA]: the reactive range of the AC
+  /// check when `qmin` / `qmax` are unset is ±√(smax² − P²); with
+  /// `model_options.ldf_use_smax` LinDistFlow bounds (P, Q) by the
+  /// capability polygon.
+  OptReal smax {};
+  /// Terminal voltage limits [p.u.] (AC check report only: flagged
+  /// when the bus |V| leaves them).
+  OptReal vmin_pu {};
+  OptReal vmax_pu {};
+  /// @}
+
+  /// True when an inverter-capability field is set (`q_capability_pu`,
+  /// `s_rating_pu` or `volt_var`).
+  [[nodiscard]] constexpr bool has_inverter() const noexcept
+  {
+    return q_capability_pu.has_value() || s_rating_pu.has_value()
+        || volt_var.has_value();
+  }
 };
 
 }  // namespace gtopt

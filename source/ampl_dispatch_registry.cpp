@@ -14,9 +14,10 @@
  * `element_column_resolver.cpp` reaches it through a single
  * `find_ampl_param` probe.
  *
- * The resolver signature is uniform `(sc, uid, stage, block)`;
- * per-stage accessors `param_X(s)` ignore the block and scalar ones
- * `param_X()` ignore both — `param_shim` picks the call form from the
+ * The resolver signature is uniform `(sc, uid, scenario, stage, block)`;
+ * `(stage, block)` accessors ignore the scenario, per-stage accessors
+ * `param_X(s)` also ignore the block and scalar ones `param_X()` ignore
+ * all three — `param_shim` picks the call form from the
  * accessor's signature at compile time.
  *
  * Adding a new (class, attribute) is one table row — no resolver edit.
@@ -96,6 +97,7 @@ namespace
 template<typename LP, auto Accessor>
 std::optional<double> param_shim(const SystemContext& sc,
                                  Uid uid,
+                                 [[maybe_unused]] ScenarioUid sc_uid,
                                  [[maybe_unused]] StageUid s,
                                  [[maybe_unused]] BlockUid b)
 {
@@ -103,14 +105,18 @@ std::optional<double> param_shim(const SystemContext& sc,
   static_assert(std::is_member_function_pointer_v<A>,
                 "Accessor must be &LP::param_X");
   const auto& element = sc.get_element(ObjectSingleId<LP> {uid});
-  if constexpr (std::is_invocable_v<A, const LP&, StageUid, BlockUid>) {
+  if constexpr (
+      std::is_invocable_v<A, const LP&, ScenarioUid, StageUid, BlockUid>)
+  {
+    return std::invoke(Accessor, element, sc_uid, s, b);
+  } else if constexpr (std::is_invocable_v<A, const LP&, StageUid, BlockUid>) {
     return std::invoke(Accessor, element, s, b);
   } else if constexpr (std::is_invocable_v<A, const LP&, StageUid>) {
     return std::invoke(Accessor, element, s);
   } else {
     static_assert(std::is_invocable_v<A, const LP&>,
-                  "Accessor must take (StageUid, BlockUid), (StageUid) or "
-                  "nothing");
+                  "Accessor must take (ScenarioUid, StageUid, BlockUid), "
+                  "(StageUid, BlockUid), (StageUid) or nothing");
     return std::invoke(Accessor, element);
   }
 }
@@ -141,6 +147,7 @@ void register_params(SimulationLP& sim,
 /// Hand-written: it reads an input field, not a `param_X` accessor.
 std::optional<double> gen_param_initial_generation(const SystemContext& sc,
                                                    Uid uid,
+                                                   ScenarioUid /*sc_uid*/,
                                                    StageUid /*s*/,
                                                    BlockUid /*b*/)
 {

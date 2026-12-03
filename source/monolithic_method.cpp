@@ -18,15 +18,19 @@
 
 #include <gtopt/as_label.hpp>
 #include <gtopt/build_info.hpp>
+#include <gtopt/cut_audit_lp.hpp>
 #include <gtopt/future_cost_lp.hpp>
 #include <gtopt/label_maker.hpp>
 #include <gtopt/lp_debug_writer.hpp>
 #include <gtopt/monolithic_method.hpp>
+#include <gtopt/path_sandbox.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/planning_options_lp.hpp>
+#include <gtopt/run_manifest.hpp>
 #include <gtopt/sddp_cut_io.hpp>
 #include <gtopt/sddp_types.hpp>
 #include <gtopt/solver_monitor.hpp>
+#include <gtopt/solver_status.hpp>
 #include <gtopt/utils.hpp>
 #include <gtopt/work_pool.hpp>
 #include <spdlog/spdlog.h>
@@ -76,8 +80,17 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
              && bc_opts.boundary_cuts_mode != BoundaryCutsMode::noload)
   {
     // Relative paths resolve against `input_directory`, exactly as SDDP.
-    const auto boundary_cuts_file =
+    auto boundary_cuts_file =
         resolve_future_cost_path(planning_lp, bc_opts.boundary_cuts_file);
+    // Cut audit + splice, same entry point as SDDPMethod.
+    if (std::filesystem::exists(boundary_cuts_file)) {
+      auto prepared =
+          cuts::prepare_boundary_cuts_file(planning_lp, boundary_cuts_file);
+      if (!prepared) {
+        return std::unexpected(std::move(prepared.error()));
+      }
+      boundary_cuts_file = std::move(*prepared);
+    }
     const auto boundary_cuts_mode = bc_opts.boundary_cuts_mode;
     const auto boundary_cut_sharing = bc_opts.boundary_cut_sharing;
     SPDLOG_INFO(
@@ -304,7 +317,7 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
                             pool.get());
     if (lp_writer.is_active()) {
       std::error_code dir_ec;  // a failure surfaces as a write warning
-      std::filesystem::create_directories(lp_debug_directory, dir_ec);
+      sandbox_create_directories(lp_debug_directory, dir_ec);
       const auto lp_stem =
           (std::filesystem::path(lp_debug_directory) / "gtopt_lp").string();
       for (const auto& phase_systems : planning_lp.systems()) {
@@ -433,11 +446,14 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
                   threshold,
                   system.scene().uid(),
                   system.phase().uid());
-              if (kappa_mode == KappaWarningMode::save_lp
+              // `diagnose` saves the LP as `save_lp` does; its extra
+              // Benders-cut analysis is SDDP-only (no cuts here).
+              if ((kappa_mode == KappaWarningMode::save_lp
+                   || kappa_mode == KappaWarningMode::diagnose)
                   && !lp_debug_directory.empty())
               {
                 std::error_code dir_ec;  // failure → write warning below
-                std::filesystem::create_directories(lp_debug_directory, dir_ec);
+                sandbox_create_directories(lp_debug_directory, dir_ec);
                 const auto stem =
                     (std::filesystem::path(lp_debug_directory)
                      / as_label(
@@ -485,6 +501,13 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
       json += std::format("  \"gtopt_version\": \"{}\",\n", build.version);
       json +=
           std::format("  \"gtopt_revision\": \"{}\",\n", build.git_revision);
+      // Run-manifest audit block (empty unless the manifest is on).
+      if (auto audit = RunManifest::instance().audit_json_member("  ");
+          !audit.empty())
+      {
+        json += audit;
+        json += ",\n";
+      }
       json += std::format("  \"status\": \"done\",\n");
       json += std::format("  \"method\": \"monolithic\",\n");
       // Query the actual solver identity from the first available LP
@@ -495,6 +518,7 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
             planning_lp.systems().front().front().linear_interface();
         json += std::format("  \"solver\": \"{}\",\n", li.solver_id());
       }
+      json += solver_plugins_status_json();
       json += std::format("  \"elapsed_s\": {:.3f},\n", elapsed);
       json += std::format("  \"total_scenes\": {},\n", num_scenes);
       json += std::format("  \"scenes_done\": {},\n", scenes_done.load());

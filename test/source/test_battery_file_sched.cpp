@@ -325,6 +325,12 @@ TEST_CASE("parse_file_sched_ref grammar")  // NOLINT
     CHECK(ref.field_name == "pmax#v2");
     CHECK_FALSE(ref.uid.has_value());
   }
+  SUBCASE("a negative '#' suffix is no uid override")
+  {
+    const auto ref = parse_file_sched_ref("Generator", "pmax#-3");
+    CHECK(ref.field_name == "pmax#-3");
+    CHECK_FALSE(ref.uid.has_value());
+  }
   SUBCASE("make_file_sched_ref builds and is idempotent")
   {
     const auto r1 = make_file_sched_ref("Battery", "act", Uid {3});

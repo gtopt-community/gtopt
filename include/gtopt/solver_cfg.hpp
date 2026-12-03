@@ -35,13 +35,20 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <cctype>
 #include <charconv>
+#include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <ranges>
+#include <set>
 #include <span>
 #include <sstream>
 #include <string>
@@ -51,6 +58,7 @@
 
 #include <gtopt/config_file.hpp>
 #include <gtopt/enum_option.hpp>
+#include <gtopt/solver_enums.hpp>
 #include <spdlog/spdlog.h>
 
 namespace gtopt
@@ -185,6 +193,186 @@ inline constexpr auto cfg_bool_entries = std::to_array<EnumEntry<int>>({
   return std::nullopt;
 }
 
+// ── Solver-parameter policy (opt-in) ───────────────────────
+
+/// `$GTOPT_PLUGIN_TRUST`: `strict` turns on the production checks (see
+/// docs/security.md); here it drops the solver parameters that name files
+/// or remote servers (`k_solver_file_params`) from every parameter file.
+inline constexpr std::string_view k_plugin_trust_env = "GTOPT_PLUGIN_TRUST";
+
+/// `$GTOPT_SOLVER_PARAM_ALLOWLIST`: a file listing the solver parameter
+/// names a parameter file may set (one per line, `#` comments,
+/// case-insensitive).  When set, every other name is dropped, in any
+/// trust mode.
+inline constexpr std::string_view k_solver_param_allowlist_env =
+    "GTOPT_SOLVER_PARAM_ALLOWLIST";
+
+/// Parameters that make a solver read or write a file of its choosing, or
+/// talk to a remote server.  Dropped under `GTOPT_PLUGIN_TRUST=strict`
+/// unless an allow-list names them.
+inline constexpr auto k_solver_file_params = std::to_array<std::string_view>({
+    // HiGHS
+    "log_file",
+    "solution_file",
+    "write_solution_to_file",
+    "write_model_file",
+    "write_model_to_file",
+    "write_presolved_model_file",
+    "write_presolved_model_to_file",
+    "write_iis_model_file",
+    "read_solution_file",
+    "read_basis_file",
+    "write_basis_file",
+    // CPLEX (CPXgetparamnum also resolves the legacy CPX_PARAM_* names:
+    // list every spelling, or the legacy one bypasses the deny list)
+    "CPXPARAM_WorkDir",
+    "CPXPARAM_Output_CloneLog",
+    "CPXPARAM_MIP_Strategy_File",
+    "CPX_PARAM_WORKDIR",
+    "CPX_PARAM_CLONELOG",
+    "CPX_PARAM_NODEFILEIND",
+    // Gurobi
+    "LogFile",
+    "ResultFile",
+    "NodefileDir",
+    "SolFiles",
+    "InputFile",
+    "ComputeServer",
+    "CSManager",
+    "CloudHost",
+    "WorkerPool",
+    "TokenServer",
+    // cuOpt
+    "user_problem_file",
+    // SCIP
+    "visual/vbcfilename",
+    "visual/bakfilename",
+});
+
+[[nodiscard]] inline bool cfg_iequals(std::string_view a,
+                                      std::string_view b) noexcept
+{
+  return a.size() == b.size()
+      && std::ranges::equal(a,
+                            b,
+                            [](char x, char y)
+                            {
+                              const auto lx = static_cast<unsigned char>(x);
+                              const auto ly = static_cast<unsigned char>(y);
+                              return std::tolower(lx) == std::tolower(ly);
+                            });
+}
+
+/// Parse an allow-list text: one parameter name per line; blank lines and
+/// `#` / `;` comments skipped; surrounding blanks trimmed.
+[[nodiscard]] inline std::vector<std::string> parse_solver_param_allowlist(
+    std::string_view text)
+{
+  std::vector<std::string> names;
+  constexpr std::string_view ws = " \t\r";
+  for (auto part : text | std::views::split('\n')) {
+    std::string_view line {part.begin(), part.end()};
+    const auto b = line.find_first_not_of(ws);
+    if (b == std::string_view::npos || line[b] == '#' || line[b] == ';') {
+      continue;
+    }
+    line = line.substr(b, line.find_last_not_of(ws) - b + 1);
+    names.emplace_back(line);
+  }
+  return names;
+}
+
+/// What a parameter file may set in this process.
+struct SolverParamPolicy
+{
+  bool strict {false};  ///< `$GTOPT_PLUGIN_TRUST=strict`
+  /// Names from `$GTOPT_SOLVER_PARAM_ALLOWLIST` (nullopt when unset).
+  std::optional<std::vector<std::string>> allowlist {};
+
+  /// Policy from the environment.  An allow-list file that cannot be read
+  /// allows nothing (fail closed) and logs an error.
+  [[nodiscard]] static SolverParamPolicy from_env()
+  {
+    SolverParamPolicy pol;
+    if (const auto* t = std::getenv(k_plugin_trust_env.data()); t != nullptr) {
+      pol.strict = cfg_iequals(t, "strict");
+    }
+    const auto* f = std::getenv(k_solver_param_allowlist_env.data());
+    if (f != nullptr && *f != '\0') {
+      std::ifstream in {f};
+      if (!in) {
+        spdlog::error(
+            "${}: cannot read '{}' — every solver parameter file entry is "
+            "dropped",
+            k_solver_param_allowlist_env,
+            f);
+        pol.allowlist = std::vector<std::string> {};
+      } else {
+        std::ostringstream buf;
+        buf << in.rdbuf();
+        pol.allowlist = parse_solver_param_allowlist(buf.str());
+      }
+    }
+    return pol;
+  }
+
+  [[nodiscard]] bool active() const noexcept
+  {
+    return strict || allowlist.has_value();
+  }
+
+  /// Why @p name is refused, or "" when it is allowed.
+  [[nodiscard]] std::string_view refusal(std::string_view name) const
+  {
+    if (allowlist) {
+      return std::ranges::any_of(*allowlist,
+                                 [&](const std::string& a)
+                                 { return cfg_iequals(a, name); })
+          ? std::string_view {}
+          : std::string_view {"not in the solver parameter allow-list"};
+    }
+    if (strict
+        && std::ranges::any_of(k_solver_file_params,
+                               [&](std::string_view f)
+                               { return cfg_iequals(f, name); }))
+    {
+      return "it names a file or server (GTOPT_PLUGIN_TRUST=strict)";
+    }
+    return {};
+  }
+};
+
+/// The process policy, read once.
+[[nodiscard]] inline const SolverParamPolicy& solver_param_policy()
+{
+  static const SolverParamPolicy policy = SolverParamPolicy::from_env();
+  return policy;
+}
+
+/// Drop the pairs @p policy refuses, warning once per dropped entry.
+[[nodiscard]] inline SolverCfgPairs filter_solver_params(
+    SolverCfgPairs pairs,
+    std::string_view source,
+    const SolverParamPolicy& policy = solver_param_policy())
+{
+  if (!policy.active()) {
+    return pairs;
+  }
+  std::erase_if(
+      pairs,
+      [&](const auto& kv)
+      {
+        const auto why = policy.refusal(kv.first);
+        if (why.empty()) {
+          return false;
+        }
+        spdlog::warn(
+            "solver parameter '{}' in '{}' ignored: {}", kv.first, source, why);
+        return true;
+      });
+  return pairs;
+}
+
 /**
  * @brief Load and translate a solver tuning file.
  *
@@ -295,7 +483,9 @@ inline constexpr auto cfg_bool_entries = std::to_array<EnumEntry<int>>({
   if (it == cache.end()) {
     it = cache
              .emplace(std::move(key),
-                      load_solver_cfg(param_file, solver_name, enum_keys))
+                      filter_solver_params(
+                          load_solver_cfg(param_file, solver_name, enum_keys),
+                          *param_file))
              .first;
   }
   return it->second;
@@ -381,7 +571,11 @@ inline constexpr auto cfg_bool_entries = std::to_array<EnumEntry<int>>({
   const std::scoped_lock lock {mutex};
   auto it = cache.find(path.string());
   if (it == cache.end()) {
-    it = cache.emplace(path.string(), parse_solver_param_file(path)).first;
+    auto pairs = parse_solver_param_file(path);
+    if (pairs) {
+      pairs = filter_solver_params(std::move(*pairs), path.string());
+    }
+    it = cache.emplace(path.string(), std::move(pairs)).first;
   }
   return it->second.has_value() ? &*it->second : nullptr;
 }
@@ -403,6 +597,152 @@ inline constexpr auto cfg_bool_entries = std::to_array<EnumEntry<int>>({
   return cached_solver_param_file(
       std::filesystem::path {*param_file}.parent_path()
       / std::string {sibling_name});
+}
+
+/**
+ * @brief Simplex method a warm-start param file pins, if it pins one.
+ *
+ * A ``<solver>_warmstart`` sibling is applied LAST on every warm
+ * (advanced-basis) solve, after the typed `SolverOptions`, so a method key
+ * in it overrides the warm method the backends derive from the typed
+ * `algorithm` (dual -> dual simplex, otherwise primal simplex).  Recognised
+ * keys: CPLEX ``CPXPARAM_LPMethod`` / ``CPX_PARAM_LPMETHOD`` (1 primal,
+ * 2 dual), Gurobi / MindOpt ``Method`` (0 primal, 1 dual), HiGHS
+ * ``simplex_strategy`` (4 primal, 1-3 dual).  Any other value of the key is
+ * reported as @c LPAlgo::default_algo (a non-simplex or automatic choice).
+ *
+ * @return the pinned method and the key/value that pins it, or
+ *         @c std::nullopt when the file pins no method (the last occurrence
+ *         wins, as when the backend applies the pairs in order).
+ */
+struct WarmStartMethodPin
+{
+  LPAlgo method {LPAlgo::default_algo};
+  std::string key {};
+  std::string value {};
+};
+
+[[nodiscard]] inline std::optional<WarmStartMethodPin> warm_start_method_pin(
+    std::string_view solver, const SolverCfgPairs& pairs)
+{
+  std::optional<WarmStartMethodPin> pin;
+  for (const auto& [name, value] : pairs) {
+    int code = 0;
+    const auto* const first = value.data();
+    const auto* const last =
+        std::next(first, static_cast<std::ptrdiff_t>(value.size()));
+    const auto [ptr, ec] = std::from_chars(first, last, code);
+    const bool numeric = ec == std::errc {} && ptr == last;
+    LPAlgo method = LPAlgo::default_algo;
+    if (detail::ascii_iequals(solver, "cplex")) {
+      if (!detail::ascii_iequals(name, "CPXPARAM_LPMethod")
+          && !detail::ascii_iequals(name, "CPX_PARAM_LPMETHOD"))
+      {
+        continue;
+      }
+      if (numeric && code == 1) {
+        method = LPAlgo::primal;
+      } else if (numeric && code == 2) {
+        method = LPAlgo::dual;
+      }
+    } else if (detail::ascii_iequals(solver, "gurobi")
+               || detail::ascii_iequals(solver, "mindopt"))
+    {
+      if (!detail::ascii_iequals(name, "Method")) {
+        continue;
+      }
+      if (numeric && code == 0) {
+        method = LPAlgo::primal;
+      } else if (numeric && code == 1) {
+        method = LPAlgo::dual;
+      }
+    } else if (detail::ascii_iequals(solver, "highs")) {
+      if (!detail::ascii_iequals(name, "simplex_strategy")) {
+        continue;
+      }
+      if (numeric && code == 4) {
+        method = LPAlgo::primal;
+      } else if (numeric && code >= 1 && code <= 3) {
+        method = LPAlgo::dual;
+      }
+    } else {
+      return std::nullopt;
+    }
+    pin = WarmStartMethodPin {
+        .method = method,
+        .key = name,
+        .value = value,
+    };
+  }
+  return pin;
+}
+
+/**
+ * @brief Conflict between a warm-start file's method pin and the typed
+ *        `algorithm`, as a warning text.
+ *
+ * Only a typed ``primal`` / ``dual`` algorithm can conflict: with
+ * ``default`` / ``barrier`` the backends pick primal simplex for the warm
+ * pass themselves, so a method in the warm-start file is the user's own
+ * choice there, not an override.
+ *
+ * @return the warning text, or @c std::nullopt when there is no conflict.
+ */
+[[nodiscard]] inline std::optional<std::string> warm_start_method_conflict(
+    std::string_view solver,
+    const SolverCfgPairs& pairs,
+    LPAlgo algorithm,
+    std::string_view file_label)
+{
+  if (algorithm != LPAlgo::primal && algorithm != LPAlgo::dual) {
+    return std::nullopt;
+  }
+  const auto pin = warm_start_method_pin(solver, pairs);
+  if (!pin.has_value() || pin->method == algorithm) {
+    return std::nullopt;
+  }
+  const auto pinned = pin->method == LPAlgo::default_algo
+      ? std::string {"a non-simplex / automatic method"}
+      : std::format("{} simplex", enum_name(pin->method));
+  return std::format(
+      "{}: warm-start file '{}' sets {} = {} ({}), which overrides the typed "
+      "algorithm = {} on every warm (advanced-basis) solve; drop the key so "
+      "the typed algorithm chooses the warm simplex method",
+      solver,
+      file_label,
+      pin->key,
+      pin->value,
+      pinned,
+      enum_name(algorithm));
+}
+
+/**
+ * @brief Log @ref warm_start_method_conflict once per (solver, file,
+ *        algorithm) — warm solves are a hot path.
+ */
+inline void warn_warm_start_method_conflict_once(std::string_view solver,
+                                                 const SolverCfgPairs& pairs,
+                                                 LPAlgo algorithm,
+                                                 std::string_view file_label)
+{
+  if (algorithm != LPAlgo::primal && algorithm != LPAlgo::dual) {
+    return;
+  }
+  static std::mutex mutex;
+  static std::set<std::string, std::less<>> seen;
+  auto key =
+      std::format("{}|{}|{}", solver, file_label, static_cast<int>(algorithm));
+  {
+    const std::scoped_lock lock {mutex};
+    if (!seen.insert(std::move(key)).second) {
+      return;
+    }
+  }
+  if (const auto msg =
+          warm_start_method_conflict(solver, pairs, algorithm, file_label))
+  {
+    spdlog::warn("{}", *msg);
+  }
 }
 
 }  // namespace gtopt

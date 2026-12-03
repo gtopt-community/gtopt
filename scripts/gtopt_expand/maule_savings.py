@@ -1,0 +1,1750 @@
+# -*- coding: utf-8 -*-
+
+"""Maule 2025 savings/return agreement and DOH–Enel seasonal agreement.
+
+Stage-2 helper of :class:`gtopt_expand.maule_agreement.MauleAgreement`.
+It turns the optional ``agreements`` block of the canonical Maule
+configuration into a template context for ``maule_savings.tson`` /
+``maule_savings.tampl``.  Those mechanisms operate ALONGSIDE the 1947
+Convenio + DGA Res. 105 model; with no ``agreements`` block nothing is
+emitted and the case is unchanged.
+
+Sources (design: ``docs/irrigation/analysis/maule_savings_2025_design.md``):
+
+* Acuerdo para la Optimización de la Distribución de las Aguas
+  Colbún – Pehuenche – JVRM 1ª Sección, 2025-08-29 (2025–2035):
+  savings Sep–Nov/Dec (×0.98, rainy days excluded, Colbún spills
+  deducted, cap ≤ 250 hm³, ≥ 50 hm³ room in Colbún), return Dec/Jan–
+  Mar/Apr (≤ a yearly % of the Res. 105 curve, total ≤ the curve), no
+  carry-over after 30 Apr, the parallel "Volumen Pehuenche" account
+  (§4.c), the deficit caps when Laguna del Maule holds < 800 hm³ on
+  1 Sep (§4.b) and the Colbún level ≥ 422.3 m by 1 Oct net of the
+  savings (§6).
+* Acuerdo de Operación Porción Superior Laguna del Maule 2024-2025,
+  DOH – Enel Generación Chile (CEN letter OP 030-26): ordinary
+  generation volume (120 hm³ Apr–Dec 2025) and a mixed-use volume
+  supplied from Laguna La Invernada (15 hm³ Feb + 30 hm³ Mar 2026)
+  that is never an economía in Laguna del Maule.  Seasonal: one record
+  per season.
+
+All volumes hm³, flows m³/s.  Months are English names (full or 3-letter).
+"""
+
+from __future__ import annotations
+
+import calendar
+import functools
+import logging
+from collections.abc import Callable, Iterable
+from typing import Any
+
+_logger = logging.getLogger(__name__)
+
+HM3_PER_M3S_H = 0.0036
+# Shortfall step of an exogenous trajectory [$/hm3 per remaining stage].
+DEFAULT_SHORTFALL_PENALTY = 1.0e7
+
+MONTHS = [
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+]
+
+#: Res. 105 monthly maximum as quoted by the 2025 agreement (§4.a).
+DEFAULT_RES105_CURVE = {
+    "sep": 60.0,
+    "oct": 140.0,
+    "nov": 180.0,
+    "dec": 200.0,
+    "jan": 200.0,
+    "feb": 180.0,
+    "mar": 120.0,
+    "apr": 80.0,
+}
+#: Maximum consigna under deficit when Laguna del Maule < 800 hm³ (§4.b).
+DEFAULT_DEFICIT_CAPS = {
+    "oct": 100.0,
+    "nov": 130.0,
+    "dec": 170.0,
+    "jan": 170.0,
+    "feb": 150.0,
+    "mar": 100.0,
+    "apr": 60.0,
+}
+#: "Volumen Pehuenche" seasonal factors (§4.c).
+DEFAULT_PEHUENCHE_FACTORS = {
+    "sep": 0.7,
+    "oct": 0.7,
+    "nov": 0.7,
+    "dec": 0.7,
+    "jan": 1.0,
+    "feb": 1.0,
+    "mar": 1.0,
+    "apr": 1.0,
+}
+DEFAULT_PEHUENCHE_SHARES = {"melado": 0.1265, "cmna": 0.1097}
+DEFAULT_SEASON = {
+    "saving_months": ["sep", "oct", "nov"],
+    # A25: the savings may be used up to 30 April (expiry in May).
+    "return_months": ["jan", "feb", "mar", "apr"],
+}
+#: Volume-flag scale of the 1 Sep Laguna del Maule snapshot.
+SNAPSHOT_FLAG = 100.0
+#: Upper bound [m³/s] of the spill-deduction columns when the case
+#: gives no Colbún spill capacity.
+DEFAULT_SPILL_FMAX = 5000.0
+#: ``savings_seepage`` modes.  ``none`` (default): A25 §4.2 already
+#: multiplies each day's saving by 0.98 "para reflejar las pérdidas por
+#: evaporación e infiltración", so a seepage debit on top would count
+#: the losses twice.  ``proportional``: opt-in, the savings bear their
+#: stage-start share of Colbún's LP seepage (design §3.2d).
+SEEPAGE_MODES = ("none", "proportional")
+#: ``savings_accumulation``: ``max_allowed`` (default, the conservative
+#: electrical planning assumption: the irrigators save the most the
+#: agreement allows), ``user_schedule``, ``none``, ``optimised`` (the LP
+#: chooses, the earlier behaviour).
+ACCUMULATION_MODES = ("max_allowed", "user_schedule", "none", "optimised")
+#: ``savings_near_term``: ``assumed`` (worst case) | ``reported``.
+NEAR_TERM_MODES = ("assumed", "reported")
+
+
+def seepage_flow(segments: list[dict[str, Any]], volume: float) -> float:
+    """Piecewise ReservoirSeepage flow [m3/s] at *volume* [hm3].
+
+    The active segment is the last one whose ``volume`` breakpoint is
+    <= *volume* (the ReservoirSeepage convention); never negative.
+    """
+    ordered = sorted(segments, key=lambda seg: float(seg.get("volume", 0.0)))
+    active = ordered[0]
+    for seg in ordered:
+        if float(seg.get("volume", 0.0)) <= volume:
+            active = seg
+    q = float(active.get("constant", 0.0)) + float(active.get("slope", 0.0)) * volume
+    return max(q, 0.0)
+
+
+def month_number(token: Any) -> int:
+    """Return the calendar month number (1..12) of a name or number."""
+    if isinstance(token, int) and 1 <= token <= 12:
+        return token
+    key = str(token).strip().lower()
+    if key.isdigit() and 1 <= int(key) <= 12:
+        return int(key)
+    for idx, name in enumerate(MONTHS):
+        if key in (name, name[:3]):
+            return idx + 1
+    raise ValueError(f"unknown month {token!r}")
+
+
+def _month_map(
+    raw: dict[str, Any] | None, default: dict[str, float]
+) -> dict[int, float]:
+    """Month-keyed dict → {month number: value} (missing months → 0)."""
+    src = default if raw is None else raw
+    return {month_number(k): float(v) for k, v in src.items()}
+
+
+def _year_month(token: str) -> tuple[int, int]:
+    """Parse ``YYYY-MM``."""
+    try:
+        year_s, month_s = str(token).split("-")
+        year, month = int(year_s), int(month_s)
+    except ValueError as exc:
+        raise ValueError(f"expected YYYY-MM, got {token!r}") from exc
+    if not 1 <= month <= 12:
+        raise ValueError(f"expected YYYY-MM, got {token!r}")
+    return year, month
+
+
+def _round(value: Any) -> Any:
+    """Round floats (and tuples of floats) to 10 decimals for the PAMPL."""
+    if isinstance(value, float):
+        return round(value, 10)
+    if isinstance(value, tuple):
+        return tuple(_round(v) for v in value)
+    return value
+
+
+def _group(pairs: Iterable[tuple[Any, int]]) -> list[dict[str, Any]]:
+    """Group stage uids by (rounded) value, preserving first-seen order."""
+    groups: dict[Any, list[int]] = {}
+    for value, uid in pairs:
+        groups.setdefault(_round(value), []).append(uid)
+    return [{"value": v, "stages": uids} for v, uids in groups.items()]
+
+
+def domain(stages: Iterable[int]) -> str:
+    """PAMPL ``for(stage in {...})`` clause."""
+    return "for(stage in {" + ", ".join(str(s) for s in stages) + "})"
+
+
+class MauleAgreements2025:
+    """Builds the template context of the 2025 Maule agreements.
+
+    Args:
+        cfg: Canonical Maule configuration (``maule.json``) carrying an
+            ``agreements`` block (see the design document).
+        stages: Effective stage list (dicts with ``number``, ``month``
+            and optionally ``duration`` [h]).
+        to_tb: Converter of per-stage values to a FlowRight/VolumeRight
+            ``TBRealFieldSched`` (``MauleAgreement._to_tb_sched``).
+    """
+
+    def __init__(
+        self,
+        cfg: dict[str, Any],
+        stages: list[dict[str, Any]],
+        to_tb: Callable[[list[float]], Any],
+    ):
+        self._cfg = cfg
+        self._agr: dict[str, Any] = dict(cfg.get("agreements") or {})
+        self._stages = stages
+        self._to_tb = to_tb
+        self._months = [int(s.get("month", 1)) for s in stages]
+        self._uids = [int(s.get("number", i + 1)) for i, s in enumerate(stages)]
+        self._years = self._calendar_years()
+        self._cap_reports: list[dict[str, Any]] = []
+        self._seep: dict[str, Any] | None = None
+        self._lam: list[float] = []
+
+    # ------------------------------------------------------------ calendar
+    def _calendar_years(self) -> list[int | None]:
+        first = self._agr.get("first_stage_year")
+        if first is None:
+            return [None] * len(self._stages)
+        year = int(first)
+        years: list[int | None] = []
+        prev = None
+        for month in self._months:
+            if prev is not None and month < prev:
+                year += 1
+            years.append(year)
+            prev = month
+        return years
+
+    def _stage_hours(self, idx: int) -> float:
+        dur = self._stages[idx].get("duration")
+        return float(dur) if dur else 1.0
+
+    # ------------------------------------------------------------ enabled
+    @property
+    def savings_cfg(self) -> dict[str, Any] | None:
+        """The savings block when enabled, else ``None``."""
+        sav = self._agr.get("savings_2025")
+        if isinstance(sav, dict) and sav.get("enabled", False):
+            return sav
+        return None
+
+    @property
+    def doh_cfg(self) -> dict[str, Any] | None:
+        """The DOH–Enel block when enabled, else ``None``."""
+        doh = self._agr.get("doh_enel_upper_portion")
+        if isinstance(doh, dict) and doh.get("enabled", False):
+            return doh
+        return None
+
+    # ------------------------------------------------------------ seasons
+    def _savings_season(self, sav: dict[str, Any], idx: int) -> dict[str, Any] | None:
+        """Season record (merged with ``default``) of stage *idx*."""
+        seasons = dict(sav.get("seasons") or {})
+        year = self._years[idx]
+        record = None
+        if year is not None:
+            season_year = year if self._months[idx] >= 9 else year - 1
+            record = seasons.get(str(season_year))
+        named = [k for k in seasons if k != "default"]
+        if named and self._years[idx] is None:
+            raise ValueError(
+                "maule savings: seasons keyed by year need 'first_stage_year'"
+            )
+        base = seasons.get("default")
+        if record is None and base is None:
+            return None
+        merged: dict[str, Any] = dict(DEFAULT_SEASON)
+        merged.update(base or {})
+        merged.update(record or {})
+        return merged
+
+    # ------------------------------------------------------------ savings
+    def _savings_context(self, sav: dict[str, Any]) -> dict[str, Any]:  # noqa: PLR0914
+        cfg = self._cfg
+        curve = _month_map(sav.get("res105_curve"), DEFAULT_RES105_CURVE)
+        loss = float(sav.get("loss_factor", 0.98))
+        rain = _month_map(sav.get("rain_day_fraction"), {})
+        max_volume = float(sav.get("max_volume", 250.0))
+        room = float(sav.get("room_guarantee", 50.0))
+        expiry = month_number(sav.get("expiry_month", "may"))
+        if expiry not in (5, 6, 7, 8):
+            raise ValueError(
+                "maule savings: expiry_month must be May..August (the balance"
+                " has to be zero before the next saving season)"
+            )
+        spill_on = bool(sav.get("spill_deduction", True))
+        if spill_on and not cfg.get("colbun_has_spill", True):
+            _logger.warning(
+                "maule savings: reservoir %r has no spill column — the Colbún"
+                " spill deduction is NOT applied.",
+                cfg.get("central_colbun"),
+            )
+            spill_on = False
+        spill_fmax = float(cfg.get("colbun_spill_fmax") or DEFAULT_SPILL_FMAX)
+        valor = float(cfg.get("valor_riego_res105", 0.0) or 0.0)
+        spill_cost = float(
+            sav.get("spill_slack_cost") or (valor if valor > 0 else 1000.0)
+        )
+
+        n = len(self._stages)
+        dep_fmax = [0.0] * n
+        ret_fmax = [0.0] * n
+        emax = [0.0] * n
+        spill_fm = [0.0] * n
+        dep_curve: list[tuple[float, int]] = []
+        ret_curve: list[tuple[float, int]] = []
+        lam: list[tuple[float, int]] = []
+        room_rows: list[tuple[float, int]] = []
+        saving_stages: list[int] = []
+        return_stages: list[int] = []
+        seasons: list[dict[str, Any] | None] = []
+        plan: list[dict[str, Any]] = []
+        prev_saving = False
+        for i in range(n):
+            month, uid = self._months[i], self._uids[i]
+            season = self._savings_season(sav, i)
+            seasons.append(season)
+            if season is None:
+                prev_saving = False
+                continue
+            sm = {month_number(m) for m in season["saving_months"]}
+            rm = {month_number(m) for m in season["return_months"]}
+            if sm & rm:
+                raise ValueError(
+                    "maule savings: a month cannot be both a saving and a"
+                    f" return month ({sorted(sm & rm)})"
+                )
+            volume = min(float(season.get("volume", max_volume)), max_volume)
+            emax[i] = volume
+            if month in sm:
+                dep_fmax[i] = curve.get(month, 0.0)
+                saving_stages.append(uid)
+                target = season.get("target_volume")
+                if target is not None:
+                    if prev_saving and plan:
+                        plan[-1]["stage"] = uid  # same window: move to its end
+                    else:
+                        plan.append(
+                            {"stage": uid, "volume": _round(min(float(target), volume))}
+                        )
+                dep_curve.append((curve.get(month, 0.0), uid))
+                lam.append((loss * (1.0 - rain.get(month, 0.0)), uid))
+                if room > 0.0:
+                    room_rows.append((min(room, volume), uid))
+                if spill_on:
+                    spill_fm[i] = spill_fmax
+            prev_saving = month in sm
+            if month in rm:
+                pct = season.get("return_pct")
+                if pct is None:
+                    raise ValueError(
+                        "maule savings: season has return months but no 'return_pct'"
+                    )
+                ret_fmax[i] = float(pct) * curve.get(month, 0.0)
+                return_stages.append(uid)
+                ret_curve.append((curve.get(month, 0.0), uid))
+
+        self._seep = self._seepage_setup(sav)
+        self._lam = [loss * (1.0 - rain.get(m, 0.0)) for m in self._months]
+        traj = self._trajectories(sav, seasons, dep_fmax, ret_fmax, loss, rain, curve)
+        self._apply_actuals(sav, traj, expiry, loss, rain, seasons)
+        seepage = self._seepage_context(sav, traj, seasons, expiry, loss, rain)
+        if traj["accumulation_exogenous"]:
+            plan = []  # the deposit schedule replaces the planned-saving row
+
+        vmax = cfg.get("colbun_vmax")
+        room_groups = []
+        if room_rows:
+            if vmax is None:
+                _logger.warning(
+                    "maule savings: no Colbún vmax known — the %g hm3 room"
+                    " guarantee is NOT applied.",
+                    room,
+                )
+            else:
+                room_groups = _group((float(vmax) - r, uid) for r, uid in room_rows)
+
+        ctx: dict[str, Any] = {
+            "dep_fmax": self._to_tb(dep_fmax),
+            "ret_fmax": self._to_tb(ret_fmax),
+            "emax": self._to_tb(emax),
+            "vr_fmax": max(
+                max(ret_fmax, default=0.0) + max(spill_fm, default=0.0), 1.0
+            ),
+            "eini": self._initial_balance(sav, expiry),
+            "expiry_month": MONTHS[expiry - 1],
+            "saving_stages": saving_stages,
+            "return_stages": return_stages,
+            "saving_domain": domain(saving_stages) if saving_stages else None,
+            "return_domain": domain(return_stages) if return_stages else None,
+            "dep_curve_groups": self._with_domain(_group(dep_curve)),
+            "ret_curve_groups": self._with_domain(_group(ret_curve)),
+            "lam_groups": self._with_domain(_group(lam)),
+            "room_groups": self._with_domain(room_groups),
+            "spill": spill_on and bool(saving_stages),
+            "spill_fmax": self._to_tb(spill_fm),
+            "spill_cost": spill_cost,
+            "plan": plan,
+            "plan_penalty": _round(
+                float(
+                    sav.get("plan_penalty")
+                    or float(cfg.get("costo_riego_ns_maule", 1000.0) or 1000.0)
+                    / HM3_PER_M3S_H
+                )
+            ),
+        }
+        fin = self._finish_trajectories(traj)
+        ctx.update(fin)
+        ctx["vr_fmax"] = max(
+            ctx["vr_fmax"],
+            fin["vr_rate_max"]
+            + max(spill_fm, default=0.0)
+            + (seepage["fmax_max"] if seepage else 0.0),
+        )
+        ctx["seepage"] = seepage
+        ctx["seepage_mode"] = "proportional" if seepage else "none"
+        ctx["deficit"] = self._deficit_context(sav, curve, set(saving_stages))
+        ctx["accumulation"] = traj["accumulation"]
+        ctx["near_term"] = sav.get("near_term")
+        ctx["level"] = self._level_context(sav)
+        ctx["pehuenche"] = self._pehuenche_context(sav, seasons, rain, ret_fmax, expiry)
+        return ctx
+
+    # ------------------------------------------------- usage trajectories
+    def _runs(self, seasons: list[dict[str, Any] | None], key: str) -> list[list[int]]:
+        """Contiguous runs of stage indices whose month is in ``season[key]``."""
+        runs: list[list[int]] = []
+        prev: int | None = None
+        for i, season in enumerate(seasons):
+            months = (
+                {month_number(m) for m in season[key]} if season is not None else set()
+            )
+            if self._months[i] in months:
+                if prev is not None and prev == i - 1 and runs:
+                    runs[-1].append(i)
+                else:
+                    runs.append([i])
+                prev = i
+        return runs
+
+    def _profile_rates(  # noqa: PLR0913
+        self,
+        run: list[int],
+        season: dict[str, Any],
+        profile: str,
+        total: float,
+        schedule: dict[str, Any] | None,
+        unit: str,
+        cap: list[float],
+        beyond: list[tuple[tuple[int, int] | None, float, float]] | None = None,
+        proj: dict[tuple[int, int], float] | None = None,
+    ) -> list[float]:
+        """Per-stage rate [m3/s] of one window under a preset profile."""
+        hours = [self._stage_hours(i) for i in run]
+        if profile == "res105_pct":
+            return [cap[i] for i in run]
+        if profile == "max_allowed":
+            # the most the agreement allows: each month at its cap, in
+            # calendar order, until the credited (x0.98) volume fills the
+            # room left under the season cap (250 hm3)
+            left, out = max(total, 0.0), []
+            for i, h in zip(run, hours):
+                lam = self._lam[i] if i < len(self._lam) else 1.0
+                full = cap[i] * h * HM3_PER_M3S_H * lam
+                take = min(full, left)
+                left -= take
+                out.append(take / (lam * h * HM3_PER_M3S_H) if lam * h > 0 else 0.0)
+            if left <= 1e-9 and any(r < cap[i] - 1e-9 for i, r in zip(run, out)):
+                _logger.info(
+                    "maule savings: max_allowed accumulation reaches the season"
+                    " cap (%.4g hm3) in stages %s",
+                    total,
+                    [self._uids[i] for i in run],
+                )
+            return out
+        if profile == "level":
+            return self._level_net(run, total, cap, beyond, proj)[0]
+        months: list[int] = []
+        for i in run:
+            if self._months[i] not in months:
+                months.append(self._months[i])
+        if profile == "uniform":
+            weights = dict.fromkeys(months, 0.0)
+            for i, h in zip(run, hours):
+                weights[self._months[i]] += h
+            month_vol = {
+                m: total * w / sum(weights.values()) for m, w in weights.items()
+            }
+        elif profile == "front_loaded":
+            raw = {m: float(len(months) - j) for j, m in enumerate(months)}
+            month_vol = {m: total * w / sum(raw.values()) for m, w in raw.items()}
+        elif profile == "schedule":
+            if not schedule:
+                raise ValueError(
+                    "maule savings: profile 'schedule' needs a schedule"
+                    " ({month: value}) in the season or the savings block"
+                )
+            sched = _month_map(schedule, {})
+            if unit == "m3s":
+                return [float(sched.get(self._months[i], 0.0)) for i in run]
+            if unit != "hm3":
+                raise ValueError("maule savings: schedule_unit must be hm3|m3s")
+            month_vol = {m: float(sched.get(m, 0.0)) for m in months}
+        else:
+            raise ValueError(
+                f"maule savings: unknown profile {profile!r} (level,"
+                " res105_pct, uniform, front_loaded, schedule)"
+            )
+        month_hours: dict[int, float] = {}
+        for i, h in zip(run, hours):
+            month_hours[self._months[i]] = month_hours.get(self._months[i], 0.0) + h
+        del season
+        return [
+            month_vol.get(self._months[i], 0.0)
+            / (month_hours[self._months[i]] * HM3_PER_M3S_H)
+            if month_hours[self._months[i]] > 0.0
+            else 0.0
+            for i in run
+        ]
+
+    def _beyond_horizon(
+        self, run: list[int], season: dict[str, Any] | None, cap_of: Any
+    ) -> list[tuple[tuple[int, int] | None, float, float]]:
+        """(key, hours, cap) of window months after the horizon's end."""
+        last = run[-1]
+        if season is None or last != len(self._stages) - 1:
+            return []
+        window = [month_number(m) for m in season.get("return_months", [])]
+        if self._months[last] not in window:
+            return []
+        after = window[window.index(self._months[last]) + 1 :]
+        year = self._years[last]
+        out: list[tuple[tuple[int, int] | None, float, float]] = []
+        for month in after:
+            if year is None:
+                key, days = None, calendar.monthrange(2001, month)[1]  # non-leap
+            else:
+                year_m = year + 1 if month < self._months[last] else year
+                key, days = (year_m, month), calendar.monthrange(year_m, month)[1]
+            out.append((key, 24.0 * days, cap_of(month)))
+        return out
+
+    def _level(  # noqa: PLR0912, PLR0914
+        self,
+        run: list[int],
+        total: float,
+        cap: list[float],
+        beyond: list[tuple[tuple[int, int] | None, float, float]] | None = None,
+        proj: dict[tuple[int, int], float] | None = None,
+        report: bool = True,
+    ) -> tuple[list[float], list[int], list[float]]:
+        """Projections first, then one constant rate over the rest.
+
+        The window is ``run`` plus its months after the horizon
+        (``beyond``: (key, hours, cap)), so a horizon that ends before
+        30 April still sees the agreement-wide rate.
+
+        1. Months with a projection (``proj``: (year, month) -> hm3) take
+           it at one constant rate, clipped to the cap; projections are
+           truncated by whole months in calendar order once they exceed
+           ``total`` (reported).
+        2. The rest of ``total`` is levelled over the months without a
+           projection, water-filling under the caps.
+
+        Returns the rates of ``run``, the stage uids where a cap binds
+        and the rates of the whole window (``run`` + ``beyond``).
+        """
+        items: list[tuple[tuple[int, int] | None, float, float, int]] = [
+            (self._ym(i), self._stage_hours(i), cap[i], i) for i in run
+        ]
+        items += [(key, h, c, -1) for key, h, c in (beyond or [])]
+        rates = [0.0] * len(items)
+        left = max(total, 0.0)
+        capped: list[int] = []
+        projected: set[int] = set()
+        if proj:
+            keys: list[tuple[int, int]] = []
+            for key, *_ in items:
+                if key is not None and key in proj and key not in keys:
+                    keys.append(key)
+            truncated: list[tuple[int, int]] = []
+            for key in keys:
+                idx = [k for k, item in enumerate(items) if item[0] == key]
+                hours = sum(items[k][1] for k in idx)
+                vol = min(proj[key], left)
+                if vol < proj[key] - 1e-9:
+                    truncated.append(key)
+                rate = vol / (hours * HM3_PER_M3S_H) if hours > 0.0 else 0.0
+                for k in idx:
+                    r = min(rate, items[k][2])
+                    if r < rate - 1e-9 and items[k][3] >= 0:
+                        capped.append(self._uids[items[k][3]])
+                    rates[k] = r
+                    left -= r * items[k][1] * HM3_PER_M3S_H
+                    projected.add(k)
+            if truncated and report:
+                _logger.warning(
+                    "maule savings: return projections exceed the remaining"
+                    " balance (%.4g hm3) — truncated in %s",
+                    total,
+                    [f"{y}-{m:02d}" for y, m in truncated],
+                )
+                self._cap_reports.append(
+                    {"prefix": "projection_truncated", "months": truncated}
+                )
+        free = [k for k in range(len(items)) if k not in projected]
+        left = max(left, 0.0)
+        while free:
+            hours = sum(items[k][1] for k in free)
+            q = left / (hours * HM3_PER_M3S_H) if hours > 0.0 else 0.0
+            bound = [k for k in free if items[k][2] < q - 1e-12]
+            if not bound:
+                for k in free:
+                    rates[k] = q
+                break
+            for k in bound:
+                rates[k] = items[k][2]
+                left -= items[k][2] * items[k][1] * HM3_PER_M3S_H
+                free.remove(k)
+                if items[k][3] >= 0:
+                    capped.append(self._uids[items[k][3]])
+        return rates[: len(run)], capped, rates
+
+    def _seepage_frac(self, hours: float) -> float:
+        """Share of the savings balance debited as seepage in *hours*."""
+        if self._seep is None:
+            return 0.0
+        return float(self._seep["k"]) * hours * HM3_PER_M3S_H
+
+    def _walk_debit(
+        self, start: float, rates: list[float], hours: list[float]
+    ) -> float:
+        """Seepage debited [hm3] while *rates* draw *start* down."""
+        bal, debit = max(start, 0.0), 0.0
+        for rate, h in zip(rates, hours):
+            d = bal * self._seepage_frac(h)
+            debit += d
+            bal = max(bal - d - rate * h * HM3_PER_M3S_H, 0.0)
+        return debit
+
+    def _level_net(
+        self,
+        run: list[int],
+        total: float,
+        cap: list[float],
+        beyond: list[tuple[tuple[int, int] | None, float, float]] | None = None,
+        proj: dict[tuple[int, int], float] | None = None,
+    ) -> tuple[list[float], list[int]]:
+        """``_level`` with the window's own seepage debit set aside.
+
+        With ``savings_seepage: proportional`` the balance also pays
+        its seepage share while it is being returned, so the level rate
+        is the one that, net of that debit, empties the account at
+        30 April: a fixed point ``T = total - debit(level(T))``.  The
+        debit falls as the rate rises, with a slope far below 1, so the
+        iteration contracts.
+        """
+        if self._seep is None:
+            rates, capped, _ = self._level(run, total, cap, beyond, proj)
+            return rates, capped
+        hours = [self._stage_hours(i) for i in run]
+        hours += [h for _, h, _ in beyond or []]
+        net = max(total, 0.0)
+        for _ in range(200):
+            full = self._level(run, net, cap, beyond, proj, report=False)[2]
+            new = max(total - self._walk_debit(total, full, hours), 0.0)
+            if abs(new - net) <= 1e-10 * max(total, 1.0):
+                net = new
+                break
+            net = new
+        rates, capped, _ = self._level(run, net, cap, beyond, proj)
+        return rates, capped
+
+    def _trajectory(  # noqa: PLR0913
+        self,
+        sav: dict[str, Any],
+        seasons: list[dict[str, Any] | None],
+        key: str,
+        prefix: str,
+        cap: list[float],
+        total_of: Any,
+        default_profile: str,
+        start_balance: float | None = None,
+        cap_of: Callable[[dict[str, Any], int], float] | None = None,
+        proj: dict[tuple[int, int], float] | None = None,
+    ) -> tuple[list[float], list[float]]:
+        """Soft-fixed rate schedule and its time-ordered shortfall cost."""
+        n = len(self._stages)
+        rate = [0.0] * n
+        fcost = [0.0] * n
+        step = float(sav.get("shortfall_penalty", DEFAULT_SHORTFALL_PENALTY))
+        clipped = False
+        for run in self._runs(seasons, key):
+            season = seasons[run[0]] or {}
+            profile = str(
+                season.get(f"{prefix}_profile")
+                or sav.get(f"{prefix}_profile")
+                or default_profile
+            )
+            schedule = season.get(f"{prefix}_schedule") or sav.get(f"{prefix}_schedule")
+            unit = str(season.get("schedule_unit") or sav.get("schedule_unit") or "hm3")
+            total = total_of(season, run)
+            if prefix == "deposit":
+                if run[0] == 0 and start_balance is not None:
+                    # already accumulated this season counts to the cap
+                    total = max(total - start_balance, 0.0)
+            elif run[0] == 0 and start_balance is not None:
+                # the window is already open at stage 1: what can be used
+                # is the known stage-1 balance, not the season plan
+                total = start_balance
+            elif prefix == "return" and self._seep is not None:
+                # seepage debited between the end of the saving and the
+                # start of the return window (e.g. December)
+                j = run[0] - 1
+                while j >= 0 and seasons[j] is not None:
+                    if self._months[j] in {
+                        month_number(m) for m in (seasons[j] or {})["saving_months"]
+                    }:
+                        break
+                    total *= 1.0 - self._seepage_frac(self._stage_hours(j))
+                    j -= 1
+            beyond = (
+                self._beyond_horizon(run, season, functools.partial(cap_of, season))
+                if cap_of is not None
+                else []
+            )
+            rates = self._profile_rates(
+                run, season, profile, total, schedule, unit, cap, beyond, proj
+            )
+            if profile == "level":
+                bound = self._level_net(run, total, cap, beyond, proj)[1]
+                if bound:
+                    _logger.warning(
+                        "maule savings: the %s cap binds in stages %s — the"
+                        " level rate is re-levelled over the other stages of"
+                        " the window.",
+                        prefix,
+                        bound,
+                    )
+                    self._cap_reports.append({"prefix": prefix, "stages": bound})
+            for k, (i, r) in enumerate(zip(run, rates)):
+                if r > cap[i] + 1e-9:
+                    clipped = True
+                r = min(max(r, 0.0), cap[i])
+                rate[i] = r
+                # Shortfall is cheaper the later it falls: the LP takes
+                # what the balance allows in calendar order and cannot
+                # move withdrawals between stages for power-system value.
+                fcost[i] = step * HM3_PER_M3S_H * float(len(run) - k)
+        if clipped:
+            _logger.warning(
+                "maule savings: the %s schedule exceeds the agreement cap in"
+                " some stages and is clipped to it.",
+                prefix,
+            )
+        return rate, fcost
+
+    def _trajectories(  # noqa: PLR0913
+        self,
+        sav: dict[str, Any],
+        seasons: list[dict[str, Any] | None],
+        dep_fmax: list[float],
+        ret_fmax: list[float],
+        loss: float,
+        rain: dict[int, float],
+        curve: dict[int, float] | None = None,
+    ) -> dict[str, Any]:
+        """Exogenous usage trajectories (design decision, §3.2)."""
+        ret_mode = str(sav.get("return_mode", "exogenous"))
+        release = str(sav.get("return_release", "physical"))
+        if release not in ("physical", "accounting"):
+            raise ValueError(
+                "maule savings: return_release must be physical|accounting,"
+                f" got {release!r}"
+            )
+        accumulation = sav.get("savings_accumulation")
+        if accumulation is None:
+            # legacy switch (still honoured): accumulation_mode
+            legacy = sav.get("accumulation_mode")
+            if legacy not in (None, "optimised", "exogenous"):
+                raise ValueError(
+                    "maule savings: accumulation_mode must be exogenous|optimised,"
+                    f" got {legacy!r}"
+                )
+            accumulation = (
+                "max_allowed"
+                if legacy is None
+                else ("optimised" if legacy == "optimised" else "legacy_exogenous")
+            )
+        accumulation = str(accumulation)
+        if accumulation not in (*ACCUMULATION_MODES, "legacy_exogenous"):
+            raise ValueError(
+                "maule savings: savings_accumulation must be"
+                f" {'|'.join(ACCUMULATION_MODES)}, got {accumulation!r}"
+            )
+        acc_mode = "optimised" if accumulation == "optimised" else "exogenous"
+        for name, mode in (("return_mode", ret_mode), ("accumulation_mode", acc_mode)):
+            if mode not in ("exogenous", "optimised"):
+                raise ValueError(
+                    f"maule savings: {name} must be exogenous|optimised, got {mode!r}"
+                )
+        n = len(self._stages)
+        out: dict[str, Any] = {
+            "ret_rate": list(ret_fmax),
+            "ret_cap": list(ret_fmax),
+            "ret_cost": [0.0] * n,
+            "dep_rate": list(dep_fmax),
+            "dep_cap": list(dep_fmax),
+            "dep_cost": [0.0] * n,
+            "accumulation_exogenous": acc_mode == "exogenous",
+            "return_exogenous": ret_mode == "exogenous",
+            "return_mode": ret_mode,
+            "accumulation_mode": acc_mode,
+            "accumulation": accumulation,
+            "release": release,
+            "colbun_junction": str(
+                self._cfg.get("colbun_junction") or self._cfg.get("central_colbun")
+            ),
+        }
+
+        max_volume = float(sav.get("max_volume", 250.0))
+
+        def season_cap(season: dict[str, Any]) -> float:
+            return min(float(season.get("volume", max_volume)), max_volume)
+
+        def planned(season: dict[str, Any], run: list[int] | None = None) -> float:
+            del run
+            vol = season_cap(season)
+            return min(float(season.get("target_volume", vol)), vol)
+
+        curve_m = curve or {}
+
+        def ret_cap_of(season: dict[str, Any], month: int) -> float:
+            return float(season.get("return_pct") or 0.0) * curve_m.get(month, 0.0)
+
+        out["ret_cap_of"] = ret_cap_of
+        out["ret_proj"] = self._projections(sav)
+        expiry = month_number(sav.get("expiry_month", "may"))
+        start = self._initial_balance(sav, expiry)
+        # Accumulation first: the return levels what it leaves.
+        if accumulation in ("max_allowed", "user_schedule"):
+            out["dep_rate"], out["dep_cost"] = self._trajectory(
+                sav, seasons, "saving_months", "deposit", dep_fmax,
+                lambda season, run: season_cap(season),
+                "max_allowed" if accumulation == "max_allowed" else "schedule",
+                float(sav.get("accumulated_balance", start)),
+            )  # fmt: skip
+        elif accumulation == "none":
+            out["dep_rate"] = [0.0] * n
+        elif accumulation == "legacy_exogenous":
+            # Gross cut s; the account receives loss x (1 - rain) of it.
+            mean_rain = sum(rain.values()) / len(rain) if rain else 0.0
+            factor = max(loss * (1.0 - mean_rain), 1e-9)
+            out["dep_rate"], out["dep_cost"] = self._trajectory(
+                sav, seasons, "saving_months", "deposit", dep_fmax,
+                lambda season, run: planned(season) / factor, "uniform",
+            )  # fmt: skip
+        saving_runs = self._runs(seasons, "saving_months")
+
+        def ret_total(season: dict[str, Any], run: list[int]) -> float:
+            if acc_mode != "exogenous":
+                return planned(season)
+            # what the exogenous accumulation credits before this window
+            before = [r for r in saving_runs if r[-1] < run[0]]
+            if not before or any(
+                self._months[j] == expiry for j in range(before[-1][-1] + 1, run[0])
+            ):
+                return planned(season)  # saved before the horizon: worst case
+            src = before[-1]
+            credit = (
+                sum(
+                    self._lam[i] * out["dep_rate"][i] * self._stage_hours(i)
+                    for i in src
+                )
+                * HM3_PER_M3S_H
+            )
+            if src[0] == 0:
+                credit += start
+            return min(credit, season_cap(season))
+
+        if ret_mode == "exogenous":
+            out["ret_rate"], out["ret_cost"] = self._trajectory(
+                sav, seasons, "return_months", "return", ret_fmax, ret_total,
+                "level", start, ret_cap_of, out["ret_proj"],
+            )  # fmt: skip
+        return out
+
+    def _finish_trajectories(self, traj: dict[str, Any]) -> dict[str, Any]:
+        """Per-stage lists -> the schedules the templates render."""
+        ret_exo, dep_exo = traj["return_exogenous"], traj["accumulation_exogenous"]
+        return {
+            "ret_fmax": self._to_tb(traj["ret_rate"]),
+            "ret_target": self._to_tb(traj["ret_rate"]) if ret_exo else None,
+            "ret_fcost": self._to_tb(traj["ret_cost"]) if ret_exo else None,
+            "ret_fmin": traj.get("ret_fmin"),
+            "dep_fmax": self._to_tb(traj["dep_rate"]),
+            "dep_target": self._to_tb(traj["dep_rate"]) if dep_exo else None,
+            "dep_fcost": self._to_tb(traj["dep_cost"]) if dep_exo else None,
+            "dep_fmin": traj.get("dep_fmin"),
+            "return_mode": traj["return_mode"],
+            "accumulation_mode": traj["accumulation_mode"],
+            "accumulation_exogenous": dep_exo,
+            "plan_adjustments": traj.get("plan_adjustments", []),
+            "cap_reports": list(self._cap_reports),
+            "vr_rate_max": max(traj["ret_rate"], default=0.0),
+            "release": traj["release"],
+            "colbun_junction": traj["colbun_junction"],
+        }
+
+    # ------------------------------------------------- near-term state
+    def _near_term(self, sav: dict[str, Any]) -> dict[str, Any]:
+        """``savings_near_term``: the current season from reported state.
+
+        ``assumed`` (default): nothing changes, the worst case applies.
+        ``reported``: the ``savings_state`` block ({as_of, remaining,
+        accumulated, expected_use, unit}) becomes the stage-start
+        balance (``initial_balance`` at ``as_of``, the VolumeRight
+        ``eini`` exactly as the other Maule buckets load their CEN
+        state) and the expected use becomes the return projections
+        (weekly ``YYYY-MM-DD`` entries summed into their month, a
+        month's release being one constant flow).  Months it does not
+        cover are filled at a constant flow; later seasons always use
+        the worst case.  Cheap checks: 0 <= remaining <= cap,
+        remaining <= accumulated, expected use <= remaining (truncated
+        and reported).
+        """
+        mode = str(sav.get("savings_near_term", "assumed"))
+        if mode not in NEAR_TERM_MODES:
+            raise ValueError(
+                f"maule savings: savings_near_term must be assumed|reported, got {mode!r}"
+            )
+        if mode == "assumed":
+            return sav
+        state = sav.get("savings_state")
+        if (
+            not isinstance(state, dict)
+            or "as_of" not in state
+            or ("remaining" not in state)
+        ):
+            raise ValueError(
+                "maule savings: savings_near_term = reported needs a"
+                " savings_state block with as_of and remaining"
+            )
+        out = dict(sav)
+        cap = float(sav.get("max_volume", 250.0))
+        year, month = _year_month(str(state["as_of"])[:7])
+        remaining = float(state["remaining"])
+        if remaining < 0.0:
+            raise ValueError("maule savings: savings_state.remaining must be >= 0")
+        accumulated = float(state.get("accumulated", remaining))
+        if remaining > accumulated + 1e-9:
+            raise ValueError(
+                "maule savings: savings_state.remaining exceeds accumulated"
+            )
+        if accumulated > cap + 1e-9:
+            _logger.warning(
+                "maule savings: savings_state.accumulated %.4g hm3 exceeds the"
+                " %.4g hm3 cap — truncated",
+                accumulated,
+                cap,
+            )
+            accumulated = cap
+        if remaining > cap + 1e-9:
+            _logger.warning(
+                "maule savings: savings_state.remaining %.4g hm3 exceeds the"
+                " %.4g hm3 cap — truncated",
+                remaining,
+                cap,
+            )
+            remaining = cap
+        # the season of as_of: Sep..Aug, keyed by its September year
+        season_year = year if month >= 9 else year - 1
+        unit = str(state.get("unit", "hm3"))
+        if unit not in ("hm3", "m3s"):
+            raise ValueError("maule savings: savings_state.unit must be hm3|m3s")
+        use: dict[tuple[int, int], float] = {}
+        dropped: list[str] = []
+        for token, value in dict(state.get("expected_use") or {}).items():
+            text = str(token)
+            y, m = _year_month(text[:7])
+            if (y if m >= 9 else y - 1) != season_year:
+                dropped.append(text)
+                continue
+            hours = 168.0 if len(text) > 7 else 24.0 * calendar.monthrange(y, m)[1]
+            vol = float(value) * (hours * HM3_PER_M3S_H if unit == "m3s" else 1.0)
+            use[(y, m)] = use.get((y, m), 0.0) + vol
+        if dropped:
+            _logger.warning(
+                "maule savings: savings_state.expected_use outside the current"
+                " season is ignored (the worst case applies there): %s",
+                dropped,
+            )
+        planned = sum(use.values())
+        if planned > remaining + 1e-9:
+            _logger.warning(
+                "maule savings: savings_state.expected_use %.4g hm3 exceeds the"
+                " remaining %.4g hm3 — truncated in calendar order",
+                planned,
+                remaining,
+            )
+        proj = {f"{y}-{m:02d}": v for (y, m), v in self._projections(sav).items()}
+        proj.update({f"{y}-{m:02d}": v for (y, m), v in sorted(use.items())})
+        out["return_projections"] = proj
+        out["projection_unit"] = "hm3"
+        out["initial_balance"] = remaining
+        out["initial_balance_date"] = f"{year}-{month:02d}"
+        out["initial_balance_source"] = "savings_state (reported)"
+        out["accumulated_balance"] = accumulated
+        out["near_term"] = {
+            "mode": "reported",
+            "as_of": f"{year}-{month:02d}",
+            "remaining_hm3": _round(remaining),
+            "accumulated_hm3": _round(accumulated),
+            "expected_use_hm3": _round(planned),
+        }
+        _logger.info(
+            "maule savings: near-term state reported at %d-%02d: remaining"
+            " %.4g hm3, accumulated %.4g hm3, expected use %.4g hm3",
+            year,
+            month,
+            remaining,
+            accumulated,
+            planned,
+        )
+        return out
+
+    # ------------------------------------------------- savings seepage
+    def _seepage_setup(self, sav: dict[str, Any]) -> dict[str, Any] | None:
+        """``savings_seepage`` option: ``None`` (mode none) or its data."""
+        mode = str(sav.get("savings_seepage", "none"))
+        if mode not in SEEPAGE_MODES:
+            raise ValueError(
+                f"maule savings: savings_seepage must be none|proportional, got {mode!r}"
+            )
+        if mode == "none":
+            return None
+        cfg = self._cfg
+        ref = sav.get("seepage_ref") or cfg.get("colbun_seepage_ref")
+        segments = sav.get("seepage_segments") or cfg.get("colbun_seepage_segments")
+        vref = sav.get("seepage_reference_volume", cfg.get("colbun_eini"))
+        if not ref or not segments or vref is None or float(vref) <= 0.0:
+            raise ValueError(
+                "maule savings: savings_seepage = proportional needs Colbún's"
+                " ReservoirSeepage (seepage_ref + seepage_segments, filled by"
+                " plp2gtopt from plpfilemb.dat) and a reference volume"
+                " (seepage_reference_volume, default the Colbún eini)"
+            )
+        vref = float(vref)
+        q_ref = seepage_flow(segments, vref)
+        vmax = cfg.get("colbun_vmax")
+        q_ub = max(q_ref, seepage_flow(segments, float(vmax)) if vmax else 0.0)
+        return {
+            "ref": str(ref),
+            "vref": vref,
+            "q_ref": q_ref,
+            "q_ub": q_ub,
+            # (m3/s of seepage) per hm3 stored, at the reference volume
+            "k": q_ref / vref,
+        }
+
+    def _seepage_context(  # noqa: PLR0913, PLR0914
+        self,
+        sav: dict[str, Any],
+        traj: dict[str, Any],
+        seasons: list[dict[str, Any] | None],
+        expiry: int,
+        loss: float,
+        rain: dict[int, float],
+    ) -> dict[str, Any] | None:
+        """Stage-start seepage shares and the expected debit (design §3.2d).
+
+        The LP debit of stage t is ``sigma_t x seepage('<ref>').flow``
+        with the PARAMETER share ``sigma_t = S_t / V_ref``: ``S_t`` is the
+        planned savings balance at the start of stage t (the initial
+        balance, the actual / planned deposits and withdrawals and the
+        earlier debits) and ``V_ref`` the Colbún reference volume.  A
+        share of two LP variables (S/V) would be bilinear; with a
+        parameter share the row stays linear while the seepage itself
+        is the LP's (it follows the dispatch).  Stage 1 uses the
+        reported balance and the Colbún eini, i.e. it is exact; later
+        stages are re-anchored by the next monthly run.
+        """
+        seep = self._seep
+        if seep is None:
+            return None
+        n = len(self._stages)
+        fixed = set(traj.get("dep_fixed", []))
+        # Planned credit per stage: fixed / exogenous deposits as given,
+        # an optimised window spreads its planned volume by hours.
+        credit = [0.0] * n
+        for i in range(n):
+            lam = loss * (1.0 - rain.get(self._months[i], 0.0))
+            if i in fixed or traj["accumulation_exogenous"]:
+                credit[i] = lam * float(traj["dep_rate"][i]) * self._stage_hours(i)
+                credit[i] *= HM3_PER_M3S_H
+        if not traj["accumulation_exogenous"]:
+            max_volume = float(sav.get("max_volume", 250.0))
+            for run in self._runs(seasons, "saving_months"):
+                season = seasons[run[0]] or {}
+                volume = min(float(season.get("volume", max_volume)), max_volume)
+                target = min(float(season.get("target_volume", volume)), volume)
+                free = [i for i in run if i not in fixed]
+                rest = max(target - sum(credit[i] for i in run if i in fixed), 0.0)
+                hours = sum(self._stage_hours(i) for i in free)
+                for i in free:
+                    credit[i] = rest * self._stage_hours(i) / hours if hours else 0.0
+        balance = self._initial_balance(sav, expiry)
+        shares: list[float] = []
+        plan: list[dict[str, Any]] = []
+        total = 0.0
+        for i in range(n):
+            if i > 0 and self._months[i] == expiry and self._months[i - 1] != expiry:
+                balance = 0.0
+            start = max(balance, 0.0)
+            sigma = start / seep["vref"]
+            debit = start * self._seepage_frac(self._stage_hours(i))
+            shares.append(sigma)
+            if sigma > 0.0:
+                plan.append(
+                    {
+                        "stage": self._uids[i],
+                        "share": _round(sigma),
+                        "expected_debit_hm3": _round(debit),
+                    }
+                )
+            total += debit
+            wdr = float(traj["ret_rate"][i]) * self._stage_hours(i) * HM3_PER_M3S_H
+            balance = max(start + credit[i] - wdr - debit, 0.0)
+        _logger.info(
+            "maule savings: savings_seepage = proportional — %.4g hm3 of"
+            " Colbún seepage expected on the savings (q %.4g m3/s at V_ref"
+            " %.4g hm3, %d stages)",
+            total,
+            seep["q_ref"],
+            seep["vref"],
+            len(plan),
+        )
+        step = float(sav.get("shortfall_penalty", DEFAULT_SHORTFALL_PENALTY))
+        fmax = [sigma * seep["q_ub"] for sigma in shares]
+        groups = _group(
+            (_round(sigma), self._uids[i])
+            for i, sigma in enumerate(shares)
+            if sigma > 0.0
+        )
+        return {
+            "ref": seep["ref"],
+            "reference_volume": _round(seep["vref"]),
+            "groups": self._with_domain(groups),
+            "fmax": self._to_tb(fmax),
+            "fmax_max": max(fmax, default=0.0),
+            # above every return shortfall cost: the debit is taken
+            # whenever the account holds it; the slack only reports a
+            # planned share the live balance cannot pay.
+            "slack_cost": _round(step * HM3_PER_M3S_H * float(n + 1)),
+            "plan": plan,
+            "expected_hm3": _round(total),
+        }
+
+    # ------------------------------------------------- reported actuals
+    def _ym(self, idx: int) -> tuple[int, int] | None:
+        year = self._years[idx]
+        return None if year is None else (year, self._months[idx])
+
+    @staticmethod
+    def _actuals(sav: dict[str, Any], key: str) -> dict[tuple[int, int], float]:
+        return {_year_month(k): float(v) for k, v in (sav.get(key) or {}).items()}
+
+    def _projections(self, sav: dict[str, Any]) -> dict[tuple[int, int], float]:
+        """Manual return projections {YYYY-MM: value} -> {(y, m): hm3}.
+
+        ``projection_unit``: ``hm3`` (default) or ``m3s`` (a constant
+        rate over the calendar month).  Projections are used by the
+        ``level`` profile: actuals win over them, and the level rate
+        fills the months they do not cover.
+        """
+        raw = sav.get("return_projections") or {}
+        if not raw:
+            return {}
+        if any(y is None for y in self._years):
+            raise ValueError("maule savings: projections need 'first_stage_year'")
+        unit = str(sav.get("projection_unit", "hm3"))
+        if unit not in ("hm3", "m3s"):
+            raise ValueError("maule savings: projection_unit must be hm3|m3s")
+        out: dict[tuple[int, int], float] = {}
+        for token, value in raw.items():
+            year, month = _year_month(str(token))
+            vol = float(value)
+            if unit == "m3s":
+                hours = 24.0 * calendar.monthrange(year, month)[1]
+                vol *= hours * HM3_PER_M3S_H
+            out[(year, month)] = vol
+        return out
+
+    def _initial_balance(self, sav: dict[str, Any], expiry: int) -> float:
+        """Account balance at the start of stage 1.
+
+        ``initial_balance`` is the balance at the start of
+        ``initial_balance_date`` (default: stage 1).  Reported actuals
+        dated between that date and stage 1 are folded in, and the
+        balance is forfeited (zeroed) whenever the expiry month passes.
+        """
+        balance = float(sav.get("initial_balance", 0.0))
+        date = sav.get("initial_balance_date")
+        start = self._ym(0) if self._stages else None
+        if date is None or start is None:
+            return balance
+        year, month = _year_month(str(date))
+        if (year, month) > start:
+            raise ValueError(
+                "maule savings: initial_balance_date is after the first stage"
+            )
+        deposits = self._actuals(sav, "actual_deposits")
+        withdrawals = self._actuals(sav, "actual_withdrawals")
+        while (year, month) < start:
+            if month == expiry:
+                balance = 0.0  # no carry-over past 30 Apr
+            balance += deposits.get((year, month), 0.0)
+            balance -= withdrawals.get((year, month), 0.0)
+            balance = max(balance, 0.0)
+            year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+        if start[1] == expiry:
+            balance = 0.0
+        return balance
+
+    def _month_split(self, idx: int) -> float:
+        """Share of stage ``idx`` in the hours of its (year, month)."""
+        key = self._ym(idx)
+        total = sum(
+            self._stage_hours(j) for j in range(len(self._stages)) if self._ym(j) == key
+        )
+        return self._stage_hours(idx) / total if total > 0.0 else 0.0
+
+    def _apply_actuals(  # noqa: PLR0912, PLR0913, PLR0914
+        self,
+        sav: dict[str, Any],
+        traj: dict[str, Any],
+        expiry: int,
+        loss: float,
+        rain: dict[int, float],
+        seasons: list[dict[str, Any] | None],
+    ) -> None:
+        """Fix the reported actuals and adjust the plan after the last one.
+
+        Stages whose (year, month) has a reported withdrawal / deposit
+        take it as a fixed flow (fmin = fmax).  The planned withdrawals
+        after the last actual are rescaled (``plan_adjust: rescale``,
+        default) or truncated (``truncate``) when they exceed the
+        balance the actuals leave; each change is logged and listed in
+        ``plan_adjustments``.
+        """
+        traj["plan_adjustments"] = []
+        traj["dep_fixed"] = []
+        withdrawals = self._actuals(sav, "actual_withdrawals")
+        deposits = self._actuals(sav, "actual_deposits")
+        if not withdrawals and not deposits:
+            return
+        if any(y is None for y in self._years):
+            raise ValueError("maule savings: actuals need 'first_stage_year'")
+        mode = str(sav.get("plan_adjust", "rescale"))
+        if mode not in ("rescale", "truncate"):
+            raise ValueError("maule savings: plan_adjust must be rescale|truncate")
+        n = len(self._stages)
+        rate_of = HM3_PER_M3S_H
+        ret = list(traj["ret_rate"])
+        dep_fix: list[float | None] = [None] * n
+        ret_fix: list[float | None] = [None] * n
+        last = -1
+        for i in range(n):
+            key = self._ym(i)
+            hours = self._stage_hours(i)
+            share = self._month_split(i)
+            if key in withdrawals:
+                ret_fix[i] = withdrawals[key] * share / (hours * rate_of)
+                last = i
+            if key in deposits:
+                lam = loss * (1.0 - rain.get(self._months[i], 0.0))
+                dep_fix[i] = deposits[key] * share / (max(lam, 1e-9) * hours * rate_of)
+                last = i
+        if traj.get("accumulation") == "max_allowed" and any(
+            d is not None for d in dep_fix
+        ):
+            # Reported deposits replace the assumed ones; the rest of the
+            # window is re-filled at the caps up to the season cap.
+            dep = list(traj["dep_rate"])
+            cap_all = float(sav.get("max_volume", 250.0))
+            for run in self._runs(seasons, "saving_months"):
+                if all(dep_fix[i] is None for i in run):
+                    continue
+                saving_season = seasons[run[0]] or {}
+                left = min(float(saving_season.get("volume", cap_all)), cap_all)
+                if run[0] == 0:
+                    left -= float(
+                        sav.get(
+                            "accumulated_balance", self._initial_balance(sav, expiry)
+                        )
+                    )
+                for i in run:
+                    unit_vol = max(self._lam[i] * self._stage_hours(i) * rate_of, 1e-12)
+                    fixed_i = dep_fix[i]
+                    if fixed_i is None:
+                        dep[i] = min(traj["dep_cap"][i], max(left, 0.0) / unit_vol)
+                        fixed_i = dep[i]
+                    left -= fixed_i * unit_vol
+            traj["dep_rate"] = dep
+        # Known balance at the end of the last actual stage.
+        balance = self._initial_balance(sav, expiry)
+        known = True
+        for i in range(last + 1):
+            if i > 0 and self._months[i] == expiry and self._months[i - 1] != expiry:
+                balance = 0.0
+            season = seasons[i]
+            saving = season is not None and self._months[i] in {
+                month_number(m) for m in season["saving_months"]
+            }
+            dep_i = dep_fix[i]
+            if dep_i is None:
+                if saving and not traj["accumulation_exogenous"]:
+                    known = False  # an optimised deposit: balance not known
+                    break
+                dep_i = float(traj["dep_rate"][i])
+            wdr_i = ret_fix[i]
+            if wdr_i is None:
+                wdr_i = ret[i]
+            lam = loss * (1.0 - rain.get(self._months[i], 0.0))
+            start = balance
+            balance += (lam * dep_i - wdr_i) * self._stage_hours(i) * rate_of
+            # savings_seepage: proportional — the stage-start share
+            balance -= max(start, 0.0) * self._seepage_frac(self._stage_hours(i))
+            if season is not None:  # the account is capped (emax, 250 hm3)
+                cap_i = float(sav.get("max_volume", 250.0))
+                balance = min(balance, float(season.get("volume", cap_i)), cap_i)
+        # Plan after the last actual: same season, before its expiry.
+        if traj["return_exogenous"] and known and last + 1 < n:
+            tail: list[int] = []
+            for i in range(last + 1, n):
+                if self._months[i] == expiry:
+                    break
+                season = seasons[i]
+                if season is not None and self._months[i] in {
+                    month_number(m) for m in season["saving_months"]
+                }:
+                    tail = []  # a new saving window: the plan is open again
+                    break
+                tail.append(i)
+            ask = sum(ret[i] * self._stage_hours(i) * rate_of for i in tail)
+            avail = max(balance, 0.0)
+            season = seasons[tail[0]] if tail else None
+            profile = str(
+                (season or {}).get("return_profile")
+                or sav.get("return_profile")
+                or "level"
+            )
+            window = {month_number(m) for m in (season or {}).get("return_months", [])}
+            tail = [i for i in tail if self._months[i] in window]
+            if self._seep is not None and profile != "level":
+                # the seepage the planned withdrawals leave the account
+                # to bear (savings_seepage: proportional) is not available
+                hours_tail = [self._stage_hours(i) for i in tail]
+                avail = max(
+                    avail - self._walk_debit(avail, [ret[i] for i in tail], hours_tail),
+                    0.0,
+                )
+            if tail and profile == "level":
+                # Re-level q over what is left of the window with the
+                # balance the actuals leave (no rescale / truncate).
+                beyond = self._beyond_horizon(
+                    tail, season, lambda m: traj["ret_cap_of"](season or {}, m)
+                )
+                rates, bound = self._level_net(
+                    tail, avail, traj["ret_cap"], beyond, traj["ret_proj"]
+                )
+                for i, r in zip(tail, rates):
+                    ret[i] = r
+                traj["plan_adjustments"].append(
+                    {
+                        "mode": "relevel",
+                        "balance_hm3": _round(avail),
+                        "planned_hm3": _round(ask),
+                        "stages": [self._uids[i] for i in tail],
+                        "capped_stages": bound,
+                    }
+                )
+                _logger.info(
+                    "maule savings: level rate re-levelled after the last"
+                    " reported actual: %.4g hm3 over stages %s%s",
+                    avail,
+                    [self._uids[i] for i in tail],
+                    f" (cap binds in {bound})" if bound else "",
+                )
+            elif ask > avail + 1e-9:
+                before = {self._uids[i]: ret[i] for i in tail}
+                if mode == "rescale":
+                    scale = avail / ask if ask > 0.0 else 0.0
+                    for i in tail:
+                        ret[i] *= scale
+                else:
+                    # Whole months in calendar order; the month where the
+                    # balance runs out gets a constant reduced rate (a
+                    # month's release is one constant flow, §3.2c).
+                    left = avail
+                    months: list[tuple[int, int] | None] = []
+                    for i in tail:
+                        if self._ym(i) not in months:
+                            months.append(self._ym(i))
+                    for key in months:
+                        idx = [i for i in tail if self._ym(i) == key]
+                        vol = sum(ret[i] * self._stage_hours(i) * rate_of for i in idx)
+                        take = min(vol, left)
+                        factor = take / vol if vol > 0.0 else 0.0
+                        for i in idx:
+                            ret[i] *= factor
+                        left -= take
+                traj["plan_adjustments"].append(
+                    {
+                        "mode": mode,
+                        "balance_hm3": _round(avail),
+                        "planned_hm3": _round(ask),
+                        "stages": [self._uids[i] for i in tail],
+                    }
+                )
+                _logger.warning(
+                    "maule savings: planned withdrawals %.4g hm3 after the last"
+                    " reported actual exceed the %.4g hm3 balance — plan %s"
+                    " (stages %s, rates before: %s).",
+                    ask,
+                    avail,
+                    "rescaled" if mode == "rescale" else "truncated",
+                    [self._uids[i] for i in tail],
+                    {k: _round(v) for k, v in before.items()},
+                )
+        # Write back: actual stages are fixed (no shortfall cost).
+        ret_fmin = [0.0] * n
+        dep_fmin = [0.0] * n
+        ret_cost = list(traj["ret_cost"])
+        dep_cost = list(traj["dep_cost"])
+        dep_rate = list(traj["dep_rate"])
+        for i in range(n):
+            fixed_ret, fixed_dep = ret_fix[i], dep_fix[i]
+            if fixed_ret is not None:
+                ret[i] = ret_fmin[i] = fixed_ret
+                ret_cost[i] = 0.0
+            if fixed_dep is not None:
+                dep_rate[i] = dep_fmin[i] = fixed_dep
+                dep_cost[i] = 0.0
+        traj["ret_rate"], traj["dep_rate"] = ret, dep_rate
+        traj["ret_cost"], traj["dep_cost"] = ret_cost, dep_cost
+        traj["dep_fixed"] = [i for i in range(n) if dep_fix[i] is not None]
+        traj["ret_fmin"] = self._to_tb(ret_fmin) if any(ret_fmin) else None
+        traj["dep_fmin"] = self._to_tb(dep_fmin) if any(dep_fmin) else None
+        traj["actuals_fixed"] = True
+
+    @staticmethod
+    def _with_domain(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        for grp in groups:
+            grp["domain"] = domain(grp["stages"])
+        return groups
+
+    def _natural_armerillo(self) -> list[float] | None:
+        cfg = self._cfg
+        series = [cfg.get(k) for k in ("q_hoya_inter_maule", "q_afl_invernada")]
+        if any(s is None for s in series):
+            return None
+        extra = cfg.get("q_afl_maule")
+        out = []
+        for i in range(len(self._stages)):
+            val = 0.0
+            for s in [*series, extra]:
+                if s is not None and i < len(s):
+                    val += float(s[i])
+            out.append(val)
+        return out
+
+    def _deficit_context(
+        self,
+        sav: dict[str, Any],
+        curve: dict[int, float],
+        saving: set[int] | None = None,
+    ) -> dict[str, Any] | None:
+        dcfg = dict(sav.get("deficit_caps") or {})
+        if not dcfg.get("enabled", True):
+            return None
+        caps = _month_map(dcfg.get("caps"), DEFAULT_DEFICIT_CAPS)
+        trigger = float(dcfg.get("trigger_volume", 800.0))
+        mode = str(dcfg.get("stages", "auto"))
+        if mode not in ("auto", "always"):
+            raise ValueError("maule savings: deficit_caps.stages must be auto|always")
+        natural = self._natural_armerillo() if mode == "auto" else None
+        if mode == "auto" and natural is None:
+            _logger.warning(
+                "maule savings: no natural Armerillo series — the deficit caps"
+                " are emitted in every cap month (deficit_caps.stages=always)."
+            )
+        natural_q: list[float] = list(natural or [])
+        rows: list[tuple[tuple[float, float, bool], int]] = []
+        saving = saving or set()
+        for i, (month, uid) in enumerate(zip(self._months, self._uids)):
+            if month not in caps:
+                continue
+            cap, full = caps[month], curve.get(month, caps[month])
+            if natural_q and natural_q[i] >= full:
+                continue  # no deficit: the Res. 105 maxima apply
+            slope = max(full - cap, 0.0) / SNAPSHOT_FLAG
+            # in a saving month the cap bounds the immediate right, so it
+            # bounds what can be saved too: qa105 + s <= cap
+            rows.append(((cap, slope, uid in saving), uid))
+        v_sep = dcfg.get("lmaule_volume_1sep", self._cfg.get("v_ini_maule"))
+        eini = SNAPSHOT_FLAG if v_sep is not None and float(v_sep) >= trigger else 0.0
+        if v_sep is None:
+            _logger.warning(
+                "maule savings: no Laguna del Maule volume for the current"
+                " season — the deficit caps start active."
+            )
+        groups = self._with_domain(_group(rows))
+        for grp in groups:
+            grp["cap"], grp["slope"], grp["saving"] = grp["value"]
+        return {
+            "trigger": trigger,
+            "flag": SNAPSHOT_FLAG,
+            "eini": eini,
+            "groups": groups,
+            "res_maule": self._cfg["central_maule"],
+        }
+
+    def _level_context(self, sav: dict[str, Any]) -> dict[str, Any] | None:
+        lcfg = dict(sav.get("colbun_level") or {})
+        if not lcfg.get("enabled", True) or lcfg.get("volume_422_3") is None:
+            if lcfg.get("enabled", False):
+                raise ValueError(
+                    "maule savings: colbun_level needs 'volume_422_3' [hm3]"
+                    " (Colbún volume at 422.3 m.s.n.m.)"
+                )
+            return None
+        month = month_number(lcfg.get("month", "sep"))
+        stages = [
+            uid
+            for i, uid in enumerate(self._uids)
+            if self._months[i] == month
+            and (i + 1 == len(self._uids) or self._months[i + 1] != month)
+        ]
+        ns = float(self._cfg.get("costo_riego_ns_maule", 1000.0) or 1000.0)
+        penalty = _round(float(lcfg.get("penalty") or ns / HM3_PER_M3S_H))
+        return {
+            "volume": float(lcfg["volume_422_3"]),
+            "stages": stages,
+            "domain": domain(stages) if stages else None,
+            "penalty": penalty,
+        }
+
+    def _pehuenche_context(  # noqa: PLR0913
+        self,
+        sav: dict[str, Any],
+        seasons: list[dict[str, Any] | None],
+        rain: dict[int, float],
+        ret_fmax: list[float],
+        expiry: int,
+    ) -> dict[str, Any] | None:
+        pcfg = dict(sav.get("pehuenche") or {})
+        if not pcfg.get("enabled", True):
+            return None
+        shares = dict(pcfg.get("shares") or DEFAULT_PEHUENCHE_SHARES)
+        share = sum(float(v) for v in shares.values())
+        factors = _month_map(pcfg.get("factors"), DEFAULT_PEHUENCHE_FACTORS)
+        f_low = float(pcfg.get("low_level_factor", 1.6))
+        low_months = {
+            month_number(m) for m in pcfg.get("low_level_months", ["mar", "apr"])
+        }
+        pspill = _month_map(pcfg.get("spill_fraction"), {})
+        loss = float(sav.get("loss_factor", 0.98))
+        lcfg = dict(sav.get("colbun_level") or {})
+        v4223 = lcfg.get("volume_422_3")
+        if v4223 is None:
+            low_months = set()  # no level → factor never switches
+            _logger.warning(
+                "maule savings: no Colbún volume at 422.3 m — the Pehuenche"
+                " 1.6 factor is never applied."
+            )
+        n = len(self._stages)
+        fm_norm = [0.0] * n
+        fm_high = [0.0] * n
+        fm_low = [0.0] * n
+        dep: list[tuple[float, int]] = []
+        ret: list[tuple[tuple[float, float, float, bool], int]] = []
+        for i in range(n):
+            month, uid, season = self._months[i], self._uids[i], seasons[i]
+            if season is None:
+                continue
+            keep = 1.0 - pspill.get(month, 0.0)
+            fac = factors.get(month, 0.0) * keep
+            sm = {month_number(m) for m in season["saving_months"]}
+            if month in sm:
+                # Volumes saved are counted after the ×0.98 losses, like
+                # the Colbún account (§4.c registers them in both).
+                dep.append((fac * share * loss * (1.0 - rain.get(month, 0.0)), uid))
+            if ret_fmax[i] > 0.0:
+                cap = share * ret_fmax[i]
+                if month in low_months:
+                    fm_high[i] = cap
+                    fm_low[i] = cap
+                    ret.append(((0.0, fac, f_low * keep, True), uid))
+                else:
+                    fm_norm[i] = cap
+                    ret.append(((fac, 0.0, 0.0, False), uid))
+        ret_uids = {uid for _, uid in ret}
+        idle = [uid for uid in self._uids if uid not in ret_uids]
+        ret_groups = self._with_domain(_group(ret))
+        for grp in ret_groups:
+            grp["f_norm"], grp["f_high"], grp["f_low"], grp["low"] = grp["value"]
+        return {
+            "share": _round(share),
+            "emax": float(sav.get("max_volume", 250.0)),
+            "expiry_month": MONTHS[expiry - 1],
+            "fmax_norm": self._to_tb(fm_norm),
+            "fmax_high": self._to_tb(fm_high),
+            "fmax_low": self._to_tb(fm_low),
+            "has_low": any(v > 0.0 for v in fm_low),
+            "v4223": None if v4223 is None else float(v4223),
+            "dep_groups": self._with_domain(_group(dep)),
+            "ret_groups": ret_groups,
+            "complement": bool(pcfg.get("complement_from_lmaule", True)),
+            "idle_domain": domain(idle) if idle else None,
+            "eini": float(pcfg.get("initial_balance", 0.0)),
+        }
+
+    # ------------------------------------------------------------ DOH–Enel
+    def _doh_context(self, doh: dict[str, Any]) -> dict[str, Any]:
+        records = list(doh.get("seasons") or [])
+        if records and any(y is None for y in self._years):
+            raise ValueError("maule DOH-Enel: seasons need 'first_stage_year'")
+        n = len(self._stages)
+        emax = [0.0] * n
+        gen_stages: list[int] = []
+        reset_months: set[int] = set()
+        charged: list[str] | None = None
+        mixed: list[dict[str, Any]] = []
+        ns = float(self._cfg.get("costo_riego_ns_maule", 1000.0) or 1000.0)
+        penalty = _round(float(doh.get("mixed_use_penalty") or ns / HM3_PER_M3S_H))
+        eini = 0.0
+        for rec in records:
+            vol = rec.get("gen_ordinary_volume")
+            if vol is not None:
+                y0, m0 = _year_month(rec["gen_from"])
+                y1, m1 = _year_month(rec["gen_to"])
+                reset_months.add(m0)
+                rec_charged = list(
+                    rec.get(
+                        "charged_rights",
+                        ["maule_gasto_normal_elec", "maule_gasto_ordinario_elec"],
+                    )
+                )
+                if charged is not None and rec_charged != charged:
+                    raise ValueError(
+                        "maule DOH-Enel: charged_rights must match across seasons"
+                    )
+                charged = rec_charged
+                for i in range(n):
+                    ym = (int(self._years[i] or 0), self._months[i])
+                    if (y0, m0) <= ym <= (y1, m1):
+                        emax[i] = float(vol)
+                        gen_stages.append(self._uids[i])
+                        if i == 0:
+                            eini = float(rec.get("initial_remaining", vol))
+            for key, vol_m in dict(rec.get("mixed_use") or {}).items():
+                ym = _year_month(key)
+                idxs = [
+                    i
+                    for i in range(n)
+                    if (int(self._years[i] or 0), self._months[i]) == ym
+                ]
+                if not idxs:
+                    continue
+                total_h = sum(self._stage_hours(i) for i in idxs)
+                for i in idxs:
+                    mixed.append(
+                        {
+                            "stage": self._uids[i],
+                            "volume": _round(
+                                float(vol_m) * self._stage_hours(i) / total_h
+                            ),
+                            "label": f"{rec.get('name', '')} {key}".strip(),
+                        }
+                    )
+        if len(reset_months) > 1:
+            raise ValueError(
+                "maule DOH-Enel: every season must start in the same month"
+            )
+        flow = doh.get("mixed_use_flow") or self._cfg.get("anchor_gen_ref_invernada")
+        if mixed and not flow:
+            raise ValueError(
+                "maule DOH-Enel: mixed-use volume needs the Invernada release"
+                " ('mixed_use_flow' or the anchored Invernada central)"
+            )
+        return {
+            "ledger": bool(gen_stages),
+            "emax": self._to_tb(emax),
+            "eini": eini,
+            "reset_month": MONTHS[next(iter(reset_months)) - 1]
+            if reset_months
+            else None,
+            "gen_domain": domain(gen_stages) if gen_stages else None,
+            "charged": charged or [],
+            "mixed": mixed,
+            "mixed_flow": flow,
+            "penalty": penalty,
+        }
+
+    # ------------------------------------------------------------ public
+    def context(self) -> dict[str, Any] | None:
+        """Template context, or ``None`` when no mechanism is enabled."""
+        sav, doh = self.savings_cfg, self.doh_cfg
+        if sav is None and doh is None:
+            return None
+        if not self._stages:
+            raise ValueError(
+                "maule agreements 2025 need stage metadata (calendar months)"
+            )
+        ctx: dict[str, Any] = {
+            "res_colbun": self._cfg["central_colbun"],
+            "res_maule": self._cfg["central_maule"],
+            "savings": None,
+            "doh": None,
+        }
+        if sav is not None:
+            ctx["savings"] = self._savings_context(self._near_term(sav))
+        if doh is not None:
+            ctx["doh"] = self._doh_context(doh)
+        return ctx
+
+    @staticmethod
+    def armerillo_terms(ctx: dict[str, Any] | None) -> tuple[str, str]:
+        """Extra (lhs, rhs) terms of the Res. 105 Armerillo row."""
+        if not ctx or not ctx.get("savings"):
+            return "", ""
+
+        def s_sum(name: str) -> str:
+            return f"sum{{b in stage}} dur[b] * flow_right('{name}').flow"
+
+        lhs = f" + {s_sum('maule_ahorro_deposito')}"
+        # physical release: r leaves Colbún to the irrigators directly, so
+        # it does not raise the Armerillo allowance of qa105 (§3.2c).
+        physical = ctx["savings"].get("release") == "physical"
+        rhs = "" if physical else f" + {s_sum('maule_ahorro_devolucion')}"
+        peh = ctx["savings"].get("pehuenche")
+        if peh and peh.get("complement"):
+            rhs += f" - {s_sum('maule_ahorro_peh_complemento_lmaule')}"
+        return lhs, rhs

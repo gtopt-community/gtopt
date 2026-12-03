@@ -44,6 +44,7 @@
 #include <gtopt/benders_cut.hpp>
 #include <gtopt/iteration.hpp>
 #include <gtopt/lp_class_name.hpp>
+#include <gtopt/option_defaults.hpp>
 #include <gtopt/planning_enums.hpp>
 #include <gtopt/sddp_cut_store_enums.hpp>
 #include <gtopt/sddp_enums.hpp>
@@ -201,6 +202,11 @@ constexpr std::string_view sddp_plpcut_constraint_name = "plpcut";
 /// event, tagged with `sddp_alpha_class_name` like the aggregated
 /// `fcut`.
 constexpr std::string_view sddp_frcut_constraint_name = "frcut";
+/// Aperture feasibility cut (`aperture_infeasibility = feasibility_cut`):
+/// an aggregated α-free row built in the backward pass from
+/// an elastic clone of an infeasible aperture at phase s and installed on
+/// phase s-1 at the iteration boundary.
+constexpr std::string_view sddp_afcut_constraint_name = "afcut";
 
 /// Class tags for cuts brought in by the loaders.  Each loader path
 /// sets a distinct class_name so mixing loader sources never produces
@@ -273,6 +279,17 @@ inline constexpr CutTag sddp_share_cut_tag {
 inline constexpr CutTag sddp_frcut_tag {
     .class_name = sddp_alpha_class_name,
     .constraint_name = sddp_frcut_constraint_name,
+};
+/// Offset of the `IterationContext::extra` discriminator of aperture
+/// feasibility cuts.  Forward-pass feasibility cuts of the same (scene,
+/// phase s-1, iteration) use the small `infeas_count` there; the offset
+/// keeps both families' `CutKey`s (type, scene, phase, iteration, extra)
+/// disjoint in the cut store, and identifies an aperture fcut in a
+/// `StoredCut` (`extra >= sddp_afcut_extra_base`).
+inline constexpr int sddp_afcut_extra_base = 1 << 20;
+inline constexpr CutTag sddp_afcut_tag {
+    .class_name = sddp_alpha_class_name,
+    .constraint_name = sddp_afcut_constraint_name,
 };
 
 /// Loader-class cut tags: cuts loaded from disk use a distinct
@@ -394,6 +411,12 @@ constexpr double kSddpGapFpEpsilon = 1.0e-9;
 /// (otherwise every large negative gap, e.g. `-11.84`, would satisfy
 /// `gap < convergence_tol`).  A negative `convergence_tol` empties the
 /// band and so disables the gap test.
+/// Signed relative gap at or below which a ΔUB-stationary stop logs a
+/// note at INFO (LB above UB: expected when the loaded cuts come from a
+/// different system — foreign boundary / hot-start base cuts), whatever
+/// ``SDDPOptions::stationary_gap_floor`` is.
+inline constexpr double kSddpLbAboveUbWarnGap = -0.05;
+
 [[nodiscard]] constexpr bool sddp_gap_converged(double gap,
                                                 double convergence_tol) noexcept
 {
@@ -601,6 +624,16 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   ///    duality (Theorem SB1), never looser than the LP cut
   ///    (Corollary SB2); silent LP fallback on MIP failure/timeout.
   IntegerCutsMode integer_cuts {IntegerCutsMode::none};
+
+  /// Time limit [s] of the auxiliary Lagrangian MIP of a strengthened
+  /// cut (`SddpOptions::strengthened_mip_time_limit`).  nullopt →
+  /// historical rule (backward `time_limit` if set, else
+  /// `default_strengthened_mip_time_limit`); `> 0` → that limit;
+  /// `<= 0` → no limit.  Administrative limit on an auxiliary
+  /// sub-solve: on expiry the valid LP-relaxation cut is kept.
+  std::optional<double> strengthened_mip_time_limit {};
+  static constexpr const auto& default_strengthened_mip_time_limit =
+      gtopt::default_strengthened_mip_time_limit;
 
   /// How terminal/boundary cuts are shared across scenes on the terminal α —
   /// the terminal-phase analogue of `cut_sharing` (resolved from
@@ -1084,6 +1117,30 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// `sddp_options.hpp::aperture_seed_basis`.
   bool aperture_seed_basis {false};
 
+  /// Handling of a proven-infeasible backward aperture:
+  /// `feasibility_cut` (default; elastic fcut on phase s-1, committed at
+  /// the iteration boundary, drop fallback when no cut can be built) or
+  /// `drop` (renormalise, 1.2.0 behaviour).  See
+  /// `sddp_options.hpp::aperture_infeasibility`.
+  ApertureInfeasibilityMode aperture_infeasibility {
+      default_aperture_infeasibility_mode};
+
+  /// Install each aperture feasibility cut on every scene (synchronous
+  /// path only).  Default false.  See
+  /// `sddp_options.hpp::aperture_fcut_sharing`.
+  bool aperture_fcut_sharing {false};
+
+  /// Proven-infeasible drops per (scene, phase, aperture) before that
+  /// aperture switches to feasibility cuts (0 → immediately).  See
+  /// `sddp_options.hpp::aperture_fcut_after_drops`.
+  int aperture_fcut_after_drops {default_aperture_fcut_after_drops};
+
+  /// State links kept in the aggregated forward-pass feasibility cut
+  /// (`build_feasibility_cut_physical`): `all` (default,
+  /// valid with coupled reservoirs) or `plp` (PLP parity: also drop links
+  /// whose slack barely moved).  See `sddp_options.hpp::feasibility_cut_links`.
+  FeasibilityCutLinks feasibility_cut_links {default_feasibility_cut_links};
+
   /// Cross-pass simplex-basis warm-start reuse between the forward and
   /// backward passes.  Default `off`.  See `sddp_options.hpp::basis_cross_mode`
   /// and `BasisCrossMode` for the full rationale.
@@ -1134,6 +1191,10 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// In-memory compression codec for low_memory compress mode.
   /// Default: auto_select (resolves to zstd level 1; `lz4` selectable).
   CompressionCodec memory_codec {CompressionCodec::auto_select};
+
+  /// XXH3-64 integrity checksum of in-memory snapshots
+  /// (`sddp_options.memory_checksum`).
+  bool memory_checksum {true};
 
   // ── Resolved FutureCost (boundary-cut) settings ──────────────────────
   // The `boundary_*` / `missing_cut_var_mode` fields below are the RESOLVED
@@ -1224,6 +1285,7 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   ///      converged  <- gap_change < stationary_tol
   ///                    AND >= window own iterations with cuts
   ///                    AND signed gap < stationary_gap_ceiling
+  ///                    AND signed gap > stationary_gap_floor
   ///  * stationarity DISABLED — the primary gap test
   ///    ``sddp_gap_converged(gap, convergence_tol)`` (band
   ///    ``(-kSddpGapFpEpsilon, convergence_tol)``) is the stop signal.
@@ -1244,13 +1306,27 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// ``<= 0`` disables stationarity like ``stationary_tol = 0``.
   int stationary_window {4};
 
-  /// True when ΔUB stationarity is the active convergence signal.
+  /// Which bound signal the stationary stop watches (``StationaryBound``):
+  /// ``ub_best`` (default) stops when the best (minimum) UB seen so far
+  /// has not improved by more than ``stationary_tol`` (relative) over the
+  /// last ``stationary_window`` iterations — we minimise, so the UB is
+  /// what matters, and a noisy UB that oscillates without improving no
+  /// longer runs to ``max_iterations``; it ignores the LB and the gap
+  /// sign.  ``ub`` is the pre-2026-12 ``|ΔUB|`` rule; ``lb`` /
+  /// ``either`` / ``both`` watch the LB alone / UB or LB / both; ``off``
+  /// disables the stationary stop (the gap test decides, like
+  /// ``stationary_tol = 0``).  Motivation: a cascade level whose LB froze
+  /// (LB above UB from foreign boundary cuts) while the UB kept drifting
+  /// ~0.4 % per window never tripped the ``|ΔUB|`` rule.
+  StationaryBound stationary_bound {StationaryBound::ub_best};
+
+  /// True when bound stationarity is the active convergence signal.
   /// When false the primary gap test (``convergence_tol``) is used
   /// instead.
   [[nodiscard]] constexpr bool stationarity_enabled() const noexcept
   {
     return convergence_mode != ConvergenceMode::gap_only && stationary_tol > 0.0
-        && stationary_window > 0;
+        && stationary_window > 0 && stationary_bound != StationaryBound::off;
   }
 
   /// Signed relative-gap ceiling for the ΔUB-stationary (and
@@ -1270,6 +1346,25 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   ///
   /// Default: 0.02 (2 %).  Set to 1.0 (or more) to disable the ceiling.
   double stationary_gap_ceiling {0.02};
+
+  /// Signed relative-gap floor for the ΔUB-stationary (and statistical +
+  /// stationary) stop: such a stop is accepted only while
+  /// ``effective_gap() > stationary_gap_floor``.  Small negative gaps
+  /// (multi-cut / aperture overshoot, dual noise) pass; a lower bound
+  /// far above the upper bound means the loaded cuts overestimate this
+  /// system's future cost — e.g. a hot start from the cuts of a base
+  /// without a new unit — and a stationary UB is then refused (WARNING)
+  /// instead of being reported as converged.  With boundary cuts the
+  /// effective gap is the corrected gap (terminal FCF accounted).
+  ///
+  /// Default: -1e30 (off: the one-sided signed test of the ceiling
+  /// alone).  A negative gap is expected whenever the loaded cuts are not
+  /// coherent with the solved system (foreign boundary cuts, hot-start
+  /// base cuts), so refusing the stop is opt-in: -0.05 refuses LB more
+  /// than 5 % above UB.  Independent of
+  /// the floor, a stationary stop with ``effective_gap() <=
+  /// kSddpLbAboveUbWarnGap`` logs an INFO note.
+  double stationary_gap_floor {-1e30};
 
   /// Confidence level for statistical convergence criterion (0-1).
   /// When > 0 and multiple scenes exist, convergence is also checked
@@ -1508,6 +1603,29 @@ struct SDDPIterationResult
   /// applicable"), so the convergence test naturally skips early
   /// iters that do not yet have a usable look-back window.
   double gap_change {1.0};
+  /// Relative change in **LB** vs. ``stationary_window`` iterations ago,
+  /// the LB twin of ``gap_change``:
+  ///
+  ///     lb_change = |LB[i] - LB[i - window]| / max(eps, |LB[i - window]|)
+  ///
+  /// Read by the bound-stall stop when ``SDDPOptions::stationary_bound``
+  /// is ``either`` / ``lb`` / ``both``.  1.0 = not yet checked.
+  double lb_change {1.0};
+  /// Relative improvement of the best (minimum) UB seen so far over
+  /// ``stationary_window`` iterations, read by ``stationary_bound =
+  /// ub_best``:
+  ///
+  ///     ub_best_change = (best_ub[i - w] - best_ub[i])
+  ///                      / max(eps, |best_ub[i - w]|)   (>= 0)
+  ///
+  /// ``best_ub[i] = min_{k <= i} UB[k]`` over this solve's own
+  /// iterations (seeded cascade bounds are not used).  1.0 = not yet
+  /// checked (fewer than ``stationary_window`` own prior iterations).
+  double ub_best_change {1.0};
+  /// Which signal had stalled when the stationary stop fired
+  /// (``ub_best`` / ``ub`` / ``lb`` / ``both``); ``off`` = no stationary
+  /// stop.
+  StationaryBound stalled_bound {StationaryBound::off};
   /// True once a convergence criterion fired: ΔUB stationarity (when
   /// enabled), the primary gap test (only when stationarity is
   /// disabled — see `SDDPOptions::stationarity_enabled`), or the
@@ -1530,6 +1648,11 @@ struct SDDPIterationResult
   /// an iteration with `apertures_dropped > 0` never sets `converged`
   /// (issue #551).  0 without apertures.
   int apertures_dropped {};
+  /// Infeasible backward apertures replaced by a feasibility cut this
+  /// iteration (`aperture_infeasibility = feasibility_cut`).
+  /// The cuts change the forward policy of the next iteration, so an
+  /// iteration with `aperture_fcuts > 0` never sets `converged` either.
+  int aperture_fcuts {};
 
   /// Wall-clock time in seconds for the forward pass (all scenes).
   double forward_pass_s {};
@@ -2149,5 +2272,28 @@ struct BackwardPassOutcome
   bool has_feasibility_issue {false};
   double elapsed_s {0.0};
 };
+
+/// Effective time limit [s] of the strengthened-cut Lagrangian MIP.
+///
+/// @param option        `SDDPOptions::strengthened_mip_time_limit`.
+/// @param backward_limit the backward solver's `time_limit` (if any).
+/// @return nullopt = no limit.  Unset @p option keeps the historical
+///         rule (@p backward_limit, else 30 s); `> 0` is used as is;
+///         `<= 0` means no limit.
+[[nodiscard]] constexpr auto strengthened_mip_time_limit(
+    std::optional<double> option, std::optional<double> backward_limit)
+    -> std::optional<double>
+{
+  if (!option.has_value()) {
+    return backward_limit.has_value()
+        ? backward_limit
+        : std::optional<double> {
+              SDDPOptions::default_strengthened_mip_time_limit};
+  }
+  if (*option <= 0.0) {
+    return std::nullopt;
+  }
+  return option;
+}
 
 }  // namespace gtopt

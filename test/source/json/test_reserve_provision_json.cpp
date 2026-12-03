@@ -22,7 +22,7 @@ TEST_CASE("ReserveProvision daw json test - basic fields")
   CHECK(rp.uid == 1);
   CHECK(rp.name == "RPROV_A");
   CHECK_FALSE(rp.active.has_value());
-  CHECK(std::get<Uid>(rp.generator) == 10);
+  CHECK(std::get<Uid>(rp.generator_id()) == 10);
   REQUIRE(rp.reserve_zones.size() == 2);
   CHECK(std::get<Name>(rp.reserve_zones[0]) == "ZONE_1");
   CHECK(std::get<Name>(rp.reserve_zones[1]) == "ZONE_2");
@@ -57,7 +57,7 @@ TEST_CASE("ReserveProvision daw json test - with factors and costs")
   CHECK(rp.name == "RPROV_B");
   REQUIRE(rp.active.has_value());
   CHECK(std::get<IntBool>(rp.active.value_or(Active {False})) == True);
-  CHECK(std::get<Name>(rp.generator) == "GEN_COAL");
+  CHECK(std::get<Name>(rp.generator_id()) == "GEN_COAL");
   REQUIRE(rp.reserve_zones.size() == 1);
   CHECK(std::get<Name>(rp.reserve_zones[0]) == "ZONE_A");
 
@@ -149,7 +149,7 @@ TEST_CASE("ReserveProvision round-trip serialization")
 
   CHECK(roundtrip.uid == rp.uid);
   CHECK(roundtrip.name == rp.name);
-  CHECK(std::get<Uid>(roundtrip.generator) == 42);
+  CHECK(std::get<Uid>(roundtrip.generator_id()) == 42);
   REQUIRE(roundtrip.reserve_zones.size() == 2);
   CHECK(std::get<Name>(roundtrip.reserve_zones[0]) == "ZONE_X");
   CHECK(std::get<Name>(roundtrip.reserve_zones[1]) == "ZONE_Y");

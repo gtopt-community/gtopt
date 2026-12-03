@@ -23,9 +23,13 @@
 #include <chrono>
 #include <format>
 #include <future>
+#include <map>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <thread>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include <gtopt/benders_cut.hpp>
@@ -360,6 +364,12 @@ auto SDDPMethod::install_aperture_backward_cut(
   // installed from the FORWARD pass when its elastic branch fires
   // (`sddp_forward_pass.cpp`), never from here.
   //
+  // Exception (`aperture_infeasibility = feasibility_cut`):
+  // aperture feasibility cuts are BUILT in the backward pass but never
+  // installed by it — they are staged and committed at the iteration
+  // boundary (`commit_pending_aperture_fcuts`), and a cell that produced
+  // one does not reach this function at all.
+  //
   // DO NOT reclassify this cut as `Feasibility` based on what the
   // forward pass did at phase k.  Doing so masks real Benders
   // optimality cuts and breaks the SDDP invariant that every
@@ -523,6 +533,140 @@ auto SDDPMethod::make_aperture_submit_fn(PhaseIndex phase_index,
   };
 }
 
+// ── Aperture feasibility cuts ─────────────────────────────────
+
+namespace
+{
+/// Elastic slack penalty for an aperture feasibility cut at the target
+/// phase: `elastic_penalty × discount(first stage)` — the pricing of
+/// `SDDPMethod::elastic_solve` on the forward path.
+[[nodiscard]] double aperture_fcut_penalty(const gtopt::PhaseLP& phase,
+                                           double elastic_penalty) noexcept
+{
+  const double discount =
+      phase.stages().empty() ? 1.0 : phase.stages().front().discount_factor();
+  return elastic_penalty * discount;
+}
+}  // namespace
+
+void SDDPMethod::stage_aperture_fcuts(SceneIndex scene_index,
+                                      PhaseIndex phase_index,
+                                      IterationIndex iteration_index,
+                                      ApertureFeasibilityCuts fcuts)
+{
+  if (fcuts.cuts.empty()) {
+    return;
+  }
+  auto& slot = m_pending_afcuts_[scene_index];
+  for (auto& entry : fcuts.cuts) {
+    slot.push_back(PendingApertureFcut {
+        .scene_index = scene_index,
+        .src_phase_index = previous(phase_index),
+        .phase_index = phase_index,
+        .iteration_index = iteration_index,
+        .aperture_uid = entry.aperture_uid,
+        .cut = std::move(entry.cut),
+    });
+  }
+  m_afcuts_built_.fetch_add(static_cast<int>(fcuts.cuts.size()),
+                            std::memory_order_relaxed);
+}
+
+std::size_t SDDPMethod::pending_aperture_fcut_count() const noexcept
+{
+  std::size_t n = 0;
+  for (const auto& slot : m_pending_afcuts_) {
+    n += slot.size();
+  }
+  return n;
+}
+
+int SDDPMethod::commit_pending_aperture_fcuts(
+    std::optional<SceneIndex> only_scene)
+{
+  const auto num_scenes = planning_lp().simulation().scene_count();
+  // Sharing is only safe when no other scene is solving: the async path
+  // passes `only_scene` and installs on that scene alone.
+  const bool share = m_options_.aperture_fcut_sharing && !only_scene;
+  const auto ceps = m_options_.cut_coeff_eps;
+
+  // Per-destination (scene, phase s-1, iteration) counter → unique row
+  // metadata for the eager duplicate-label detector, even when cuts from
+  // several source scenes / apertures land on the same LP.
+  std::map<std::tuple<SceneIndex, PhaseIndex, IterationIndex>, int> extra;
+
+  int installed = 0;
+  const auto install = [&](SceneIndex dest, const PendingApertureFcut& p)
+  {
+    auto cut = p.cut;
+    sddp_afcut_tag.apply_to(cut);
+    // The row's uid is the destination (prev) phase uid, never
+    // unknown_uid (which CoinLpIO rejects as `sddp_afcut_-1_…`).
+    cut.variable_uid = uid_of(p.src_phase_index);
+    auto& n = extra[{dest, p.src_phase_index, p.iteration_index}];
+    cut.context = make_iteration_context(uid_of(dest),
+                                         uid_of(p.phase_index),
+                                         gtopt::uid_of(p.iteration_index),
+                                         sddp_afcut_extra_base + n++);
+    auto& sys = planning_lp().system(dest, p.src_phase_index);
+    sys.ensure_lp_built();
+    // α stays untouched: a feasibility cut carries no future-cost bound
+    // (add_cut_row only releases α for rows that reference it).
+    const auto row = add_cut_row(planning_lp(),
+                                 dest,
+                                 p.src_phase_index,
+                                 CutType::Feasibility,
+                                 cut,
+                                 ceps);
+    store_cut(dest, p.src_phase_index, cut, CutType::Feasibility, row);
+    ++installed;
+  };
+
+  for (const auto scene_index : iota_range<SceneIndex>(0, num_scenes)) {
+    if (only_scene.has_value() && *only_scene != scene_index) {
+      continue;
+    }
+    auto pending = std::exchange(m_pending_afcuts_[scene_index], {});
+    for (const auto& p : pending) {
+      if (share) {
+        for (const auto dest : iota_range<SceneIndex>(0, num_scenes)) {
+          install(dest, p);
+        }
+      } else {
+        install(scene_index, p);
+      }
+      SPDLOG_DEBUG(
+          "SDDP Aperture [i{} s{} p{} a{}]: feasibility cut installed on "
+          "p{}{}",
+          gtopt::uid_of(p.iteration_index),
+          uid_of(p.scene_index),
+          uid_of(p.phase_index),
+          p.aperture_uid,
+          uid_of(p.src_phase_index),
+          share ? " (all scenes)" : "");
+    }
+  }
+
+  if (installed > 0) {
+    m_afcuts_committed_.fetch_add(installed, std::memory_order_relaxed);
+    if (m_options_.low_memory_mode != LowMemoryMode::off) {
+      // Same per-cell release discipline as the backward pass: the next
+      // forward pass reloads each cell (replaying the recorded cut row).
+      for (const auto scene_index : iota_range<SceneIndex>(0, num_scenes)) {
+        if (only_scene.has_value() && *only_scene != scene_index) {
+          continue;
+        }
+        for (const auto phase_index : iota_range<PhaseIndex>(
+                 0, planning_lp().simulation().phase_count()))
+        {
+          planning_lp().system(scene_index, phase_index).release_backend();
+        }
+      }
+    }
+  }
+  return installed;
+}
+
 // ── Aperture per-phase implementation (shared by single-phase and full pass)
 
 auto SDDPMethod::backward_pass_aperture_phase_impl(
@@ -542,6 +686,9 @@ auto SDDPMethod::backward_pass_aperture_phase_impl(
                        uid_of(scene_index),
                        uid_of(phase_index),
                        GridCell::Aperture);
+  if (m_backward_phase_observer_) {
+    m_backward_phase_observer_(scene_index, phase_index);
+  }
 
   const auto src_phase_index = previous(phase_index);
   auto& src_sys = planning_lp().system(scene_index, src_phase_index);
@@ -697,6 +844,15 @@ auto SDDPMethod::backward_pass_aperture_phase_impl(
     capture_ptr = &captured_basis;
   }
 
+  // collect elastic feasibility cuts for proven-infeasible
+  // apertures (staged below, committed at the iteration boundary).
+  const bool want_fcuts = m_options_.aperture_infeasibility
+      == ApertureInfeasibilityMode::feasibility_cut;
+  ApertureFeasibilityCuts fcuts {
+      .elastic_penalty = aperture_fcut_penalty(plp, m_options_.elastic_penalty),
+      .after_drops = m_options_.aperture_fcut_after_drops,
+  };
+
   auto expected_cut = solve_apertures_for_phase(
       scene_index,
       phase_index,
@@ -730,24 +886,31 @@ auto SDDPMethod::backward_pass_aperture_phase_impl(
       capture_ptr,
       m_options_.aperture_screen_count,
       last_basis_ptr,
-      &m_aperture_drops_);
+      &m_aperture_drops_,
+      want_fcuts ? &fcuts : nullptr);
 
   if (capture_ptr != nullptr && !captured_basis.empty()) {
     warm_basis_slot = std::move(captured_basis);
   }
 
-  const auto& target_state = phase_states[phase_index];
-  cuts_added += install_aperture_backward_cut(scene_index,
-                                              src_phase_index,
-                                              phase_index,
-                                              cut_offset,
-                                              iteration_index,
-                                              src_alpha_col,
-                                              src_state,
-                                              target_state,
-                                              std::move(expected_cut),
-                                              src_li,
-                                              opts);
+  if (!fcuts.cuts.empty()) {
+    // L-shaped rule: this cell contributes feasibility cuts only.
+    stage_aperture_fcuts(
+        scene_index, phase_index, iteration_index, std::move(fcuts));
+  } else {
+    const auto& target_state = phase_states[phase_index];
+    cuts_added += install_aperture_backward_cut(scene_index,
+                                                src_phase_index,
+                                                phase_index,
+                                                cut_offset,
+                                                iteration_index,
+                                                src_alpha_col,
+                                                src_state,
+                                                target_state,
+                                                std::move(expected_cut),
+                                                src_li,
+                                                opts);
+  }
 
   // ── Per-cell release: drop target_sys's backend now ──
   //
@@ -890,6 +1053,10 @@ auto SDDPMethod::backward_pass_with_apertures(SceneIndex scene_index,
       });
     }
 
+    if (m_backward_phase_observer_) {
+      m_backward_phase_observer_(scene_index, phase_index);
+    }
+
     const auto src_phase_index = previous(phase_index);
     auto& src_sys = planning_lp().system(scene_index, src_phase_index);
 
@@ -1002,6 +1169,14 @@ auto SDDPMethod::backward_pass_with_apertures(SceneIndex scene_index,
       capture_ptr = &captured_basis;
     }
 
+    const bool want_fcuts = m_options_.aperture_infeasibility
+        == ApertureInfeasibilityMode::feasibility_cut;
+    ApertureFeasibilityCuts fcuts {
+        .elastic_penalty =
+            aperture_fcut_penalty(plp, m_options_.elastic_penalty),
+        .after_drops = m_options_.aperture_fcut_after_drops,
+    };
+
     auto expected_cut = solve_apertures_for_phase(
         scene_index,
         phase_index,
@@ -1035,27 +1210,34 @@ auto SDDPMethod::backward_pass_with_apertures(SceneIndex scene_index,
         capture_ptr,
         m_options_.aperture_screen_count,
         last_basis_ptr,
-        &m_aperture_drops_);
+        &m_aperture_drops_,
+        want_fcuts ? &fcuts : nullptr);
 
     if (capture_ptr != nullptr && !captured_basis.empty()) {
       warm_basis_slot = std::move(captured_basis);
     }
 
-    if (!expected_cut.has_value()) {
-      infeasible_phases.push_back(uid_of(phase_index));
-    }
+    if (!fcuts.cuts.empty()) {
+      // L-shaped rule: this cell contributes feasibility cuts only.
+      stage_aperture_fcuts(
+          scene_index, phase_index, iteration_index, std::move(fcuts));
+    } else {
+      if (!expected_cut.has_value()) {
+        infeasible_phases.push_back(uid_of(phase_index));
+      }
 
-    total_cuts += install_aperture_backward_cut(scene_index,
-                                                src_phase_index,
-                                                phase_index,
-                                                total_cuts,
-                                                iteration_index,
-                                                src_alpha_col,
-                                                src_state,
-                                                target_state,
-                                                std::move(expected_cut),
-                                                src_li,
-                                                opts);
+      total_cuts += install_aperture_backward_cut(scene_index,
+                                                  src_phase_index,
+                                                  phase_index,
+                                                  total_cuts,
+                                                  iteration_index,
+                                                  src_alpha_col,
+                                                  src_state,
+                                                  target_state,
+                                                  std::move(expected_cut),
+                                                  src_li,
+                                                  opts);
+    }
 
     // ── Per-cell release: drop target_sys's backend now ──
     // Same rationale as `backward_pass_aperture_phase_impl` (sync path

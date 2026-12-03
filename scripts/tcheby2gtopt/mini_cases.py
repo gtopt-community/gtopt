@@ -388,7 +388,7 @@ def expected_point_objective(name: str) -> float | None:
     del builder
     grid = TimeGrid("point", [hours], nodes=n, periodic=name in PERIODIC_MINI)
     st = grid.stages[0]
-    assert st.times is not None
+    assert st.times is not None  # noqa: S101 - invariant / type narrowing
     if name == "congested_line":
         return congested_line_cost((st.times, st.durations))
     if name == "hydro":

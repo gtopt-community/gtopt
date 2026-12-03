@@ -62,9 +62,22 @@ struct PlanningDirectoryPeek
     const std::vector<std::string>& planning_files,
     const std::optional<std::string>& input_directory = {});
 
-/// Write the merged Planning to a JSON file.
+/// Write the merged Planning to a JSON file.  A non-null @p provenance
+/// replaces `planning.provenance` in the written document (the run
+/// manifest stamps the post-solve `planning.json` sidecar this way without
+/// copying the planning).
 [[nodiscard]] std::expected<void, std::string> write_json_output(
-    const Planning& planning, const std::string& json_file);
+    const Planning& planning,
+    const std::string& json_file,
+    const Provenance* provenance = nullptr);
+
+/// JSON text of @p planning (no dialect renaming, no redaction).
+[[nodiscard]] std::string planning_to_json_string(const Planning& planning);
+
+/// Canonical JSON of @p options (the `options` member the planning JSON
+/// writer emits; no dialect renaming).  Embedded in the run manifest.
+[[nodiscard]] std::string planning_options_to_json(
+    const PlanningOptions& options);
 
 /// Apply all `--set key=value` overrides to a Planning object.
 /// Returns true if all options were applied successfully.

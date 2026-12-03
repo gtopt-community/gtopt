@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "scene_uid": 0,
+  "phase_uid": 0,
+  "structural": {
+    "columns": {
+      "template": [
+        {"class": "Demand", "variable": "capacost", "context_type": "StageContext"},
+        {"class": "Demand", "variable": "capainst", "context_type": "StageContext"},
+        {"class": "Demand", "variable": "expmod", "context_type": "StageContext"},
+        {"class": "Demand", "variable": "load", "context_type": "BlockContext"},
+        {"class": "Generator", "variable": "generation", "context_type": "BlockContext"}
+      ],
+      "untracked_count": 0,
+      "hash": "43173d1415d74a2b24ae77423697880704b7f3a135051db0f75180a1db703c3e"
+    },
+    "rows": {
+      "template": [
+        {"class": "Bus", "constraint": "balance", "context_type": "BlockContext"},
+        {"class": "Demand", "constraint": "capacity", "context_type": "BlockContext"},
+        {"class": "Demand", "constraint": "capacost", "context_type": "StageContext"},
+        {"class": "Demand", "constraint": "capainst", "context_type": "StageContext"}
+      ],
+      "untracked_count": 0,
+      "hash": "e6301af863a2f6a9349240f04b031838dc68d7bbe86d72c36927bb122fc69929"
+    },
+    "hash": "8b7f9f45abfda821aeb0399f50db61a93a5458bd522c0ec6ea65d84a2d803698"
+  },
+  "stats": {
+    "total_cols": 25,
+    "total_rows": 20,
+    "cols_by_class": {
+      "Demand": 20,
+      "Generator": 5
+    },
+    "rows_by_class": {
+      "Bus": 5,
+      "Demand": 15
+    }
+  }
+}

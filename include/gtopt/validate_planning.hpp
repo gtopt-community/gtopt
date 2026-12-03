@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -83,5 +84,36 @@ struct ValidationResult
  * `validate_planning()`; exposed for tests.
  */
 void check_model_sanity(ValidationResult& result, const Planning& planning);
+
+/**
+ * @brief Load-time bound-consistency check
+ *
+ * Scans the EFFECTIVE per-(stage, block) bounds of every element —
+ * scalar, inline and file-backed schedules alike, the files read from
+ * `options.input_directory` — for pairs that make the LP infeasible by
+ * construction: Generator `pmin > min(capacity, pmax)`, a Commitment
+ * floor above the generator pmax on a must-run / fixed-on block, a
+ * negative or unreachable `initial_power`, Demand `lmin > lmax`, Line
+ * `-tmax_ba > tmax_ab` and inverted `min_* / max_*` ratings, Reservoir /
+ * Battery `emin > emax` and a hard `efin` above `emax`, Battery
+ * `pmin_* > pmax_*`, Waterway `fmin > fmax`, ReserveProvision
+ * `urmin > urmax` / `drmin > drmax`.
+ *
+ * `sanity_options.bound_check`: under `strict` (default) each inversion
+ * is an error (capped at `bound_check_max_lines` lines plus a count),
+ * under `warn` a warning, `off` skips the scan.  Feasible-but-suspicious
+ * data (pmax above capacity, a commitment that can never start in a
+ * block, a must-run unit with pmax = 0, ...) are warnings in both modes.
+ *
+ * NOT called by `validate_planning()`: the file-backed schedules can
+ * only be read once `input_directory` is resolved against the planning
+ * file, so `gtopt_main` runs it right after that step and before any
+ * LP is built (also under `--lp-only`).
+ *
+ * @return the number of bound inversions found (0 when `off`); the
+ *         error / warning lines in `result` are capped, this count is not.
+ */
+std::size_t check_bound_consistency(ValidationResult& result,
+                                    const Planning& planning);
 
 }  // namespace gtopt

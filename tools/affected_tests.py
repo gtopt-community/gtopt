@@ -133,6 +133,24 @@ ALL_FULL_GLOBS: tuple[tuple[str, str], ...] = (
     (".github/actions/*", "CI action changed"),
 )
 
+#: Documents (and data files) a Python drift test reads: a change selects
+#: those tests, which then fail when the document and the code disagree.
+#: ``(glob, tests, reason)``; checked before :data:`IGNORED_GLOBS`.
+_ELEMENT_SYNC = "scripts/gtopt_shared/tests/test_element_catalog_sync.py"
+_DEFAULTS_SYNC = "scripts/gtopt_shared/tests/test_builtin_defaults_sync.py"
+DOC_SYNC_TESTS: tuple[tuple[str, tuple[str, ...], str], ...] = (
+    ("docs/elements/*", (_ELEMENT_SYNC,), "element reference"),
+    ("docs/modelling-catalog.md", (_ELEMENT_SYNC,), "element catalogue"),
+    ("docs/input-data.md", (_ELEMENT_SYNC,), "input reference (field units)"),
+    (
+        "docs/formulation/mathematical-formulation.md",
+        (_ELEMENT_SYNC,),
+        "formulation (element-reference anchors)",
+    ),
+    ("docs/planning-options.md", (_DEFAULTS_SYNC,), "option defaults table"),
+    ("share/gtopt/gtopt-defaults.conf", (_DEFAULTS_SYNC,), "built-in defaults"),
+)
+
 #: Paths with no tests of their own (documentation, other CI systems ...).
 IGNORED_GLOBS: tuple[tuple[str, str], ...] = (
     ("*.md", "documentation"),
@@ -812,6 +830,18 @@ class Selector:
             return True
         return False
 
+    def _select_doc_sync(self, path: str) -> bool:
+        """Select the drift tests of a synced document; True when it is one."""
+        hit = False
+        for pattern, tests, reason in DOC_SYNC_TESTS:
+            if _match(path, ((pattern, reason),)) is None:
+                continue
+            for test in tests:
+                if self.repo.exists(test):
+                    self.sel.python.add(test, f"{path} changed ({reason})")
+                    hit = True
+        return hit
+
     # -- main dispatch --------------------------------------------------------
 
     def classify(self, path: str) -> None:
@@ -847,6 +877,8 @@ class Selector:
                 sel.guiservice.escalate(f"{path}: {reason}")
             return
         if self._select_data(path):
+            return
+        if self._select_doc_sync(path):
             return
         reason = _match(path, IGNORED_GLOBS)
         if reason:

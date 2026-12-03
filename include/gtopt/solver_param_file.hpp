@@ -22,6 +22,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -29,6 +30,7 @@
 #include <string_view>
 
 #include <gtopt/planning_options.hpp>
+#include <gtopt/solver_cfg.hpp>
 #include <gtopt/solver_options.hpp>
 
 namespace gtopt
@@ -83,5 +85,78 @@ bool resolve_solver_param_file(SolverOptions& opts,
 /// top-level `sddp_options` and the cascade's global `sddp_options`).
 /// Returns the number of param files that could not be found.
 int resolve_solver_param_files(PlanningOptions& options);
+
+// ─── Warm-start file vs typed algorithm ─────────────────────────
+
+/// Parameter-file dialect of a backend's warm-start sibling.
+enum class WarmstartDialect : std::uint8_t
+{
+  cplex,  ///< `cplex_warmstart.prm`: `CPXPARAM_LPMethod`
+  gurobi,  ///< `gurobi_warmstart.prm`: `Method`
+  mindopt,  ///< `mindopt_warmstart.prm`: `Method`
+  highs,  ///< `highs_warmstart.opts`: `simplex_strategy`, `solver`
+};
+
+/// A warm-start sibling file name and its dialect.
+struct WarmstartSibling
+{
+  std::string_view file;
+  WarmstartDialect dialect;
+};
+
+/// The warm-start siblings the plugins read next to `param_file`, applied
+/// LAST on advanced-basis solves (they override the typed options).
+inline constexpr std::array warmstart_siblings {
+    WarmstartSibling {
+        .file = "cplex_warmstart.prm",
+        .dialect = WarmstartDialect::cplex,
+    },
+    WarmstartSibling {
+        .file = "gurobi_warmstart.prm",
+        .dialect = WarmstartDialect::gurobi,
+    },
+    WarmstartSibling {
+        .file = "mindopt_warmstart.prm",
+        .dialect = WarmstartDialect::mindopt,
+    },
+    WarmstartSibling {
+        .file = "highs_warmstart.opts",
+        .dialect = WarmstartDialect::highs,
+    },
+};
+
+/// The LP method a warm-start file pins: `primal`, `dual` or `barrier`;
+/// `nullopt` when the file pins none (or an automatic / concurrent /
+/// unrecognised value).  The last occurrence of a key wins, as when the
+/// backend applies the file.
+[[nodiscard]] std::optional<LPAlgo> warmstart_pinned_algorithm(
+    const SolverCfgPairs& pairs, WarmstartDialect dialect);
+
+/// The warm method every backend derives from the typed `algorithm` when
+/// the warm-start file pins none: dual simplex for `dual`, primal simplex
+/// otherwise (barrier cannot start from a basis).
+[[nodiscard]] constexpr LPAlgo warmstart_method_for(LPAlgo typed) noexcept
+{
+  return typed == LPAlgo::dual ? LPAlgo::dual : LPAlgo::primal;
+}
+
+/// True when a warm-start file pinning @p pinned would override the
+/// method derived from an explicitly configured @p typed algorithm.  An
+/// unset algorithm (`default_algo`) never conflicts: the file then only
+/// replaces the backend's own choice.
+[[nodiscard]] constexpr bool warmstart_algorithm_conflicts(
+    std::optional<LPAlgo> pinned, LPAlgo typed) noexcept
+{
+  return typed != LPAlgo::default_algo && pinned.has_value()
+      && *pinned != warmstart_method_for(typed);
+}
+
+/// Check every warm-start sibling next to @p param_file against the typed
+/// @p algorithm and log a WARN per conflicting file (@p where names the
+/// options bundle).  Returns the number of conflicting files.  The files
+/// are read through the process-wide cache the plugins use.
+int check_warmstart_algorithm(std::string_view param_file,
+                              LPAlgo algorithm,
+                              std::string_view where);
 
 }  // namespace gtopt

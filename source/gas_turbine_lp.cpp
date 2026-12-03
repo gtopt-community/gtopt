@@ -8,6 +8,8 @@
  */
 
 #include <algorithm>
+#include <cmath>
+#include <format>
 
 #include <gtopt/ampl_variable.hpp>
 #include <gtopt/coupler_fail_closed.hpp>
@@ -16,19 +18,16 @@
 #include <gtopt/gas_turbine_lp.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/sparse_row.hpp>
 #include <gtopt/system_context.hpp>
+#include <gtopt/utils.hpp>
 #include <gtopt/warn_once.hpp>
 #include <spdlog/spdlog.h>
 
 namespace gtopt
 {
-
-namespace
-{
-constexpr double kDefaultPressureBand = 0.5;
-}  // namespace
 
 GasTurbineLP::GasTurbineLP(const GasTurbine& gt, const InputContext& ic)
     : ObjectLP<GasTurbine>(gt, ic, Element::class_name)
@@ -65,7 +64,25 @@ bool GasTurbineLP::add_to_lp(SystemContext& sc,
   const auto& pi_cols = node.pi_cols_at(scenario, stage);
 
   const auto p_min = gt.min_pressure;
-  const double band = gt.pressure_band.value_or(kDefaultPressureBand);
+  const double band =
+      gt.pressure_band.value_or(GasTurbine::default_pressure_band);
+  // The capability slope divides by band (2 p_min − band): a band
+  // outside (0, 2 p_min) (or p_min <= 0) puts inf / NaN in the matrix.
+  // validate_planning rejects it; guarded for the library path.
+  if (p_min
+      && (!is_finite_positive(*p_min) || !is_finite_positive(band)
+          || band >= 2.0 * *p_min))
+  {
+    fail_lp(*this,
+            scenario,
+            stage,
+            {
+                .field = "pressure_band",
+                .value = std::format("{} (min_pressure {})", band, *p_min),
+                .expected = "min_pressure > 0 and pressure_band in "
+                            "(0, 2 min_pressure)",
+            });
+  }
   const double p_nom = gt.nominal_pressure.value_or(0.0);
   const double out_min = gt.derate_min_output.value_or(0.0);
 

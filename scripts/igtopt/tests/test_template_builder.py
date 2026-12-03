@@ -493,6 +493,7 @@ class TestCascadeOptionKeys:
             "sddp_options",
             "level_array",
             "write_level_outputs",
+            "model_options_inherit",
         }
         assert expected == cpp_fields, (
             f"CascadeOptions fields mismatch: expected {expected}, got {cpp_fields}"
@@ -518,6 +519,8 @@ class TestCascadeOptionKeys:
             "name",
             "active",
             "model_options",
+            # cumulative / base resolution of the level's model_options
+            "model_options_inherit",
             "sddp_options",
             "transition",
             # ``system_file`` was added to ``CascadeLevel`` to support
@@ -562,6 +565,17 @@ class TestCascadeOptionKeys:
             # cut-activity filter were removed; the only surviving
             # transition knob is the optimality-cut inheritance flag.
             "inherit_optimality_cuts",
+            # What a level does with inherited cuts whose state key does
+            # not resolve (drop / skip_cut / error).
+            "inherit_cuts_missing_key",
+            # Cut transfer between levels: key matching (uid / name), the
+            # reused-uid check, the transition state map, the loss limit
+            # and the inherited-bound check tolerance.
+            "inherit_cuts_key_match",
+            "inherit_cuts_key_mismatch",
+            "inherit_cuts_state_map_file",
+            "inherit_cuts_max_loss",
+            "inherit_cuts_lb_tol",
         }
         assert expected == cpp_fields, (
             f"CascadeTransition fields mismatch: expected {expected}, got {cpp_fields}"
@@ -596,6 +610,8 @@ class TestCascadeOptionKeys:
             "stationary_tol",
             "stationary_gap_ceiling",
             "stationary_window",
+            # Per-level stationary stop signal (ub_best / ub / lb / ...).
+            "stationary_bound",
             # Elastic-filter knobs (also long-standing).
             "elastic_penalty",
             "elastic_mode",
@@ -610,6 +626,10 @@ class TestCascadeOptionKeys:
             "aperture_screen_count",
             # Cross-iteration first-aperture basis seed (orthogonal opt-in).
             "aperture_seed_basis",
+            # Aperture infeasibility handling.
+            "aperture_infeasibility",
+            "aperture_fcut_sharing",
+            "aperture_fcut_after_drops",
             # Per-level LP solver options for the forward / backward
             # passes (HiGHS barrier / crossover per cascade level).
             "forward_solver_options",

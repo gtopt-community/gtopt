@@ -1,0 +1,2007 @@
+{
+  "options": {
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "model_options": {
+      "use_single_bus": false,
+      "use_kirchhoff": true,
+      "use_line_losses": false,
+      "network_model": "lindistflow",
+      "ldf_voltage_max": 50.0,
+      "ldf_boundary_q": "free",
+      "mva_polygon_sides": 4,
+      "ldf_radiality": true,
+      "candidate_line_kvl_disjunctive": true,
+      "kirchhoff_mode": "node_angle",
+      "demand_fail_cost": 12000.0,
+      "scale_objective": 1000
+    },
+    "solver_options": {
+      "mip_gap": 1e-09
+    }
+  },
+  "simulation": {
+    "annual_discount_rate": 0.0,
+    "block_array": [
+      {
+        "uid": 1,
+        "duration": 720.0
+      },
+      {
+        "uid": 2,
+        "duration": 736.0
+      },
+      {
+        "uid": 3,
+        "duration": 744.0
+      },
+      {
+        "uid": 4,
+        "duration": 720.0
+      },
+      {
+        "uid": 5,
+        "duration": 720.0
+      },
+      {
+        "uid": 6,
+        "duration": 736.0
+      },
+      {
+        "uid": 7,
+        "duration": 744.0
+      },
+      {
+        "uid": 8,
+        "duration": 720.0
+      },
+      {
+        "uid": 9,
+        "duration": 720.0
+      },
+      {
+        "uid": 10,
+        "duration": 736.0
+      },
+      {
+        "uid": 11,
+        "duration": 744.0
+      },
+      {
+        "uid": 12,
+        "duration": 720.0
+      }
+    ],
+    "stage_array": [
+      {
+        "uid": 1,
+        "first_block": 0,
+        "count_block": 12
+      }
+    ],
+    "scenario_array": [
+      {
+        "uid": 1,
+        "probability_factor": 1
+      }
+    ]
+  },
+  "system": {
+    "name": "itdep36",
+    "bus_array": [
+      {
+        "uid": 1,
+        "name": "n1",
+        "voltage": 100.0,
+        "reference_theta": 0.0
+      },
+      {
+        "uid": 2,
+        "name": "n2",
+        "voltage": 100.0
+      },
+      {
+        "uid": 3,
+        "name": "n3",
+        "voltage": 100.0
+      },
+      {
+        "uid": 4,
+        "name": "n4",
+        "voltage": 100.0
+      },
+      {
+        "uid": 5,
+        "name": "n5",
+        "voltage": 100.0
+      },
+      {
+        "uid": 6,
+        "name": "n6",
+        "voltage": 100.0
+      },
+      {
+        "uid": 41,
+        "name": "n41",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 42,
+        "name": "n42",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 43,
+        "name": "n43",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 44,
+        "name": "n44",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 45,
+        "name": "n45",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 46,
+        "name": "n46",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 47,
+        "name": "n47",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 48,
+        "name": "n48",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 49,
+        "name": "n49",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 51,
+        "name": "n51",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 52,
+        "name": "n52",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 53,
+        "name": "n53",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 54,
+        "name": "n54",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 55,
+        "name": "n55",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 56,
+        "name": "n56",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 57,
+        "name": "n57",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 58,
+        "name": "n58",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 59,
+        "name": "n59",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 410,
+        "name": "n410",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 411,
+        "name": "n411",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 412,
+        "name": "n412",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 413,
+        "name": "n413",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 414,
+        "name": "n414",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 415,
+        "name": "n415",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 510,
+        "name": "n510",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 511,
+        "name": "n511",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 512,
+        "name": "n512",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 513,
+        "name": "n513",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 514,
+        "name": "n514",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 515,
+        "name": "n515",
+        "voltage": 10.0,
+        "vmin_pu": 0.95,
+        "vmax_pu": 1.05
+      }
+    ],
+    "line_array": [
+      {
+        "uid": 1,
+        "name": "t1_2",
+        "bus_a": "n1",
+        "bus_b": "n2",
+        "voltage": 100.0,
+        "reactance": 40.0,
+        "tmax_ab": 50.0,
+        "tmax_ba": 50.0
+      },
+      {
+        "uid": 2,
+        "name": "t1_4",
+        "bus_a": "n1",
+        "bus_b": "n4",
+        "voltage": 100.0,
+        "reactance": 60.0,
+        "tmax_ab": 40.0,
+        "tmax_ba": 40.0
+      },
+      {
+        "uid": 3,
+        "name": "t1_5",
+        "bus_a": "n1",
+        "bus_b": "n5",
+        "voltage": 100.0,
+        "reactance": 20.0,
+        "tmax_ab": 50.0,
+        "tmax_ba": 50.0
+      },
+      {
+        "uid": 4,
+        "name": "t2_3",
+        "bus_a": "n2",
+        "bus_b": "n3",
+        "voltage": 100.0,
+        "reactance": 20.0,
+        "tmax_ab": 50.0,
+        "tmax_ba": 50.0
+      },
+      {
+        "uid": 5,
+        "name": "t2_4",
+        "bus_a": "n2",
+        "bus_b": "n4",
+        "voltage": 100.0,
+        "reactance": 40.0,
+        "tmax_ab": 50.0,
+        "tmax_ba": 50.0
+      },
+      {
+        "uid": 6,
+        "name": "t3_5",
+        "bus_a": "n3",
+        "bus_b": "n5",
+        "voltage": 100.0,
+        "reactance": 20.0,
+        "tmax_ab": 50.0,
+        "tmax_ba": 50.0
+      },
+      {
+        "uid": 7,
+        "name": "t1_2_c1",
+        "bus_a": "n1",
+        "bus_b": "n2",
+        "voltage": 100.0,
+        "reactance": 40.0,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 50.0,
+        "expmod": 1,
+        "capmax": 50.0,
+        "integer_expmod": true,
+        "annual_capcost": 15446.4
+      },
+      {
+        "uid": 8,
+        "name": "t1_4_c1",
+        "bus_a": "n1",
+        "bus_b": "n4",
+        "voltage": 100.0,
+        "reactance": 60.0,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 40.0,
+        "expmod": 1,
+        "capmax": 40.0,
+        "integer_expmod": true,
+        "annual_capcost": 28962.0
+      },
+      {
+        "uid": 9,
+        "name": "t1_5_c1",
+        "bus_a": "n1",
+        "bus_b": "n5",
+        "voltage": 100.0,
+        "reactance": 20.0,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 50.0,
+        "expmod": 1,
+        "capmax": 50.0,
+        "integer_expmod": true,
+        "annual_capcost": 7723.2
+      },
+      {
+        "uid": 10,
+        "name": "t2_3_c1",
+        "bus_a": "n2",
+        "bus_b": "n3",
+        "voltage": 100.0,
+        "reactance": 20.0,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 50.0,
+        "expmod": 1,
+        "capmax": 50.0,
+        "integer_expmod": true,
+        "annual_capcost": 7723.2
+      },
+      {
+        "uid": 11,
+        "name": "t2_4_c1",
+        "bus_a": "n2",
+        "bus_b": "n4",
+        "voltage": 100.0,
+        "reactance": 40.0,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 50.0,
+        "expmod": 1,
+        "capmax": 50.0,
+        "integer_expmod": true,
+        "annual_capcost": 15446.4
+      },
+      {
+        "uid": 12,
+        "name": "t2_6_c1",
+        "bus_a": "n2",
+        "bus_b": "n6",
+        "voltage": 100.0,
+        "reactance": 30.0,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 75.0,
+        "expmod": 1,
+        "capmax": 75.0,
+        "integer_expmod": true,
+        "annual_capcost": 7723.2
+      },
+      {
+        "uid": 13,
+        "name": "t3_5_c1",
+        "bus_a": "n3",
+        "bus_b": "n5",
+        "voltage": 100.0,
+        "reactance": 20.0,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 50.0,
+        "expmod": 1,
+        "capmax": 50.0,
+        "integer_expmod": true,
+        "annual_capcost": 7723.2
+      },
+      {
+        "uid": 14,
+        "name": "t4_6_c1",
+        "bus_a": "n4",
+        "bus_b": "n6",
+        "voltage": 100.0,
+        "reactance": 30.0,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 75.0,
+        "expmod": 1,
+        "capmax": 75.0,
+        "integer_expmod": true,
+        "annual_capcost": 7723.2
+      },
+      {
+        "uid": 15,
+        "name": "d42_43",
+        "bus_a": "n42",
+        "bus_b": "n43",
+        "voltage": 10.0,
+        "reactance": 0.08604,
+        "resistance": 0.11472,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 16,
+        "name": "d43_44",
+        "bus_a": "n43",
+        "bus_b": "n44",
+        "voltage": 10.0,
+        "reactance": 0.04734,
+        "resistance": 0.06312,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 17,
+        "name": "d45_46",
+        "bus_a": "n45",
+        "bus_b": "n46",
+        "voltage": 10.0,
+        "reactance": 0.07314,
+        "resistance": 0.0975,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 18,
+        "name": "d46_47",
+        "bus_a": "n46",
+        "bus_b": "n47",
+        "voltage": 10.0,
+        "reactance": 0.04734,
+        "resistance": 0.06312,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 19,
+        "name": "d49_413",
+        "bus_a": "n49",
+        "bus_b": "n413",
+        "voltage": 10.0,
+        "reactance": 0.0516,
+        "resistance": 0.06882,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 20,
+        "name": "d410_411",
+        "bus_a": "n410",
+        "bus_b": "n411",
+        "voltage": 10.0,
+        "reactance": 0.11184,
+        "resistance": 0.14916,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 21,
+        "name": "d410_414",
+        "bus_a": "n410",
+        "bus_b": "n414",
+        "voltage": 10.0,
+        "reactance": 0.0516,
+        "resistance": 0.06882,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 22,
+        "name": "d411_412",
+        "bus_a": "n411",
+        "bus_b": "n412",
+        "voltage": 10.0,
+        "reactance": 0.06882,
+        "resistance": 0.0918,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 23,
+        "name": "d52_53",
+        "bus_a": "n52",
+        "bus_b": "n53",
+        "voltage": 10.0,
+        "reactance": 0.09462,
+        "resistance": 0.12618,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 24,
+        "name": "d53_54",
+        "bus_a": "n53",
+        "bus_b": "n54",
+        "voltage": 10.0,
+        "reactance": 0.11616,
+        "resistance": 0.15486,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 25,
+        "name": "d55_56",
+        "bus_a": "n55",
+        "bus_b": "n56",
+        "voltage": 10.0,
+        "reactance": 0.08604,
+        "resistance": 0.11472,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 26,
+        "name": "d56_57",
+        "bus_a": "n56",
+        "bus_b": "n57",
+        "voltage": 10.0,
+        "reactance": 0.04734,
+        "resistance": 0.06312,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 27,
+        "name": "d59_513",
+        "bus_a": "n59",
+        "bus_b": "n513",
+        "voltage": 10.0,
+        "reactance": 0.0387,
+        "resistance": 0.0516,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 28,
+        "name": "d510_511",
+        "bus_a": "n510",
+        "bus_b": "n511",
+        "voltage": 10.0,
+        "reactance": 0.08172,
+        "resistance": 0.10896,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 29,
+        "name": "d510_514",
+        "bus_a": "n510",
+        "bus_b": "n514",
+        "voltage": 10.0,
+        "reactance": 0.06882,
+        "resistance": 0.0918,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 30,
+        "name": "d511_512",
+        "bus_a": "n511",
+        "bus_b": "n512",
+        "voltage": 10.0,
+        "reactance": 0.05592,
+        "resistance": 0.07458,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 31,
+        "name": "d4_41",
+        "bus_a": "n4",
+        "bus_b": "n41",
+        "voltage": 10.0,
+        "reactance": 0.09552,
+        "resistance": 0.12732,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 32,
+        "name": "d4_49",
+        "bus_a": "n4",
+        "bus_b": "n49",
+        "voltage": 10.0,
+        "reactance": 0.0516,
+        "resistance": 0.06882,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 33,
+        "name": "d41_42",
+        "bus_a": "n41",
+        "bus_b": "n42",
+        "voltage": 10.0,
+        "reactance": 0.0516,
+        "resistance": 0.06882,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 34,
+        "name": "d41_45",
+        "bus_a": "n41",
+        "bus_b": "n45",
+        "voltage": 10.0,
+        "reactance": 0.09462,
+        "resistance": 0.12618,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 35,
+        "name": "d49_410",
+        "bus_a": "n49",
+        "bus_b": "n410",
+        "voltage": 10.0,
+        "reactance": 0.0516,
+        "resistance": 0.06882,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 36,
+        "name": "d5_51",
+        "bus_a": "n5",
+        "bus_b": "n51",
+        "voltage": 10.0,
+        "reactance": 0.05592,
+        "resistance": 0.07458,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 37,
+        "name": "d5_59",
+        "bus_a": "n5",
+        "bus_b": "n59",
+        "voltage": 10.0,
+        "reactance": 0.10326,
+        "resistance": 0.13764,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 38,
+        "name": "d51_52",
+        "bus_a": "n51",
+        "bus_b": "n52",
+        "voltage": 10.0,
+        "reactance": 0.03012,
+        "resistance": 0.04014,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 39,
+        "name": "d51_55",
+        "bus_a": "n51",
+        "bus_b": "n55",
+        "voltage": 10.0,
+        "reactance": 0.0516,
+        "resistance": 0.06882,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 40,
+        "name": "d59_510",
+        "bus_a": "n59",
+        "bus_b": "n510",
+        "voltage": 10.0,
+        "reactance": 0.0516,
+        "resistance": 0.06882,
+        "tmax_ab": 11.7,
+        "tmax_ba": 11.7
+      },
+      {
+        "uid": 41,
+        "name": "d4_41_r",
+        "bus_a": "n4",
+        "bus_b": "n41",
+        "voltage": 10.0,
+        "reactance": 0.04775,
+        "resistance": 0.06365,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 23.4,
+        "expmod": 1,
+        "capmax": 23.4,
+        "integer_expmod": true,
+        "annual_capcost": 331.2923076923077,
+        "replaces": "d4_41"
+      },
+      {
+        "uid": 42,
+        "name": "d4_49_r",
+        "bus_a": "n4",
+        "bus_b": "n49",
+        "voltage": 10.0,
+        "reactance": 0.0258,
+        "resistance": 0.0344,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 23.4,
+        "expmod": 1,
+        "capmax": 23.4,
+        "integer_expmod": true,
+        "annual_capcost": 179.07692307692312,
+        "replaces": "d4_49"
+      },
+      {
+        "uid": 43,
+        "name": "d41_42_r",
+        "bus_a": "n41",
+        "bus_b": "n42",
+        "voltage": 10.0,
+        "reactance": 0.0258,
+        "resistance": 0.0344,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 23.4,
+        "expmod": 1,
+        "capmax": 23.4,
+        "integer_expmod": true,
+        "annual_capcost": 179.07692307692312,
+        "replaces": "d41_42"
+      },
+      {
+        "uid": 44,
+        "name": "d41_45_r",
+        "bus_a": "n41",
+        "bus_b": "n45",
+        "voltage": 10.0,
+        "reactance": 0.0473,
+        "resistance": 0.0631,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 23.4,
+        "expmod": 1,
+        "capmax": 23.4,
+        "integer_expmod": true,
+        "annual_capcost": 328.3076923076924,
+        "replaces": "d41_45"
+      },
+      {
+        "uid": 45,
+        "name": "d49_410_r",
+        "bus_a": "n49",
+        "bus_b": "n410",
+        "voltage": 10.0,
+        "reactance": 0.0258,
+        "resistance": 0.0344,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 23.4,
+        "expmod": 1,
+        "capmax": 23.4,
+        "integer_expmod": true,
+        "annual_capcost": 179.07692307692312,
+        "replaces": "d49_410"
+      },
+      {
+        "uid": 46,
+        "name": "d5_51_r",
+        "bus_a": "n5",
+        "bus_b": "n51",
+        "voltage": 10.0,
+        "reactance": 0.02795,
+        "resistance": 0.0373,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 23.4,
+        "expmod": 1,
+        "capmax": 23.4,
+        "integer_expmod": true,
+        "annual_capcost": 194.00000000000003,
+        "replaces": "d5_51"
+      },
+      {
+        "uid": 47,
+        "name": "d5_59_r",
+        "bus_a": "n5",
+        "bus_b": "n59",
+        "voltage": 10.0,
+        "reactance": 0.05165,
+        "resistance": 0.0688,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 23.4,
+        "expmod": 1,
+        "capmax": 23.4,
+        "integer_expmod": true,
+        "annual_capcost": 358.15384615384625,
+        "replaces": "d5_59"
+      },
+      {
+        "uid": 48,
+        "name": "d51_52_r",
+        "bus_a": "n51",
+        "bus_b": "n52",
+        "voltage": 10.0,
+        "reactance": 0.01505,
+        "resistance": 0.02005,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 23.4,
+        "expmod": 1,
+        "capmax": 23.4,
+        "integer_expmod": true,
+        "annual_capcost": 104.46153846153847,
+        "replaces": "d51_52"
+      },
+      {
+        "uid": 49,
+        "name": "d51_55_r",
+        "bus_a": "n51",
+        "bus_b": "n55",
+        "voltage": 10.0,
+        "reactance": 0.0258,
+        "resistance": 0.0344,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 23.4,
+        "expmod": 1,
+        "capmax": 23.4,
+        "integer_expmod": true,
+        "annual_capcost": 179.07692307692312,
+        "replaces": "d51_55"
+      },
+      {
+        "uid": 50,
+        "name": "d59_510_r",
+        "bus_a": "n59",
+        "bus_b": "n510",
+        "voltage": 10.0,
+        "reactance": 0.0258,
+        "resistance": 0.0344,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 23.4,
+        "expmod": 1,
+        "capmax": 23.4,
+        "integer_expmod": true,
+        "annual_capcost": 179.07692307692312,
+        "replaces": "d59_510"
+      },
+      {
+        "uid": 51,
+        "name": "d44_48_n",
+        "bus_a": "n44",
+        "bus_b": "n48",
+        "voltage": 10.0,
+        "reactance": 0.06456,
+        "resistance": 0.08604,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 11.7,
+        "expmod": 1,
+        "capmax": 11.7,
+        "integer_expmod": true,
+        "annual_capcost": 447.69230769230774
+      },
+      {
+        "uid": 52,
+        "name": "d47_48_n",
+        "bus_a": "n47",
+        "bus_b": "n48",
+        "voltage": 10.0,
+        "reactance": 0.06456,
+        "resistance": 0.08604,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 11.7,
+        "expmod": 1,
+        "capmax": 11.7,
+        "integer_expmod": true,
+        "annual_capcost": 447.69230769230774
+      },
+      {
+        "uid": 53,
+        "name": "d412_48_n",
+        "bus_a": "n412",
+        "bus_b": "n48",
+        "voltage": 10.0,
+        "reactance": 0.0387,
+        "resistance": 0.0516,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 11.7,
+        "expmod": 1,
+        "capmax": 11.7,
+        "integer_expmod": true,
+        "annual_capcost": 268.61538461538464
+      },
+      {
+        "uid": 54,
+        "name": "d411_415_n",
+        "bus_a": "n411",
+        "bus_b": "n415",
+        "voltage": 10.0,
+        "reactance": 0.07314,
+        "resistance": 0.0975,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 11.7,
+        "expmod": 1,
+        "capmax": 11.7,
+        "integer_expmod": true,
+        "annual_capcost": 507.3846153846155
+      },
+      {
+        "uid": 55,
+        "name": "d414_415_n",
+        "bus_a": "n414",
+        "bus_b": "n415",
+        "voltage": 10.0,
+        "reactance": 0.06882,
+        "resistance": 0.0918,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 11.7,
+        "expmod": 1,
+        "capmax": 11.7,
+        "integer_expmod": true,
+        "annual_capcost": 477.5384615384616
+      },
+      {
+        "uid": 56,
+        "name": "d54_58_n",
+        "bus_a": "n54",
+        "bus_b": "n58",
+        "voltage": 10.0,
+        "reactance": 0.04734,
+        "resistance": 0.06312,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 11.7,
+        "expmod": 1,
+        "capmax": 11.7,
+        "integer_expmod": true,
+        "annual_capcost": 328.3076923076924
+      },
+      {
+        "uid": 57,
+        "name": "d57_58_n",
+        "bus_a": "n57",
+        "bus_b": "n58",
+        "voltage": 10.0,
+        "reactance": 0.03444,
+        "resistance": 0.0459,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 11.7,
+        "expmod": 1,
+        "capmax": 11.7,
+        "integer_expmod": true,
+        "annual_capcost": 238.7692307692308
+      },
+      {
+        "uid": 58,
+        "name": "d512_58_n",
+        "bus_a": "n512",
+        "bus_b": "n58",
+        "voltage": 10.0,
+        "reactance": 0.0387,
+        "resistance": 0.0516,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 11.7,
+        "expmod": 1,
+        "capmax": 11.7,
+        "integer_expmod": true,
+        "annual_capcost": 268.61538461538464
+      },
+      {
+        "uid": 59,
+        "name": "d511_515_n",
+        "bus_a": "n511",
+        "bus_b": "n515",
+        "voltage": 10.0,
+        "reactance": 0.06456,
+        "resistance": 0.08604,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 11.7,
+        "expmod": 1,
+        "capmax": 11.7,
+        "integer_expmod": true,
+        "annual_capcost": 447.69230769230774
+      },
+      {
+        "uid": 60,
+        "name": "d514_515_n",
+        "bus_a": "n514",
+        "bus_b": "n515",
+        "voltage": 10.0,
+        "reactance": 0.09036,
+        "resistance": 0.12048,
+        "type": "candidate",
+        "capacity": 0.0,
+        "expcap": 11.7,
+        "expmod": 1,
+        "capmax": 11.7,
+        "integer_expmod": true,
+        "annual_capcost": 626.7692307692308
+      }
+    ],
+    "generator_array": [
+      {
+        "uid": 1,
+        "name": "g1",
+        "bus": "n1",
+        "pmin": 0.0,
+        "pmax": 64.5,
+        "gcost": 60.0
+      },
+      {
+        "uid": 2,
+        "name": "g3",
+        "bus": "n3",
+        "pmin": 0.0,
+        "pmax": 150.5,
+        "gcost": 65.0
+      },
+      {
+        "uid": 3,
+        "name": "g6",
+        "bus": "n6",
+        "pmin": 0.0,
+        "pmax": 129.0,
+        "gcost": 75.0
+      },
+      {
+        "uid": 4,
+        "name": "w1",
+        "bus": "n1",
+        "type": "wind",
+        "pmin": 0.0,
+        "gcost": 0.0,
+        "capacity": 0.0,
+        "expcap": 1.0,
+        "expmod": 250.0,
+        "capmax": 250.0,
+        "annual_capcost": 120000.0
+      }
+    ],
+    "demand_array": [
+      {
+        "uid": 1,
+        "name": "d1",
+        "bus": "n1",
+        "lmax": [
+          [
+            19.282560000000004,
+            16.39968,
+            29.135039999999996,
+            23.168640000000003,
+            17.529600000000002,
+            14.9088,
+            26.486399999999996,
+            21.0624,
+            15.77664,
+            13.41792,
+            23.837759999999996,
+            18.956160000000004
+          ]
+        ],
+        "fcost": 11250.0
+      },
+      {
+        "uid": 2,
+        "name": "d2",
+        "bus": "n2",
+        "lmax": [
+          [
+            53.127359999999996,
+            45.3024,
+            80.32464,
+            63.486720000000005,
+            48.297599999999996,
+            41.184,
+            73.0224,
+            57.715199999999996,
+            43.467839999999995,
+            37.065599999999996,
+            65.72016,
+            51.94368
+          ]
+        ],
+        "fcost": 11500.0
+      },
+      {
+        "uid": 3,
+        "name": "d3",
+        "bus": "n3",
+        "lmax": [
+          [
+            9.583200000000001,
+            8.13384,
+            14.40384,
+            11.45232,
+            8.712,
+            7.394399999999999,
+            13.0944,
+            10.411200000000001,
+            7.8408,
+            6.654959999999999,
+            11.78496,
+            9.370080000000002
+          ]
+        ],
+        "fcost": 12000.0
+      },
+      {
+        "uid": 4,
+        "name": "d4",
+        "bus": "n4",
+        "lmax": [
+          [
+            14.536235999999997,
+            12.425577999999998,
+            21.934374,
+            17.301327999999998,
+            13.214759999999997,
+            11.295979999999998,
+            19.940339999999996,
+            15.728479999999996,
+            11.893283999999996,
+            10.166381999999999,
+            17.946305999999996,
+            14.155631999999997
+          ]
+        ],
+        "fcost": 11000.0
+      },
+      {
+        "uid": 5,
+        "name": "d5",
+        "bus": "n5",
+        "lmax": [
+          [
+            32.101775200000006,
+            27.2558792,
+            48.65096720000001,
+            38.23686240000001,
+            29.183432000000003,
+            24.778071999999998,
+            44.228152,
+            34.760784,
+            26.265088800000004,
+            22.300264799999997,
+            39.805336800000006,
+            31.284705600000006
+          ]
+        ],
+        "fcost": 11200.0
+      },
+      {
+        "uid": 6,
+        "name": "d41",
+        "bus": "n41",
+        "lmax": [
+          [
+            2.9884139999999997,
+            2.554497,
+            4.5093510000000006,
+            3.556872,
+            2.7167399999999997,
+            2.32227,
+            4.09941,
+            3.23352,
+            2.4450659999999997,
+            2.090043,
+            3.689469,
+            2.9101679999999996
+          ]
+        ],
+        "fcost": 11000.0,
+        "power_factor": 0.846
+      },
+      {
+        "uid": 7,
+        "name": "d42",
+        "bus": "n42",
+        "lmax": [
+          [
+            1.3134264,
+            1.1227172,
+            1.9818876,
+            1.5632672,
+            1.194024,
+            1.0206520000000001,
+            1.801716,
+            1.421152,
+            1.0746216,
+            0.9185868000000001,
+            1.6215444,
+            1.2790368
+          ]
+        ],
+        "fcost": 11000.0,
+        "power_factor": 0.864
+      },
+      {
+        "uid": 8,
+        "name": "d43",
+        "bus": "n43",
+        "lmax": [
+          [
+            1.9037304,
+            1.6273092000000002,
+            2.8726236000000003,
+            2.2658592,
+            1.730664,
+            1.4793720000000001,
+            2.611476,
+            2.059872,
+            1.5575975999999998,
+            1.3314348000000003,
+            2.3503284,
+            1.8538847999999999
+          ]
+        ],
+        "fcost": 11000.0,
+        "power_factor": 0.908
+      },
+      {
+        "uid": 9,
+        "name": "d44",
+        "bus": "n44",
+        "lmax": [
+          [
+            0.9740016,
+            0.8325768000000001,
+            1.4697144000000002,
+            1.1592768,
+            0.885456,
+            0.7568880000000001,
+            1.336104,
+            1.0538880000000002,
+            0.7969103999999999,
+            0.6811992000000001,
+            1.2024936000000002,
+            0.9484992
+          ]
+        ],
+        "fcost": 11000.0,
+        "power_factor": 0.863
+      },
+      {
+        "uid": 10,
+        "name": "d45",
+        "bus": "n45",
+        "lmax": [
+          [
+            0.20660640000000002,
+            0.17660720000000005,
+            0.3117576,
+            0.24590720000000002,
+            0.187824,
+            0.16055200000000003,
+            0.283416,
+            0.22355200000000003,
+            0.1690416,
+            0.14449680000000004,
+            0.25507440000000003,
+            0.2011968
+          ]
+        ],
+        "fcost": 11000.0,
+        "power_factor": 0.914
+      },
+      {
+        "uid": 11,
+        "name": "d46",
+        "bus": "n46",
+        "lmax": [
+          [
+            0.8633196,
+            0.7379658,
+            1.3027014000000001,
+            1.0275408,
+            0.7848359999999999,
+            0.670878,
+            1.1842739999999998,
+            0.934128,
+            0.7063523999999999,
+            0.6037902,
+            1.0658466,
+            0.8407151999999999
+          ]
+        ],
+        "fcost": 11000.0,
+        "power_factor": 0.944
+      },
+      {
+        "uid": 12,
+        "name": "d47",
+        "bus": "n47",
+        "lmax": [
+          [
+            2.9810352,
+            2.5481896,
+            4.498216800000001,
+            3.5480896,
+            2.710032,
+            2.316536,
+            4.089288,
+            3.225536,
+            2.4390287999999996,
+            2.0848824,
+            3.6803592000000003,
+            2.9029824
+          ]
+        ],
+        "fcost": 11000.0,
+        "power_factor": 0.83
+      },
+      {
+        "uid": 13,
+        "name": "d48",
+        "bus": "n48",
+        "lmax": [
+          [
+            1.2691535999999999,
+            1.0848728,
+            1.9150824000000002,
+            1.5105728,
+            1.153776,
+            0.986248,
+            1.7409839999999999,
+            1.373248,
+            1.0383984,
+            0.8876232000000002,
+            1.5668856,
+            1.2359232
+          ]
+        ],
+        "fcost": 11000.0,
+        "power_factor": 0.88
+      },
+      {
+        "uid": 14,
+        "name": "d49",
+        "bus": "n49",
+        "lmax": [
+          [
+            0.8411831999999999,
+            0.7190436,
+            1.2692988,
+            1.0011936,
+            0.7647119999999998,
+            0.6536759999999999,
+            1.153908,
+            0.9101759999999999,
+            0.6882407999999999,
+            0.5883084000000001,
+            1.0385172,
+            0.8191584
+          ]
+        ],
+        "fcost": 11000.0,
+        "power_factor": 0.804
+      },
+      {
+        "uid": 15,
+        "name": "d410",
+        "bus": "n410",
+        "lmax": [
+          [
+            1.1510928,
+            0.9839544000000001,
+            1.7369352000000002,
+            1.3700544000000001,
+            1.046448,
+            0.8945040000000001,
+            1.579032,
+            1.245504,
+            0.9418032,
+            0.8050536000000001,
+            1.4211288,
+            1.1209536
+          ]
+        ],
+        "fcost": 11000.0,
+        "power_factor": 0.839
+      },
+      {
+        "uid": 16,
+        "name": "d411",
+        "bus": "n411",
+        "lmax": [
+          [
+            1.4093508,
+            1.2047134000000002,
+            2.1266322,
+            1.6774384,
+            1.2812279999999998,
+            1.095194,
+            1.9333019999999999,
+            1.5249439999999999,
+            1.1531051999999997,
+            0.9856746000000001,
+            1.7399718,
+            1.3724496
+          ]
+        ],
+        "fcost": 11000.0,
+        "power_factor": 0.928
+      },
+      {
+        "uid": 17,
+        "name": "d412",
+        "bus": "n412",
+        "lmax": [
+          [
+            0.6862284000000001,
+            0.5865882000000001,
+            1.0354806,
+            0.8167632,
+            0.623844,
+            0.533262,
+            0.941346,
+            0.7425120000000001,
+            0.5614596,
+            0.4799358000000001,
+            0.8472114000000001,
+            0.6682608
+          ]
+        ],
+        "fcost": 11000.0,
+        "power_factor": 0.916
+      },
+      {
+        "uid": 18,
+        "name": "d413",
+        "bus": "n413",
+        "lmax": [
+          [
+            0.8485619999999999,
+            0.7253510000000001,
+            1.280433,
+            1.009976,
+            0.7714199999999999,
+            0.6594099999999999,
+            1.16403,
+            0.91816,
+            0.6942779999999998,
+            0.593469,
+            1.0476269999999999,
+            0.8263439999999999
+          ]
+        ],
+        "fcost": 11000.0,
+        "power_factor": 0.948
+      },
+      {
+        "uid": 19,
+        "name": "d414",
+        "bus": "n414",
+        "lmax": [
+          [
+            2.2505339999999996,
+            1.9237570000000002,
+            3.395931,
+            2.678632,
+            2.04594,
+            1.74887,
+            3.08721,
+            2.43512,
+            1.8413459999999997,
+            1.5739830000000001,
+            2.778489,
+            2.191608
+          ]
+        ],
+        "fcost": 11000.0,
+        "power_factor": 0.828
+      },
+      {
+        "uid": 20,
+        "name": "d415",
+        "bus": "n415",
+        "lmax": [
+          [
+            1.1953656000000001,
+            1.0217988000000002,
+            1.8037404000000001,
+            1.4227488000000001,
+            1.0866959999999999,
+            0.9289080000000001,
+            1.639764,
+            1.2934080000000001,
+            0.9780264,
+            0.8360172000000001,
+            1.4757876,
+            1.1640672
+          ]
+        ],
+        "fcost": 11000.0,
+        "power_factor": 0.898
+      },
+      {
+        "uid": 21,
+        "name": "d51",
+        "bus": "n51",
+        "lmax": [
+          [
+            2.6648490000000007,
+            2.262579,
+            4.038639000000001,
+            3.1741380000000006,
+            2.4225900000000005,
+            2.05689,
+            3.6714900000000004,
+            2.8855800000000005,
+            2.1803310000000002,
+            1.8512009999999999,
+            3.3043410000000004,
+            2.5970220000000004
+          ]
+        ],
+        "fcost": 11200.0,
+        "power_factor": 0.9
+      },
+      {
+        "uid": 22,
+        "name": "d52",
+        "bus": "n52",
+        "lmax": [
+          [
+            0.5947634,
+            0.5049814,
+            0.9013774000000002,
+            0.7084308,
+            0.540694,
+            0.459074,
+            0.819434,
+            0.644028,
+            0.4866246000000001,
+            0.4131666,
+            0.7374906000000001,
+            0.5796252000000001
+          ]
+        ],
+        "fcost": 11200.0,
+        "power_factor": 0.81
+      },
+      {
+        "uid": 23,
+        "name": "d53",
+        "bus": "n53",
+        "lmax": [
+          [
+            2.6107796000000003,
+            2.2166715999999997,
+            3.9566956000000006,
+            3.1097352000000003,
+            2.373436,
+            2.0151559999999997,
+            3.596996,
+            2.827032,
+            2.1360924000000003,
+            1.8136403999999997,
+            3.2372964,
+            2.5443288
+          ]
+        ],
+        "fcost": 11200.0,
+        "power_factor": 0.844
+      },
+      {
+        "uid": 24,
+        "name": "d54",
+        "bus": "n54",
+        "lmax": [
+          [
+            1.0891122000000002,
+            0.9247061999999999,
+            1.6505742,
+            1.2972564,
+            0.990102,
+            0.8406419999999999,
+            1.500522,
+            1.179324,
+            0.8910918000000001,
+            0.7565777999999999,
+            1.3504698,
+            1.0613916
+          ]
+        ],
+        "fcost": 11200.0,
+        "power_factor": 0.857
+      },
+      {
+        "uid": 25,
+        "name": "d55",
+        "bus": "n55",
+        "lmax": [
+          [
+            0.23945020000000003,
+            0.2033042,
+            0.36289220000000005,
+            0.28521240000000003,
+            0.21768200000000001,
+            0.184822,
+            0.32990200000000003,
+            0.259284,
+            0.19591380000000003,
+            0.16633979999999998,
+            0.2969118,
+            0.23335560000000002
+          ]
+        ],
+        "fcost": 11200.0,
+        "power_factor": 0.892
+      },
+      {
+        "uid": 26,
+        "name": "d56",
+        "bus": "n56",
+        "lmax": [
+          [
+            0.7106264000000001,
+            0.6033544,
+            1.0769704000000002,
+            0.8464368000000001,
+            0.646024,
+            0.548504,
+            0.979064,
+            0.7694880000000001,
+            0.5814216000000001,
+            0.49365359999999997,
+            0.8811576000000001,
+            0.6925392000000001
+          ]
+        ],
+        "fcost": 11200.0,
+        "power_factor": 0.805
+      },
+      {
+        "uid": 27,
+        "name": "d57",
+        "bus": "n57",
+        "lmax": [
+          [
+            2.8579540000000003,
+            2.4265339999999997,
+            4.331294000000001,
+            3.4041480000000006,
+            2.5981400000000003,
+            2.20594,
+            3.9375400000000003,
+            3.0946800000000003,
+            2.3383260000000003,
+            1.9853459999999998,
+            3.5437860000000003,
+            2.7852120000000005
+          ]
+        ],
+        "fcost": 11200.0,
+        "power_factor": 0.827
+      },
+      {
+        "uid": 28,
+        "name": "d58",
+        "bus": "n58",
+        "lmax": [
+          [
+            2.0082920000000004,
+            1.7051319999999999,
+            3.043612000000001,
+            2.3921040000000002,
+            1.8257200000000002,
+            1.55012,
+            2.7669200000000003,
+            2.17464,
+            1.6431480000000003,
+            1.395108,
+            2.490228,
+            1.9571760000000002
+          ]
+        ],
+        "fcost": 11200.0,
+        "power_factor": 0.842
+      },
+      {
+        "uid": 29,
+        "name": "d59",
+        "bus": "n59",
+        "lmax": [
+          [
+            0.8651104000000002,
+            0.7345184,
+            1.3110944000000004,
+            1.0304448000000002,
+            0.7864640000000002,
+            0.667744,
+            1.191904,
+            0.9367680000000002,
+            0.7078176000000002,
+            0.6009696,
+            1.0727136000000002,
+            0.8430912000000002
+          ]
+        ],
+        "fcost": 11200.0,
+        "power_factor": 0.94
+      },
+      {
+        "uid": 30,
+        "name": "d510",
+        "bus": "n510",
+        "lmax": [
+          [
+            1.5757368000000003,
+            1.3378728,
+            2.3880648000000004,
+            1.8768816000000001,
+            1.4324880000000002,
+            1.216248,
+            2.1709680000000002,
+            1.706256,
+            1.2892392000000001,
+            1.0946232,
+            1.9538712000000003,
+            1.5356304000000003
+          ]
+        ],
+        "fcost": 11200.0,
+        "power_factor": 0.845
+      },
+      {
+        "uid": 31,
+        "name": "d511",
+        "bus": "n511",
+        "lmax": [
+          [
+            2.162776,
+            1.8362959999999997,
+            3.2777360000000004,
+            2.576112,
+            1.96616,
+            1.6693599999999997,
+            2.9797599999999997,
+            2.34192,
+            1.7695440000000002,
+            1.5024239999999998,
+            2.681784,
+            2.1077280000000003
+          ]
+        ],
+        "fcost": 11200.0,
+        "power_factor": 0.867
+      },
+      {
+        "uid": 32,
+        "name": "d512",
+        "bus": "n512",
+        "lmax": [
+          [
+            0.9964218000000001,
+            0.8460078,
+            1.5100998000000003,
+            1.1868516000000002,
+            0.905838,
+            0.769098,
+            1.372818,
+            1.078956,
+            0.8152542000000002,
+            0.6921881999999999,
+            1.2355362,
+            0.9710604000000002
+          ]
+        ],
+        "fcost": 11200.0,
+        "power_factor": 0.9
+      },
+      {
+        "uid": 33,
+        "name": "d513",
+        "bus": "n513",
+        "lmax": [
+          [
+            1.4444254000000003,
+            1.2263834,
+            2.1890594000000005,
+            1.7204748000000003,
+            1.3131140000000001,
+            1.114894,
+            1.9900540000000002,
+            1.5640680000000002,
+            1.1818026000000001,
+            1.0034045999999999,
+            1.7910486000000003,
+            1.4076612000000002
+          ]
+        ],
+        "fcost": 11200.0,
+        "power_factor": 0.812
+      },
+      {
+        "uid": 34,
+        "name": "d514",
+        "bus": "n514",
+        "lmax": [
+          [
+            2.4408472000000003,
+            2.0723911999999998,
+            3.699159200000001,
+            2.9073264000000005,
+            2.2189520000000003,
+            1.8839919999999999,
+            3.3628720000000003,
+            2.643024,
+            1.9970568000000004,
+            1.6955928,
+            3.0265848,
+            2.3787216000000004
+          ]
+        ],
+        "fcost": 11200.0,
+        "power_factor": 0.855
+      },
+      {
+        "uid": 35,
+        "name": "d515",
+        "bus": "n515",
+        "lmax": [
+          [
+            1.2513204000000002,
+            1.0624284,
+            1.8964044000000004,
+            1.4904648000000003,
+            1.1375640000000002,
+            0.965844,
+            1.724004,
+            1.3549680000000002,
+            1.0238076000000003,
+            0.8692596,
+            1.5516036000000002,
+            1.2194712000000003
+          ]
+        ],
+        "fcost": 11200.0,
+        "power_factor": 0.908
+      }
+    ],
+    "generator_profile_array": [
+      {
+        "uid": 1,
+        "name": "w1_profile",
+        "generator": "w1",
+        "profile": [
+          [
+            [
+              0.0749,
+              0.0179,
+              0.0609,
+              0.0261,
+              0.0749,
+              0.0179,
+              0.0609,
+              0.0261,
+              0.0749,
+              0.0179,
+              0.0609,
+              0.0261
+            ]
+          ]
+        ]
+      }
+    ],
+    "user_constraint_array": [
+      {
+        "uid": 1,
+        "name": "budget",
+        "constraint_type": "raw",
+        "expression": "15446.4 * line('t1_2_c1').capainst + 28962 * line('t1_4_c1').capainst + 7723.2 * line('t1_5_c1').capainst + 7723.2 * line('t2_3_c1').capainst + 15446.4 * line('t2_4_c1').capainst + 7723.2 * line('t2_6_c1').capainst + 7723.2 * line('t3_5_c1').capainst + 7723.2 * line('t4_6_c1').capainst + 331.2923077 * line('d4_41_r').capainst + 179.0769231 * line('d4_49_r').capainst + 179.0769231 * line('d41_42_r').capainst + 328.3076923 * line('d41_45_r').capainst + 179.0769231 * line('d49_410_r').capainst + 194 * line('d5_51_r').capainst + 358.1538462 * line('d5_59_r').capainst + 104.4615385 * line('d51_52_r').capainst + 179.0769231 * line('d51_55_r').capainst + 179.0769231 * line('d59_510_r').capainst + 447.6923077 * line('d44_48_n').capainst + 447.6923077 * line('d47_48_n').capainst + 268.6153846 * line('d412_48_n').capainst + 507.3846154 * line('d411_415_n').capainst + 477.5384615 * line('d414_415_n').capainst + 328.3076923 * line('d54_58_n').capainst + 238.7692308 * line('d57_58_n').capainst + 268.6153846 * line('d512_58_n').capainst + 447.6923077 * line('d511_515_n').capainst + 626.7692308 * line('d514_515_n').capainst + 120000 * generator('w1').capainst <= 25000000.000000, for(stage = 1, block = 1)"
+      }
+    ]
+  }
+}

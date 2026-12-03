@@ -28,6 +28,30 @@ more efficient (see [SDDP Method](sddp.md)).
 | State variables | Handled implicitly (shared LP) | Explicit Benders cuts |
 | Boundary cuts | Supported (optional) | Supported (standard) |
 
+### Objective: AC validation and AC formulations
+
+The monolithic method is the reference for the AC work in progress (see
+the [objectives](distribution-expansion.md#open-auditable-tools-for-a-vad-study) in the distribution-expansion notes):
+
+- **AC validation inside the expansion loop.** After each LP/MIP solve,
+  an AC power flow per block from gtopt's own dispatch runs in parallel
+  on the solver work pool. A representative subset of blocks (peak net
+  demand, solar peak, night) is checked while iterating, and every
+  block for the final validation. Violations come back to the linear
+  model as tightenings (line derates, AC-tangent loss corrections,
+  reactive-support and fault-level requirements on the reserve zones),
+  and the model is re-solved until the plan is AC-feasible.
+- **Endogenous AC formulations.** Selectable network modes beside DC
+  and LinDistFlow: sequential linear programming around the last AC
+  solution, LPAC-style linearised AC with voltage and reactive power,
+  and second-order-cone relaxations where the solver supports them.
+  The full AC power flow on every block stays the acceptance test.
+- **Linearised AC constraints with correct prices** (under study):
+  loss, voltage, reactive and MVA-limit linearisations added to the DC
+  model that support the iterative loop and price those constraints
+  correctly (loss, voltage and reactive components of the nodal
+  prices) without the LP solution being the AC solution.
+
 ---
 
 ## 2. Solver Modes
@@ -222,6 +246,8 @@ into the backend before branch-and-cut:
 | 1 | `round` | Rounding threshold of the dive targets (`threshold`, default 0.5) |
 | 1-3 | `dive` | **Default generator**: relaxation-guided propagation dive, fixed-integer LP verification, elastic / sub-MIP repair (see below) |
 | 2 | `domain_rules` | Legacy power-system commitment repair (`min_up_down`, `commitment_logic`, `peak_injection`); used when `dive.enabled=false` or no flat LP is retained |
+| 3b | `unserved_guard` | Keep the start from shedding load the relaxation serves (default on, see below) |
+| post | `unserved_check` | After the MIP: re-solve at a tighter gap when the gap hides avoidable shedding (default on, see below) |
 | 4 | `scip_repair` | Optional SCIP `completesol` feasibility repair of an UNVERIFIED candidate (requires the SCIP plugin; self-skips when absent or when the dive verified its start) |
 | 5 | `inject` | Hand the start to the backend (`effort`: `solve_fixed` default for a verified dive start, `repair` otherwise; `check_feasibility` / …) |
 
@@ -298,6 +324,102 @@ gap=…%, repair_rounds=…, sub_mip=…)`.  A verified start is injected with
 immune to tolerance noise in the continuous part).  The time spent counts
 against `solver_options.time_limit` like the other MIP-start stages.
 
+#### Unserved-energy guard (`mip_start.unserved_guard`)
+
+A rounded commitment that is short of capacity is still a *feasible* start:
+the shortfall goes to the demand-failure variables.  When its failure cost
+is small next to the objective (a few hours at VoLL in a weekly UC), the
+start lies inside the MIP gap and the solver accepts it at the root, so the
+run reports unserved energy and VoLL prices that a feasible commitment
+avoids (SEM weeks at a 1 % gap, 400-900 MWh shed with 4.8 GW of
+available thermal units off).
+
+With the guard on, the start is built with every penalised served-load
+column floored at its LP-relaxation value (`load ≥ load_relax − tolerance`):
+the start may not shed more than the relaxation does.  The dive's verify /
+repair then commits the units the load needs; the legacy `warmstart`
+candidate gets its own fixed-integer LP check plus elastic repair rounds
+(cells moved by the elastic LP are rounded away from the candidate, then the
+domain rules re-run).  The floors are lifted before injection, so the MIP is
+unchanged.  Battery-charge and pump demands (coupled loads) and demands with
+no failure cost are never floored; a `from_file` replay is never guarded.
+
+| `unserved_guard` field | Default | Meaning |
+|------------------------|---------|---------|
+| `enabled` | `true` | `false` restores the previous start (may shed load) |
+| `drop_on_fail` | `false` | When no start serving the relaxation's load is found: `false` injects the unguarded start, `true` injects nothing |
+| `tolerance` | `1e-6` | Shedding allowed above the relaxation's, per served-load column (raw LP units) |
+| `repair_rounds` | `3` | Elastic repair rounds of the `warmstart` guard |
+
+The log line `MIP-start[guard]: …` reports the floored columns and, on
+failure, the fallback.  The guard bounds the start only; the solver's own
+heuristics can still find a shedding incumbent inside the gap (e.g. an
+end-of-horizon effect).  The post-MIP check below handles that case.
+
+#### Post-MIP unserved-energy check (`mip_start.unserved_check`)
+
+A relative MIP gap stops the solver once the incumbent is within
+`mip_gap × |objective|` of the bound, whatever that incumbent contains.  On
+a weekly UC the objective is large next to the cost of a few hundred MWh at
+VoLL: at `--mip-gap 0.01` the SEM weeks have a gap slack of ~0.5-1 MEUR,
+while 400-1100 MWh at 500 EUR/MWh costs 0.2-0.55 MEUR.  The gap is computed
+on the true cost (it is not an objective dominated by VoLL), so the solver
+is right to stop.  The shedding is still avoidable, because committing more
+units costs less.
+
+The check runs after every MIP solve that ends optimal within its gap, with
+or without an injected start (it is under `mip_start` but does not need
+`mip_start.enabled`).  It measures the unserved energy of the result:
+
+- the shortfall below the LP relaxation's served load, when the MIP-start
+  pipeline solved a relaxation (`relax.check` or `enabled`);
+- all unserved energy (`lmax − load`) otherwise.
+
+Let `C` be its objective cost and `g` the gap the solver used (`mip_gap`,
+or the backend default 1e-4).  When `gap_fraction × C / |objective| < g`,
+the gap could be hiding the shedding.  The MIP is then re-solved from the
+current incumbent (injected as the start) at relative gap
+`max(min_gap, gap_fraction × C / |objective|)`, with `mip_gap_abs`, if set,
+lowered to `gap_fraction × C`.  The result is then within
+`gap_fraction × C` of the optimum, so shedding that a commitment avoids for
+less is removed, and shedding that remains is economic at that tolerance.
+This repeats while it applies, up to `max_rounds` times.  Shedding that
+costs more than the gap slack divided by `gap_fraction` (genuine scarcity)
+never triggers a re-solve.  The MIP's bounds and rows are never changed.
+The re-solves draw from the remaining `time_limit` budget.  If one fails,
+the previous incumbent is restored under the original options.
+
+| `unserved_check` field | Default | Meaning |
+|------------------------|---------|---------|
+| `enabled` | `true` | `false` restores the pre-check behaviour: the MIP result is accepted as returned |
+| `tighten` | `true` | `false` only reports: a warning gives the unserved MWh, its cost and the gap slack |
+| `max_rounds` | `3` | Maximum tightened re-solves |
+| `gap_fraction` | `0.5` | Target absolute gap as a fraction of the shedding cost `C` |
+| `min_gap` | `1e-6` | Floor of the tightened relative gap |
+| `min_unserved` | `1e-3` | Unserved energy below this (MWh) is ignored |
+| `tolerance` | `1e-6` | Shortfall per served-load column ignored (raw LP units) |
+
+Log lines `MIP unserved-check: …` report each round (gap, objective,
+remaining MWh).  `SystemLP::resolve … unserved check: X -> Y MWh` gives the
+summary.  A warning remains when the final result still sheds load inside
+the gap (`tighten=false`, `max_rounds` reached, or a failed re-solve).
+
+Measured on three weeks of the SEM PLEXOS Forecast Model 2024-2032 (SEM
+Committee, [SEM-25-010](https://www.semcommittee.com/publications/sem-25-010-sem-plexos-model-validation-2024-2032-and-backcast-report),
+2025; converted with `plexos2gtopt`),
+`--mip-gap 0.01`, unserved energy in MWh:
+
+| Week (2025) | guard off, check off | guard off, check on | no start, check off | no start, check on | defaults |
+|-------------|---------------------:|--------------------:|--------------------:|-------------------:|---------:|
+| 04-14 | 401.5 | 0 (1 round) | 422.1 | 0 (2 rounds) | 0 |
+| 07-14 | 1092.2 | 0 (3 rounds) | 406.6 | 0 (1 round) | 0 |
+| 10-13 | 566.8 | 0 (2 rounds) | 1518.3 | 0 (1 round) | 0 |
+
+Each removal also lowers the objective (by 0.2-0.7 %).  The "no start"
+columns show the solver's own incumbents shedding inside the gap, which
+the start-side guard cannot prevent.  With the defaults the guard
+already gives a shed-free start and the check does not re-solve.
+
 Three optional files extend the pipeline across runs and tools:
 
 | Field | Direction | Purpose |
@@ -308,6 +430,278 @@ Three optional files extend the pipeline across runs and tools:
 
 MIP starts are supported natively by CPLEX/Gurobi/HiGHS/SCIP/MindOpt;
 cuOpt and CBC buffer the start and replay it at solve time.
+
+### 4.6 AC validation of the DC dispatch (`ac_check`)
+
+A transmission expansion plan from the DC (Kirchhoff) model is a
+dispatch that ignores voltages, reactive power and the real losses.
+`model_options.ac_check = "report"` checks it after the solve of each
+(scene, phase): every (scenario, stage, block) is rebuilt as an AC
+operating point from the same LP solution and solved by Newton–Raphson
+([formulation §5.6 ter](../formulation/mathematical-formulation.md#56-ter-ac-validation-of-the-dc-dispatch)):
+
+1. **P injections** are the LP's own: generation, served load, storage,
+   DC links, read from the bus balance rows, so every element that
+   books energy at a bus is covered without a per-element list;
+2. **Q** from `Demand.qload` (or `power_factor`) scaled by the served
+   share, PQ units at their `power_factor`, bus and line shunts,
+   capacitor banks;
+3. **network** of the block: lines in service and built in that stage
+   (expansion candidates enter with their full impedance once built,
+   as in the fixed-X DC Kirchhoff rows), taps and phase shifters;
+4. **PV buses** from `Generator.vset`, with PV → PQ switching at
+   `qmin`/`qmax` (or the `smax` circle), MATPOWER-style;
+5. **slack**: the AC losses exceed the DC ones; the mismatch is spread
+   over the island's dispatched units by headroom (`ac_check_slack =
+   headroom`, default), by pmax, or left to the slack bus (`single`).
+   Units pushed past their limits are flagged.
+
+**Which blocks.**  `ac_check_blocks = "selected"` (default) checks only
+representative blocks, picked once from the DC dispatch of the first
+solve by `ac_check_block_selectors` (default `peak_net_demand`,
+`solar_peak`, `night` = lowest net demand, one each per (scenario,
+stage); also `peak_demand`, `min_demand`, `max_flow`, `hours`, `uids`;
+ties by block uid).  The log names each block and its reason, and
+`ac_check_selected_blocks_s*_p*.csv` lists them.  A subset is faster,
+but it can miss a binding block (a shoulder hour with a congested
+corridor, a low-voltage hour that is not the net-demand minimum):
+**iterate with the subset; run with `ac_check_blocks = "all"` once
+before reporting results.**  Under `derate`, the derates found on the
+checked blocks stay on them (`ac_check_subset_apply = "checked"`), or
+the tightest Q/rating of each line is extended to every block of its
+stage (`stage`) or of the horizon (`all`), a tightening only.
+
+**Parallelism.**  The blocks run on the solver work pool
+(`make_solver_work_pool`, the LP pools' CPU factor, memory limit and
+CPU-load gate; `ac_check_threads`: 0 = that pool, 1 = sequential, N
+threads), in groups (`ac_check_chunk_mode`, after the SDDP aperture
+chunks): `chunked` (default, `ac_check_chunk_size` blocks; unset:
+K = max(⌈n / (4·threads)⌉, min(8, n)), about four tasks per thread so
+expensive blocks (peaks) balance out, and at least eight blocks so the
+warm-start chain of a task pays off: on ACTIVSg2000 the Newton
+iterations per block fall from 5.1 at K = 1 to 3.3 at K = 8 and 3.0 for
+one chain), `per_scene` (one task per
+(scenario, stage)) or `per_block`.  Tasks are submitted most expensive
+first, by their blocks' Newton iterations in the previous check.
+In a task the blocks go by net load (demand − VRE) on one solver
+workspace, each written to its own result slot; derate updates,
+overload lists, reactive candidates and CSVs are reduced serially in
+block order afterwards.  With a fixed `ac_check_chunk_size` (or
+`per_scene` / `per_block`) the groups are fixed by the case and the
+results are bit-identical for any `ac_check_threads`; the automatic K
+follows the thread count, so the warm-start chains and the results
+then differ within the Newton tolerance.  The
+derate iterations stay sequential around it.
+
+**Newton linear algebra.**  Each task keeps one `acpf::NewtonWorkspace`
+per island: the minimum-degree unknown order, the Jacobian's CSC pattern
+with its assembly scatter map, and a sparse LU from the backend-neutral
+layer `sparse_lu.hpp` (`ac_check_linear_solver`: builtin, KLU, Eigen,
+SuperLU; the last three only in builds configured with
+`-DGTOPT_SPARSE_LU_<NAME>=ON`).  While the structure holds (same buses, adjacency and PV set:
+the blocks of a stage) the pattern is analysed once and every Newton
+iteration refactors with the stored pivot sequence; a PV → PQ switch
+re-analyses, a vanishing pivot re-pivots (or falls back to the dense
+LU; the builtin's pivot test is `ac_check_lu_pivot_mode`, relative to the
+row by default, plus the growth check `ac_check_lu_growth_limit`).  The backends agree to 1e-14 p.u. and give the same Newton
+iterations; `auto` takes the builtin LU, which matched or beat KLU end
+to end on IEEE 118 and ACTIVSg2000 with less memory per thread (numbers
+in planning-options.md).  The report gives, per block, convergence,
+the voltage range and breaches, MVA overloads against `Line.smax` (or
+the MW limit as a flagged fallback), Q-limit hits, AC vs DC losses and
+the slack share of each unit; a horizon summary with the worst blocks
+goes to the log.
+
+`ac_check = "derate"` closes the loop heuristically: the reactive flow
+of each line takes its share of the MVA rating
+($`\lvert f\rvert \le \sqrt{S^2 - Q_{AC}^2}`$), the AC-minus-DC loss is
+booked as a fixed withdrawal at the receiving bus, and the LP is
+re-solved until the limits move less than `ac_check_derate_tolerance`.
+It is a sequential LP on the flow limits, not an AC-OPF: voltage
+limits are reported, not enforced.  After the first re-solve the
+limits move a damped share of the way (`ac_check_derate_damping`); an
+iteration whose LP is infeasible is rolled back to the last solved
+plan, and a loop that hits `ac_check_iterations` logs the remaining gap
+and keeps the last solved plan.  A block where Newton fails is reported
+AC-infeasible (CSV columns `mismatch`, `mismatch_bus`, and `vmin` /
+`vmin_bus` of the best iterate) instead of being skipped silently.
+
+**Derate with expansion.**  With free investment the derated limits
+re-route the expansion every iteration and the loop can oscillate.
+`ac_check_derate_strategy` (30 re-solves at most, damping 0.5):
+
+| Case | `free` | `freeze` (after 2) | `monotone` (default) | `capacity_cuts` |
+|------|--------|--------------------|----------------------|-----------------|
+| `ac_check_garver` | stops, gap 8.6 MW | 10 re-solves | 11 re-solves | stops, gap 8.4 MW |
+| `ac_check_ieee118_tep` | stops, gap 10.1 MW | 12 re-solves | 14 re-solves | stops, gap 1.0 MW |
+| `ac_check_garver_smax` (fixed lines) | — | — | 8 re-solves | — |
+
+`monotone` (a line's derating never shrinks, so its limits only
+tighten) converges and keeps the investment free; `freeze` converges
+by fixing it.
+
+**AC vs DC losses.**  With the default `loss_segments = 1` the LP loss
+of a line is the secant of $`R f^2 / V^2`$ over $`\pm`$`tmax`, so at
+flows well below `tmax` it overstates the loss (≈ 3× on
+`ac_check_garver`, 2× on `ac_check_ieee118_tep`); the AC check reports
+both.  `derate` books the difference (negative then) at the receiving
+bus, so the corrected balance carries the AC loss; it does not add to
+the LP loss.  Use more `loss_segments` (or a `tmax` near the real
+range) for LP losses close to AC.  AC / DC loss ratio:
+
+| Case | 1 segment | 1 seg. + derate `constant` | 1 seg. + `tangent` | 8 segments | 8 seg. + derate |
+|------|-----------|-----------------------------|--------------------|------------|-----------------|
+| `ac_check_garver` | 0.28 | 0.30 (11 it.) | 0.30 (11 it.) | 1.03 | 1.03 (8 it.) |
+| `ac_check_ieee118_tep` | 0.49 | 0.53 (14 it.) | 0.54 (no conv.) | 1.00 | 1.00 (13 it.) |
+
+`ac_check_loss_update = "tangent"` (iterative loss factors, the
+tangent of $`R f^2`$ at the LP flow) cannot correct a secant that is
+steeper than the AC tangent: the factor is clamped at 0 there (a
+negative one rewards flow), so it equals `constant`; with
+`line_losses_mode = none` it does not converge (Garver gap 0.37 MW,
+IEEE 118 8.9 MW in 30) while `constant` does.  Fixing the loss model of
+the DC plan itself (`loss_segments`) is what closes the gap.
+
+Why `tangent` oscillates: its slope (2 L_AC − L_DC)/|f0| is taken at
+the LP flow f0.  With a piecewise LP loss model f0 jumps between LP
+vertices (segment breakpoints) when the slope changes slightly, so the
+target is discontinuous in the applied booking.  The damped step
+(halved on growth, floor 0.05) does not help: on IEEE 300 the step
+reaches 0.05 and the objective still swings by about 1000 \$/h, with a 3 MW
+change after 10 iterations.  `ac_check_loss_update = "loss_factors"`
+takes the slope from the AC point instead (2 r |P| t²/|V_send|² less the
+LP's own slope 2 r |f0|).  That target moves smoothly with the
+dispatch: the same run converges geometrically (max change 191.7 →
+0.15 MW, halving every iteration at step 0.5) to an LMP MAPE of 1.32 %
+against the AC-OPF, against 1.74 % for `tangent`, which has not settled
+([`cases/ac_lmp_ieee300`](../../cases/ac_lmp_ieee300/README.md)).
+Prefer `loss_factors`; `tangent` stays for comparison.
+
+Without LP losses the booking is the whole loss of the line, linear in
+the signed flow: any slope c > 0 makes c·s·f + (L_AC − c|f0|) negative
+at small or reversed flows (phantom generation; on IEEE 300 an LMP of
+−20.7 \$/MWh and an objective below the lossless DC optimum).  Such
+lines book the constant only, and a warning says so when
+`line_losses_mode = none`.
+
+**Built candidates: fixed X.**  An expandable line enters the AC
+network once its installed capacity is above 1e-6 MW, always with its
+own `reactance` / `resistance` / `shunt_q`: modules raise the rating,
+not the admittance, exactly as in the DC Kirchhoff rows.
+
+*Proposal (not implemented): parallel-circuit modules.*  A per-line
+option (e.g. `expansion_impedance = "parallel"`) would treat each
+module as one more identical circuit, so with $n$ built circuits
+$`x = x_1 / n`$, $`r = r_1 / n`$, $`b = n\,b_1`$ and the rating
+$`n\,S_1`$.  In the AC check this is exact (the built $n$ is known).
+In the DC LP the susceptance becomes $`n/x_1`$, which is bilinear in
+($n$, $\theta$); it needs the disjunctive per-circuit form (one flow
+variable and one big-M KVL pair per candidate circuit, integer
+modules) — the candidate-line KVL of `fix/kvl-candidate-lines`
+extended from one to $n$ circuits.  Continuous modules keep the
+fixed-X model.
+
+**Reactive and system-strength calibration** (`ac_check_calibrate`).
+`derate` adjusts flow limits, not reactive support: a block whose
+voltage collapses (no AC solution) or sags below `vmin_pu` stays so.
+The calibration loop gives the LP the reactive and fault-level reserve
+requirements of the reserve zones ([input §3.18](../input-data.md),
+[formulation §5.9](../formulation/mathematical-formulation.md)) and
+sizes them from the AC network; it runs before any derating:
+
+1. solve the LP, run the AC check;
+2. `voltage`: in every block that is AC-infeasible or has a zone bus
+   below its `vmin_pu`, add a virtual SVC (|V| held at `vmin_pu`,
+   unlimited Q) at each flagged zone's pilot bus (`pilot_bus`, else its
+   worst PQ bus) and re-run Newton (if it still fails, SVCs at every
+   breaching PQ bus of the zone).  The SVC output is the deficit
+   $\Delta Q_{z,b}$; the requirement becomes
+   $`\max(Q_{req}, Q_{provided} + \Delta Q + \text{margin})`$ for that
+   block (`ac_check_calibrate_margin`).  $`Q_{provided}`$ counts a
+   provision limited only by its own bound (an existing unit: $`S`$,
+   times $`\min(1, p/p_{min})`$ under the online-share row) at that
+   capability, since its LP value is arbitrary while the requirement is
+   slack, and an investment- or commitment-linked one at its LP value;
+   the result does not depend on the LP solver.  Absorption alike at `vmax_pu`
+   for `reactive_absorb_req`.  A bus counts as breaching more than
+   1e-3 p.u. beyond its limit (the fixed-weight increments approach the
+   limit geometrically).  PV buses, the reference bus and units with
+   nothing built are never pilots, and a source at the reference bus has
+   weight 0.  With `ac_check_calibrate_slack_q` a block with every |V|
+   in band but the slack unit's Q above its qmax is a deficit too: the
+   injection at the zone's weakest bus that brings it back (secant on
+   Newton), repeated only while the excess falls by at least 10 % per
+   pass.  On the first pass the unset effectiveness
+   factors become Q–V sensitivities relative to the pilot bus (B'');
+3. `strength` (first pass): the fault-level contributions of the
+   provisions and the base $S_0$ of the other online synchronous units
+   from the Z-bus of the block (first-order superposition);
+4. re-solve and repeat until no requirement rises, at most
+   `ac_check_iterations` passes.  On a MIP each re-solve first releases
+   the integer columns the post-MIP polish fixed (the previous plan is
+   the MIP start): a raised requirement may need more investment.  Requirements never decrease, so the
+   loop is monotone and cannot oscillate; every change is written to
+   `ac_check_calibration_s*_p*` (Parquet, or CSV with `output_format =
+   csv`; pass, zone, quantity, block, bus,
+   before, after, deficit).
+
+The calibration works on the blocks the check solves: every block under
+`ac_check_blocks = all`, the representative blocks under `selected`
+(the default; a requirement of an unchecked block is not raised).  Its
+power flows run serially from a flat start (an AC-infeasible block is
+sized from the best flat-start iterate), never from a warm or DC start,
+so the result does not depend on `ac_check_cold_start`,
+`ac_check_threads` or the block order.
+While calibrating, an expandable unit holds voltage with the built share
+of its reactive range only (nothing built: a PQ bus), and an expandable
+capacitor bank without `q_step` counts as one step of its built size;
+`ac_check` without `ac_check_calibrate` keeps the earlier treatment.
+A continuous bank (`ac_check_shunt_dispatch = auto`) at a bus a virtual
+SVC holds is used first: the deficit is the SVC's Q beyond the bank's
+range at |V|².
+The calibration solves always run the power flow, also under
+`ac_check_validator = opf` (the virtual SVCs are read from its bus Q).
+
+**Which zones.**  Explicit zones first: zones with a `reactive_req` /
+`reactive_absorb_req` (or `fault_level_req` / `scr_min`) are calibrated
+when they set `auto_calibrate`, and no zone is added.  Otherwise
+`ac_check_calibrate_zones` decides: `reserve` (default) gives every
+existing ReserveZone a calibrated reactive requirement (start 0), its
+provisions reused (each linked generator brings its `qmax`), and
+attaches every capacitor bank without a provision to the zones holding
+its bus (all zones when none does); with no reserve zone in the case —
+or with `system` — one system-wide zone `ac_system` gets a provision per
+generator with reactive data (`vset`, `qmax` or `smax`) and per
+capacitor bank; `explicit` adds nothing.  The added requirements are
+priced at `reserve_shortage_cost`, else `demand_fail_cost`.
+
+Calibration is the planning analogue of the reactive-reserve and
+system-strength requirements system operators impose (see
+[reactive and system-strength reserve](reactive-strength-reserve.md)).
+A tighter alternative, not implemented, is to add AC-feasibility cuts
+(Benders cuts of an AC-OPF subproblem on the investment) instead of
+zonal requirements.
+
+**Validation.**  `tools/ac_check_vs_pandapower.py` solves the
+MATPOWER cases of `pandapower.networks` with pandapower 3.5 (Newton,
+flat start, `tolerance_mva = 1e-11`, `trafo_model = "pi"`, the MATPOWER
+branch model), rebuilds each as a one-block gtopt DC case with the AC
+fields and pandapower's dispatch (slack unit free, `ac_check_slack =
+single`, `ac_check_tolerance = 1e-11`), and compares the AC check:
+
+| Case | Q limits | Buses | Branches | max \|ΔV\| [p.u.] | max \|Δθ\| [rad] | AC − DC slack P, gtopt / pandapower [MW] | Newton it. | Q-limit hits¹ | AC time [ms] |
+|------|----------|-------|----------|------------------|-----------------|-------------------------------------------|------------|---------------|--------------|
+| case14 | off | 14 | 20 | 4.9e-15 | 5.0e-15 | 13.393272 / 13.393272 | 5 | 1 | 0.7 |
+| case14 | on | 14 | 20 | 4.9e-15 | 5.0e-15 | 13.393272 / 13.393272 | 5 | 1 | 0.7 |
+| case57 | off | 57 | 80 | 9.9e-15 | 9.5e-15 | 30.290208 / 30.290208 | 6 | 1 | 4.0 |
+| case57 | on | 57 | 80 | 9.9e-15 | 9.5e-15 | 30.290208 / 30.290208 | 6 | 1 | 4.1 |
+| case118 | off | 118 | 186 | 5.1e-15 | 8.0e-15 | 133.125676 / 133.125676 | 6 | 1 | 6.0 |
+| case118 | on | 118 | 186 | 5.2e-15 | 6.6e-15 | 132.743614 / 132.743614 | 10 | 7 | 10.1 |
+
+¹ PV → PQ switches plus the slack bus's Q outside its unit range (the
+one hit with the limits off).  pandapower's default `trafo_model = "t"`
+adds a small shunt conductance to the off-nominal transformers of
+case118 (0.044 MW of slack), which gtopt's π branch does not model.
 
 ---
 

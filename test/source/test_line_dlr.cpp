@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <functional>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -513,7 +514,21 @@ TEST_CASE("LineDlrSpanMode parses")  // NOLINT
   CHECK(d.span_mode_enum() == LineDlrSpanMode::min);
   d.span_mode = "rows";
   CHECK(d.span_mode_enum() == LineDlrSpanMode::rows);
-  CHECK(dlr_default_span_uid(7, 2) == 7002);
+  CHECK(dlr_default_span_uid(7, 2).value_or(-1) == 7002);
+}
+
+TEST_CASE("DLR default span uid rejects overflow and collisions")  // NOLINT
+{
+  // 1000 · line_uid + position on an int32 Uid: a large (converter-made)
+  // line uid used to overflow (UB) and position 1000 of line 7 collided
+  // with position 0 of line 8.  Both now need an explicit span uid.
+  CHECK(dlr_default_span_uid(2'147'483, 647).value_or(-1) == 2'147'483'647);
+  CHECK_FALSE(dlr_default_span_uid(2'147'483, 648).has_value());
+  CHECK_FALSE(dlr_default_span_uid(3'000'000, 1).has_value());
+  CHECK(dlr_default_span_uid(7, 999).value_or(-1) == 7999);
+  CHECK_FALSE(dlr_default_span_uid(7, 1000).has_value());
+  CHECK_FALSE(dlr_default_span_uid(7, 0).has_value());
+  CHECK_FALSE(dlr_default_span_uid(-1, 1).has_value());
 }
 
 TEST_CASE("DLR single span limits the flow per block (IEEE 738)")  // NOLINT
@@ -2024,6 +2039,33 @@ TEST_CASE("Line limits: each field alone")  // NOLINT
       {
           .name = "security_limit_ba",
           .fn = [](Line& l) { l.security_limit_ba = 100.0; },
+          .reverse = true,
+          .flow = 100.0,
+          .part = pi(Part::security),
+      },
+      // |θ_a − θ_b| ≤ δ: |f| ≤ V²·δ/x = 100 MW (x = 40 Ω), both ways
+      {
+          .name = "angle_max_deg",
+          .fn =
+              [](Line& l)
+          {
+            l.reactance = 40.0;
+            l.angle_max_deg =
+                100.0 * 40.0 / (kV * kV) * 180.0 / std::numbers::pi;
+          },
+          .reverse = false,
+          .flow = 100.0,
+          .part = pi(Part::security),
+      },
+      {
+          .name = "angle_max_deg (B→A)",
+          .fn =
+              [](Line& l)
+          {
+            l.reactance = 40.0;
+            l.angle_max_deg =
+                100.0 * 40.0 / (kV * kV) * 180.0 / std::numbers::pi;
+          },
           .reverse = true,
           .flow = 100.0,
           .part = pi(Part::security),

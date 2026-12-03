@@ -2,7 +2,10 @@
 """CLI: ``gtopt_private_eval RESULTS_DIR [...] --market cl``.
 
 Private-investor (pre-tax, EBIT) evaluation of the projects a gtopt
-expansion plan selected, under a pluggable market model.  Sub-command
+expansion plan selected, under a pluggable market model, with optional
+after-tax, levered (debt) and lifecycle-cost views (``finance.tax``,
+``finance.debt``, ``finance.degradation`` / ``overhauls`` /
+``decommissioning_pct_capex``; all off by default).  Sub-command
 ``gtopt_private_eval capex-trajectory`` prints / applies capex
 trajectories (local base × NREL ATB index); ``gtopt_private_eval
 fuel-trajectory`` does the same for fuel costs (declared base × IEA WEO
@@ -76,6 +79,13 @@ def _print_project(p: ProjectEvaluation) -> None:
         f"private: EBITDA - capex*CRF = {_m(cash.equivalent_annual)} M$/yr"
     )
     print("    bridge: " + ", ".join(f"{k} {_m(v)}" for k, v in p.bridge().items()))
+    inv = cash.totals("investment")
+    if inv:
+        print(
+            "    lifecycle investments (life total, M$): "
+            + ", ".join(f"{k} {_m(v)}" for k, v in inv.items())
+        )
+    _print_tax_debt(p)
     if p.risk is not None:
         rk = p.risk
         print(
@@ -117,11 +127,53 @@ def _print_project(p: ProjectEvaluation) -> None:
         print(f"    {label}: " + ", ".join(f"{k}: {_m(v)}" for k, v in sens.items()))
 
 
+def _print_tax_debt(p: ProjectEvaluation) -> None:
+    """After-tax and levered lines (only when enabled)."""
+    tax, debt = p.cash.tax, p.cash.debt
+    if tax is not None:
+        paid = sum(tax.tax)
+        print(
+            f"    after tax ({_pct(tax.rate)}, {tax.method} {tax.tax_life} y,"
+            f" losses {tax.losses}): NPV {_m(tax.npv)} M$ @ {_pct(tax.wacc)}"
+            f"  IRR {_pct(tax.irr)}  payback {_yrs(tax.payback)} y"
+            f"  tax paid {_m(paid)} M$ (life)"
+        )
+    if debt is not None:
+        eq_npv = debt.equity_npv
+        print(
+            f"    levered ({_m(debt.amount)} M$ debt = "
+            f"{_pct(debt.amount / p.capex if p.capex else None)} of capex,"
+            f" {_pct(debt.rate)}, {debt.tenor} y {debt.repayment}):"
+            f" equity IRR {_pct(debt.equity_irr)}"
+            + (
+                ""
+                if eq_npv is None
+                else f"  equity NPV {_m(eq_npv)} M$ @ {_pct(debt.cost_of_equity)}"
+            )
+            + f"  min DSCR {_ratio(debt.min_dscr)}  avg DSCR"
+            f" {_ratio(debt.avg_dscr)}  interest tax shield"
+            f" {_m(sum(debt.tax_shield))} M$ (life)"
+        )
+
+
+def _headline(rep: EvalReport) -> str:
+    out = "pre-tax EBIT analysis"
+    if any(p.cash.tax is not None for p in rep.projects):
+        out += " + after-tax view"
+    if any(p.cash.debt is not None for p in rep.projects):
+        out += " + levered view"
+    return out
+
+
+def _ratio(v: float | None) -> str:
+    return "-" if v is None else f"{v:.2f}x"
+
+
 def print_report(rep: EvalReport) -> None:
     """Console report of one case under one market."""
     print(
         f"\n== {rep.results_dir}  market={rep.market} ({rep.market_title})"
-        f"\n   pre-tax EBIT analysis; money scaled to one year x{rep.scale:g}; "
+        f"\n   {_headline(rep)}; money scaled to one year x{rep.scale:g}; "
         f"peak demand {rep.peak_demand_mw:,.1f} MW"
     )
     for note in rep.notes:
@@ -138,11 +190,15 @@ def print_report(rep: EvalReport) -> None:
         _print_project(p)
     streams = any(p.streams is not None for p in rep.projects)
     risky = any(p.risk is not None for p in rep.projects)
+    taxed = any(p.cash.tax is not None for p in rep.projects)
+    geared = any(p.cash.debt is not None for p in rep.projects)
     print(
         f"\n  {'project':<22}{'NPV M$':>11}{'IRR':>8}{'payback':>9}"
         f"{'plan profit':>13}{'viable':>8}"
         + (f"{'stream NPV':>12}{'eq. rate':>10}" if streams else "")
         + (f"{'risk NPV':>10}{'CVaR ok':>9}" if risky else "")
+        + (f"{'AT NPV':>10}{'AT IRR':>8}" if taxed else "")
+        + (f"{'eq. IRR':>9}{'min DSCR':>10}" if geared else "")
     )
     for p in rep.projects:
         line = (
@@ -163,6 +219,20 @@ def print_report(rep: EvalReport) -> None:
                 f"{_m(rk.headline):>10}{'yes' if rk.passes_cvar else 'no':>9}"
                 if rk is not None
                 else f"{'-':>10}{'-':>9}"
+            )
+        if taxed:
+            tx = p.cash.tax
+            line += (
+                f"{_m(tx.npv):>10}{_pct(tx.irr):>8}"
+                if tx is not None
+                else f"{'-':>10}{'-':>8}"
+            )
+        if geared:
+            db = p.cash.debt
+            line += (
+                f"{_pct(db.equity_irr):>9}{_ratio(db.min_dscr):>10}"
+                if db is not None
+                else f"{'-':>9}{'-':>10}"
             )
         print(line)
 
@@ -189,6 +259,7 @@ def _write_csv(path: Path, reports: list[EvalReport]) -> None:
                     ebit=y.ebit,
                     ebit_margin=y.ebit_margin,
                 )
+                row.update(_optional_columns(p, y.year))
                 for k in row:
                     if k not in keys:
                         keys.append(k)
@@ -199,6 +270,36 @@ def _write_csv(path: Path, reports: list[EvalReport]) -> None:
         w.writerows(rows)
 
 
+def _optional_columns(p: ProjectEvaluation, year: int) -> dict[str, Any]:
+    """Lifecycle, after-tax and levered columns of one year (when on)."""
+    out: dict[str, Any] = {}
+    row = p.cash.years[year - 1]
+    if row.investment:
+        out.update({f"inv_{k}": v for k, v in row.investment.items()})
+    i = year - 1
+    tax = p.cash.tax
+    if tax is not None:
+        out.update(
+            tax_depreciation=tax.depreciation[i],
+            taxable_income=tax.taxable_income[i],
+            tax=tax.tax[i],
+            loss_carried=tax.loss_carried[i],
+            cash_flow_after_tax=tax.flows[year],
+        )
+    debt = p.cash.debt
+    if debt is not None:
+        out.update(
+            cfads=debt.cfads[i],
+            interest=debt.interest[i],
+            principal=debt.principal[i],
+            debt_service=debt.service[i],
+            debt_balance=debt.balance[i],
+            dscr=debt.dscr[i],
+            equity_flow=debt.equity_flows[year],
+        )
+    return out
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="gtopt_private_eval",
@@ -207,6 +308,23 @@ def build_parser() -> argparse.ArgumentParser:
             "solved gtopt expansion plan under a market model. "
             "Sub-commands: 'capex-trajectory', 'fuel-trajectory' (see "
             "'<sub-command> --help')."
+        ),
+        epilog=(
+            "Optional layers (all off by default; enable in --config or with "
+            "--set): finance.tax.enabled=true (corporate tax, default 27 %%; "
+            "finance.tax.depreciation straight_line|accelerated, "
+            "finance.tax.losses carry_forward|lost|group_relief, "
+            "finance.tax.wacc_after_tax); finance.debt.enabled=true "
+            "(share, tenor, rate, repayment annuity|linear|sculpted, "
+            "target_dscr, cost_of_equity: DSCR and equity IRR); "
+            "finance.degradation.enabled=true (fade_pct_year, augmentation "
+            "none|top_up|schedule), finance.overhauls={YEAR: FRACTION}, "
+            "finance.decommissioning_pct_capex; "
+            "markets.cl.supply_contract.enabled=true (energy_price_usd_mwh, "
+            "capacity_price_usd_kw_month number|node, profile "
+            "flat|load|generation, share|volume_mwh_year|contract_mw, years, "
+            "indexation_pct).  Example: --set finance.tax.enabled=true "
+            "--set finance.debt.enabled=true."
         ),
     )
     p.add_argument("results_dirs", nargs="+", type=Path, help="gtopt output dirs")

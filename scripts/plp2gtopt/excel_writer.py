@@ -25,6 +25,21 @@ import pandas as pd
 _logger = logging.getLogger(__name__)
 
 
+def _put(ws: Any, row: int, column: int, value: Any) -> Any:
+    """Write *value* to ``ws[row, column]`` as data, never as a formula.
+
+    openpyxl stores any string that starts with ``=`` as a formula.  Element
+    names, file paths and option values come from external PLP input, so a
+    name such as ``=HYPERLINK(...)`` would become a live formula in the
+    workbook (formula injection) and igtopt would read the cell back as
+    empty.  Forcing the string type keeps the exact text.
+    """
+    cell = ws.cell(row=row, column=column, value=value)
+    if isinstance(value, str) and value.startswith("="):
+        cell.data_type = "s"
+    return cell
+
+
 def _build_uid_to_name_maps(planning: dict[str, Any]) -> dict[str, dict[str, str]]:
     """Build ``uid:N`` → element-name maps for all arrays in the planning dict.
 
@@ -262,29 +277,29 @@ def _add_intro_sheet(ws: Any, styles: dict[str, Any]) -> None:
     for entry in _INTRO_LINES:
         kind = entry[-1]
         if kind == "TITLE":
-            cell = ws.cell(row=row, column=1, value=entry[0])
+            cell = _put(ws, row, 1, entry[0])
             cell.font = styles["TITLE"]
             ws.merge_cells(f"A{row}:C{row}")
         elif kind == "HEADING":
-            cell = ws.cell(row=row, column=1, value=entry[0])
+            cell = _put(ws, row, 1, entry[0])
             cell.font = styles["HEADING"]
             ws.merge_cells(f"A{row}:C{row}")
         elif kind == "BODY":
-            cell = ws.cell(row=row, column=1, value=entry[0])
+            cell = _put(ws, row, 1, entry[0])
             cell.font = styles["BODY"]
             ws.merge_cells(f"A{row}:C{row}")
         elif kind == "FOOTER":
-            cell = ws.cell(row=row, column=1, value=entry[0])
+            cell = _put(ws, row, 1, entry[0])
             cell.font = styles["FOOTER"]
             ws.merge_cells(f"A{row}:C{row}")
         elif kind == "TABLE_HEADER":
             for col_idx, val in enumerate(entry[:3], start=1):
-                c = ws.cell(row=row, column=col_idx, value=val)
+                c = _put(ws, row, col_idx, val)
                 c.font = styles["TABLE_HEADER_FONT"]
                 c.fill = styles["TABLE_HEADER_FILL"]
         elif kind == "TABLE":
             for col_idx, val in enumerate(entry[:3], start=1):
-                c = ws.cell(row=row, column=col_idx, value=val)
+                c = _put(ws, row, col_idx, val)
                 c.font = styles["BODY"]
                 if row % 2 == 0:
                     c.fill = styles["ALT_ROW"]
@@ -386,16 +401,16 @@ def _add_plpinfo_sheet(
     for row_idx, entry in enumerate(sections, start=1):
         kind = entry[-1]
         if kind == "HEADING":
-            cell = ws.cell(row=row_idx, column=1, value=entry[0])
+            cell = _put(ws, row_idx, 1, entry[0])
             cell.font = styles["HEADING"]
         elif kind == "TABLE_HEADER":
             for col_idx, val in enumerate(entry[:2], start=1):
-                c = ws.cell(row=row_idx, column=col_idx, value=val)
+                c = _put(ws, row_idx, col_idx, val)
                 c.font = styles["TABLE_HEADER_FONT"]
                 c.fill = styles["TABLE_HEADER_FILL"]
         elif kind == "TABLE":
-            ws.cell(row=row_idx, column=1, value=entry[0]).font = styles["BODY"]
-            ws.cell(row=row_idx, column=2, value=entry[1]).font = styles["BODY"]
+            _put(ws, row_idx, 1, entry[0]).font = styles["BODY"]
+            _put(ws, row_idx, 2, entry[1]).font = styles["BODY"]
             if row_idx % 2 == 0:
                 ws.cell(row=row_idx, column=1).fill = styles["ALT_ROW"]
                 ws.cell(row=row_idx, column=2).fill = styles["ALT_ROW"]
@@ -411,14 +426,14 @@ def _add_options_sheet(
 
     # Header row
     for col_idx, header in enumerate(["option", "value", "description"], start=1):
-        c = ws.cell(row=1, column=col_idx, value=header)
+        c = _put(ws, 1, col_idx, header)
         c.font = styles["HEADER_FONT"]
         c.fill = styles["HEADER_FILL"]
 
     pairs = _flatten_options(planning_options)
     for row_idx, (key, val) in enumerate(pairs, start=2):
-        ws.cell(row=row_idx, column=1, value=key)
-        ws.cell(row=row_idx, column=2, value=val)
+        _put(ws, row_idx, 1, key)
+        _put(ws, row_idx, 2, val)
 
     ws.freeze_panes = "A2"
 
@@ -439,7 +454,7 @@ def _add_data_sheet(
 
     # Row 1: header
     for col_idx, col_name in enumerate(cols, start=1):
-        c = ws.cell(row=1, column=col_idx, value=col_name)
+        c = _put(ws, 1, col_idx, col_name)
         c.font = styles["HEADER_FONT"]
         c.fill = styles["HEADER_FILL"]
 
@@ -448,7 +463,7 @@ def _add_data_sheet(
         for col_idx, val in enumerate(row, start=1):
             if val is None or (isinstance(val, float) and pd.isna(val)):
                 continue
-            ws.cell(row=row_idx, column=col_idx, value=val)
+            _put(ws, row_idx, col_idx, val)
 
     # Column widths
     for col_idx, col_name in enumerate(cols, start=1):
@@ -473,7 +488,7 @@ def _add_timeseries_sheet(
 
     # Row 1: header
     for col_idx, col_name in enumerate(cols, start=1):
-        c = ws.cell(row=1, column=col_idx, value=col_name)
+        c = _put(ws, 1, col_idx, col_name)
         c.font = styles["HEADER_FONT"]
         c.fill = styles["HEADER_FILL"]
 
@@ -494,7 +509,7 @@ def _add_timeseries_sheet(
                         continue
             except ImportError:
                 pass
-            ws.cell(row=row_idx, column=col_idx, value=val)
+            _put(ws, row_idx, col_idx, val)
 
     # Column widths
     for col_idx, col_name in enumerate(cols, start=1):

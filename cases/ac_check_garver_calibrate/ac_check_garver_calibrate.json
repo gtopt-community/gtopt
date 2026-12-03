@@ -1,0 +1,566 @@
+{
+ "options": {
+  "output_format": "csv",
+  "output_compression": "uncompressed",
+  "model_options": {
+   "use_single_bus": false,
+   "use_kirchhoff": true,
+   "scale_objective": 1000,
+   "demand_fail_cost": 10000,
+   "ac_check": "report",
+   "ac_check_slack": "headroom",
+   "ac_check_iterations": 10,
+   "ac_check_calibrate": "voltage",
+   "ac_check_shunt_control": true,
+   "loss_segments": 4
+  }
+ },
+ "simulation": {
+  "annual_discount_rate": 0.0,
+  "block_array": [
+   {
+    "uid": 1,
+    "duration": 1000
+   },
+   {
+    "uid": 2,
+    "duration": 4000
+   },
+   {
+    "uid": 3,
+    "duration": 3760
+   },
+   {
+    "uid": 4,
+    "duration": 1000
+   },
+   {
+    "uid": 5,
+    "duration": 4000
+   },
+   {
+    "uid": 6,
+    "duration": 3760
+   }
+  ],
+  "stage_array": [
+   {
+    "uid": 1,
+    "first_block": 0,
+    "count_block": 3
+   },
+   {
+    "uid": 2,
+    "first_block": 3,
+    "count_block": 3
+   }
+  ],
+  "scenario_array": [
+   {
+    "uid": 1,
+    "probability_factor": 1
+   }
+  ]
+ },
+ "system": {
+  "name": "ac_check_garver_calibrate",
+  "bus_array": [
+   {
+    "uid": 1,
+    "name": "b1",
+    "reference_theta": 0,
+    "vmin_pu": 0.95,
+    "vmax_pu": 1.05,
+    "voltage": 230
+   },
+   {
+    "uid": 2,
+    "name": "b2",
+    "vmin_pu": 0.95,
+    "vmax_pu": 1.05,
+    "voltage": 230
+   },
+   {
+    "uid": 3,
+    "name": "b3",
+    "vmin_pu": 0.95,
+    "vmax_pu": 1.05,
+    "voltage": 230
+   },
+   {
+    "uid": 4,
+    "name": "b4",
+    "vmin_pu": 0.95,
+    "vmax_pu": 1.05,
+    "voltage": 230
+   },
+   {
+    "uid": 5,
+    "name": "b5",
+    "vmin_pu": 0.95,
+    "vmax_pu": 1.05,
+    "voltage": 230
+   },
+   {
+    "uid": 6,
+    "name": "b6",
+    "vmin_pu": 0.95,
+    "vmax_pu": 1.05,
+    "voltage": 230
+   }
+  ],
+  "generator_array": [
+   {
+    "uid": 1,
+    "name": "g1",
+    "bus": "b1",
+    "gcost": 40.0,
+    "capacity": 150,
+    "vset": 1.05,
+    "qmin": -45.0,
+    "qmax": 75.0,
+    "smax": 165.0
+   },
+   {
+    "uid": 2,
+    "name": "g3",
+    "bus": "b3",
+    "gcost": 30.0,
+    "capacity": 360,
+    "vset": 1.04,
+    "qmin": -108.0,
+    "qmax": 180.0,
+    "smax": 396.00000000000006
+   },
+   {
+    "uid": 3,
+    "name": "g6",
+    "bus": "b6",
+    "gcost": 15.0,
+    "capacity": 600,
+    "vset": 1.05,
+    "qmin": -180.0,
+    "qmax": 300.0,
+    "smax": 660.0
+   },
+   {
+    "uid": 4,
+    "name": "sc_b4",
+    "bus": "b4",
+    "gcost": 0,
+    "pmax": 0,
+    "capacity": 0,
+    "expcap": 1,
+    "expmod": 200,
+    "capmax": 200,
+    "annual_capcost": 15000,
+    "vset": 1.0,
+    "qmin": -200,
+    "qmax": 200
+   }
+  ],
+  "demand_array": [
+   {
+    "uid": 1,
+    "name": "d1",
+    "bus": "b1",
+    "lmax": [
+     [
+      80.0,
+      64.0,
+      48.0
+     ],
+     [
+      100.0,
+      80.0,
+      60.0
+     ]
+    ],
+    "qload": [
+     [
+      26.4,
+      21.12,
+      15.84
+     ],
+     [
+      33.0,
+      26.4,
+      19.8
+     ]
+    ]
+   },
+   {
+    "uid": 2,
+    "name": "d2",
+    "bus": "b2",
+    "lmax": [
+     [
+      240.0,
+      192.0,
+      144.0
+     ],
+     [
+      300.0,
+      240.0,
+      180.0
+     ]
+    ],
+    "qload": [
+     [
+      79.2,
+      63.36,
+      47.52
+     ],
+     [
+      99.0,
+      79.2,
+      59.4
+     ]
+    ]
+   },
+   {
+    "uid": 3,
+    "name": "d3",
+    "bus": "b3",
+    "lmax": [
+     [
+      40.0,
+      32.0,
+      24.0
+     ],
+     [
+      50.0,
+      40.0,
+      30.0
+     ]
+    ],
+    "qload": [
+     [
+      13.2,
+      10.56,
+      7.92
+     ],
+     [
+      16.5,
+      13.2,
+      9.9
+     ]
+    ]
+   },
+   {
+    "uid": 4,
+    "name": "d4",
+    "bus": "b4",
+    "lmax": [
+     [
+      160.0,
+      128.0,
+      96.0
+     ],
+     [
+      200.0,
+      160.0,
+      120.0
+     ]
+    ],
+    "qload": [
+     [
+      52.8,
+      42.24,
+      31.68
+     ],
+     [
+      66.0,
+      52.8,
+      39.6
+     ]
+    ]
+   },
+   {
+    "uid": 5,
+    "name": "d5",
+    "bus": "b5",
+    "lmax": [
+     [
+      240.0,
+      192.0,
+      144.0
+     ],
+     [
+      300.0,
+      240.0,
+      180.0
+     ]
+    ],
+    "qload": [
+     [
+      79.2,
+      63.36,
+      47.52
+     ],
+     [
+      99.0,
+      79.2,
+      59.4
+     ]
+    ]
+   }
+  ],
+  "line_array": [
+   {
+    "uid": 1,
+    "name": "l1_2",
+    "bus_a": "b1",
+    "bus_b": "b2",
+    "reactance": 211.6,
+    "tmax_ab": 100,
+    "tmax_ba": 100,
+    "capacity": 100,
+    "resistance": 21.16,
+    "shunt_q": 4.0,
+    "voltage": 230,
+    "smax": 100
+   },
+   {
+    "uid": 2,
+    "name": "l1_3",
+    "bus_a": "b1",
+    "bus_b": "b3",
+    "reactance": 201.02,
+    "tmax_ab": 52.0,
+    "tmax_ba": 52.0,
+    "capacity": 52.0,
+    "resistance": 20.102,
+    "shunt_q": 3.8,
+    "voltage": 230,
+    "smax": 52.0
+   },
+   {
+    "uid": 3,
+    "name": "l1_4",
+    "bus_a": "b1",
+    "bus_b": "b4",
+    "reactance": 317.4,
+    "tmax_ab": 80,
+    "tmax_ba": 80,
+    "capacity": 80,
+    "resistance": 31.74,
+    "shunt_q": 6.0,
+    "voltage": 230,
+    "smax": 80
+   },
+   {
+    "uid": 4,
+    "name": "l1_5",
+    "bus_a": "b1",
+    "bus_b": "b5",
+    "reactance": 105.8,
+    "tmax_ab": 100,
+    "tmax_ba": 100,
+    "capacity": 100,
+    "resistance": 10.58,
+    "shunt_q": 2.0,
+    "voltage": 230,
+    "smax": 100
+   },
+   {
+    "uid": 5,
+    "name": "l1_6",
+    "bus_a": "b1",
+    "bus_b": "b6",
+    "reactance": 359.72,
+    "tmax_ab": 78.7,
+    "tmax_ba": 78.7,
+    "capacity": 78.7,
+    "resistance": 35.972,
+    "shunt_q": 6.8,
+    "voltage": 230,
+    "smax": 78.7
+   },
+   {
+    "uid": 6,
+    "name": "l2_3",
+    "bus_a": "b2",
+    "bus_b": "b3",
+    "reactance": 105.8,
+    "tmax_ab": 129.8,
+    "tmax_ba": 129.8,
+    "capacity": 129.8,
+    "resistance": 10.58,
+    "shunt_q": 2.0,
+    "voltage": 230,
+    "smax": 129.8
+   },
+   {
+    "uid": 7,
+    "name": "l2_4",
+    "bus_a": "b2",
+    "bus_b": "b4",
+    "reactance": 211.6,
+    "tmax_ab": 100,
+    "tmax_ba": 100,
+    "capacity": 100,
+    "resistance": 21.16,
+    "shunt_q": 4.0,
+    "voltage": 230,
+    "smax": 100
+   },
+   {
+    "uid": 8,
+    "name": "l2_5",
+    "bus_a": "b2",
+    "bus_b": "b5",
+    "reactance": 163.99,
+    "tmax_ab": 15.8,
+    "tmax_ba": 15.8,
+    "capacity": 15.8,
+    "resistance": 16.399,
+    "shunt_q": 3.1,
+    "voltage": 230,
+    "smax": 15.8
+   },
+   {
+    "uid": 9,
+    "name": "l2_6",
+    "bus_a": "b2",
+    "bus_b": "b6",
+    "reactance": 158.7,
+    "tmax_ab": 188.7,
+    "tmax_ba": 188.7,
+    "capacity": 188.7,
+    "resistance": 15.87,
+    "shunt_q": 3.0,
+    "voltage": 230,
+    "smax": 188.7
+   },
+   {
+    "uid": 10,
+    "name": "l3_4",
+    "bus_a": "b3",
+    "bus_b": "b4",
+    "reactance": 312.11,
+    "tmax_ab": 41.8,
+    "tmax_ba": 41.8,
+    "capacity": 41.8,
+    "resistance": 31.211,
+    "shunt_q": 5.9,
+    "voltage": 230,
+    "smax": 41.8
+   },
+   {
+    "uid": 11,
+    "name": "l3_5",
+    "bus_a": "b3",
+    "bus_b": "b5",
+    "reactance": 105.8,
+    "tmax_ab": 146.8,
+    "tmax_ba": 146.8,
+    "capacity": 146.8,
+    "resistance": 10.58,
+    "shunt_q": 2.0,
+    "voltage": 230,
+    "smax": 146.8
+   },
+   {
+    "uid": 12,
+    "name": "l3_6",
+    "bus_a": "b3",
+    "bus_b": "b6",
+    "reactance": 253.92,
+    "tmax_ab": 94.6,
+    "tmax_ba": 94.6,
+    "capacity": 94.6,
+    "resistance": 25.392,
+    "shunt_q": 4.8,
+    "voltage": 230,
+    "smax": 94.6
+   },
+   {
+    "uid": 13,
+    "name": "l4_5",
+    "bus_a": "b4",
+    "bus_b": "b5",
+    "reactance": 333.27,
+    "tmax_ab": 13.5,
+    "tmax_ba": 13.5,
+    "capacity": 13.5,
+    "resistance": 33.327,
+    "shunt_q": 6.3,
+    "voltage": 230,
+    "smax": 13.5
+   },
+   {
+    "uid": 14,
+    "name": "l4_6",
+    "bus_a": "b4",
+    "bus_b": "b6",
+    "reactance": 158.7,
+    "tmax_ab": 184.5,
+    "tmax_ba": 184.5,
+    "capacity": 184.5,
+    "resistance": 15.87,
+    "shunt_q": 3.0,
+    "voltage": 230,
+    "smax": 184.5
+   },
+   {
+    "uid": 15,
+    "name": "l5_6",
+    "bus_a": "b5",
+    "bus_b": "b6",
+    "reactance": 322.69,
+    "tmax_ab": 98.4,
+    "tmax_ba": 98.4,
+    "capacity": 98.4,
+    "resistance": 32.269,
+    "shunt_q": 6.1,
+    "voltage": 230,
+    "smax": 98.4
+   }
+  ],
+  "capacitor_array": [
+   {
+    "uid": 1,
+    "name": "cap_b2",
+    "bus": "b2",
+    "capacity": 0,
+    "expcap": 1,
+    "expmod": 200,
+    "capmax": 200,
+    "annual_capcost": 3000,
+    "q_step": 10,
+    "vmin_pu": 0.95,
+    "vmax_pu": 1.05,
+    "switched": true
+   },
+   {
+    "uid": 2,
+    "name": "cap_b4",
+    "bus": "b4",
+    "capacity": 0,
+    "expcap": 1,
+    "expmod": 200,
+    "capmax": 200,
+    "annual_capcost": 3000,
+    "q_step": 10,
+    "vmin_pu": 0.95,
+    "vmax_pu": 1.05,
+    "switched": true
+   },
+   {
+    "uid": 3,
+    "name": "cap_b5",
+    "bus": "b5",
+    "capacity": 0,
+    "expcap": 1,
+    "expmod": 200,
+    "capmax": 200,
+    "annual_capcost": 3000,
+    "q_step": 10,
+    "vmin_pu": 0.95,
+    "vmax_pu": 1.05,
+    "switched": true
+   }
+  ]
+ }
+}

@@ -1,0 +1,65 @@
+{
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [
+    {
+      "name": "case.json",
+      "digest": {
+        "sha256": "37b8df1780efb59141dbc0321f1ddc3e396d2503a7bb19c3b74f85c24eca360e"
+      }
+    },
+    {
+      "name": "input/Demand/lmax.csv",
+      "digest": {
+        "sha256": "391947ec25f108847c29d18deafab2c396e21db0f0b9efc9f1aeac3250b19fbc"
+      }
+    }
+  ],
+  "predicateType": "https://github.com/gtopt-community/gtopt/blob/master/docs/design/certification-spec.md#case-credential-v1",
+  "predicate": {
+    "format": "gtopt-case-credential",
+    "format_version": 1,
+    "status": "certified",
+    "certification": {
+      "level": "reviewed",
+      "key_id": "02000074706F7467"
+    },
+    "producer": {
+      "tool": "make_certification_vectors",
+      "version": "1",
+      "git_sha": "",
+      "created_at": "2026-11-30T12:00:00Z",
+      "author": "Test Vector"
+    },
+    "source": {
+      "description": "synthetic one-bus case",
+      "source_hash": ""
+    },
+    "case": {
+      "name": "case",
+      "planning_files": [
+        "case.json"
+      ],
+      "model_options_sha256": ""
+    },
+    "expires_at": "",
+    "inputs": [
+      {
+        "path": "case.json",
+        "role": "planning_json",
+        "size": 771
+      },
+      {
+        "path": "input/Demand/lmax.csv",
+        "role": "input_table",
+        "size": 31
+      }
+    ],
+    "inputs_digest": "18817b9c592e9dbf90a1922e16b813b736f76965a86baa6fc10223b1b3e66a8c",
+    "sums_file": "SHA256SUMS",
+    "lp_fingerprint": {
+      "level": 0,
+      "cells": []
+    },
+    "cuts": []
+  }
+}

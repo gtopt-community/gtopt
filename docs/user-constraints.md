@@ -5,6 +5,20 @@ to the LP formulation. Constraints are expressed in an AMPL-inspired syntax
 that references power system elements and their LP variables, with optional
 domain restrictions over scenarios, stages, and blocks.
 
+**Warning: user constraints can break the LP.**  A user row can bring
+numerical problems (coefficients of very different size, mixed units),
+singularity or degeneracy (rows that repeat or depend on the built-in
+balances) and infeasibility.  Before adding one:
+
+1. write it in physical units and let gtopt scale the columns;
+2. prefer an inequality, and never restate a balance the model has;
+3. make it soft with a `penalty` in the range of the other costs;
+4. test on a small case and check the `LP_QUALITY` lines and kappa.
+
+See
+[User constraints in LP numerics](methods/lp-numerics.md#68-user-constraints)
+for the reasons and a real incident.
+
 ---
 
 ## Table of Contents
@@ -575,7 +589,7 @@ generator('uid:23').generation  -- by UID
 | `converter` | `discharge` | Converter discharging power (MW) |
 | `reservoir` | `volume` | Reservoir water volume (dam³); also accepts `energy`; scaled by energy scale from `variable_scales` |
 | `reservoir` | `extraction` | Water extraction from reservoir (m³/s); scaled by energy scale from `variable_scales` |
-| `reservoir` | `spill` | Reservoir spillway discharge (m³/s); also accepts `drain`; scaled by energy scale from `variable_scales` |
+| `reservoir` | `drain` | Reservoir spillway discharge (m³/s); scaled by energy scale from `variable_scales`. Written `drain` — the resolver rejects `reservoir(...).spill` ("valid attributes are: volume, energy, efin, eini, extraction, drain") |
 | `bus` | `theta` | Voltage angle at bus (radians); also accepts `angle`; scaled by `1/scale_theta` |
 | `waterway` | `flow` | Water flow through waterway (m³/s) |
 | `turbine` | `generation` | Turbine power output (MW) |
@@ -634,7 +648,7 @@ is dimensionally correct.
 |----------|--------------------------------------|---------|
 | `reservoir.volume` / `reservoir.energy` | energy scale (from `variable_scales`) | 1000 |
 | `reservoir.extraction` | flow scale (from `variable_scales`) | 1000 |
-| `reservoir.spill` / `reservoir.drain` | flow scale (from `variable_scales`) | 1000 |
+| `reservoir.drain` | flow scale (from `variable_scales`) | 1000 |
 | `battery.energy` | energy scale (from `variable_scales`) | 1.0 |
 | `battery.spill` / `battery.drain` | flow scale (from `variable_scales`) | 1.0 |
 | `bus.theta` / `bus.angle` | `1 / scale_theta` (θ_LP = scale_theta · θ) | 3·median(X/V²) |
@@ -1217,6 +1231,50 @@ constraint seasonal_limit:
   generator('G1').generation <= pct_elec * seasonal[month];
 ```
 
+#### Stage sets and stage-indexed params
+
+A param can take one value per stage, following AMPL syntax: declare a
+set of stage uids, then give `<stage uid> <value>` pairs for the param
+over that set.
+
+```pampl
+set FORCED_STAGES within stage := 2 5 6;
+
+param forced_flow{FORCED_STAGES} := 2 40.0  5 35.5  6 0;
+param cap{FORCED_STAGES} default 100 := 5 80;   # other stages -> 100
+
+constraint toro_cap:
+  generator('ELTORO').generation <= cap;
+```
+
+The grammar is:
+
+```text
+set_stmt     := 'set' IDENT 'within' 'stage' ':=' INTEGER* ';'
+indexed_param:= 'param' IDENT '{' SET_IDENT '}' ['default' VALUE_EXPR]
+                ':=' (INTEGER NUMBER)* ';'
+```
+
+- The elements are separated by whitespace and/or commas, as in an AMPL
+  data section.  Data values are numeric literals.
+- `within stage` is required.  It states that the elements are stage
+  uids.  Stage is the only axis supported.
+- A constraint refers to the param by its bare name (`cap` above).  On
+  each stage it resolves to that stage's entry.  A stage that has no
+  entry takes the `default` value.  If there is no `default`, the LP
+  build stops with an error that names the param and the stage.
+- The parser rejects the following: an undeclared set; a set without
+  `within stage`; a key that is not a member of the set; duplicate keys
+  or elements; a missing value; a set whose name is already used by a
+  set or param; and an indexed param whose name is already used.
+- A monthly or stage-indexed param has no single value, so another
+  param's value expression (`param q = p * 2;`) cannot use it.
+- Numeric literals may use an exponent (`1e-05`), here and in every
+  other PAMPL value.
+- In JSON, a stage-indexed param is
+  `{"name": "cap", "value": 100, "stage_uids": [5], "stage_values": [80]}`.
+  Here `value` is the default.
+
 Optional header clauses go between the name (or description) and the
 colon, in any order:
 
@@ -1509,6 +1567,89 @@ the parse-time `Parse error at column N` reports above.
 > DO get their own columns through recursive parsing, so failures
 > inside a wrapper still surface a source location pointing at the
 > exact inner ref.
+
+### Limits and validation
+
+PAMPL files and user-constraint expressions can come from third parties
+(converters, shared cases, the GUI, the web service), so both parsers
+treat them as untrusted input.  Every resource an input can make them
+consume is bounded, and inputs that would parse into a wrong LP are
+rejected with a diagnostic.
+
+**Limits** (`options.sanity_options.pampl_limits`, all optional):
+
+| Field                        | Default    | Bounds                                                     |
+|------------------------------|------------|------------------------------------------------------------|
+| `enable`                     | `true`     | master switch of the limits and checks below               |
+| `max_file_bytes`             | 67108864   | size of a `.pampl` file (checked before it is read)        |
+| `max_statements`             | 1000000    | constraints + params + sets + var names per file           |
+| `max_expression_tokens`      | 1000000    | tokens of one constraint expression                        |
+| `max_nesting_depth`          | 256        | parentheses, unary signs, `abs`/`min`/`max`/`if`/`sum` bodies, param value expressions (clamped to 1..1024) |
+| `max_identifier_length`      | 256        | param, set, var, constraint and attribute names            |
+| `max_string_length`          | 4096       | quoted element names and descriptions [bytes]              |
+| `max_expansion_size`         | 1000000    | entries of an index range (`1..N`), an `if ... in {a..b}` set, a stage set, a coefficient profile `[...]` and an `rhs [...]` list (clamped to 10000000) |
+| `max_abs_value`              | 1e15       | absolute value of a literal, a folded coefficient, an RHS or range bound, a param value or a penalty |
+| `reject_reserved_names`      | `true`     | a param / set / var may not be named after a keyword (`sum`, `for`, `if`, `in`, `all`, `month`, ...), a PAMPL keyword (`param`, `penalty`, `rhs`, ...), an element type (`generator`, ...) or a singleton class (`stage`, `block`, `options`, `system`) |
+| `reject_trivial_constraints` | `true`     | a constraint without any variable or param term (`0 >= 1`, always true or always false) and a range whose lower bound exceeds its upper bound |
+| `require_utf8`               | `true`     | the whole file (strings, comments) must be valid UTF-8     |
+
+A non-positive size value means the default.  `enable = false` restores
+the unbounded pre-hardening behaviour, except for the guards whose
+absence is a crash or a poisoned LP, which are always on:
+
+- the nesting-depth cap (256, or `max_nesting_depth` up to 1024): the
+  parsers are recursive and the stack must stay bounded;
+- the expansion cap of 10000000 entries (`hard_max_expansion_size`):
+  a range such as `0..2147483647` is a few bytes of input and must not
+  allocate gigabytes;
+- NaN and Inf: a product, quotient or param value that overflows
+  (`1e200 * 1e200`), and a division by zero in a param value, are
+  errors;
+- input after a complete constraint (`x = 1 = 2`, `x <= 5 y`,
+  `x <= 5, foo`) is an error instead of being dropped;
+- a `;` inside a comment or a quoted name no longer ends a statement
+  (`x <= 10 # old; y <= 3` used to turn the commented-out text into a
+  live constraint);
+- duplicate params (any kind), duplicate constraint names and a
+  `constraint NAME: ;` without an expression are errors inside one file;
+- comma-separated `[...]` lists (`rhs`, `[month]`) need their commas
+  (`rhs [40 -10 60]` used to read as `[30, 60]`);
+- a `penalty` is a finite cost `>= 0` (a negative one used to make the
+  constraint hard silently);
+- control characters (NUL, ESC, newline, ...) inside a quoted string are
+  errors, and diagnostics never echo a raw control byte (no terminal
+  escape injection through an error message);
+- a UTF-8 byte-order mark at the start of a file is skipped.
+
+With `enable = true` (the default) `load_user_constraints` also rejects
+a param that a second PAMPL file (or the JSON `user_param_array`)
+already defines: previously the LP silently read the last definition.
+
+**Diagnostics.**  A PAMPL error is a `gtopt::PamplParseError` (derived
+from `std::invalid_argument`) whose `what()` reads
+
+```text
+PAMPL error at cases/x/agreements.pampl:42:17: constraint 'c3': unexpected 'junk' after the end of the constraint (hint: ...)
+```
+
+with the 1-based line and column (bytes) of the offending token; the
+parts are available as `line()`, `column()` and `message()`.  With
+`enable = true` the expression of every *active* constraint is parsed
+while the file is read, so an expression error carries the file
+location too (inactive constraints are never built and are not
+validated).
+
+The Python checker `gtopt_check_pampl` applies the same limits with the
+same defaults (check id `limits`), so a file it passes is not rejected
+by gtopt for a limit.
+
+Example (raise the file size cap, keep everything else):
+
+```json
+"options": {
+  "sanity_options": {"pampl_limits": {"max_file_bytes": 268435456}}
+}
+```
 
 ---
 

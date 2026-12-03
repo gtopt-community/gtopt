@@ -15,23 +15,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.numeric import float_or, int_or
+
 
 def _strip(value: str) -> str:
     return value.strip().strip('"').strip("'")
 
 
 def _float_or(value: str, default: float = 0.0) -> float:
-    try:
-        return float(_strip(value))
-    except (TypeError, ValueError):
-        return default
+    return float_or(_strip(value), default)
 
 
 def _int_or(value: str, default: int = 0) -> int:
-    try:
-        return int(float(_strip(value)))
-    except (TypeError, ValueError):
-        return default
+    return int_or(_strip(value), default)
 
 
 @dataclass

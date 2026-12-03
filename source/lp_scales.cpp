@@ -39,6 +39,7 @@
 #include <gtopt/lp_matrix_enums.hpp>
 #include <gtopt/lp_scales.hpp>
 #include <gtopt/overload.hpp>
+#include <gtopt/path_sandbox_arrow.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/unit_registry.hpp>
 #include <parquet/arrow/writer.h>
@@ -143,19 +144,21 @@ template<std::ranges::input_range... Rs>
       numerics.matrix_max_col = li.lp_stats_max_col_name();
     }
   }
-  numerics.row_types = li.lp_row_type_stats()
-      | std::views::transform(
-                           [](const auto& e)
-                           {
-                             return LpScalesRowType {
-                                 .type = e.type,
-                                 .count = e.count,
-                                 .nnz = e.nnz,
-                                 .min_abs = e.min_abs,
-                                 .max_abs = e.max_abs,
-                             };
-                           })
-      | std::ranges::to<std::vector>();
+  // Call form of std::ranges::to, not the pipe form: clang 22 with
+  // libstdc++ 14 rejects `| std::ranges::to<...>()` (solver_registry.cpp).
+  numerics.row_types =
+      std::ranges::to<std::vector>(li.lp_row_type_stats()
+                                   | std::views::transform(
+                                       [](const auto& e)
+                                       {
+                                         return LpScalesRowType {
+                                             .type = e.type,
+                                             .count = e.count,
+                                             .nnz = e.nnz,
+                                             .min_abs = e.min_abs,
+                                             .max_abs = e.max_abs,
+                                         };
+                                       }));
   return numerics;
 }
 
@@ -183,7 +186,7 @@ template<typename Builder, typename T>
 [[nodiscard]] auto write_parquet(const arrow::Table& table,
                                  const std::string& path) -> arrow::Status
 {
-  ARROW_ASSIGN_OR_RAISE(auto out, arrow::io::FileOutputStream::Open(path));
+  ARROW_ASSIGN_OR_RAISE(auto out, sandbox_open_output(path));
   parquet::WriterProperties::Builder props;
   props.compression(parquet::Compression::ZSTD);
   props.disable_statistics();
@@ -327,7 +330,7 @@ template<typename Builder, typename T>
     return {};
   }
   std::error_code ec;
-  std::filesystem::create_directories(path.parent_path(), ec);
+  sandbox_create_directories(path.parent_path(), ec);
   if (ec) {
     return std::unexpected(
         file_io_error(std::format("lp_scales: cannot create directory '{}': {}",
@@ -644,7 +647,7 @@ std::expected<std::string, Error> write_lp_scales(const SystemLP& system,
 
     bool written = false;
     {
-      std::ofstream out(fs_path, std::ios::binary | std::ios::trunc);
+      auto out = sandbox_ofstream(fs_path, std::ios::binary | std::ios::trunc);
       if (out) {
         out.write(json.data(), static_cast<std::streamsize>(json.size()));
         out.close();

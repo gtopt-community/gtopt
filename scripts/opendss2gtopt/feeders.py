@@ -11,9 +11,9 @@ download.
 
 from __future__ import annotations
 
-import os
-import urllib.request
 from pathlib import Path
+
+from gtopt_shared.download import download_to, offline, user_cache_dir
 
 BASE_URL = (
     "https://raw.githubusercontent.com/dss-extensions/electricdss-tst/master/"
@@ -50,16 +50,11 @@ _SHARED = ("IEEELineCodes.DSS",)
 
 def cache_dir() -> Path:
     """Directory holding (or receiving) the feeder scripts."""
-    env = os.environ.get("GTOPT_OPENDSS_FEEDERS")
-    if env:
-        return Path(env)
-    return Path.home() / ".cache" / "gtopt" / "opendss-feeders"
+    return user_cache_dir("opendss-feeders", "GTOPT_OPENDSS_FEEDERS")
 
 
 def _download(url: str, dest: Path) -> None:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    with urllib.request.urlopen(url, timeout=60) as resp:  # noqa: S310
-        dest.write_bytes(resp.read())
+    download_to(url, dest)
 
 
 def feeder_path(name: str, *, download: bool = True) -> Path | None:
@@ -71,7 +66,7 @@ def feeder_path(name: str, *, download: bool = True) -> Path | None:
     wanted = [root / sub / f for f in files] + [root / f for f in _SHARED]
     missing = [p for p in wanted if not p.is_file()]
     if missing:
-        if not download or os.environ.get("GTOPT_OFFLINE") == "1":
+        if not download or offline():
             return None
         try:
             for p in missing:

@@ -40,6 +40,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -554,4 +555,28 @@ TEST_CASE("Gurobi get_basis/set_basis round-trip warm-starts")  // NOLINT
     lp3.load_into(*other);
     CHECK_FALSE(other->set_basis(*captured));
   }
+}
+
+TEST_CASE(  // NOLINT
+    "Gurobi add_sos2 failure keeps the SOS bookkeeping equal to the model")
+{
+  // A failing GRBaddsos (column 99 does not exist) must not leave the set
+  // in the backend's list: the next relax_all_integers would GRBdelsos a
+  // set the model does not have and throw.
+  auto backend = make_gurobi_or_skip();
+  if (!backend) {
+    return;
+  }
+  const GurobiTrivialLP3 lp3 {backend->infinity()};
+  lp3.load_into(*backend);
+  const std::array<int, 2> bad {
+      0,
+      99,
+  };
+  CHECK_THROWS(backend->add_sos2(bad));
+  CHECK_NOTHROW(std::ignore = backend->relax_all_integers());
+  CHECK_NOTHROW(std::ignore = backend->restore_integers({}));
+  backend->initial_solve();
+  REQUIRE(backend->is_proven_optimal());
+  CHECK(backend->obj_value() == doctest::Approx(3.0));
 }

@@ -73,6 +73,11 @@ include(cmake/tools.cmake)
 # ---- Hardening flags (no-op when already included by all/) ----
 include(Hardening)
 
+# Sealed build (GTOPT_SEALED / GTOPT_STATIC_BUILD, default OFF; must
+# precede every find_package / find_library so a static build picks
+# static archives).
+include(SealedBuild)
+
 include(cmake/ClangFormat.cmake)
 
 # ---- Install git pre-commit hook (auto-formats staged C/C++ files) ----
@@ -107,25 +112,38 @@ endif()
 # NOTE: do NOT add EXCLUDE_FROM_ALL here.  Installing a target that is marked
 # EXCLUDE_FROM_ALL is undefined behaviour in CMake, and in practice it silently
 # DROPS spdlog's own SPDLOG_INSTALL rule — so the installed bin/gtopt and the
-# dlopen'd plugins end up with a DT_NEEDED on libspdlog.so.1.15 that nothing
+# dlopen'd plugins end up with a DT_NEEDED on libspdlog.so.1.17 that nothing
 # ships (broken `ldd` on a clean machine).  The core always links spdlog, so
 # the exclusion would save nothing anyway.  Keep it in the default ALL target so
 # its install rule fires and the shared library lands in <prefix>/lib.
 set(_gtopt_save_cpm_local "${CPM_USE_LOCAL_PACKAGES}")
 set(CPM_USE_LOCAL_PACKAGES OFF)
+# A sealed static build links spdlog statically (PIC from source; its
+# built-in solvers share it.  A verified site plugin built against a shared
+# spdlog logs through its own registry: cosmetic, not a correctness issue).
+if(GTOPT_STATIC_BUILD)
+  set(_gtopt_spdlog_shared OFF)
+else()
+  set(_gtopt_spdlog_shared ON)
+endif()
 CPMAddPackage(
   NAME spdlog
   GITHUB_REPOSITORY gabime/spdlog
-  VERSION 1.15.0
+  VERSION 1.17.0
   # Dependencies are pinned by commit (tags can move); keep the tag name
   # in the comment when bumping.
-  GIT_TAG 8e5613379f5140fefb0b60412fbf1f5406e7c7f8 # v1.15.0
-  OPTIONS "SPDLOG_USE_STD_FORMAT 1" "SPDLOG_INSTALL YES" "SPDLOG_BUILD_SHARED ON"
+  GIT_TAG 79524ddd08a4ec981b7fea76afd08ee05f83755d # v1.17.0
+  OPTIONS "SPDLOG_USE_STD_FORMAT 1" "SPDLOG_INSTALL YES"
+          "SPDLOG_BUILD_SHARED ${_gtopt_spdlog_shared}"
   SYSTEM YES
 )
 set(CPM_USE_LOCAL_PACKAGES "${_gtopt_save_cpm_local}")
 unset(_gtopt_save_cpm_local)
 
+# daw_json_link stays at 3.31.0: 3.36+ (3.38.1 checked, #686) mis-parses a
+# cached variant real with a long significand in zero-terminated
+# (std::string) input -- "0.00089999999999999998" -> 0.9 (audit D-15).  A
+# bump must pass test/source/test_json_real_parse_exact.cpp.
 CPMAddPackage(
   NAME daw
   GITHUB_REPOSITORY beached/daw_json_link
@@ -204,6 +222,44 @@ CPMAddPackage(
   EXCLUDE_FROM_ALL YES
 )
 
+# xxHash (BSD-2-Clause), header-only: XXH3-64 integrity checksum of the
+# in-memory LP snapshots (sddp_options.memory_checksum).  Pinned by commit
+# like every CPM dependency and used with XXH_INLINE_ALL in
+# source/memory_compress.cpp only, so there is no system package to
+# install on any host / CI image and no runtime library.  It only hashes
+# gtopt's own in-memory bytes (no external input), hence no dep-audit row.
+CPMAddPackage(
+  NAME xxhash
+  GITHUB_REPOSITORY Cyan4973/xxHash
+  VERSION 0.8.3
+  GIT_TAG e626a72bc2321cd320e953a0ccf1584cad60f363 # v0.8.3
+  DOWNLOAD_ONLY YES
+)
+if(NOT EXISTS "${xxhash_SOURCE_DIR}/xxhash.h")
+  message(FATAL_ERROR "xxHash: xxhash.h not found in '${xxhash_SOURCE_DIR}'")
+endif()
+
+# Runtime CPU dispatch of XXH3 (xxHash's xxh_x86dispatch.c, compiled via
+# source/xxhash_x86dispatch.cpp): picks AVX512 / AVX2 / SSE2 by CPUID at
+# load time with per-function target attributes, so no -march is needed
+# and the binary still runs on baseline x86-64 (falls back to SSE2).
+# Same hash value on every path.  x86-64 only: elsewhere (aarch64 NEON)
+# the vector path is chosen at compile time and the option is ignored.
+option(GTOPT_XXHASH_DISPATCH
+       "XXH3 memory checksum: runtime AVX2/AVX512 dispatch on x86-64" ON)
+set(GTOPT_XXHASH_DISPATCH_ACTIVE OFF)
+if(GTOPT_XXHASH_DISPATCH
+   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64)$")
+  if(NOT EXISTS "${xxhash_SOURCE_DIR}/xxh_x86dispatch.c")
+    message(FATAL_ERROR
+      "xxHash: xxh_x86dispatch.c not found in '${xxhash_SOURCE_DIR}'")
+  endif()
+  set(GTOPT_XXHASH_DISPATCH_ACTIVE ON)
+endif()
+message(STATUS "xxHash XXH3 runtime dispatch: ${GTOPT_XXHASH_DISPATCH_ACTIVE} "
+               "(GTOPT_XXHASH_DISPATCH=${GTOPT_XXHASH_DISPATCH}, "
+               "${CMAKE_SYSTEM_PROCESSOR})")
+
 # ---- Solver configuration ----
 # COIN_ROOT_DIR, CPLEX_ROOT_DIR, COIN_SOLVER, and CMAKE_MODULE_PATH are
 # all managed inside cmake_local/Solver.cmake.
@@ -211,8 +267,10 @@ include(cmake_local/Solver.cmake)
 
 # ---- External packages ----
 
-find_package(Arrow REQUIRED)
-find_package(Parquet REQUIRED)
+# Arrow/Parquet at the audited major (tools/dep_audit.lock): any other
+# version fails the configure unless -DGTOPT_ALLOW_UNPINNED_ARROW=ON.
+include(cmake_local/ArrowPin.cmake)
+gtopt_find_pinned_arrow()
 
 # Hard-require snappy support in the Arrow build that gtopt links to.
 # Snappy is the parquet spec default codec — any parquet file produced
@@ -275,6 +333,66 @@ else()
   endif()
 endif()
 
+# ---- libsodium (required): Ed25519 verification of signed run policies ----
+# `--policy FILE` / `integrity_options.policy_file` verify a minisign
+# signature of the approver before solving (docs/design/integrity.md,
+# section 6).  gtopt only verifies; it never signs.
+# Install: `apt install libsodium-dev` (Ubuntu/Debian).
+if(PkgConfig_FOUND)
+  pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium>=1.0.18)
+else()
+  find_library(SODIUM_LIBRARY NAMES sodium)
+  find_path(SODIUM_INCLUDE_DIR NAMES sodium.h)
+  if(NOT SODIUM_LIBRARY OR NOT SODIUM_INCLUDE_DIR)
+    message(FATAL_ERROR
+      "libsodium not found.  Install libsodium-dev (required: Ed25519 "
+      "verification of signed run policies).")
+  endif()
+  set(SODIUM_FOUND TRUE)
+endif()
+
+# ---- Trusted policy public key(s), compiled into the binary ----
+# The key that signed run policies are verified against.  Never read from
+# the case directory, `.gtopt.conf` or the environment; a root-owned
+# `/etc/gtopt/policy.pub` may replace it at run time (docs/security.md).
+#   -DGTOPT_POLICY_PUBKEY_FILE=approver.pub   minisign public key file
+#                                             (several keys = rotation)
+#   -DGTOPT_POLICY_PUBKEY="RWQ..."            base64 key line(s), ';'-separated
+# Empty (default): no compiled-in key, so `--policy` needs /etc/gtopt/policy.pub.
+set(GTOPT_POLICY_PUBKEY "" CACHE STRING
+    "Trusted minisign public key line(s) for signed run policies (';'-separated)")
+set(GTOPT_POLICY_PUBKEY_FILE "" CACHE FILEPATH
+    "minisign public key file compiled in as the trusted run-policy key")
+set(_gtopt_policy_keys "")
+if(GTOPT_POLICY_PUBKEY)
+  string(REPLACE ";" " " _gtopt_policy_keys "${GTOPT_POLICY_PUBKEY}")
+endif()
+if(GTOPT_POLICY_PUBKEY_FILE)
+  if(NOT EXISTS "${GTOPT_POLICY_PUBKEY_FILE}")
+    message(FATAL_ERROR
+      "GTOPT_POLICY_PUBKEY_FILE '${GTOPT_POLICY_PUBKEY_FILE}' does not exist")
+  endif()
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+               "${GTOPT_POLICY_PUBKEY_FILE}")
+  file(STRINGS "${GTOPT_POLICY_PUBKEY_FILE}" _gtopt_policy_key_lines
+       REGEX "^RW[A-Za-z0-9+/=]+$")
+  foreach(_line IN LISTS _gtopt_policy_key_lines)
+    if(_gtopt_policy_keys)
+      string(APPEND _gtopt_policy_keys " ")
+    endif()
+    string(APPEND _gtopt_policy_keys "${_line}")
+  endforeach()
+endif()
+if(NOT _gtopt_policy_keys MATCHES "^[A-Za-z0-9+/= ]*$")
+  message(FATAL_ERROR "GTOPT_POLICY_PUBKEY: only base64 key lines are allowed")
+endif()
+set(GTOPT_POLICY_PUBKEYS_VALUE "${_gtopt_policy_keys}")
+if(GTOPT_POLICY_PUBKEYS_VALUE)
+  message(STATUS "gtopt: compiled-in run-policy key(s): yes")
+else()
+  message(STATUS "gtopt: compiled-in run-policy key(s): none")
+endif()
+
 # ---- Add source files ----
 
 file(GLOB_RECURSE headers CONFIGURE_DEPENDS
@@ -327,6 +445,106 @@ configure_file(
 list(APPEND headers
      "${CMAKE_CURRENT_BINARY_DIR}/generated/gtopt/units_builtin.hpp")
 
+# ---- SI unit catalog: same wiring, compiled in ----
+# Bakes `share/gtopt/units_catalog.json` into `gtopt::units::UnitCatalog::
+# instance()` (`source/units.cpp`).  The runtime catalog never reads a
+# file; `$GTOPT_UNITS_CATALOG_FILE` is honoured by the test loader only.
+set(GTOPT_UNITS_CATALOG_SOURCE_PATH
+    "${CMAKE_CURRENT_SOURCE_DIR}/share/gtopt/units_catalog.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+             "${GTOPT_UNITS_CATALOG_SOURCE_PATH}")
+file(READ "${GTOPT_UNITS_CATALOG_SOURCE_PATH}"
+     GTOPT_UNITS_CATALOG_JSON_CONTENT)
+configure_file(
+  "${CMAKE_CURRENT_SOURCE_DIR}/include/gtopt/units_catalog_builtin.hpp.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/generated/gtopt/units_catalog_builtin.hpp"
+  @ONLY
+)
+list(APPEND headers
+     "${CMAKE_CURRENT_BINARY_DIR}/generated/gtopt/units_catalog_builtin.hpp")
+# ---- Built-in option defaults file ----
+# `share/gtopt/gtopt-defaults.conf` holds the value of every built-in
+# option default (INI, same dialect as .gtopt.conf; schema in
+# include/gtopt/*_defaults.hpp).  The binary reads it at run time from a
+# path fixed here: `<bindir>/<relpath>` of the install, or the build
+# tree's copy for executables inside this build directory.  Its SHA-256
+# is compiled in and a mismatching file is refused (see
+# include/gtopt/builtin_defaults.hpp).  An edit of the source file re-runs
+# configure, which refreshes the copy and the hash.
+set(GTOPT_DEFAULTS_SOURCE_PATH
+    "${CMAKE_CURRENT_SOURCE_DIR}/share/gtopt/gtopt-defaults.conf")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+             "${GTOPT_DEFAULTS_SOURCE_PATH}")
+# Cached so the standalone / test projects (siblings of this one) see
+# them (install-layout test, standalone/CMakeLists.txt).
+set(GTOPT_DEFAULTS_BUILD_ROOT "${CMAKE_BINARY_DIR}" CACHE INTERNAL
+    "Build root whose executables may read the build-tree defaults file")
+set(GTOPT_DEFAULTS_BUILD_FILE
+    "${CMAKE_BINARY_DIR}/share/gtopt/gtopt-defaults.conf" CACHE INTERNAL
+    "Build-tree copy of share/gtopt/gtopt-defaults.conf")
+configure_file("${GTOPT_DEFAULTS_SOURCE_PATH}" "${GTOPT_DEFAULTS_BUILD_FILE}"
+               COPYONLY)
+file(SHA256 "${GTOPT_DEFAULTS_SOURCE_PATH}" GTOPT_DEFAULTS_SHA256)
+file(RELATIVE_PATH GTOPT_DEFAULTS_INSTALL_RELPATH
+     "/gtopt-prefix/${CMAKE_INSTALL_BINDIR}"
+     "/gtopt-prefix/${CMAKE_INSTALL_DATADIR}/gtopt/gtopt-defaults.conf")
+# Install marker (security_checks = auto): written ONLY by the install
+# step, at <datadir>/gtopt/gtopt-installed.  Its build-tree source lives
+# outside share/, so neither a build tree nor a copy of one ever has the
+# file at the install-relative path the binary checks
+# (include/gtopt/security_checks.hpp).
+file(RELATIVE_PATH GTOPT_INSTALL_MARKER_RELPATH
+     "/gtopt-prefix/${CMAKE_INSTALL_BINDIR}"
+     "/gtopt-prefix/${CMAKE_INSTALL_DATADIR}/gtopt/gtopt-installed")
+set(_gtopt_install_marker_src
+    "${CMAKE_CURRENT_BINARY_DIR}/install-only/gtopt-installed")
+file(WRITE "${_gtopt_install_marker_src}"
+     "# gtopt install marker (written by cmake --install).  Its presence\n"
+     "# makes security_checks=auto run the full (costly) integrity checks.\n"
+     "gtopt ${PROJECT_VERSION}\n")
+install(FILES "${_gtopt_install_marker_src}"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/gtopt"
+        PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ)
+# Install manifest: <datadir>/gtopt/install-manifest.json, written
+# by the install step of the standalone binary (WriteInstallManifest.cmake)
+# after the binary and the plugins are in place.  `--verify-binary` and
+# security_checks = full compare the running binary and the plugins with it.
+file(RELATIVE_PATH GTOPT_INSTALL_MANIFEST_RELPATH
+     "/gtopt-prefix/${CMAKE_INSTALL_BINDIR}"
+     "/gtopt-prefix/${CMAKE_INSTALL_DATADIR}/gtopt/install-manifest.json")
+set(GTOPT_INSTALL_MANIFEST_VERSION "${PROJECT_VERSION}${GTOPT_VERSION_SUFFIX}"
+    CACHE INTERNAL "Version recorded in the install manifest")
+set(GTOPT_INSTALL_SIGN_KEY "" CACHE FILEPATH
+    "Unencrypted minisign release key that signs the install manifest at "
+    "install time (also $GTOPT_INSTALL_SIGN_KEY); empty = unsigned")
+# Build provenance: the dependencies gtopt is built against, recorded
+# in the install manifest as SLSA resolvedDependencies (cmake_local/
+# Provenance.cmake); the solver plugins record theirs in plugins/.
+include(cmake_local/Provenance.cmake)
+foreach(_gtopt_cpm IN ITEMS spdlog daw daw_header_libraries daw_utf_range
+                            strong_type xxhash)
+  gtopt_provenance_dependency(${_gtopt_cpm}
+                              SOURCE_DIR "${${_gtopt_cpm}_SOURCE_DIR}")
+endforeach()
+unset(_gtopt_cpm)
+gtopt_provenance_dependency(arrow VERSION_VARS Arrow_VERSION ARROW_VERSION)
+gtopt_provenance_dependency(parquet VERSION_VARS Parquet_VERSION PARQUET_VERSION)
+gtopt_provenance_dependency(boost VERSION_VARS Boost_VERSION_STRING Boost_VERSION)
+gtopt_provenance_dependency(zlib VERSION_VARS ZLIB_VERSION ZLIB_VERSION_STRING)
+gtopt_provenance_dependency(zstd VERSION_VARS zstd_VERSION ZSTD_VERSION)
+gtopt_provenance_dependency(lz4 VERSION_VARS LZ4_VERSION lz4_VERSION)
+gtopt_provenance_dependency(snappy VERSION_VARS SNAPPY_VERSION Snappy_VERSION)
+gtopt_provenance_dependency(libsodium VERSION_VARS SODIUM_VERSION)
+configure_file(
+  "${CMAKE_CURRENT_SOURCE_DIR}/include/gtopt/defaults_file_hash.hpp.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/generated/gtopt/defaults_file_hash.hpp"
+  @ONLY
+)
+list(APPEND headers
+     "${CMAKE_CURRENT_BINARY_DIR}/generated/gtopt/defaults_file_hash.hpp")
+message(STATUS "gtopt: defaults file sha256 ${GTOPT_DEFAULTS_SHA256} "
+               "(install: <bindir>/${GTOPT_DEFAULTS_INSTALL_RELPATH})")
+
 # ---- Solver-plugin integrity check: compiled-in default mode ----
 # What a failed plugin integrity check does when neither `--plugin-check`
 # nor `$GTOPT_PLUGIN_CHECK` is given (precedence: CLI > env > this).
@@ -364,6 +582,24 @@ else()
   set(GTOPT_SOLVER_LIB_FULL_HASH_VALUE false)
 endif()
 message(STATUS "gtopt: solver-library full hash: ${GTOPT_SOLVER_LIB_FULL_HASH_VALUE}")
+# Plugin trust (opt-in production mode, docs/security.md): `strict` loads
+# plugins only from the pinned directory, refuses plugin files not owned by
+# root / the running user or writable by group / others, and drops solver
+# parameters that name files.  Runtime: --plugin-trust / $GTOPT_PLUGIN_TRUST.
+set(GTOPT_PLUGIN_TRUST_DEFAULT "standard" CACHE STRING
+    "Default solver-plugin trust mode: standard or strict")
+set_property(CACHE GTOPT_PLUGIN_TRUST_DEFAULT PROPERTY STRINGS standard strict)
+string(TOLOWER "${GTOPT_PLUGIN_TRUST_DEFAULT}" GTOPT_PLUGIN_TRUST_DEFAULT_VALUE)
+if(NOT GTOPT_PLUGIN_TRUST_DEFAULT_VALUE MATCHES "^(standard|strict)$")
+  message(FATAL_ERROR
+    "GTOPT_PLUGIN_TRUST_DEFAULT must be 'standard' or 'strict', got "
+    "'${GTOPT_PLUGIN_TRUST_DEFAULT}'")
+endif()
+# Directory `strict` mode loads plugins from; empty = <exe>/../lib/gtopt/plugins.
+set(GTOPT_PLUGIN_PINNED_DIR "" CACHE PATH
+    "Plugin directory pinned for --plugin-trust=strict (empty: <exe>/../lib/gtopt/plugins)")
+message(STATUS "gtopt: solver-plugin trust default: "
+               "${GTOPT_PLUGIN_TRUST_DEFAULT_VALUE}")
 configure_file(
   "${CMAKE_CURRENT_SOURCE_DIR}/include/gtopt/plugin_check_default.hpp.in"
   "${CMAKE_CURRENT_BINARY_DIR}/generated/gtopt/plugin_check_default.hpp"
@@ -401,6 +637,13 @@ configure_file(
 )
 list(APPEND headers
      "${CMAKE_CURRENT_BINARY_DIR}/generated/gtopt/kappa_mode_default.hpp")
+configure_file(
+  "${CMAKE_CURRENT_SOURCE_DIR}/include/gtopt/policy_pubkeys.hpp.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/generated/gtopt/policy_pubkeys.hpp"
+  @ONLY
+)
+list(APPEND headers
+     "${CMAKE_CURRENT_BINARY_DIR}/generated/gtopt/policy_pubkeys.hpp")
 
 # Move gtopt_main.cpp to the front of the source list so that Ninja
 # schedules its compilation before the unity batches.  It is the slowest
@@ -440,6 +683,13 @@ add_custom_target(
 )
 set_source_files_properties(
   "${CMAKE_CURRENT_SOURCE_DIR}/source/build_info.cpp"
+  PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
+)
+# Only builtin_defaults.cpp includes the generated defaults hash: keep it
+# out of the unity batches so an edit of the defaults file recompiles one
+# small file.
+set_source_files_properties(
+  "${CMAKE_CURRENT_SOURCE_DIR}/source/builtin_defaults.cpp"
   PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
 )
 
@@ -497,25 +747,53 @@ target_include_directories(
 # `$GTOPT_UNIT_DIALECTS_FILE` point at an override file.
 install(FILES "${GTOPT_NAMING_DIALECTS_SOURCE_PATH}"
               "${GTOPT_UNIT_DIALECTS_SOURCE_PATH}"
+              "${GTOPT_UNITS_CATALOG_SOURCE_PATH}"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/gtopt")
+
+# The defaults file is read by the binary (fixed install-relative path,
+# hash checked): read-only for everyone but the owner.
+install(FILES "${GTOPT_DEFAULTS_SOURCE_PATH}"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/gtopt"
+        PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ)
 
 target_include_directories(
   ${PROJECT_NAME} SYSTEM PUBLIC ${Boost_INCLUDE_DIRS}
 )
+# xxHash is an implementation detail of memory_compress.cpp (header-only).
+target_include_directories(
+  ${PROJECT_NAME} SYSTEM PRIVATE "$<BUILD_INTERFACE:${xxhash_SOURCE_DIR}>"
+)
 
+if(GTOPT_STATIC_BUILD)
+  # Sealed build: the static Arrow / Parquet / zstd archives.
+  set(_gtopt_arrow_libs Arrow::arrow_static Parquet::parquet_static)
+  set(_gtopt_zstd_lib
+      $<IF:$<TARGET_EXISTS:zstd::libzstd_static>,zstd::libzstd_static,zstd::libzstd_shared>)
+else()
+  set(_gtopt_arrow_libs Arrow::arrow_shared Parquet::parquet_shared)
+  set(_gtopt_zstd_lib
+      $<IF:$<TARGET_EXISTS:zstd::libzstd_shared>,zstd::libzstd_shared,zstd::libzstd_static>)
+endif()
 target_link_libraries(
   ${PROJECT_NAME}
   PUBLIC spdlog::spdlog
          daw::daw-json-link
          strong_type::strong_type
-         Arrow::arrow_shared
-         Parquet::parquet_shared
+         ${_gtopt_arrow_libs}
          Boost::container
          ZLIB::ZLIB
-         $<IF:$<TARGET_EXISTS:zstd::libzstd_shared>,zstd::libzstd_shared,zstd::libzstd_static>
+         ${_gtopt_zstd_lib}
          ${CMAKE_DL_LIBS}
          m
 )
+
+# Required: libsodium (Ed25519 verification of signed run policies)
+if(TARGET PkgConfig::SODIUM)
+  target_link_libraries(${PROJECT_NAME} PUBLIC PkgConfig::SODIUM)
+else()
+  target_link_libraries(${PROJECT_NAME} PUBLIC ${SODIUM_LIBRARY})
+  target_include_directories(${PROJECT_NAME} SYSTEM PUBLIC ${SODIUM_INCLUDE_DIR})
+endif()
 
 # Required compression codec for low_memory mode (in-memory LP snapshots)
 if(TARGET PkgConfig::LZ4)
@@ -528,6 +806,28 @@ elseif(LZ4_FOUND)
   target_compile_definitions(${PROJECT_NAME} PUBLIC GTOPT_HAS_LZ4=1)
   message(STATUS "LZ4 found — in-memory codec lz4 enabled")
 endif()
+
+# ---- Test hooks (GTOPT_TEST_* environment variables) ----
+# A few cold paths read GTOPT_TEST_* variables that force failure branches
+# for the test suite (GTOPT_TEST_FORCE_SOS_BAIL, GTOPT_TEST_FORCE_PRICING_FAIL).
+# AUTO (default) compiles them into every configuration except Release and
+# MinSizeRel, so an installed solver cannot be steered by them; ON / OFF
+# force it.  The tests that need a hook skip when it is compiled out
+# (gtopt::test_hooks_enabled()).  See BUILDING.md.
+set(GTOPT_TEST_HOOKS "AUTO" CACHE STRING
+    "Compile GTOPT_TEST_* hooks: AUTO (all but Release/MinSizeRel), ON, OFF")
+set_property(CACHE GTOPT_TEST_HOOKS PROPERTY STRINGS AUTO ON OFF)
+string(TOUPPER "${GTOPT_TEST_HOOKS}" _gtopt_test_hooks_mode)
+if(_gtopt_test_hooks_mode STREQUAL "AUTO")
+  set(_gtopt_test_hooks_cond "$<NOT:$<CONFIG:Release,MinSizeRel>>")
+elseif(_gtopt_test_hooks_mode)  # ON / TRUE / 1 ...
+  set(_gtopt_test_hooks_cond "1")
+else()
+  set(_gtopt_test_hooks_cond "0")
+endif()
+target_compile_definitions(
+  ${PROJECT_NAME} PUBLIC "$<${_gtopt_test_hooks_cond}:GTOPT_TEST_HOOKS=1>")
+message(STATUS "gtopt: GTOPT_TEST_* hooks: ${GTOPT_TEST_HOOKS}")
 
 # Optional compression codec for low_memory mode
 if(TARGET PkgConfig::SNAPPY)
@@ -570,6 +870,45 @@ if(NOT MSVC)
                COMPILE_OPTIONS "-O2"
   )
 endif()
+# ---- Sparse LU layer: optional Eigen backend (compiled in) ----
+# Opt-in (-DGTOPT_SPARSE_LU_EIGEN=ON): the builtin LU is the `auto`
+# choice and matched or beat the external backends in the bake-off.
+# Eigen is header-only (MPL-2.0): when ON, source/sparse_lu_eigen.cpp
+# is compiled with it, standalone and without the PCH; when OFF the
+# file only reports the backend as unavailable.  ON without Eigen is a
+# configure error.  KLU and SuperLU are dlopen'd plugins
+# (plugins/sparse_lu), opt-in the same way.
+option(GTOPT_SPARSE_LU_EIGEN "Compile the Eigen SparseLU backend in (opt-in; needs libeigen3-dev)" OFF)
+set(_slu_eigen "${CMAKE_CURRENT_SOURCE_DIR}/source/sparse_lu_eigen.cpp")
+if(GTOPT_SPARSE_LU_EIGEN)
+  find_path(GTOPT_EIGEN_INCLUDE_DIR Eigen/SparseLU PATH_SUFFIXES eigen3)
+  if(NOT GTOPT_EIGEN_INCLUDE_DIR)
+    message(FATAL_ERROR
+      "GTOPT_SPARSE_LU_EIGEN=ON but Eigen 3 (Eigen/SparseLU) was not "
+      "found: install libeigen3-dev (or set GTOPT_EIGEN_INCLUDE_DIR), or "
+      "configure with -DGTOPT_SPARSE_LU_EIGEN=OFF (a build dir configured "
+      "before the default became OFF keeps ON in its cache)")
+  endif()
+  message(STATUS "Sparse LU: Eigen backend enabled (${GTOPT_EIGEN_INCLUDE_DIR})")
+  set_source_files_properties("${_slu_eigen}" PROPERTIES
+    SKIP_UNITY_BUILD_INCLUSION ON SKIP_PRECOMPILE_HEADERS ON
+    COMPILE_DEFINITIONS "GTOPT_HAS_EIGEN=1"
+    COMPILE_OPTIONS "-isystem;${GTOPT_EIGEN_INCLUDE_DIR}")
+else()
+  message(STATUS "Sparse LU: Eigen backend not built (opt-in: -DGTOPT_SPARSE_LU_EIGEN=ON)")
+endif()
+
+# xxHash dispatch TU: standalone (its XXH_INLINE_ALL copy of xxhash.h
+# must not share a unity batch with memory_compress.cpp), no PCH; empty
+# unless GTOPT_XXHASH_DISPATCH_ACTIVE.
+set_source_files_properties(
+  "${CMAKE_CURRENT_SOURCE_DIR}/source/xxhash_x86dispatch.cpp"
+  PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON SKIP_PRECOMPILE_HEADERS ON
+)
+if(GTOPT_XXHASH_DISPATCH_ACTIVE)
+  target_compile_definitions(${PROJECT_NAME} PRIVATE GTOPT_XXHASH_DISPATCH=1)
+endif()
+
 include(UnityBuild)
 target_enable_unity_build(${PROJECT_NAME})
 
@@ -612,7 +951,7 @@ package_target(
   COMPATIBILITY
   SameMajorVersion
   DEPENDENCIES
-  "spdlog 1.15.0"
+  "spdlog 1.17.0"
   "strong_type 15"
   "daw 3.31.0"
 )

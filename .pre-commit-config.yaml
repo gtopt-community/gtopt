@@ -2,10 +2,15 @@ repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:
+      # Verbatim PLP input files are kept byte-for-byte.
       - id: trailing-whitespace
+        exclude: ^(docs/irrigation/sources|scripts/plp2gtopt/tests/fixtures)/plp_[0-9-]+/
       - id: end-of-file-fixer
+        exclude: ^(docs/irrigation/sources|scripts/plp2gtopt/tests/fixtures)/plp_[0-9-]+/
       - id: check-yaml
       - id: check-added-large-files
+        # Agreement texts (public acts) kept next to their analysis.
+        exclude: ^docs/irrigation/sources/.*\.pdf$
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
     # Keep >= the ruff floor of scripts[dev] (scripts/pyproject.toml).
@@ -53,9 +58,10 @@ repos:
     hooks:
       - id: markdownlint
         args: [--config=.markdownlint.json]
-        # Dated investigation notes / plans, agent files, verbatim
+        # Dated investigation notes / plans (incl. the irrigation
+        # analyses), agent files, verbatim
         # third-party licences and PAMPL documentation templates.
-        exclude: ^(docs/analysis|docs/scripts/plans|docs/tasks|\.claude)/|LICENSE|^scripts/gtopt_expand/templates/
+        exclude: ^(docs/analysis|docs/irrigation/analysis|docs/scripts/plans|docs/tasks|\.claude)/|LICENSE|^scripts/gtopt_expand/templates/
 
   # Clang-format pinned to the same major version used by CI (Clang 21).
   # pre-commit/mirrors-clang-format ships clang-format as a self-contained
@@ -69,8 +75,18 @@ repos:
 
   - repo: local
     hooks:
+      # Audited deps (tools/dep_audit.lock): a CPM pin bump without a new
+      # auditor run is only a warning here; the nightly fails on it.
+      - id: check-dep-audit
+        name: audited dependency pins (tools/dep_audit.lock)
+        entry: python3 tools/check_dep_audit.py --warn
+        language: system
+        files: (^|/)(CMakeLists\.txt|[^/]*\.cmake)$|^tools/dep_audit\.lock$
+        pass_filenames: false
+        verbose: true
       - id: check-latex-math
         name: LaTeX math in Markdown (same as the Docs workflow)
         entry: python3 tools/check_latex_math.py
         language: system
         files: \.md$
+        exclude: ^studies/

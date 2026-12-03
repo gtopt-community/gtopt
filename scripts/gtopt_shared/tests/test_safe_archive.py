@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import gzip
 import io
+import subprocess
+import sys
 import tarfile
 import zipfile
 from pathlib import Path
@@ -100,6 +103,30 @@ def test_copy_file_limited_unlinks_on_overflow(
     monkeypatch.setenv(sa.ENV_MAX_BYTES, "1")
     with pytest.raises(sa.ArchiveLimitError):
         sa.copy_file_limited(io.BytesIO(b"too big"), out, what="x")
+    assert not out.exists()
+
+
+def test_run_to_file_limited(tmp_path: Path) -> None:
+    src = tmp_path / "data.txt.gz"
+    with gzip.open(src, "wb") as fh:
+        fh.write(b"y" * 5000)
+    out = tmp_path / "data.txt"
+    cmd = ["gzip", "-d", "-c", str(src)]
+    assert sa.run_to_file_limited(cmd, out) == 5000
+    assert out.read_bytes() == b"y" * 5000
+    with pytest.raises(sa.ArchiveLimitError, match="data.txt.gz"):
+        sa.run_to_file_limited(cmd, out, max_bytes=100)
+    assert not out.exists()
+
+
+def test_run_to_file_limited_failure_removes_output(tmp_path: Path) -> None:
+    out = tmp_path / "o.bin"
+    with pytest.raises(subprocess.CalledProcessError):
+        sa.run_to_file_limited(
+            [sys.executable, "-c", "import sys; sys.stdout.write('x'); sys.exit(3)"],
+            out,
+            what="py",
+        )
     assert not out.exists()
 
 
@@ -205,3 +232,14 @@ def test_safe_member_name(raw: str, expected: str) -> None:
 def test_safe_member_name_refuses(raw: str) -> None:
     with pytest.raises(sa.ArchiveLimitError, match="unsafe file name"):
         sa.safe_member_name(raw)
+
+
+@pytest.mark.parametrize("raw", ["LAJA", "C.H. Rapel", "a b-c_1"])
+def test_require_plain_name_accepts(raw: str) -> None:
+    assert sa.require_plain_name(raw) == raw
+
+
+@pytest.mark.parametrize("raw", ["../x", "a/b", "a\\b", "..", ".", "", "x\x00y"])
+def test_require_plain_name_refuses(raw: str) -> None:
+    with pytest.raises(sa.ArchiveLimitError, match="unsafe unit"):
+        sa.require_plain_name(raw, what="unit")

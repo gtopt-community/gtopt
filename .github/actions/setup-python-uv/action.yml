@@ -37,4 +37,5 @@ runs:
 
     - name: Install uv
       shell: bash
-      run: pip install uv
+      # Exact pin (supply chain); bump deliberately.
+      run: pip install "uv==0.13.10"

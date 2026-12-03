@@ -30,6 +30,7 @@
 #include <gtopt/array_index_traits.hpp>  // parquet_read_table
 #include <gtopt/lp_context.hpp>  // LpContext
 #include <gtopt/lp_name_spill.hpp>
+#include <gtopt/path_sandbox_arrow.hpp>
 #include <parquet/arrow/writer.h>
 #include <spdlog/spdlog.h>
 
@@ -178,7 +179,7 @@ void copy_bytes(void* dst, const void* src, std::size_t n) noexcept
 void write_table(const std::filesystem::path& path,
                  const std::shared_ptr<arrow::Table>& table)
 {
-  auto open_result = arrow::io::FileOutputStream::Open(path.string());
+  auto open_result = sandbox_open_output(path.string());
   if (!open_result.ok()) {
     throw std::runtime_error("open " + path.string() + ": "
                              + open_result.status().ToString());
@@ -278,7 +279,7 @@ LpNameSpillStore::LpNameSpillStore(std::filesystem::path dir)
     : m_dir_(std::move(dir))
 {
   std::error_code ec;
-  std::filesystem::create_directories(m_dir_, ec);
+  sandbox_create_directories(m_dir_, ec);
 
   m_worker_ =
       std::jthread([this](const std::stop_token& stop) { worker_loop(stop); });

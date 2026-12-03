@@ -141,3 +141,27 @@ def test_format_result_prints_kappa_when_present() -> None:
         "solution": {"status": "optimal", "objective": 1.0, "kappa": 3.0},
     }
     assert "kappa=3.0" in checks.format_result(res)
+
+
+def test_run_gtopt_without_shell_keeps_core_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import resource
+    import sys
+
+    probe = (
+        "import resource, sys; "
+        "print(resource.getrlimit(resource.RLIMIT_CORE)[0]); sys.exit(7)"
+    )
+    monkeypatch.setattr(
+        checks, "gtopt_command", lambda *a, **k: [sys.executable, "-c", probe]
+    )
+    spec = checks.RunSpec("gtopt", 0, None, [])
+    out = tmp_path / "out"
+    (out).mkdir()
+    (out / "model_1.lp").write_text("x", encoding="utf-8")
+    rc = checks.run_gtopt(spec, tmp_path / "c.json", None, out, lp_only=True)
+    assert rc == 7
+    hard = resource.getrlimit(resource.RLIMIT_CORE)[1]
+    assert (out / "lp_only.log").read_text(encoding="utf-8").strip() == str(hard)
+    assert not list(out.glob("model*.lp"))

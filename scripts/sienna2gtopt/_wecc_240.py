@@ -39,6 +39,7 @@ import math
 from typing import Any
 
 from sienna2gtopt._reader import SiennaCase
+from sienna2gtopt._common import make_simulation
 
 # Published WECC 240 reduced model topology sizes.
 DEFAULT_N_BUS = 240
@@ -163,11 +164,7 @@ def build_wecc_240(
 
     # Single-stage, 1-block horizon — the scalability test is the
     # LP build + first solve, not multi-period dispatch.
-    simulation = {
-        "block_array": [{"uid": 1, "duration": 1.0}],
-        "stage_array": [{"uid": 1, "first_block": 0, "count_block": 1}],
-        "scenario_array": [{"uid": 0, "probability_factor": 1.0}],
-    }
+    simulation = make_simulation(1)
 
     system: dict[str, Any] = {
         "name": f"SiennaWECC{n_bus}Proxy",

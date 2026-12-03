@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 
 from gtopt_shared.csv_io import write_csv
+from gtopt_shared.json_planning import build_json_item
 
 # Re-export the shared parquet codec helpers from gtopt_shared.parquet.
 # The original ``_probe_parquet_codec`` / ``_DEFAULT_COMPRESSION`` names
@@ -75,8 +76,8 @@ class BaseWriter(ABC):  # noqa: B024 - shared base, no abstract API
             raise IOError(f"Failed to write JSON to {output_path}: {str(e)}") from e
 
     def _build_json_item(self, **fields: Any) -> Dict[str, Any]:
-        """Help to consistently build JSON output items."""
-        return {k: v for k, v in fields.items() if v is not None}
+        """Help to consistently build JSON output items (``None`` dropped)."""
+        return build_json_item(**fields)
 
     def _create_dataframe(
         self,

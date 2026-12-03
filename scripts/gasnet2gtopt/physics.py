@@ -170,7 +170,7 @@ def plant_capability_rows(
     s1 = out_min * pmax / (m2 - lo2)
     rows.append((s1, -s1 * lo2))
     if out_min < 1.0:
-        assert p_nom is not None
+        assert p_nom is not None  # noqa: S101 - invariant / type narrowing
         n2 = p_nom**2
         s2 = (1.0 - out_min) * pmax / (n2 - m2)
         if s2 >= s1:

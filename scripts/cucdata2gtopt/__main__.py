@@ -20,6 +20,8 @@ import logging
 import sys
 from pathlib import Path
 
+from gtopt_config import add_log_level_argument, configure_logging
+
 from cucdata2gtopt._converter import (
     FORMULATIONS,
     MODES,
@@ -122,16 +124,15 @@ def make_parser() -> argparse.ArgumentParser:
         help="download every CUC-data file into the cache and exit",
     )
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging")
+    add_log_level_argument(p)
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point; returns the process exit code."""
     args = make_parser().parse_args(argv)
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(levelname)s %(name)s: %(message)s",
-    )
+    # ``-v`` keeps meaning DEBUG (configure_logging maps it when -l is unset).
+    configure_logging(args, fmt="%(levelname)s %(name)s: %(message)s")
     try:
         if args.fetch_only:
             for path in fetch_all(args.cache_dir):

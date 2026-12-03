@@ -19,11 +19,13 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <numbers>
 #include <optional>
 #include <set>
 #include <utility>
 #include <vector>
 
+#include <gtopt/bus_lp.hpp>
 #include <gtopt/fuel_lp.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/lindistflow.hpp>
@@ -237,16 +239,19 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
   // Σ (emission_rate × generation) instead of dispatch cost.  Zero
   // out the dispatch-cost slope here; the per-MWh emission cost is
   // injected by ``EmissionSourceLP::add_to_lp``, which adds
-  // ``price × weight × (1 − capture) × rate`` straight onto this
-  // generation column (price = the zone's ``price`` when set, else
-  // 1.0 in emissions mode).  Only this primary slope is zeroed — the
-  // piecewise heat-rate slack costs below and every other penalty
-  // (demand fail, soft pmin, cap slack, …) stay in the objective.
+  // ``w_z × weight × (1 − capture) × rate`` straight onto this
+  // generation column (w_z = ``emission_objective_weight``: the zone
+  // price relative to the reference zone, 1 when unset).  The piecewise
+  // heat-rate slack fuel costs below are zeroed too (unless
+  // `emission_slack_zone = "none"`); every other penalty (demand fail, soft
+  // pmin, cap slack, …) stays in the objective, read as tCO2-eq.
   // Net effect: the LP minimizes CO2eq (plus those residual terms),
   // and ``Reservoir/water_value_dual`` /
   // ``Battery/energy_dual`` carry the carbon shadow price of stored
   // water / energy directly.
   const bool emissions_mode = sc.options().is_emissions_objective();
+  const bool zero_segment_fuel_cost =
+      emissions_mode && !sc.options().is_legacy_emissions_objective();
   const auto primary_slope_cost_at = [&](const FuelLP* block_fuel_lp,
                                          double block_fuel_price,
                                          double block_gcost,
@@ -268,6 +273,12 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
   // LinDistFlow reactive balance (empty under the DC model).
   const auto& qbalance_rows = bus.qbalance_rows_at(scenario, stage);
   BIndexHolder<ColIndex> qcols;
+  // Inverter capability (q_capability_pu / s_rating_pu / volt_var):
+  // only where the bus has a reactive balance.
+  const bool inverter = generator().has_inverter() && !qbalance_rows.empty();
+  if (inverter) {
+    check_inverter(scenario, stage, opt_capacity, capacity_col.has_value());
+  }
   const auto& blocks = stage.blocks();
 
   BIndexHolder<ColIndex> gcols;
@@ -296,6 +307,24 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
 
     auto [block_pmax, block_pmin] =
         sc.block_maxmin_at(stage, block, pmax, pmin, stage_capacity);
+
+    // A generator column has lower bound max(0, pmin): a negative pmin
+    // is clamped, so the unit can never absorb power (e.g. a feeder
+    // source meant to export).  Say so instead of clamping silently
+    // (also covers file-backed pmin, which the sanity check skips).
+    if (const auto raw_pmin = pmin.at(stage.uid(), buid);
+        raw_pmin.has_value() && raw_pmin.value() < 0.0) [[unlikely]]
+    {
+      warn_once_per_key(
+          std::format("Generator:{}:negative_pmin", guid),
+          "Generator '{}' (uid {}): pmin = {:g} < 0 is clamped to 0 — a "
+          "generator cannot absorb power; model export or consumption "
+          "with a Demand sink_price (export price) or a Battery.  Logged "
+          "once per element.",
+          object().name,
+          guid,
+          raw_pmin.value());
+    }
 
     // Maintenance outage (`outage_fraction` f, default unset = none):
     // only `1 − f` of the unit is available — both bounds scale, and
@@ -328,8 +357,10 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
     // here cascades into the robust consumers (commitment, reserve,
     // inertia) creating no u/v/w/provision for the unit.  Gated by
     // `--no-lp-reduction` for un-reduced diagnostic LPs.
-    if (sc.options().lp_reduction() && block_pmax == 0.0 && block_pmin == 0.0)
-        [[unlikely]]
+    // An inverter keeps its reactive capability at zero active output
+    // (a PV inverter at night), so its block is never skipped.
+    if (sc.options().lp_reduction() && block_pmax == 0.0 && block_pmin == 0.0
+        && !inverter) [[unlikely]]
     {
       continue;
     }
@@ -350,8 +381,10 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
         make_block_context(scenario.uid(), stage.uid(), block.uid());
 
     // Per-(stage, block) cost coefficients; fall back to 0 when unset.
+    // `gcost` may also vary by scenario (3-D array or a file with a
+    // `scenario` column); a TB input ignores the scenario uid.
     const auto block_gcost =
-        gcost.optval(stage.uid(), block.uid()).value_or(0.0);
+        gcost.optval(scenario.uid(), stage.uid(), block.uid()).value_or(0.0);
     const auto block_heat_rate =
         heat_rate.optval(stage.uid(), block.uid()).value_or(0.0);
     const auto block_lossfactor =
@@ -435,7 +468,65 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
     // ── LinDistFlow reactive injection ───────────────────────────────
     if (const auto qit = qbalance_rows.find(buid); qit != qbalance_rows.end()) {
       const auto& g = generator();
-      if (g.qmin.has_value() || g.qmax.has_value()) {
+      const auto& mo = sc.options().model_options();
+      // `ldf_use_vset`: the unit holds its bus at w = vset²
+      if (g.vset.has_value() && mo.ldf_use_vset.value_or(false)) {
+        const auto& wc = bus.vsq_cols_at(scenario, stage);
+        if (const auto wit = wc.find(buid); wit != wc.end()) {
+          const double w = *g.vset * *g.vset;
+          lp.set_col_lowb(wit->second, w);
+          lp.set_col_uppb(wit->second, w);
+        }
+      }
+      // `ldf_use_smax`: (P, Q) inside the capability polygon
+      // cos θ_k·P + sin θ_k·Q ≤ smax (circumscribing the circle)
+      const bool cap_poly = g.smax.has_value() && *g.smax > 0.0
+          && mo.ldf_use_smax.value_or(false);
+      const int nsides = std::max(sc.options().mva_polygon_sides(), 4);
+      const double smax_r = cap_poly
+          ? *g.smax * sc.options().mva_polygon_radius_factor(nsides)
+          : 0.0;
+      const auto add_capability = [&](std::optional<ColIndex> qc, double ratio)
+      {
+        for (int k = 0; k < nsides; ++k) {
+          const double th = 2.0 * std::numbers::pi * k / nsides;
+          const double cp = std::cos(th) + (qc ? 0.0 : std::sin(th) * ratio);
+          const double sq = std::sin(th);
+          auto row =
+              SparseRow {
+                  .class_name = Element::class_name.full_name(),
+                  .constraint_name = SmaxName,
+                  .variable_uid = guid,
+                  .context =
+                      make_block_context(scenario.uid(), stage.uid(), buid, k),
+              }
+                  .less_equal(smax_r);
+          if (std::abs(cp) > 1e-12) {
+            row[gcol] = cp;
+          }
+          if (qc && std::abs(sq) > 1e-12) {
+            row[*qc] = sq;
+          }
+          if (!row.cmap.empty()) {
+            std::ignore = lp.add_row(std::move(row));
+          }
+        }
+      };
+      if (inverter) {
+        if (const auto qcol = add_inverter(sc,
+                                           scenario,
+                                           stage,
+                                           block,
+                                           lp,
+                                           gcol,
+                                           qit->second,
+                                           opt_capacity,
+                                           capacity_col,
+                                           block_avail))
+        {
+          qcols[buid] = *qcol;
+        }
+      } else if (g.qmin.has_value() || g.qmax.has_value()) {
         const auto qcol = lp.add_col({
             .lowb = g.qmin.value_or(-LinearProblem::DblMax),
             .uppb = g.qmax.value_or(LinearProblem::DblMax),
@@ -446,11 +537,19 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
         });
         lp.row_at(qit->second)[qcol] = 1.0;
         qcols[buid] = qcol;
+        if (cap_poly) {
+          add_capability(qcol, 0.0);
+        }
       } else if (g.power_factor.has_value()) {
         const double ratio = reactive_ratio(*g.power_factor);
         if (ratio != 0.0) {
           lp.row_at(qit->second)[gcol] = ratio;
         }
+        if (cap_poly) {
+          add_capability(std::nullopt, ratio);
+        }
+      } else if (cap_poly) {
+        add_capability(std::nullopt, 0.0);
       }
     }
 
@@ -532,7 +631,12 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
         // Piecewise slack uses the per-block resolved fuel price so
         // per-block fuel switching threads through every segment of
         // the heat-rate curve (not just the cheapest / primary segment).
-        const double slack_cost_per_mwh = block_fuel_price * marginal_slope;
+        // The emissions objective drops this fuel cost like the
+        // primary slope (the fuel-basis emission is charged
+        // on the slack by EmissionSourceLP); `emission_slack_zone =
+        // "none"` keeps it (the earlier objective).
+        const double slack_cost_per_mwh =
+            zero_segment_fuel_cost ? 0.0 : block_fuel_price * marginal_slope;
         // Disambiguate the per-segment slack/kink (same class+var+uid)
         // by stamping the segment index into the BlockExContext —
         // mirrors how commitment_lp.cpp segments its piecewise rows.
@@ -606,6 +710,274 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
   return true;
 }
 
+void GeneratorLP::check_inverter(const ScenarioLP& scenario,
+                                 const StageLP& stage,
+                                 std::optional<double> capacity,
+                                 bool has_capacity_col) const
+{
+  const auto& g = generator();
+  const auto bad =
+      [&](const std::string& field, double value, const std::string& expected)
+  {
+    fail_lp(*this,
+            scenario,
+            stage,
+            {
+                .field = field,
+                .value = std::format("{}", value),
+                .expected = expected,
+            });
+  };
+  if (g.q_capability_pu && !(*g.q_capability_pu >= 0.0)) {
+    bad("q_capability_pu", *g.q_capability_pu, ">= 0");
+  }
+  if (g.s_rating_pu && !(*g.s_rating_pu > 0.0)) {
+    bad("s_rating_pu", *g.s_rating_pu, "> 0");
+  }
+  if (!capacity && !has_capacity_col) {
+    fail_lp(*this,
+            scenario,
+            stage,
+            {
+                .field = "capacity",
+                .value = "unset",
+                .expected = "a capacity or an expansion on the generator",
+                .detail = "q_capability_pu / s_rating_pu / volt_var scale "
+                          "with the generator capacity",
+            });
+  }
+  if (const auto& vv = g.volt_var) {
+    if (!(vv->slope.value_or(0.0) >= 0.0)) {
+      bad("volt_var.slope", vv->slope.value_or(0.0), ">= 0");
+    }
+    if (!(vv->v_ref.value_or(1.0) > 0.0)) {
+      bad("volt_var.v_ref", vv->v_ref.value_or(1.0), "> 0");
+    }
+    if (!(vv->deadband.value_or(0.0) >= 0.0)) {
+      bad("volt_var.deadband", vv->deadband.value_or(0.0), ">= 0");
+    }
+    if (has_capacity_col) {
+      fail_lp(*this,
+              scenario,
+              stage,
+              {
+                  .field = "volt_var",
+                  .expected = "a generator without expansion",
+                  .detail = "the droop slope·C·(w − w_ref) is bilinear in "
+                            "an expansion column; give the generator a "
+                            "fixed `capacity`",
+              });
+    }
+  }
+}
+
+std::optional<ColIndex> GeneratorLP::add_inverter(
+    const SystemContext& sc,
+    const ScenarioLP& scenario,
+    const StageLP& stage,
+    const BlockLP& block,
+    LinearProblem& lp,
+    ColIndex gcol,
+    RowIndex qbalance_row,
+    std::optional<double> capacity,
+    std::optional<ColIndex> capacity_col,
+    double avail)
+{
+  // ── Inverter reactive capability (LinDistFlow) ─────────────────────
+  //   capability:  |Q| ≤ q·C                (C = capacity column or value)
+  //   rating:      cos θ_k·P + sin θ_k·Q ≤ s·C,  θ_k = 2πk/n
+  //   volt-var:    Q = −slope·C·d,  d = (w − v_ref²)/(2·v_ref)
+  //                (dead band δ: d = m + e⁺ − e⁻, |m| ≤ δ, two binaries)
+  // C carries the block availability (1 − outage_fraction).
+  const auto& g = generator();
+  const auto buid = block.uid();
+  const auto ctx = make_block_context(scenario.uid(), stage.uid(), buid);
+  const auto cname = Element::class_name.full_name();
+  const double cap = avail * capacity.value_or(0.0);
+  const bool fixed_pf = g.power_factor.has_value() && !g.q_capability_pu
+      && !g.volt_var && !g.qmin && !g.qmax;
+
+  std::optional<ColIndex> qcol;
+  if (!fixed_pf) {
+    double lowb = g.qmin.value_or(-LinearProblem::DblMax);
+    double uppb = g.qmax.value_or(LinearProblem::DblMax);
+    if (g.q_capability_pu && !capacity_col) {
+      lowb = std::max(lowb, -*g.q_capability_pu * cap);
+      uppb = std::min(uppb, *g.q_capability_pu * cap);
+    }
+    qcol = lp.add_col({
+        .lowb = lowb,
+        .uppb = uppb,
+        .class_name = cname,
+        .variable_name = QgenName,
+        .variable_uid = uid(),
+        .context = ctx,
+    });
+    lp.row_at(qbalance_row)[*qcol] = 1.0;
+    if (g.q_capability_pu && capacity_col) {
+      for (const int side : {1, -1}) {
+        auto row =
+            SparseRow {
+                .class_name = cname,
+                .constraint_name = QcapName,
+                .variable_uid = uid(),
+                .context = make_block_context(
+                    scenario.uid(), stage.uid(), buid, side > 0 ? 0 : 1),
+            }
+                .less_equal(0.0);
+        row[*qcol] = side;
+        row[*capacity_col] = -*g.q_capability_pu * avail;
+        std::ignore = lp.add_row(std::move(row));
+      }
+    }
+  }
+
+  // Q as a linear expression: the column, or ratio·P (fixed pf).
+  const double pf_ratio = fixed_pf ? reactive_ratio(*g.power_factor) : 0.0;
+  if (fixed_pf && pf_ratio != 0.0) {
+    lp.row_at(qbalance_row)[gcol] = pf_ratio;
+  }
+
+  if (g.s_rating_pu) {
+    const int sides = sc.options().mva_polygon_sides();
+    const int n = sides >= 3 ? sides : 8;
+    // `mva_polygon_inscribed`: the rating radius shrinks by cos(π/n)
+    const double s_pu =
+        *g.s_rating_pu * sc.options().mva_polygon_radius_factor(n);
+    for (int k = 0; k < n; ++k) {
+      const double th = 2.0 * std::numbers::pi * k / n;
+      const double c = std::cos(th);
+      const double sn = std::sin(th);
+      auto row =
+          SparseRow {
+              .class_name = cname,
+              .constraint_name = SratingName,
+              .variable_uid = uid(),
+              .context =
+                  make_block_context(scenario.uid(), stage.uid(), buid, k),
+          }
+              .less_equal(capacity_col ? 0.0 : s_pu * cap);
+      double pcoef = std::abs(c) > 1e-12 ? c : 0.0;
+      if (std::abs(sn) > 1e-12) {
+        if (qcol) {
+          row[*qcol] = sn;
+        } else {
+          pcoef += sn * pf_ratio;
+        }
+      }
+      if (pcoef != 0.0) {
+        row[gcol] = pcoef;
+      }
+      if (capacity_col) {
+        row[*capacity_col] = -s_pu * avail;
+      }
+      if (row.size() > 0) {
+        std::ignore = lp.add_row(std::move(row));
+      }
+    }
+  }
+
+  if (const auto& vv = g.volt_var; vv && qcol) {
+    const auto& bus = sc.element<BusLP>(bus_sid());
+    const auto& wcols = bus.vsq_cols_at(scenario, stage);
+    const auto wit = wcols.find(buid);
+    if (wit != wcols.end()) {
+      const double vref = vv->v_ref.value_or(1.0);
+      const double kq = vv->slope.value_or(0.0) * cap;  // MVAr / p.u.
+      const double db = vv->deadband.value_or(0.0);
+      const auto wcol = wit->second;
+      // Q + kq·d = 0 with d = w/(2·vref) − vref/2.
+      auto row =
+          SparseRow {
+              .class_name = cname,
+              .constraint_name = VoltVarName,
+              .variable_uid = uid(),
+              .context = ctx,
+          }
+              .equal(db > 0.0 ? 0.0 : kq * vref / 2.0);
+      row[*qcol] = 1.0;
+      if (db <= 0.0) {
+        if (kq != 0.0) {
+          row[wcol] = kq / (2.0 * vref);
+        }
+        std::ignore = lp.add_row(std::move(row));
+      } else {
+        // d = m + e⁺ − e⁻:  w/(2·vref) − m − e⁺ + e⁻ = vref/2
+        const double w_lo = lp.get_col_lowb(wcol);
+        const double w_hi = std::min(lp.get_col_uppb(wcol), 2.25);
+        const double big = std::max({std::abs(w_hi - (vref * vref)),
+                                     std::abs(w_lo - (vref * vref)),
+                                     2.0 * vref * db})
+            / (2.0 * vref);
+        const auto add = [&](double lo, double hi, bool integer, int idx)
+        {
+          return lp.add_col({
+              .lowb = lo,
+              .uppb = hi,
+              .is_integer = integer,
+              .class_name = cname,
+              .variable_name = integer ? VvSelName : VvDevName,
+              .variable_uid = uid(),
+              .context =
+                  make_block_context(scenario.uid(), stage.uid(), buid, idx),
+          });
+        };
+        const auto mcol = add(-db, db, false, 0);
+        const auto epos = add(0.0, big, false, 1);
+        const auto eneg = add(0.0, big, false, 2);
+        const auto zpos = add(0.0, 1.0, true, 0);
+        const auto zneg = add(0.0, 1.0, true, 1);
+        row[epos] = kq;
+        row[eneg] = -kq;
+        std::ignore = lp.add_row(std::move(row));
+        auto split =
+            SparseRow {
+                .class_name = cname,
+                .constraint_name = VvDevName,
+                .variable_uid = uid(),
+                .context =
+                    make_block_context(scenario.uid(), stage.uid(), buid, 0),
+            }
+                .equal(vref / 2.0);
+        split[wcol] = 1.0 / (2.0 * vref);
+        split[mcol] = -1.0;
+        split[epos] = -1.0;
+        split[eneg] = 1.0;
+        std::ignore = lp.add_row(std::move(split));
+        // e± ≤ big·z±;  z⁺ = 1 → m = δ;  z⁻ = 1 → m = −δ.
+        const auto sel_row = [&](int idx, double lo, double hi)
+        {
+          return SparseRow {
+              .class_name = cname,
+              .constraint_name = VvSelName,
+              .variable_uid = uid(),
+              .context =
+                  make_block_context(scenario.uid(), stage.uid(), buid, idx),
+          }
+              .bound(lo, hi);
+        };
+        auto r0 = sel_row(0, -LinearProblem::DblMax, 0.0);
+        r0[epos] = 1.0;
+        r0[zpos] = -big;
+        std::ignore = lp.add_row(std::move(r0));
+        auto r1 = sel_row(1, -LinearProblem::DblMax, 0.0);
+        r1[eneg] = 1.0;
+        r1[zneg] = -big;
+        std::ignore = lp.add_row(std::move(r1));
+        auto r2 = sel_row(2, -db, LinearProblem::DblMax);
+        r2[mcol] = 1.0;
+        r2[zpos] = -2.0 * db;
+        std::ignore = lp.add_row(std::move(r2));
+        auto r3 = sel_row(3, -LinearProblem::DblMax, db);
+        r3[mcol] = 1.0;
+        r3[zneg] = 2.0 * db;
+        std::ignore = lp.add_row(std::move(r3));
+      }
+    }
+  }
+  return qcol;
+}
+
 /**
  * @brief Adds generator output results to the output context
  * @param out Output context to add results to
@@ -656,7 +1028,7 @@ bool GeneratorLP::add_to_output(OutputContext& out) const
   //                                    `gtopt_marginal_units` for
   //                                    piecewise / time-varying SRMC
   //                                    attribution.
-  //   Generator/vom_cost_sol.parquet  — `gcost(stage, block) · dispatch`
+  //   Generator/vom_cost_sol.parquet  — `gcost(s, t, b) · dispatch`
   //                                    decomposition (PLEXOS `VOM Cost`).
   //   Generator/fuel_cost_sol.parquet — `heat_rate · fuel.price · dispatch`
   //                                    decomposition (PLEXOS `Fuel Cost`).

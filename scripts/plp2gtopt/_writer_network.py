@@ -22,6 +22,7 @@ from .falla_segments import (
     DEFAULT_REAL_DEMAND_FAIL_COST_FALLBACK,
     build_falla_tiers,
 )
+from .line_repair import apply_line_repairs
 from .line_writer import LineWriter
 
 
@@ -179,6 +180,18 @@ class NetworkMixin:
         lines = self.parser.parsed_data.get("line_parser", [])
         blocks = self.parser.parsed_data.get("block_parser", None)
         manlis = self.parser.parsed_data.get("manli_parser", None)
+
+        # Opt-in data repairs (--line-override / --trafo-rating-repair),
+        # applied to the parsed PLP lines before any writer reads them so
+        # the plpmanli.dat schedules and the JSON share the same base.
+        if lines and (
+            options.get("line_overrides")
+            or options.get("trafo_rating_repair", "off") != "off"
+        ):
+            buses = self.parser.parsed_data.get("bus_parser", None)
+            apply_line_repairs(
+                lines.get_all(), buses.get_all() if buses else [], options
+            )
 
         self.planning["system"]["line_array"] = LineWriter(
             lines, blocks, manlis, options

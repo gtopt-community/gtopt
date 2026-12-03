@@ -22,7 +22,11 @@
 #include <utility>
 #include <vector>
 
+#include <gtopt/as_label.hpp>
 #include <gtopt/battery.hpp>
+#include <gtopt/build_info.hpp>
+#include <gtopt/case_credential.hpp>
+#include <gtopt/confidential_mode.hpp>
 #include <gtopt/demand.hpp>
 #include <gtopt/error.hpp>
 #include <gtopt/field_sched.hpp>
@@ -31,15 +35,21 @@
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/gtopt_lp_runner.hpp>
 #include <gtopt/line.hpp>
+#include <gtopt/log_flush.hpp>
 #include <gtopt/lp_file_format.hpp>
+#include <gtopt/lp_fingerprint.hpp>
 #include <gtopt/lp_stats.hpp>
 #include <gtopt/main_options.hpp>
 #include <gtopt/memory_compress.hpp>
 #include <gtopt/memory_monitor.hpp>
+#include <gtopt/output_cert.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/path_sandbox.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/reservoir.hpp>
+#include <gtopt/run_manifest.hpp>
+#include <gtopt/run_policy.hpp>
 #include <gtopt/sddp_common.hpp>  // format_si()
 #include <gtopt/solve_outcome.hpp>
 #include <gtopt/solver_param_file.hpp>
@@ -212,7 +222,7 @@ void log_pre_solve_stats(
   log_kv("use_kirchhoff", eff_opts.use_kirchhoff() ? "true" : "false");
   log_kv("kirchhoff_mode",
          mo.kirchhoff_mode.has_value() ? std::string(*mo.kirchhoff_mode)
-                                       : "cycle_basis (default)");
+                                       : "node_angle (default)");
   log_kv("tiny_reactance_mode",
          mo.tiny_reactance_mode.has_value()
              ? std::string(*mo.tiny_reactance_mode)
@@ -248,6 +258,14 @@ void log_pre_solve_stats(
          mo.line_thermal_limit_mode.has_value()
              ? std::string(enum_name(eff_opts.line_thermal_limit_mode()))
              : "flow (default)");
+  log_kv("line_losses_pwl",
+         mo.line_losses_pwl.has_value()
+             ? std::string(enum_name(eff_opts.line_losses_pwl()))
+             : "tangent (default)");
+  log_kv("line_losses_tangent_points",
+         mo.line_losses_tangent_points.has_value()
+             ? std::string(enum_name(eff_opts.line_losses_tangent_points()))
+             : "midpoint (default)");
   log_kv("use_line_dlr",
          mo.use_line_dlr.has_value()
              ? std::string(eff_opts.use_line_dlr() ? "true" : "false")
@@ -263,11 +281,12 @@ void log_pre_solve_stats(
                   plan_opts.lp_matrix_options.equilibration_method.has_value()
                       ? ""
                       : " (default)"));
-  log_kv("demand_fail_cost",
-         mo.demand_fail_cost.has_value()
-             ? std::format("{}", *mo.demand_fail_cost)
-             : std::format("{} (default)",
-                           PlanningOptionsLP::default_demand_fail_cost));
+  log_kv(
+      "demand_fail_cost",
+      mo.demand_fail_cost.has_value()
+          ? std::format("{}", *mo.demand_fail_cost)
+          : std::format("{} (default)",
+                        PlanningOptionsLP::default_demand_fail_cost.value()));
   log_kv("input_directory", plan_opts.input_directory.value_or("(default)"));
   log_kv("output_directory", plan_opts.output_directory.value_or("(default)"));
   log_kv("output_format",
@@ -450,8 +469,16 @@ void log_post_solve_stats(const PlanningLP& planning_lp, bool optimal)
     // glance — `{:.6g}` produced unhelpful `1.41448e+06` on the large case
     // (trace_28).  Raw value is still recoverable from the planning
     // JSON if a pricing audit needs full precision.
-    spdlog::info("  Obj (scaled)    : {}", format_si(obj_scaled));
-    spdlog::info("  Obj (unscaled)  : {}", format_si(obj_unscaled));
+    // Confidential market mode: the objective holds the offer-cost term
+    // (solution.csv leaves obj_value empty for the same reason), so the
+    // log withholds it too.
+    if (confidential_mode_active()) {
+      spdlog::info("  Obj (scaled)    : {}", kRedacted);
+      spdlog::info("  Obj (unscaled)  : {}", kRedacted);
+    } else {
+      spdlog::info("  Obj (scaled)    : {}", format_si(obj_scaled));
+      spdlog::info("  Obj (unscaled)  : {}", format_si(obj_unscaled));
+    }
   }
 
   // Aggregated solver-activity counters.  Printed for every run (not
@@ -810,6 +837,7 @@ namespace
     PlanningLP& planning_lp)
 {
   spdlog::info("=== Output writing ===");
+  flush_log_phase_boundary();  // write-out start
   const spdlog::stopwatch out_sw;
   try {
     planning_lp.write_out();
@@ -823,7 +851,20 @@ namespace
     const auto out_dir = planning_lp.options().output_directory();
     const auto planning_json =
         (std::filesystem::path(out_dir) / "planning.json").string();
-    auto pj_result = write_json_output(planning_lp.planning(), planning_json);
+    // With the run manifest on, stamp the sidecar with this run's
+    // provenance so a later run that reloads it records its parent.
+    std::optional<Provenance> provenance;
+    if (const auto& manifest = RunManifest::instance(); manifest.enabled()) {
+      provenance = Provenance {
+          .manifest_id = manifest.manifest_id(),
+          .model_input_hash = manifest.model_input_hash(),
+          .gtopt_version = build_info().version_string(),
+          .created_at = {},
+      };
+    }
+    auto pj_result = write_json_output(planning_lp.planning(),
+                                       planning_json,
+                                       provenance ? &*provenance : nullptr);
     if (pj_result) {
       spdlog::info("  planning JSON saved to {}", planning_json);
     } else {
@@ -852,7 +893,148 @@ namespace
   } else {
     spdlog::info("  Write output time {:.3f}s", out_sw.elapsed().count());
   }
+  flush_log_phase_boundary();  // write-out end
   return {};
+}
+
+/// Case credential: compare the LP fingerprint of every built cell
+/// with the roots the credential pins; with @p write_files (lp-only) also
+/// write the per-cell fingerprint files and record them in the manifest.
+[[nodiscard]] std::expected<void, std::string> check_case_fingerprints(
+    const PlanningLP& planning_lp, bool write_files)
+{
+  auto& guard = case_cred::CaseCredentialGuard::instance();
+  const bool pinned = guard.pins_fingerprint();
+  write_files = write_files && planning_lp.options().lp_fingerprint();
+  if (!pinned && !write_files) {
+    return {};
+  }
+  std::vector<case_cred::CaseCredentialGuard::BuiltCell> cells;
+  for (const auto& scene_systems : planning_lp.systems()) {
+    for (const auto& sys : scene_systems) {
+      const auto& fp = sys.fingerprint();
+      if (fp.structural_hash.empty()) {
+        continue;
+      }
+      cells.push_back({
+          .scene_uid = static_cast<int>(sys.scene().uid()),
+          .phase_uid = static_cast<int>(sys.phase().uid()),
+          .fingerprint = &fp,
+      });
+      if (write_files) {
+        const auto fname = as_label("lp_fingerprint",
+                                    "scene",
+                                    sys.scene().uid(),
+                                    "phase",
+                                    sys.phase().uid());
+        write_lp_fingerprint(
+            fp,
+            (std::filesystem::path(planning_lp.options().output_directory())
+             / (fname + ".json"))
+                .string(),
+            sys.scene().uid(),
+            sys.phase().uid());
+        if (auto& manifest = RunManifest::instance(); manifest.enabled()) {
+          manifest.set_fingerprint(static_cast<int>(sys.scene().uid()),
+                                   static_cast<int>(sys.phase().uid()),
+                                   fingerprint_summary_json(fp));
+        }
+      }
+    }
+  }
+  if (!pinned) {
+    return {};
+  }
+  return guard.check_fingerprints(cells);
+}
+
+/// What the output certificate needs from the built LP (captured before
+/// the solve: cells may be released afterwards).
+[[nodiscard]] output_cert::RunInfo collect_cert_info(
+    const PlanningLP& planning_lp, bool want)
+{
+  output_cert::RunInfo info;
+  if (!want) {
+    return info;
+  }
+  info.method =
+      std::string {enum_name(planning_lp.options().method_type_enum())};
+  info.options_json = planning_options_to_json(planning_lp.planning().options);
+  info.log_directory = planning_lp.options().log_directory();
+  for (const auto& scene_systems : planning_lp.systems()) {
+    for (const auto& sys : scene_systems) {
+      if (info.solver_name.empty()) {
+        info.solver_name = std::string {sys.linear_interface().solver_name()};
+        info.solver_version = sys.linear_interface().solver_version();
+      }
+      const auto& fp = sys.fingerprint();
+      if (!fp.structural_hash.empty()) {
+        info.fingerprints[{static_cast<int>(sys.scene().uid()),
+                           static_cast<int>(sys.phase().uid())}] = {
+            fp.structural_hash, fp.values_exact};
+      }
+    }
+  }
+  return info;
+}
+
+/// Write the output certificate (never fatal: a failure is logged).
+void write_output_cert(const PlanningLP& planning_lp,
+                       output_cert::RunInfo info,
+                       std::string_view status)
+{
+  info.status = std::string {status};
+  const auto& integrity = planning_lp.options().integrity_options();
+  const spdlog::stopwatch sw;
+  auto r = output_cert::write_certificate(
+      std::filesystem::path(planning_lp.options().output_directory()),
+      info,
+      case_cred::security_checks_full(),
+      integrity.output_sign_key.value_or(""));
+  if (r) {
+    spdlog::info("  output certificate: {} ({:.3f}s)",
+                 r->string(),
+                 sw.elapsed().count());
+  } else {
+    spdlog::error("  output certificate not written: {}", r.error());
+  }
+}
+
+/// Check the active signed run policy at @p stage against what the
+/// manifest has collected (no-op without a policy).
+[[nodiscard]] std::expected<void, std::string> check_run_policy(
+    std::string_view stage, std::optional<std::string> solver)
+{
+  auto& guard = PolicyGuard::instance();
+  if (!guard.active()) {
+    return {};
+  }
+  auto state = policy_state_from_manifest();
+  state.solver = std::move(solver);
+  state.model_input_hash = RunManifest::instance().model_input_hash();
+  return guard.check(stage, state);
+}
+
+/// Write `<output_directory>/gtopt_manifest.json` with run status
+/// @p status (no-op unless the manifest is on).  A final status is
+/// replaced by `policy_violation` when the run broke its signed policy
+/// (inputs read during the solve are checked here).
+void write_run_manifest(const PlanningLP& planning_lp, std::string_view status)
+{
+  auto& manifest = RunManifest::instance();
+  if (!manifest.enabled()) {
+    return;
+  }
+  if (status != "solving" && status != "policy_violation"
+      && !check_run_policy("final", std::nullopt))
+  {
+    status = "policy_violation";
+  }
+  const auto path = manifest.write(
+      std::filesystem::path(planning_lp.options().output_directory()), status);
+  if (!path.empty()) {
+    spdlog::info("  run manifest ({}): {}", status, path.string());
+  }
 }
 
 }  // namespace
@@ -904,9 +1086,16 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
         planning.system.waterway_array.size(),
         planning.system.battery_array.size());
 
+    // Output certificate (opt-in): hash the outputs while they are
+    // written from here on.
+    const bool want_cert =
+        output_cert::resolve_output_cert(planning.options.integrity_options);
+    output_cert::OutputHashRegistry::instance().reset(want_cert);
+
     spdlog::info("=== Building LP model ===");
     const spdlog::stopwatch build_sw;
     PlanningLP planning_lp {std::move(planning), flat_opts};
+    const auto cert_info = collect_cert_info(planning_lp, want_cert);
 
     // Log the active solver backend (with version) once.  The
     // "Building LP done in ..." line from planning_lp already covers
@@ -946,6 +1135,50 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
         rss_post_build.process_rss_mb / 1024.0,
         build_delta_mib,
         snapshot_desc);
+    // Phase boundary: the build summary reaches disk before
+    // a possibly hours-long solve.
+    flush_log_phase_boundary();
+
+    // Run manifest: solver identity, then a first write with status
+    // "solving" so a run that dies mid-solve still leaves its record.
+    if (auto& manifest = RunManifest::instance(); manifest.enabled()) {
+      if (!planning_lp.systems().empty()
+          && !planning_lp.systems().front().empty())
+      {
+        const auto& li =
+            planning_lp.systems().front().front().linear_interface();
+        manifest.set_solver(std::string {li.solver_name()},
+                            li.solver_version());
+      }
+      // Case credential: the data tables against the hashes the
+      // manifest took while reading them.
+      if (auto& guard = case_cred::CaseCredentialGuard::instance();
+          guard.active())
+      {
+        manifest.complete_hashes();
+        if (auto cr = guard.check_pre_solve(manifest.entries()); !cr) {
+          write_run_manifest(planning_lp, "case_credential_violation");
+          return std::unexpected(std::move(cr.error()));
+        }
+      }
+      // Signed run policy: every input the LP build read, the solver
+      // plugins, the solver and the merged model, before any solve.
+      std::optional<std::string> solver;
+      if (!planning_lp.systems().empty()
+          && !planning_lp.systems().front().empty())
+      {
+        solver = std::string {planning_lp.systems()
+                                  .front()
+                                  .front()
+                                  .linear_interface()
+                                  .solver_name()};
+      }
+      if (auto pr = check_run_policy("pre_solve", std::move(solver)); !pr) {
+        write_run_manifest(planning_lp, "policy_violation");
+        return std::unexpected(std::move(pr.error()));
+      }
+      write_run_manifest(planning_lp, "solving");
+    }
 
     const bool want_lp_only =
         opts.lp_only.value_or(false) || planning_lp.options().lp_only();
@@ -957,6 +1190,15 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
     // is never instantiated under lp_only.
     if (want_lp_only) {
       planning_lp.build_all_lps_eagerly();
+    }
+
+    // Case credential: the pinned LP fingerprint of every cell
+    // built so far, before any solve.  Under `--lp-only` the fingerprint
+    // files are written here (the solve-time write-out is skipped), which
+    // is how `gtopt-case certify --lp-only` reads the expected roots.
+    if (auto fr = check_case_fingerprints(planning_lp, want_lp_only); !fr) {
+      write_run_manifest(planning_lp, "case_credential_violation");
+      return std::unexpected(std::move(fr.error()));
     }
 
     // Runner-level LP dump:
@@ -1011,7 +1253,7 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
     } else if (monolithic_lp_only_debug) {
       const auto log_dir = planning_lp.options().log_directory();
       std::error_code ec;
-      std::filesystem::create_directories(log_dir, ec);
+      sandbox_create_directories(log_dir, ec);
       const auto lp_path =
           (std::filesystem::path(log_dir) / "monolithic.lp").string();
       spdlog::info("lp_debug (monolithic --lp-only): writing LP to {}",
@@ -1032,19 +1274,23 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
     // remain enabled — only the downstream solver setup is skipped.
     if (want_lp_only) {
       spdlog::info("lp_only: LP written, skipping solve");
-      return 0;
+      write_run_manifest(planning_lp, "lp_only");
+      return PolicyGuard::instance().violated() ? 1 : 0;
     }
 
     // Solve the LP
     spdlog::info("=== System optimization ===");
+    flush_log_phase_boundary();  // solve start
     const auto outcome = run_solver(planning_lp);
     const bool optimal = (outcome == SolveOutcome::Optimal);
 
     if (do_stats) {
       log_post_solve_stats(planning_lp, optimal);
     }
+    flush_log_phase_boundary();  // solve end
 
     if (outcome == SolveOutcome::Failed) {
+      write_run_manifest(planning_lp, "failed");
       return 1;  // hard failure — nothing useful to persist
     }
 
@@ -1064,7 +1310,20 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
     }
 
     // Write solution output (runs for both Optimal and Partial).
-    if (auto wr = write_solution_output(planning_lp); !wr) {
+    auto wr = write_solution_output(planning_lp);
+    {
+      std::string_view manifest_status = "partial";
+      if (!wr) {
+        manifest_status = "output_failed";
+      } else if (optimal) {
+        manifest_status = "optimal";
+      }
+      write_run_manifest(planning_lp, manifest_status);
+      if (want_cert) {
+        write_output_cert(planning_lp, cert_info, manifest_status);
+      }
+    }
+    if (!wr) {
       // Soften the failure mode under Partial: a write_out error on a
       // partial cell is not fatal — the user already has the SDDP cuts
       // and cascade progress file from earlier in the run.
@@ -1078,6 +1337,11 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
       return std::unexpected(std::move(wr.error()));
     }
 
+    if (PolicyGuard::instance().violated()) {
+      return std::unexpected(
+          "the run read data its signed policy does not allow (see "
+          "gtopt_manifest.json, member policy.violations)");
+    }
     return optimal ? 0 : 1;
 
   } catch (const std::exception& ex) {

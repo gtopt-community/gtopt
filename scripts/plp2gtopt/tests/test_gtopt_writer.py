@@ -231,6 +231,24 @@ class TestGTOptWriterProcessMethods:
         writer.process_options({"output_dir": "out"})
         assert writer.planning["options"]["method"] == "sddp"
 
+    def test_process_options_keeps_line_losses_pwl(self):
+        """model_options.line_losses_pwl rides the writer's allowlist."""
+        writer = GTOptWriter(MagicMock())
+        writer.process_options(
+            {
+                "output_dir": "out",
+                "model_options": {
+                    "line_losses_mode": "tangent_signed_flow",
+                    "line_losses_pwl": "centered",
+                },
+            }
+        )
+        model = writer.planning["options"]["model_options"]
+        assert model["line_losses_pwl"] == "centered"
+        writer2 = GTOptWriter(MagicMock())
+        writer2.process_options({"output_dir": "out"})
+        assert "line_losses_pwl" not in writer2.planning["options"]["model_options"]
+
     def test_process_options_monolithic_method(self):
         """process_options normalizes 'mono' to 'monolithic' in JSON output."""
         writer = GTOptWriter(MagicMock())
@@ -303,6 +321,9 @@ class TestGTOptWriterProcessMethods:
         assert "num_apertures" not in levels[3]["sddp_options"]
         assert "aperture_selection_mode" not in levels[3]["sddp_options"]
         assert levels[3]["sddp_options"]["stationary_tol"] == 0.01  # 1 %
+        # levels inherit the transport level's explicit false (which wins
+        # over line_losses_mode): the full network re-enables losses
+        assert levels[3]["model_options"]["use_line_losses"] is True
 
     def test_process_options_iterative_fast_path_emitted(self):
         """sddp + cascade emit the iterative fast-path onto top-level options.

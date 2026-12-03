@@ -14,6 +14,8 @@ inside its destination directory:
   equivalent check on Pythons without extraction filters);
 * :func:`copy_limited` -- stream copy (``lzma`` / ``zstd`` / ``gzip``
   decompression, zip members) that stops past a byte budget;
+* :func:`run_to_file_limited` -- the same budget for an external
+  decompressor (``xz -dc`` ...) whose stdout goes to a file;
 * :func:`safe_member_name` / :func:`safe_child` -- reduce an untrusted
   name to one path component / join it under a directory.
 
@@ -26,11 +28,12 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import tarfile
 import zipfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import IO
+from typing import IO, cast
 
 #: Default ceiling on the bytes one archive may expand to (256 GiB).
 DEFAULT_MAX_BYTES = 256 * 1024**3
@@ -205,22 +208,75 @@ def safe_member_name(name: str) -> str:
     return base
 
 
+def require_plain_name(name: str, *, what: str = "name") -> str:
+    """Return *name* when it is already a single safe path component.
+
+    For element / class names that become file names: unlike
+    :func:`safe_member_name` nothing is stripped (a silently renamed file
+    would no longer match the reference to it); a name holding a path
+    separator, ``.``/``..`` or control characters is refused.
+    """
+    try:
+        ok = safe_member_name(name) == name
+    except ArchiveLimitError:
+        ok = False
+    if not ok:
+        raise ArchiveLimitError(
+            f"unsafe {what} {name!r}: it can not be used as a file name"
+        )
+    return name
+
+
 def safe_child(directory: str | os.PathLike[str], name: str) -> Path:
     """``directory / name`` where *name* must stay a direct child."""
     return Path(directory) / safe_member_name(name)
 
 
 def copy_file_limited(
-    src: IO[bytes], dst_path: str | os.PathLike[str], *, what: str = ""
+    src: IO[bytes],
+    dst_path: str | os.PathLike[str],
+    *,
+    what: str = "",
+    max_bytes: int | None = None,
 ) -> int:
     """Write *src* to *dst_path* with :func:`copy_limited`; unlink on failure."""
     out = Path(dst_path)
     try:
         with out.open("wb") as fo:
-            return copy_limited(src, fo, what=what or str(out))
+            return copy_limited(src, fo, what=what or str(out), max_bytes=max_bytes)
     except ArchiveLimitError:
         out.unlink(missing_ok=True)
         raise
+
+
+def run_to_file_limited(
+    cmd: Sequence[str],
+    dst_path: str | os.PathLike[str],
+    *,
+    what: str = "",
+    max_bytes: int | None = None,
+) -> int:
+    """Run *cmd* (argument list, no shell); write its stdout to *dst_path*.
+
+    The output is capped like :func:`copy_limited`: past the budget the
+    process is killed, *dst_path* removed and :class:`ArchiveLimitError`
+    raised.  A non-zero exit removes *dst_path* and raises
+    :class:`subprocess.CalledProcessError`.  Returns the bytes written.
+    """
+    out = Path(dst_path)
+    label = what or (cmd[-1] if cmd else str(out))
+    with subprocess.Popen(list(cmd), stdout=subprocess.PIPE) as proc:  # noqa: S603 - argument list, no shell
+        try:
+            total = copy_file_limited(
+                cast(IO[bytes], proc.stdout), out, what=label, max_bytes=max_bytes
+            )
+        except ArchiveLimitError:
+            proc.kill()
+            raise
+    if proc.returncode != 0:
+        out.unlink(missing_ok=True)
+        raise subprocess.CalledProcessError(proc.returncode, list(cmd))
+    return total
 
 
 __all__ = [
@@ -237,6 +293,8 @@ __all__ = [
     "extractall_zip",
     "max_archive_members",
     "max_extract_bytes",
+    "require_plain_name",
+    "run_to_file_limited",
     "safe_child",
     "safe_member_name",
 ]

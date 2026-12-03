@@ -55,6 +55,7 @@ PLP.  All are written for GTOpt.
 | `plp_min_ess_maness` | One bus, three stages; a `plpess.dat` ESS whose `plpmaness.dat` rows switch DC off in stage 1 and derate Emax in block 5, plus a `plpmance.dat` row of a thermal unit (kept in `Generator/pmax`) | `plp2gtopt/tests/test_battery_maness.py` |
 | `plp_min_bess` | One bus with a BESS (`plpcenbat.dat` path, converted to a single GTOpt battery) | `test_integration.py`, `test_gtopt_writer.py` |
 | `plp_min_ess` | One bus with an ESS declared in `plpess.dat` | `test_integration.py` |
+| `plp_min_ess_erd` | One bus, one 48 h stage (night / day blocks); a `serie` hydro plant (Rendi 0.5) with a DCMod=2 regulation tank (`plpess.dat` Emax 120 MWh), converted to a daily-cycle Reservoir of 0.864 hm³ | `plp2gtopt/tests/test_battery_erd_e2e.py` |
 | `plp_min_hydro` | A run-of-river hydro plant with two hydrologies (two scenarios) | `test_integration_hydro.py` |
 | `plp_min_hydro_ms` | The run-of-river case over several stages | `test_integration_hydro.py` |
 | `plp_min_reservoir` | A reservoir with its turbine and spillway | `test_integration_hydro.py`, `test_drop_spillway_waterway.py` |

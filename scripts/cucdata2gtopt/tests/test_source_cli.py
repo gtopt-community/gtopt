@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import urllib.request
+
 import hashlib
 import json
 from pathlib import Path
@@ -133,7 +135,7 @@ def test_download_uses_urlopen(monkeypatch: pytest.MonkeyPatch) -> None:
         def read(self) -> bytes:
             return b"xyz"
 
-    monkeypatch.setattr(_source.urllib.request, "urlopen", lambda url, timeout: Resp())
+    monkeypatch.setattr(urllib.request, "urlopen", lambda url, timeout: Resp())
     assert _source._download("http://example.invalid") == b"xyz"  # noqa: SLF001
 
 

@@ -32,6 +32,7 @@ class AllowancePoolLP;
 class AmmoniaNodeLP;
 class AmmoniaStorageLP;
 class BatteryLP;
+class CapacitorLP;
 class BusLP;
 class CarrierConverterLP;
 class HydrogenNodeLP;
@@ -70,6 +71,7 @@ class JunctionLP;
 class LineLP;
 class LngTerminalLP;
 class PlantLP;
+class ReserveMarketLP;
 class PumpLP;
 class ReserveProvisionLP;
 class ReserveZoneLP;
@@ -119,6 +121,7 @@ using lp_element_types_t = std::tuple<BusLP,
                                       DemandProfileLP,
                                       CapacityProfileLP,
                                       BatteryLP,
+                                      CapacitorLP,
                                       ThermalNodeLP,
                                       ThermalStorageLP,
                                       HydrogenNodeLP,
@@ -159,6 +162,7 @@ using lp_element_types_t = std::tuple<BusLP,
                                       GasTurbineLP,
                                       DecisionVariableLP,
                                       PlantLP,
+                                      ReserveMarketLP,
                                       UserConstraintLP,
                                       UserModelLP,
                                       FutureCostLP>;

@@ -171,6 +171,7 @@ def test_sip_minimal_include_skips_others(
     [
         (_cen_client.CenAuthError("bad key"), m.EXIT_INPUT_ERROR),
         (_cen_client.CenServerError("down"), m.EXIT_NETWORK_ERROR),
+        (_cen_client.CenTlsError("bad chain"), m.EXIT_NETWORK_ERROR),
     ],
 )
 def test_sip_client_level_errors(
@@ -194,3 +195,18 @@ def test_package_cli_and_dunder_main(
     with pytest.raises(SystemExit) as info:
         runpy.run_module("cen2gtopt", run_name="__main__")
     assert info.value.code == m.EXIT_OK
+
+
+def test_ca_bundle_option(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # setenv (not delenv) so monkeypatch restores what --ca-bundle exports.
+    monkeypatch.setenv("GTOPT_CA_BUNDLE", "")
+    missing = tmp_path / "missing.pem"
+    args = _base(tmp_path, "--manifest-only", "--ca-bundle", str(missing))
+    assert m.cli(args) == m.EXIT_INPUT_ERROR
+    ca = tmp_path / "ca.pem"
+    ca.write_text("PEM", encoding="ascii")
+    args = _base(tmp_path, "--manifest-only", "--ca-bundle", str(ca))
+    assert m.cli(args) == m.EXIT_OK
+    import os  # pylint: disable=import-outside-toplevel
+
+    assert os.environ["GTOPT_CA_BUNDLE"] == str(ca)

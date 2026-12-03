@@ -90,7 +90,8 @@ PSEUDO_CLASSES = frozenset({"_capacity"})
 JSON_MEMBER_RE = re.compile(
     r"""
     \b json_                                       # token start
-    (?: number | string | bool | variant | array | class | enum | custom )
+    (?: number | string | bool | variant | array | class | enum | custom
+      | tbstb )                                    # json_tbstb_null alias
     (?: _raw )?                                    # owning-string variant
     (?: _null )?                                   # nullable variant
     \s* < \s*

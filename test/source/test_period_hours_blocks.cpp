@@ -218,7 +218,7 @@ template<typename StorageLPT>
   const auto sol = li.get_col_sol();
   const auto& st = sys.elements<StorageLPT>().front();
   for (const auto& [buid, col] : st.energy_cols_at(scenario, stage)) {
-    out.soc.push_back(st.to_physical(sol[col]));
+    out.soc.push_back(sol[col]);
   }
   const auto duals = li.get_row_dual();
   const auto& bus = sys.elements<BusLP>().front();
@@ -443,11 +443,11 @@ using BlockValues = std::map<std::pair<int, int>, double>;
 [[nodiscard]] BlockValues read_block_values(const std::filesystem::path& path)
 {
   BlockValues out;
-  auto tbl = csv_read_table(path);
+  auto tbl = read_csv_output_table(path);
   if (!tbl.has_value()) {
     auto sharded = path;
     sharded += "_s0_p0";
-    tbl = csv_read_table(sharded);
+    tbl = read_csv_output_table(sharded);
   }
   REQUIRE(tbl.has_value());
   const auto& table = *tbl;

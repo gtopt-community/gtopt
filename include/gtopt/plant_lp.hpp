@@ -59,15 +59,16 @@ public:
     return capacity_rows_;
   }
 
-  /// Per-(scenario, stage) Σ-commit rows (``plant_commit_<name>``).
-  /// Empty when ``n_units`` is unset.
+  /// Per-(scenario, stage) Σ-commit rows (``plant_commit_<name>``),
+  /// keyed by the first block of each commitment period (one row per
+  /// block under per-block status).  Empty when ``n_units`` is unset.
   [[nodiscard]] const auto& commit_rows() const noexcept
   {
     return commit_rows_;
   }
 
-  /// Per-(scenario, stage) Σ-status ≤ 1 rows (``plant_uniq_<name>``).
-  /// Empty when ``uniq_mutex`` is false.
+  /// Per-(scenario, stage) Σ-status ≤ 1 rows (``plant_uniq_<name>``),
+  /// keyed like commit_rows().  Empty when ``uniq_mutex`` is false.
   [[nodiscard]] const auto& uniq_rows() const noexcept { return uniq_rows_; }
 
 private:
@@ -78,8 +79,8 @@ private:
   std::vector<ElementIndex<GeneratorLP>> generator_indices_;
 
   STBIndexHolder<RowIndex> capacity_rows_;
-  STIndexHolder<RowIndex> commit_rows_;
-  STIndexHolder<RowIndex> uniq_rows_;
+  STBIndexHolder<RowIndex> commit_rows_;
+  STBIndexHolder<RowIndex> uniq_rows_;
 };
 
 }  // namespace gtopt

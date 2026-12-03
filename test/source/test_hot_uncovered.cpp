@@ -56,6 +56,8 @@ TEST_CASE("string_holder rvalue string takes ownership")  // NOLINT
   CHECK(original.empty());
 
   // The holder should own the buffer (same pointer as original had).
+  // Only compare the addresses: the moved-from string's old buffer
+  // pointer must not be handed to doctest (clang-analyzer InnerPointer).
   const bool same_buffer = holder.view().data() == data_ptr;
   CHECK(same_buffer);
 }

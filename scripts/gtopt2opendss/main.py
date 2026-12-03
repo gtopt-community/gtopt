@@ -12,7 +12,9 @@ from typing import Any
 
 from gtopt_config import add_color_argument
 
+from . import slp
 from .convert import planning_to_dss, read_dispatch
+from .tighten import tighten_vmax, tighten_vmin
 
 __version__ = "0.1.0"
 
@@ -33,6 +35,7 @@ voltage and loss errors of gtopt against OpenDSS.
 _EPILOG = """\
 Examples:
   gtopt2opendss ieee13/ieee13.json -o ieee13.dss
+  gtopt2opendss slp ieee13/ieee13.json -w work   # AC sequential LP
   gtopt2opendss ieee13/ieee13.json --results ieee13/output --block 1 --solve
 """
 
@@ -77,6 +80,27 @@ def make_parser() -> argparse.ArgumentParser:
         "--solve",
         action="store_true",
         help="solve the AC power flow with opendssdirect.py",
+    )
+    parser.add_argument(
+        "--tighten",
+        type=Path,
+        default=None,
+        metavar="OUT.json",
+        help="with --solve and --results: write the planning with vmin_pu "
+        "raised by the LinDistFlow-minus-AC voltage gap at every bus where AC "
+        "is lower (iterative AC tightening; re-solve gtopt with OUT.json)",
+    )
+    parser.add_argument(
+        "--tighten-extra",
+        type=float,
+        default=0.0,
+        help="extra vmin margin [p.u.] added by --tighten (default: 0)",
+    )
+    parser.add_argument(
+        "--tighten-vmax",
+        action="store_true",
+        help="with --tighten: also lower vmax_pu by the AC-minus-LinDistFlow "
+        "gap where AC is higher (overvoltage: regulator boost, reverse flow)",
     )
     parser.add_argument(
         "-l",
@@ -145,16 +169,216 @@ def run(args: argparse.Namespace) -> int:
     if args.results:
         vsq = gtopt_vsq(planning, args.results, block)
         if vsq:
-            cmp = ac.compare_voltages(ac.vpu_from_vsq(vsq), sol)
+            vpu_ldf = ac.vpu_from_vsq(vsq)
+            cmp = ac.compare_voltages(vpu_ldf, sol)
             print(
                 f"gtopt vs AC  : max |dV| {cmp.max_abs_dv:.5f} pu at {cmp.worst_bus}, "
                 f"mean {cmp.mean_abs_dv:.5f} pu over {cmp.n_buses} buses"
             )
+            if args.tighten:
+                changed = tighten_vmin(
+                    planning, vpu_ldf, sol.vpu, extra=args.tighten_extra
+                )
+                if args.tighten_vmax:
+                    lowered = tighten_vmax(
+                        planning, vpu_ldf, sol.vpu, extra=args.tighten_extra
+                    )
+                    print(f"tightened    : vmax_pu lowered at {len(lowered)} buses")
+                args.tighten.write_text(json.dumps(planning, indent=2))
+                print(f"tightened    : vmin_pu raised at {len(changed)} buses")
     return 0 if sol.converged else 1
 
 
+_SLP_DESCRIPTION = """\
+AC sequential LP ("ac_slp"): iterate gtopt's LinDistFlow solution to AC
+feasibility with OpenDSS as the AC oracle.  Each iteration solves gtopt,
+runs the AC power flow of its dispatch per block, and feeds the terms
+LinDistFlow drops back as per-line / per-block constants (full-DistFlow
+voltage-drop offset, active and reactive series losses, capacitor
+injection at the AC voltage) until the LP voltages match AC.  With
+expansion candidates the first (MIP) plan is fixed and the loop runs on
+the LP (--resolve-mip re-solves the MIP every iteration).
+"""
+
+
+def make_slp_parser() -> argparse.ArgumentParser:
+    """Parser of ``gtopt2opendss slp``."""
+    parser = argparse.ArgumentParser(
+        prog="gtopt2opendss slp",
+        description=_SLP_DESCRIPTION,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="Example:\n  gtopt2opendss slp vad.json -w work --solver cplex "
+        "-o vad_ac.json --report slp.json\n",
+    )
+    parser.add_argument("planning", type=Path, help="gtopt planning JSON (LinDistFlow)")
+    parser.add_argument(
+        "-w", "--workdir", type=Path, required=True, help="directory of the runs"
+    )
+    parser.add_argument(
+        "--gtopt", default=None, help="gtopt binary (default: $GTOPT_BIN or PATH)"
+    )
+    parser.add_argument("--solver", default=None, help="gtopt --solver")
+    parser.add_argument("--mip-gap", type=float, default=None, help="gtopt --mip-gap")
+    parser.add_argument(
+        "--gtopt-arg",
+        action="append",
+        default=[],
+        metavar="ARG",
+        help="extra gtopt argument (repeatable)",
+    )
+    parser.add_argument("--max-iter", type=int, default=8, help="max iterations (8)")
+    parser.add_argument(
+        "--tol-v", type=float, default=1e-4, help="max |V_ldf - V_ac| [p.u.] (1e-4)"
+    )
+    parser.add_argument(
+        "--tol-obj", type=float, default=1e-4, help="relative objective change (1e-4)"
+    )
+    parser.add_argument(
+        "--blocks",
+        default="all",
+        help='AC-checked blocks: "all" (default), "peak" or 1-based list "1,13,19"',
+    )
+    parser.add_argument(
+        "--loss-mode",
+        choices=slp.LOSS_MODES,
+        default="ac",
+        help="ac: AC losses replace the loss PWL (default); model: keep the PWL "
+        "and book the AC - PWL difference",
+    )
+    parser.add_argument(
+        "--no-q-loss", action="store_true", help="no reactive loss term"
+    )
+    parser.add_argument(
+        "--no-drop-offset", action="store_true", help="no voltage-drop offset"
+    )
+    parser.add_argument(
+        "--no-capacitor-vsq",
+        action="store_true",
+        help="keep capacitor injections at vmin^2",
+    )
+    parser.add_argument(
+        "--damping", type=float, default=1.0, help="under-relaxation in (0, 1] (1)"
+    )
+    parser.add_argument(
+        "--resolve-mip",
+        action="store_true",
+        help="re-solve the MIP each iteration (default: fix the first plan)",
+    )
+    parser.add_argument(
+        "--operational",
+        choices=slp.OPERATIONAL_MODES,
+        default="relax",
+        help="fixed plan: relax (default) or keep the discrete taps / "
+        "capacitor steps / switches",
+    )
+    parser.add_argument(
+        "-o", "--output", type=Path, default=None, help="final planning JSON"
+    )
+    parser.add_argument(
+        "--report", type=Path, default=None, help="iteration report JSON"
+    )
+    parser.add_argument("--frequency", type=float, default=60.0, help="Hz (60)")
+    parser.add_argument(
+        "-l",
+        "--log-level",
+        default="INFO",
+        choices=("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"),
+        help="logging level (default: INFO)",
+    )
+    return parser
+
+
+def _parse_blocks(text: str) -> str | list[int]:
+    if text in ("all", "peak"):
+        return text
+    return [int(t) - 1 for t in text.split(",") if t.strip()]
+
+
+def run_slp_cli(args: argparse.Namespace, engine: Any = None) -> int:
+    """Execute ``gtopt2opendss slp``; return the exit code."""
+    import os  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+    import shutil  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+
+    try:
+        planning = json.loads(args.planning.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    gtopt = args.gtopt or os.environ.get("GTOPT_BIN") or shutil.which("gtopt")
+    if not gtopt:
+        print("error: no gtopt binary (--gtopt or GTOPT_BIN)", file=sys.stderr)
+        return 1
+    if engine is None:
+        from . import ac  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+
+        try:
+            engine = ac.load_engine()
+        except ImportError:
+            print(
+                "error: slp needs opendssdirect.py (pip install opendssdirect.py)",
+                file=sys.stderr,
+            )
+            return 1
+    extra = list(args.gtopt_arg)
+    if args.solver:
+        extra += ["--solver", args.solver]
+    if args.mip_gap is not None:
+        extra += ["--mip-gap", str(args.mip_gap)]
+    opts = slp.SlpOptions(
+        max_iter=args.max_iter,
+        tol_v=args.tol_v,
+        tol_obj=args.tol_obj,
+        blocks=_parse_blocks(args.blocks),
+        loss_mode=args.loss_mode,
+        q_loss=not args.no_q_loss,
+        drop_offset=not args.no_drop_offset,
+        capacitor_vsq=not args.no_capacitor_vsq,
+        damping=args.damping,
+        resolve_mip=args.resolve_mip,
+        operational=args.operational,
+        frequency=args.frequency,
+    )
+
+    def show(rec: slp.IterationRecord) -> None:
+        print(
+            f"it {rec.k}: obj {rec.obj:.6g}  max|dV| {rec.max_dv:.5f} pu at "
+            f"{rec.worst_bus} (block {rec.worst_block + 1})  mean {rec.mean_dv:.5f}  "
+            f"vmin_ac {rec.vmin_ac:.4f}  solve {rec.solve_s:.1f}s  ac {rec.ac_s:.1f}s",
+            flush=True,
+        )
+
+    try:
+        result = slp.run_slp(
+            planning,
+            slp.gtopt_solver(gtopt, args.workdir, extra),
+            opts,
+            engine=engine,
+            on_iteration=show,
+        )
+    except (RuntimeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(
+        f"{'converged' if result.converged else 'NOT converged'} after "
+        f"{len(result.iterations) - 1} corrected solve(s); plan "
+        f"{'changed' if result.plan_changed else 'unchanged'} vs plain LinDistFlow"
+    )
+    if args.output:
+        args.output.write_text(json.dumps(result.planning, indent=1), encoding="utf-8")
+    if args.report:
+        args.report.write_text(json.dumps(result.to_json(), indent=1), encoding="utf-8")
+    return 0 if result.converged else 2
+
+
 def main(argv: list[str] | None = None) -> None:
-    """Parse arguments and run."""
+    """Parse arguments and run (``gtopt2opendss slp ...`` runs the AC SLP)."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "slp":
+        sargs = make_slp_parser().parse_args(argv[1:])
+        logging.basicConfig(
+            level=getattr(logging, sargs.log_level), format="%(levelname)s %(message)s"
+        )
+        sys.exit(run_slp_cli(sargs))
     args = make_parser().parse_args(argv)
     logging.basicConfig(
         level=getattr(logging, args.log_level), format="%(levelname)s %(message)s"

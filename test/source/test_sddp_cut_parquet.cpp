@@ -23,6 +23,9 @@
 
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <string>
+#include <vector>
 
 #include <arrow/api.h>
 #include <arrow/io/api.h>
@@ -32,6 +35,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_types.hpp>
 #include <parquet/arrow/reader.h>
+#include <parquet/arrow/writer.h>
 
 #include "sddp_helpers.hpp"
 
@@ -46,7 +50,195 @@ auto make_parquet_test_path(const std::string& tag) -> std::filesystem::path
       / ("gtopt_test_cut_parquet_" + tag);
 }
 
+auto read_parquet_file(const std::string& path) -> std::shared_ptr<arrow::Table>
+{
+  auto input = arrow::io::ReadableFile::Open(path);
+  REQUIRE(input.ok());
+  auto reader = parquet::arrow::OpenFile(*input, arrow::default_memory_pool());
+  REQUIRE(reader.ok());
+  auto table = (*reader)->ReadTable();
+  REQUIRE(table.ok());
+  return *table;
+}
+
+void write_parquet_file(const arrow::Table& table,
+                        const std::string& path,
+                        int64_t row_group_size)
+{
+  auto out = arrow::io::FileOutputStream::Open(path);
+  REQUIRE(out.ok());
+  const auto props =
+      parquet::ArrowWriterProperties::Builder().store_schema()->build();
+  REQUIRE(parquet::arrow::WriteTable(table,
+                                     arrow::default_memory_pool(),
+                                     *out,
+                                     row_group_size,
+                                     parquet::default_writer_properties(),
+                                     props)
+              .ok());
+  REQUIRE((*out)->Close().ok());
+}
+
+/// A one-row schema-v4 cut table with the given raw `type` byte.
+auto make_cut_table(int8_t type_byte) -> std::shared_ptr<arrow::Table>
+{
+  arrow::Int8Builder type_b;
+  arrow::Int32Builder phase_b;
+  arrow::Int32Builder scene_b;
+  arrow::Int32Builder iter_b;
+  arrow::Int32Builder extra_b;
+  arrow::DoubleBuilder rhs_b;
+  REQUIRE(type_b.Append(type_byte).ok());
+  REQUIRE(phase_b.Append(1).ok());
+  REQUIRE(scene_b.Append(1).ok());
+  REQUIRE(iter_b.Append(1).ok());
+  REQUIRE(extra_b.Append(0).ok());
+  REQUIRE(rhs_b.Append(1.0).ok());
+
+  const auto coeff_type = arrow::struct_({
+      arrow::field("cls", arrow::utf8()),
+      arrow::field("var", arrow::utf8()),
+      arrow::field("uid", arrow::int32()),
+      arrow::field("val", arrow::float64()),
+  });
+  auto* pool = arrow::default_memory_pool();
+  auto cls_b = std::make_shared<arrow::StringBuilder>(pool);
+  auto var_b = std::make_shared<arrow::StringBuilder>(pool);
+  auto uid_b = std::make_shared<arrow::Int32Builder>(pool);
+  auto val_b = std::make_shared<arrow::DoubleBuilder>(pool);
+  auto struct_b = std::make_shared<arrow::StructBuilder>(
+      coeff_type,
+      pool,
+      std::vector<std::shared_ptr<arrow::ArrayBuilder>> {
+          cls_b,
+          var_b,
+          uid_b,
+          val_b,
+      });
+  arrow::ListBuilder coeffs_b(pool, struct_b);
+  REQUIRE(coeffs_b.Append().ok());
+  REQUIRE(struct_b->Append().ok());
+  REQUIRE(cls_b->Append("Reservoir").ok());
+  REQUIRE(var_b->Append("efin").ok());
+  REQUIRE(uid_b->Append(1).ok());
+  REQUIRE(val_b->Append(-1.0).ok());
+
+  const auto finish = [](arrow::ArrayBuilder& b)
+  {
+    std::shared_ptr<arrow::Array> a;
+    REQUIRE(b.Finish(&a).ok());
+    return a;
+  };
+  const auto schema = arrow::schema({
+      arrow::field("type", arrow::int8()),
+      arrow::field("phase", arrow::int32()),
+      arrow::field("scene", arrow::int32()),
+      arrow::field("iteration", arrow::int32()),
+      arrow::field("extra", arrow::int32()),
+      arrow::field("rhs", arrow::float64()),
+      arrow::field("coeffs", arrow::list(coeff_type)),
+  });
+  return arrow::Table::Make(schema,
+                            {
+                                finish(type_b),
+                                finish(phase_b),
+                                finish(scene_b),
+                                finish(iter_b),
+                                finish(extra_b),
+                                finish(rhs_b),
+                                finish(coeffs_b),
+                            });
+}
+
 }  // namespace
+
+TEST_CASE("load_cuts_parquet rejects an unknown cut type byte")  // NOLINT
+{
+  auto planning = make_3phase_hydro_planning();
+  PlanningLP planning_lp(std::move(planning));
+  LabelMaker lm {LpNamesLevel::all};
+
+  const auto dir = make_parquet_test_path("bad_type");
+  std::filesystem::create_directories(dir);
+  const auto cuts_file = (dir / "sddp_cuts.parquet").string();
+
+  SUBCASE("type byte 7 is not a CutType")
+  {
+    write_parquet_file(*make_cut_table(7), cuts_file, 1024);
+    const auto loaded =
+        load_cuts_parquet(planning_lp, cuts_file, /*scale_alpha=*/1.0, lm);
+    REQUIRE_FALSE(loaded.has_value());
+    CHECK(loaded.error().message.contains("invalid cut type 7"));
+  }
+
+  SUBCASE("a negative byte is rejected too")
+  {
+    write_parquet_file(*make_cut_table(-1), cuts_file, 1024);
+    const auto loaded =
+        load_cuts_parquet(planning_lp, cuts_file, /*scale_alpha=*/1.0, lm);
+    REQUIRE_FALSE(loaded.has_value());
+    CHECK(loaded.error().message.contains("invalid cut type -1"));
+  }
+
+  SUBCASE("the defined optimality byte passes the type check")
+  {
+    write_parquet_file(*make_cut_table(0), cuts_file, 1024);
+    const auto loaded =
+        load_cuts_parquet(planning_lp, cuts_file, /*scale_alpha=*/1.0, lm);
+    // (the made-up state key may be refused later; not as a bad type)
+    CHECK((loaded.has_value()
+           || !loaded.error().message.contains("invalid cut type")));
+  }
+
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("load_cuts_parquet reads a file with many row groups")  // NOLINT
+{
+  // One row group per row: the loader walks record batches, so every
+  // column is read with its own (common) batch boundaries.
+  auto planning = make_3phase_hydro_planning();
+  PlanningLP planning_lp(std::move(planning));
+  SDDPOptions sddp_opts;
+  sddp_opts.max_iterations = 3;
+  sddp_opts.convergence_tol = 1e-6;
+  SDDPMethod sddp(planning_lp, sddp_opts);
+  REQUIRE(sddp.solve().has_value());
+  const auto& stored = sddp.stored_cuts();
+  REQUIRE(stored.size() >= 2);
+
+  const auto dir = make_parquet_test_path("row_groups");
+  std::filesystem::create_directories(dir);
+  const auto one_group = (dir / "one" / "sddp_cuts.parquet").string();
+  const auto many_groups = (dir / "many" / "sddp_cuts.parquet").string();
+  std::filesystem::create_directories(dir / "one");
+  std::filesystem::create_directories(dir / "many");
+  REQUIRE(save_cuts_parquet(stored, planning_lp, one_group).has_value());
+  const auto table = read_parquet_file(one_group);
+  write_parquet_file(*table, many_groups, 1);
+  {
+    auto input = arrow::io::ReadableFile::Open(many_groups);
+    REQUIRE(input.ok());
+    auto reader =
+        parquet::arrow::OpenFile(*input, arrow::default_memory_pool());
+    REQUIRE(reader.ok());
+    CHECK((*reader)->num_row_groups() == static_cast<int>(table->num_rows()));
+  }
+
+  LabelMaker lm {LpNamesLevel::all};
+  auto planning_a = make_3phase_hydro_planning();
+  PlanningLP lp_a(std::move(planning_a));
+  const auto a = load_cuts_parquet(lp_a, one_group, /*scale_alpha=*/1.0, lm);
+  auto planning_b = make_3phase_hydro_planning();
+  PlanningLP lp_b(std::move(planning_b));
+  const auto b = load_cuts_parquet(lp_b, many_groups, /*scale_alpha=*/1.0, lm);
+  REQUIRE(a.has_value());
+  REQUIRE(b.has_value());
+  CHECK(b->count == a->count);
+  CHECK(b->rows_read == a->rows_read);
+
+  std::filesystem::remove_all(dir);
+}
 
 TEST_CASE("save_cuts_parquet writes a valid Parquet file")  // NOLINT
 {
@@ -87,8 +279,9 @@ TEST_CASE("save_cuts_parquet writes a valid Parquet file")  // NOLINT
       parquet::arrow::OpenFile(input, arrow::default_memory_pool(), &reader);
   REQUIRE(st.ok());
 #endif
-  std::shared_ptr<arrow::Table> table;
-  REQUIRE(reader->ReadTable(&table).ok());
+  auto otable = reader->ReadTable();
+  REQUIRE(otable.ok());
+  const std::shared_ptr<arrow::Table>& table = *otable;
 
   // Verify the expected columns are present (schema v3 — ``name``
   // column dropped, iteration is the authoritative identifier).
@@ -149,8 +342,9 @@ TEST_CASE(
       parquet::arrow::OpenFile(input, arrow::default_memory_pool(), &reader);
   REQUIRE(st.ok());
 #endif
-  std::shared_ptr<arrow::Table> table;
-  REQUIRE(reader->ReadTable(&table).ok());
+  auto otable = reader->ReadTable();
+  REQUIRE(otable.ok());
+  const std::shared_ptr<arrow::Table>& table = *otable;
   CHECK(table->num_rows() == 0);
 
   std::filesystem::remove_all(dir);

@@ -120,9 +120,8 @@ expected to reproduce Table I.
 
 **gtopt reproduces the published GAMS model.**  An independent
 transcription of `StarGenLite_Clustered-UC.gms` (PTDF network, the GAMS
-equations verbatim, written as a CPLEX LP file from the same workbook)
-solved with CPLEX 22.1.1 reaches the same incumbents as gtopt to the
-cent: 980 822.80 EUR (39-bus, 10 % reserve) and 977 185.55 EUR (5 %).
+equations verbatim, written as an LP file from the same workbook)
+reaches the same incumbents as gtopt to the cent: 980 822.80 EUR (39-bus, 10 % reserve) and 977 185.55 EUR (5 %).
 Objective breakdown of the 10 % case: variable 866 184, no-load
 104 343, startup 6 450, shutdown 3 616, reserve 229, ENS 0 EUR.
 
@@ -222,6 +221,8 @@ pure LP economic dispatch.
   (`integration`, `slow`) — downloads/uses the cached workbooks, solves
   the IUC cases at a 10⁻⁴ gap and checks the objective against the
   values gtopt reproduces from the published GAMS model, printing the
-  paper's value next to it; skips without the data or a gtopt binary;
-  the 118-bus cases need `GTOPT_CUC_118=1`; `test_block_mode_relaxes_iuc`
+  paper's value next to it; skips without the data or a gtopt binary.
+  These MIP solves are a literature benchmark, not part of validation
+  runs: they run only with `GTOPT_CUC_PAPER=1` (the 118-bus cases also
+  need `GTOPT_CUC_118=1`); `test_block_mode_relaxes_iuc`
   checks the block-mode objective stays below the IUC.

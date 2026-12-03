@@ -95,8 +95,7 @@ discriminates.
     systematically under-value the commitment cost (the LB carries
     the integrality gap as permanent looseness);
   - on the **pure-Benders** path (no apertures) the legacy code reads
-    reduced costs off a MIP re-solve — an unsound path in general
-    (see the [integer cuts example](sddp-integer-cuts.md)).
+    reduced costs off a MIP re-solve — an unsound path in general.
     On this fixture `V` happens to be *constant* in the reservoir
     state (the dispatch is pinned at every level), so the flat cut at
     the MIP incumbent is accidentally exact — do not rely on this in
@@ -104,8 +103,7 @@ discriminates.
 - **Backward pass, `integer_cuts_mode = "strengthened"`**: the
   certified mode for integer-bearing subproblems.  Each backward cut
   is built from an explicit LP relaxation and its intercept is
-  tightened by one extra MIP solve (Theorem SB1/SB2 in the
-  investigation doc).  See
+  tightened by one extra MIP solve (strengthened Benders cut).  See
   [sddp-integer-cuts.md](sddp-integer-cuts.md) for the mechanism,
   costs, and caveats.
 

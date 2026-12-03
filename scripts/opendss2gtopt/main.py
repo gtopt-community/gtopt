@@ -10,16 +10,25 @@ import sys
 from pathlib import Path
 
 from gtopt_config import add_color_argument
+from gtopt_shared.json_planning import write_planning
 
 from .convert import NETWORK_MODELS, TIME_MODES, build_planning
 from .dss_parser import parse_dss
 from .dss_values import DssValueError
-from .network import SCALINGS, Network, build_network
+from .network import SCALINGS, TIE_SWITCHES, Network, build_network
+from .reduce import reduce_series
+from .vad_time import TIME_MODES as VAD_TIME_MODES
+from .vad_time import DEFAULT_DAYS, expand_time, load_days_csv, year_levels
 from .expansion import (
     DEFAULT_BESS_USD_KWH,
+    DEFAULT_CONDUCTORS,
+    LINE_CANDIDATE_MODES,
     STUDIES,
     add_hosting_candidates,
     add_vad_candidates,
+    lp_build_fractions,
+    parse_conductors,
+    shortlist_candidates,
 )
 
 __version__ = "0.1.0"
@@ -103,12 +112,36 @@ def make_parser() -> argparse.ArgumentParser:
         help="drop line shunt capacitance (Bus shunt_q)",
     )
     parser.add_argument(
+        "--tie-switches",
+        choices=TIE_SWITCHES,
+        default="drop",
+        help="normally-open lines (enabled=no or `Open Line.X`): drop them "
+        "(default), keep them as switchable ties (lindistflow), or convert "
+        "them closed (in service; they may close loops)",
+    )
+    parser.add_argument(
+        "--ldf-loop-rows",
+        choices=("off", "auto"),
+        default=None,
+        help="lindistflow: write model_options.ldf_loop_rows (loop/KVL rows "
+        "on meshed parts); unset leaves gtopt's default (off)",
+    )
+    parser.add_argument(
         "--loss-segments",
         type=int,
         default=None,
         metavar="N",
-        help="piecewise segments of the quadratic line losses "
+        help="piecewise segments of the quadratic line losses (gtopt "
+        "loss_segments: in total over the signed range under "
+        "tangent_signed_flow, K = 8 (4 per direction); PER DIRECTION under "
+        "piecewise / bidirectional / adaptive) "
         "(default: 16 with lindistflow, gtopt's default otherwise)",
+    )
+    parser.add_argument(
+        "--reduce-series",
+        action="store_true",
+        help="merge series line sections through buses with nothing attached "
+        "(exact series impedance; fewer LinDistFlow buses)",
     )
     parser.add_argument(
         "--no-source-impedance",
@@ -133,6 +166,30 @@ def make_parser() -> argparse.ArgumentParser:
         help="substation energy price [$/MWh] (default: 50)",
     )
     parser.add_argument(
+        "--export-sink",
+        action="store_true",
+        help="let surplus DER export through the substation: add the "
+        "source_export sink Demand at the slack bus (default: off, the "
+        "feeder only imports; implied by --export-cap > 0 / --export-price)",
+    )
+    parser.add_argument(
+        "--export-cap",
+        type=float,
+        default=None,
+        metavar="MW",
+        help="substation reverse-flow (export) cap [MW]; 0 = no export "
+        "(default with --export-sink: the feeder-head rating / envelope)",
+    )
+    parser.add_argument(
+        "--export-price",
+        type=float,
+        default=None,
+        metavar="USD_MWH",
+        help="value of exported energy [$/MWh] (the export sink's sink_price); "
+        "0 = worthless surplus (curtailed), < 0 = a reverse-flow penalty "
+        "(default: --import-cost)",
+    )
+    parser.add_argument(
         "--der-cost",
         type=float,
         default=0.0,
@@ -141,8 +198,8 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--demand-fail-cost",
         type=float,
-        default=1000.0,
-        help="unserved-energy penalty [$/MWh] (default: 1000)",
+        default=None,
+        help="unserved-energy penalty [$/MWh]; unset: gtopt's default (1000)",
     )
     parser.add_argument(
         "--vmin",
@@ -186,6 +243,99 @@ def make_parser() -> argparse.ArgumentParser:
         default=DEFAULT_BESS_USD_KWH,
         help="vad: BESS overnight cost [USD/kWh] (assumption; default: "
         f"{DEFAULT_BESS_USD_KWH:g})",
+    )
+    study.add_argument(
+        "--line-candidates",
+        choices=LINE_CANDIDATE_MODES,
+        default="parallel",
+        help="vad: line-section candidates as a parallel circuit or as a "
+        "heavier conductor that replaces the section (default: parallel)",
+    )
+    study.add_argument(
+        "--conductors",
+        default=None,
+        metavar="R:Z:C[,...]",
+        help="vad, --line-candidates replace: conductor alternatives per "
+        "section as rating:impedance:cost factors, e.g. '2:0.5:1,3:0.33:1.6' "
+        "(mutually exclusive per section; default: one, 2:0.5:1)",
+    )
+    study.add_argument(
+        "--regulators",
+        type=int,
+        default=0,
+        metavar="K",
+        help="vad: line-regulator candidates on K sections of the path to the "
+        "feeder end (default: 0)",
+    )
+    study.add_argument(
+        "--discrete-taps",
+        action="store_true",
+        help="vad: regulator candidates with 33 discrete tap positions",
+    )
+    study.add_argument(
+        "--capacitors",
+        type=int,
+        default=0,
+        metavar="K",
+        help="vad: switched capacitor-bank candidates at the K buses farthest "
+        "from the source (default: 0)",
+    )
+    study.add_argument(
+        "--serve-all-demand",
+        action="store_true",
+        help="vad: hard demand (Demand.forced): the plan serves the whole "
+        "load instead of shedding at CFLD; infeasible if the candidates "
+        "cannot hold the voltage band",
+    )
+    study.add_argument(
+        "--shortlist-from",
+        default=None,
+        metavar="DIR",
+        help="LP pre-screening: keep only the candidates the LP solution in DIR "
+        "builds to at least --shortlist-threshold (plus line candidates within "
+        "--shortlist-hops sections of them), e.g. before the MIP",
+    )
+    study.add_argument(
+        "--shortlist-threshold",
+        type=float,
+        default=0.05,
+        help="pre-screening: minimum LP build fraction kept (default: 0.05)",
+    )
+    study.add_argument(
+        "--shortlist-hops",
+        type=int,
+        default=1,
+        help="pre-screening: line-candidate neighbourhood in sections (default: 1)",
+    )
+    study.add_argument(
+        "--shortlist-keep-reactive",
+        action="store_true",
+        help="pre-screening: keep every capacitor and regulator candidate "
+        "whatever its LP fraction (the LP relaxation can hold the voltage "
+        "band without them)",
+    )
+    study.add_argument(
+        "--vad-time",
+        choices=VAD_TIME_MODES,
+        default="peak",
+        help="vad: peak day (USD/day, default), typical days of the "
+        "dimensioning year (USD/yr) or multiyear (one stage per year and "
+        "typical day, discounted)",
+    )
+    study.add_argument(
+        "--years", type=int, default=4, help="vad multiyear: horizon years"
+    )
+    study.add_argument(
+        "--growth-rate",
+        type=float,
+        default=None,
+        help="vad multiyear: yearly demand growth (default: growth^(1/years)-1)",
+    )
+    study.add_argument(
+        "--typical-days",
+        type=Path,
+        default=None,
+        help="vad: CSV name,weight,load,flatten,pv of the typical days",
     )
     study.add_argument(
         "--hosting-buses",
@@ -254,7 +404,10 @@ def run(args: argparse.Namespace) -> int:
     try:
         circuit = parse_dss(src)
         net = build_network(
-            circuit, scaling=args.scaling, line_charging=not args.no_line_charging
+            circuit,
+            scaling=args.scaling,
+            line_charging=not args.no_line_charging,
+            tie_switches=args.tie_switches,
         )
     except (FileNotFoundError, ValueError, DssValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -265,11 +418,16 @@ def run(args: argparse.Namespace) -> int:
     if args.line_rating != "norm":
         for br in net.branches:
             br.rating_mva = br.emerg_mva if args.line_rating == "emerg" else None
+    if args.reduce_series:
+        logging.getLogger(__name__).info(
+            "series reduction removed %d buses", reduce_series(net)
+        )
     vmin, vmax = _limits(args, circuit.options)
     name = args.name or net.name
     if args.study != "none":
         args.network_model = "lindistflow"
         args.time_mode = "daily"
+    sink = _export_sink(args)
     planning = build_planning(
         net,
         name=name,
@@ -277,31 +435,67 @@ def run(args: argparse.Namespace) -> int:
         time_mode=args.time_mode,
         import_cost=args.import_cost,
         der_cost=args.der_cost,
+        export_cap=args.export_cap,
+        export_price=args.export_price if sink else None,
+        export_sink=sink,
         demand_fail_cost=args.demand_fail_cost,
         vmin=vmin,
         vmax=vmax,
         optimize_taps=not args.fixed_taps,
         source_impedance=not args.no_source_impedance,
         loss_segments=args.loss_segments,
+        ldf_loop_rows=args.ldf_loop_rows,
     )
     if args.study == "vad":
+        multi = args.vad_time == "multiyear"
         add_vad_candidates(
             planning,
             net,
-            growth=args.growth,
+            growth=1.0 if multi else args.growth,
             integer=args.mip,
             bess_usd_kwh=args.bess_usd_kwh,
+            line_candidates=args.line_candidates,
+            conductors=(
+                parse_conductors(args.conductors)
+                if args.conductors
+                else DEFAULT_CONDUCTORS
+            ),
+            regulators=args.regulators,
+            discrete_taps=args.discrete_taps,
+            capacitors=args.capacitors,
+            serve_all=args.serve_all_demand,
         )
+        if args.vad_time != "peak":
+            days = (
+                load_days_csv(args.typical_days) if args.typical_days else DEFAULT_DAYS
+            )
+            levels = (
+                year_levels(args.years, args.growth, args.growth_rate)
+                if multi
+                else [1.0]
+            )
+            expand_time(planning, days, levels=levels)
     elif args.study == "hosting":
         add_hosting_candidates(
             planning,
             buses=args.hosting_buses.split(",") if args.hosting_buses else None,
             integer=args.mip,
         )
+    if args.study != "none" and args.shortlist_from:
+        dropped = shortlist_candidates(
+            planning,
+            lp_build_fractions(planning, args.shortlist_from),
+            threshold=args.shortlist_threshold,
+            hops=args.shortlist_hops,
+            keep_reactive=args.shortlist_keep_reactive,
+        )
+        logging.getLogger(__name__).info(
+            "pre-screening dropped %d candidates", len(dropped)
+        )
     out_dir = args.output_dir or Path(name)
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f"{name}.json"
-    out.write_text(json.dumps(planning, indent=2) + "\n", encoding="utf-8")
+    write_planning(planning, out)
     net.phase_data["branches"] = [
         {
             "name": b.name,
@@ -318,6 +512,15 @@ def run(args: argparse.Namespace) -> int:
     )
     logging.getLogger(__name__).info("wrote %s", out)
     return 0
+
+
+def _export_sink(args: argparse.Namespace) -> bool:
+    """``--export-sink``, implied by ``--export-cap`` > 0 / ``--export-price``."""
+    if args.export_cap is not None and args.export_cap <= 0.0:
+        return False
+    return bool(
+        args.export_sink or args.export_cap is not None or args.export_price is not None
+    )
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -15,6 +15,7 @@
 
 #pragma once
 
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -39,11 +40,25 @@ namespace gtopt
     int subconductors,
     double safety_factor) noexcept;
 
-/// Default uid of the `position`-th (1-based) span of line `line_uid`.
-[[nodiscard]] constexpr Uid dlr_default_span_uid(Uid line_uid,
-                                                 int position) noexcept
+/// Default uid `1000 · line_uid + position` of the `position`-th
+/// (1-based) span of line `line_uid`.
+///
+/// `nullopt` when that scheme cannot give a unique uid: a negative line
+/// uid, a position outside [1, 999] (position 1000 of line L would be
+/// position 0 of line L + 1) or a product that overflows `Uid` (int32;
+/// converter-generated line uids can be large).  The span then needs an
+/// explicit `uid`.
+[[nodiscard]] constexpr std::optional<Uid> dlr_default_span_uid(
+    Uid line_uid, int position) noexcept
 {
-  return (1000 * line_uid) + position;
+  constexpr Uid kSpansPerLine = 1000;
+  if (line_uid < 0 || position < 1 || position >= kSpansPerLine
+      || line_uid
+          > (std::numeric_limits<Uid>::max() - position) / kSpansPerLine)
+  {
+    return std::nullopt;
+  }
+  return (kSpansPerLine * line_uid) + position;
 }
 
 class LineDlrLP

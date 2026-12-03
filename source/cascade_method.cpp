@@ -10,29 +10,42 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>  // mkdtemp
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
+#include <map>
 #include <ranges>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include <daw/daw_read_file.h>
 #include <gtopt/arrow_index_cache.hpp>
 #include <gtopt/as_label.hpp>
 #include <gtopt/cascade_method.hpp>
+#include <gtopt/cascade_model_options.hpp>
 #include <gtopt/cascade_progress.hpp>
 #include <gtopt/constraint_names.hpp>
+#include <gtopt/csv_table_writer.hpp>
+#include <gtopt/cut_seal.hpp>
 #include <gtopt/enum_option.hpp>
 #include <gtopt/fmap.hpp>
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/label_maker.hpp>
+#include <gtopt/log_flush.hpp>
+#include <gtopt/option_defaults.hpp>
+#include <gtopt/path_sandbox.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/process_util.hpp>
+#include <gtopt/run_manifest.hpp>  // json_escape_string
 #include <gtopt/sddp_common.hpp>  // gtopt::format_si
+#include <gtopt/sddp_convergence_check.hpp>
 #include <gtopt/sddp_cut_io.hpp>
 #include <gtopt/sparse_row.hpp>
 #include <gtopt/system_file_loader.hpp>
@@ -81,6 +94,12 @@ auto CascadePlanningMethod::build_level_sddp_opts(
   opts.stationary_tol = cs.stationary_tol.value_or(opts.stationary_tol);
   opts.stationary_gap_ceiling =
       cs.stationary_gap_ceiling.value_or(opts.stationary_gap_ceiling);
+  opts.stationary_gap_floor =
+      cs.stationary_gap_floor.value_or(opts.stationary_gap_floor);
+  opts.stationary_bound = cs.stationary_bound.value_or(opts.stationary_bound);
+  if (cs.strengthened_mip_time_limit.has_value()) {
+    opts.strengthened_mip_time_limit = cs.strengthened_mip_time_limit;
+  }
 
   // Apply per-level overrides
   if (level_solver) {
@@ -113,6 +132,16 @@ auto CascadePlanningMethod::build_level_sddp_opts(
         opts.aperture_screen_count);
     opts.aperture_seed_basis =
         level_solver->aperture_seed_basis.value_or(opts.aperture_seed_basis);
+    if (level_solver->aperture_infeasibility.has_value()) {
+      opts.aperture_infeasibility =
+          gtopt::require_enum<ApertureInfeasibilityMode>(
+              "aperture_infeasibility", *level_solver->aperture_infeasibility);
+    }
+    opts.aperture_fcut_sharing = level_solver->aperture_fcut_sharing.value_or(
+        opts.aperture_fcut_sharing);
+    opts.aperture_fcut_after_drops =
+        level_solver->aperture_fcut_after_drops.value_or(
+            opts.aperture_fcut_after_drops);
     opts.min_iterations =
         level_solver->min_iterations.value_or(opts.min_iterations);
     opts.convergence_tol =
@@ -123,6 +152,10 @@ auto CascadePlanningMethod::build_level_sddp_opts(
         opts.stationary_gap_ceiling);
     opts.stationary_window =
         level_solver->stationary_window.value_or(opts.stationary_window);
+    if (level_solver->stationary_bound.has_value()) {
+      opts.stationary_bound = gtopt::require_enum<StationaryBound>(
+          "stationary_bound", *level_solver->stationary_bound);
+    }
     if (level_solver->elastic_mode.has_value()) {
       opts.elastic_filter_mode = gtopt::require_enum<ElasticFilterMode>(
           "elastic_mode", *level_solver->elastic_mode);
@@ -216,7 +249,9 @@ auto CascadePlanningMethod::validate_nonanticipative_levels(
       return err;
     }
     if (i > 0 && level.transition
-        && level.transition->inherit_optimality_cuts.value_or(0) != 0)
+        && level.transition->inherit_optimality_cuts.value_or(
+               default_cascade_inherit_optimality_cuts)
+            != 0)
     {
       return Error {
           .code = ErrorCode::InvalidInput,
@@ -233,7 +268,8 @@ auto CascadePlanningMethod::validate_nonanticipative_levels(
               i,
               merge->variables.front(),
               merge->original_scenes.size(),
-              level.transition->inherit_optimality_cuts.value_or(0)),
+              level.transition->inherit_optimality_cuts.value_or(
+                  default_cascade_inherit_optimality_cuts)),
       };
     }
   }
@@ -242,8 +278,85 @@ auto CascadePlanningMethod::validate_nonanticipative_levels(
 
 // ─── Main solve orchestration ───────────────────────────────────────────────
 
+/// `cascade_levels.csv` (one row per finished level) as a `CsvTable`.
+CsvTable cascade_levels_csv_table(const std::vector<CascadeLevelStats>& stats)
+{
+  CsvTable table {{
+      {.name = "level", .kind = CsvKind::number},
+      {.name = "name", .kind = CsvKind::text},
+      {.name = "iterations", .kind = CsvKind::number},
+      {.name = "lower_bound", .kind = CsvKind::number},
+      {.name = "upper_bound", .kind = CsvKind::number},
+      {.name = "gap", .kind = CsvKind::number},
+      {.name = "converged", .kind = CsvKind::number},
+      {.name = "cuts_added", .kind = CsvKind::number},
+      {.name = "elapsed_s", .kind = CsvKind::number},
+      {.name = "aperture_solves", .kind = CsvKind::number},
+      {.name = "aperture_infeasible", .kind = CsvKind::number},
+      {.name = "aperture_failed", .kind = CsvKind::number},
+      {.name = "aperture_dropped_last_iteration", .kind = CsvKind::number},
+      {.name = "inherited_installed", .kind = CsvKind::number},
+      {.name = "inherited_lost", .kind = CsvKind::number},
+      {.name = "inherited_coeffs_unmapped", .kind = CsvKind::number},
+      {.name = "inherited_lb_check_failed", .kind = CsvKind::number},
+  }};
+  for (const auto& [i, ls] : std::views::enumerate(stats)) {
+    table.add_row({
+        std::format("{}", i),
+        ls.name,
+        std::format("{}", ls.iterations),
+        std::format("{:.17g}", ls.lower_bound),
+        std::format("{:.17g}", ls.upper_bound),
+        std::format("{:.17g}", ls.gap),
+        ls.converged ? "1" : "0",
+        std::format("{}", ls.cuts_added),
+        std::format("{:.3f}", ls.elapsed_s),
+        std::format("{}", ls.apertures.solves),
+        std::format("{}", ls.apertures.infeasible),
+        std::format("{}", ls.apertures.failed),
+        std::format("{}", ls.apertures.dropped_in_last_iteration),
+        std::format("{}", ls.inherited.installed),
+        std::format("{}", ls.inherited.lost),
+        std::format("{}", ls.inherited.coeffs_unmapped),
+        ls.inherited.lb_check_failed ? "1" : "0",
+    });
+  }
+  return table;
+}
+
 namespace
 {
+
+/// `inherited_cuts` object of `level_summary.json` (`null` when the
+/// level inherited nothing).
+auto inherited_cuts_json(const InheritedCutStats& s) -> std::string
+{
+  if (!s.loaded) {
+    return "null";
+  }
+  return std::format(
+      "{{\"rows_read\": {}, \"installed\": {}, \"lost\": {}, "
+      "\"lost_fraction\": {:.6g}, \"coeffs_total\": {}, "
+      "\"coeffs_identity\": {}, \"coeffs_by_name\": {}, "
+      "\"coeffs_mapped\": {}, \"coeffs_unmapped\": {}, "
+      "\"alpha_remapped\": {}, \"key_mismatches\": {}, "
+      "\"first_lower_bound\": {:.17g}, \"first_upper_bound\": {:.17g}, "
+      "\"lb_check_failed\": {}}}",
+      s.rows_read,
+      s.installed,
+      s.lost,
+      s.lost_fraction,
+      s.coeffs_total,
+      s.coeffs_identity,
+      s.coeffs_by_name,
+      s.coeffs_mapped,
+      s.coeffs_unmapped,
+      s.alpha_remapped,
+      s.key_mismatches,
+      s.first_lower_bound,
+      s.first_upper_bound,
+      s.lb_check_failed);
+}
 
 /// Write `<dir>/level_summary.json` for one finished cascade level.
 void write_level_summary_json(const std::filesystem::path& dir,
@@ -251,28 +364,31 @@ void write_level_summary_json(const std::filesystem::path& dir,
                               std::size_t level_idx,
                               std::string_view system_file)
 {
-  std::ofstream ofs(dir / "level_summary.json");
+  auto ofs = sandbox_ofstream(dir / "level_summary.json");
   if (!ofs) {
     SPDLOG_WARN("Cascade: cannot write {}",
                 (dir / "level_summary.json").string());
     return;
   }
+  // Level name and system file are user strings: JSON-escape them.
   ofs << std::format(
       "{{\n  \"level\": {},\n  \"name\": \"{}\",\n"
       "  \"system_file\": \"{}\",\n  \"iterations\": {},\n"
       "  \"lower_bound\": {:.17g},\n  \"upper_bound\": {:.17g},\n"
       "  \"gap\": {:.17g},\n  \"converged\": {},\n"
-      "  \"cuts_added\": {},\n  \"elapsed_s\": {:.3f}\n}}\n",
+      "  \"cuts_added\": {},\n  \"elapsed_s\": {:.3f},\n"
+      "  \"inherited_cuts\": {}\n}}\n",
       level_idx,
-      ls.name,
-      system_file,
+      json_escape_string(ls.name),
+      json_escape_string(system_file),
       ls.iterations,
       ls.lower_bound,
       ls.upper_bound,
       ls.gap,
       ls.converged,
       ls.cuts_added,
-      ls.elapsed_s);
+      ls.elapsed_s,
+      inherited_cuts_json(ls.inherited));
 }
 
 /// (Re)write `<dir>/cascade_levels.csv` with one row per finished level.
@@ -280,32 +396,11 @@ void write_cascade_levels_csv(const std::filesystem::path& dir,
                               const std::vector<CascadeLevelStats>& stats)
 {
   std::error_code ec;
-  std::filesystem::create_directories(dir, ec);
-  std::ofstream ofs(dir / "cascade_levels.csv");
-  if (!ofs) {
-    SPDLOG_WARN("Cascade: cannot write {}",
-                (dir / "cascade_levels.csv").string());
-    return;
-  }
-  ofs << "level,name,iterations,lower_bound,upper_bound,gap,converged,"
-         "cuts_added,elapsed_s,aperture_solves,aperture_infeasible,"
-         "aperture_failed,aperture_dropped_last_iteration\n";
-  for (const auto& [i, ls] : std::views::enumerate(stats)) {
-    ofs << std::format(
-        "{},{},{},{:.17g},{:.17g},{:.17g},{},{},{:.3f},{},{},{},{}\n",
-        i,
-        ls.name,
-        ls.iterations,
-        ls.lower_bound,
-        ls.upper_bound,
-        ls.gap,
-        ls.converged ? 1 : 0,
-        ls.cuts_added,
-        ls.elapsed_s,
-        ls.apertures.solves,
-        ls.apertures.infeasible,
-        ls.apertures.failed,
-        ls.apertures.dropped_in_last_iteration);
+  sandbox_create_directories(dir, ec);
+  const auto table = cascade_levels_csv_table(stats);
+  if (auto written = table.write(dir / "cascade_levels.csv"); !written) {
+    SPDLOG_WARN("Cascade: cannot write cascade_levels.csv: {}",
+                written.error());
   }
 }
 
@@ -351,6 +446,24 @@ private:
   std::filesystem::path& m_dir_;
 };
 
+/// Wipes the cascade's per-run seal key when solve() returns.
+class CascadeSealKeyReset
+{
+public:
+  explicit CascadeSealKeyReset(std::optional<CutSealKey>& key) noexcept
+      : m_key_(key)
+  {
+  }
+  ~CascadeSealKeyReset() noexcept { m_key_.reset(); }
+  CascadeSealKeyReset(const CascadeSealKeyReset&) = delete;
+  CascadeSealKeyReset(CascadeSealKeyReset&&) = delete;
+  auto operator=(const CascadeSealKeyReset&) -> CascadeSealKeyReset& = delete;
+  auto operator=(CascadeSealKeyReset&&) -> CascadeSealKeyReset& = delete;
+
+private:
+  std::optional<CutSealKey>& m_key_;
+};
+
 }  // namespace
 
 bool CascadePlanningMethod::is_owned_temp_file(const std::string& path) const
@@ -369,13 +482,35 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
   // capture the caller's output directory once — the caller LP's own
   // directory is temporarily redirected while it serves as an
   // intermediate level and restored afterwards.
-  const bool write_levels = m_cascade_opts_.write_level_outputs.value_or(false);
+  const bool write_levels = m_cascade_opts_.write_level_outputs.value_or(
+      PlanningOptionsLP::default_cascade_write_level_outputs);
   const std::filesystem::path base_output_dir {
       std::string(planning_lp.options().output_directory()),
   };
   // Private temp dir for level-to-level cut files: created on first use
   // (see below), removed when solve() returns.
   const CascadeTempDirCleanup tmp_dir_cleanup {m_tmp_dir_};
+  // Per-run ephemeral HMAC key + run id for the level-to-level cut files:
+  // in memory only, wiped when solve() returns.
+  const auto& integrity = planning_lp.planning().options.integrity_options;
+  if (integrity.cascade_cut_seal.value_or(true)) {
+    // digest kind (`cascade_cut_seal_digest`): `file` (default, keyed
+    // BLAKE2b of the bytes in a 0600 sidecar) or `rows` (row digest +
+    // HMAC in the Parquet metadata); an unknown name is an error.
+    const auto digest =
+        integrity.cascade_cut_seal_digest
+            .transform(
+                [](const std::string& name)
+                {
+                  return gtopt::require_enum<CutSealDigest>(
+                      "integrity_options.cascade_cut_seal_digest", name);
+                })
+            .value_or(CutSealDigest::file);
+    m_seal_key_ = CutSealKey::generate(digest);
+  } else {
+    m_seal_key_.reset();
+  }
+  const CascadeSealKeyReset seal_key_reset {m_seal_key_};
   PlanningLP* current_lp = nullptr;
   // One arrow-index cache shared across every per-level PlanningLP so the
   // (cname, fname, uid) -> (Stage, Block) input index is built once for the
@@ -387,6 +522,70 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
   std::shared_ptr<ArrowIndexCache> shared_index_cache;
   std::unique_ptr<SDDPMethod> current_solver;
   ModelOptions prev_effective_model = m_cascade_opts_.model_options;
+  // Cascade base for `model_options_inherit = base` levels, and the
+  // level that last set each option (named in the inherited-override
+  // warning of cumulative levels).
+  const ModelOptions& base_model = m_cascade_opts_.model_options;
+  std::map<std::string, std::string, std::less<>> model_option_origin;
+  // Validate every level's inheritance mode up front, so a typo fails
+  // before level 0 solves rather than hours later.
+  for (const auto& [i, lvl] :
+       std::views::enumerate(m_cascade_opts_.level_array))
+  {
+    if (auto err = cascade_level_name_error(lvl, static_cast<std::size_t>(i))) {
+      throw std::invalid_argument(*err);
+    }
+    std::ignore = resolve_model_options_inherit(lvl, m_cascade_opts_);
+    if (lvl.transition && lvl.transition->inherit_cuts_missing_key) {
+      std::ignore = gtopt::require_enum<CutMissingKeyMode>(
+          "inherit_cuts_missing_key",
+          *lvl.transition->inherit_cuts_missing_key);
+    }
+  }
+  // Effective model options of @p lvl (cumulative or base), advancing the
+  // cumulative state.  With @p warn, a cumulative level names every
+  // option it inherits from an earlier level's override (the silent
+  // "lossless level makes the final MIP lossless" trap).
+  const auto advance_model =
+      [&](const CascadeLevel& lvl, std::string_view lvl_name, bool warn)
+  {
+    const auto mode = resolve_model_options_inherit(lvl, m_cascade_opts_);
+    if (warn && mode == ModelOptionsInherit::cumulative) {
+      const auto inherited = inherited_model_options(
+          base_model, prev_effective_model, lvl.model_options);
+      if (!inherited.empty()) {
+        std::string list;
+        for (const auto& opt : inherited) {
+          const auto origin = model_option_origin.find(opt.key);
+          list += std::format("{}{}={} (from {}, base {})",
+                              list.empty() ? "" : ", ",
+                              opt.key,
+                              opt.value,
+                              origin != model_option_origin.end()
+                                  ? origin->second
+                                  : std::string {"an earlier level"},
+                              opt.base_value);
+        }
+        SPDLOG_WARN(
+            "Cascade [{}]: model_options inherited from earlier levels "
+            "(model_options_inherit = cumulative): {}.  Restate them on "
+            "this level or set model_options_inherit = base",
+            lvl_name,
+            list);
+      }
+    }
+    auto effective = resolve_level_model_options(
+        base_model, prev_effective_model, lvl.model_options, mode);
+    if (lvl.model_options.has_value()) {
+      for (const auto& key :
+           model_option_values(*lvl.model_options) | std::views::keys)
+      {
+        model_option_origin.insert_or_assign(key, std::string {lvl_name});
+      }
+    }
+    prev_effective_model = effective;
+    return effective;
+  };
 
   // Global iteration budget: cascade sddp_options.max_iterations applies
   // to the sum of all level iterations.  -1 means no global cap.
@@ -573,6 +772,9 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
     return std::unexpected(std::move(*err));
   }
   bool prev_level_merged = false;
+  // the level that last set `use_line_losses` (the loss-off guard;
+  // empty: the global options, which warn on their own)
+  std::string loss_off_source;
 
   for (std::size_t level_idx = 0;
        level_idx < m_cascade_opts_.level_array.size();
@@ -587,6 +789,11 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
     // points at the most recent done level's cuts file via
     // `m_prev_cuts_file_`.
     if (level_idx < resume_idx) {
+      // Keep the cumulative model state in step with the original run.
+      std::ignore = advance_model(level, level_name, /*warn=*/false);
+      if (level.model_options && level.model_options->use_line_losses) {
+        loss_off_source = level_name;
+      }
       SPDLOG_INFO(
           "Cascade [{}]: skipping (already complete in checkpoint, "
           "iters={}, converged={})",
@@ -614,11 +821,19 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
     // PlanningLP when the caller's options already cover the level-0
     // effective model — the caller pre-merges cascade level-0 overrides in
     // build_solve_and_output(), so the initial LP is normally compatible.
-    auto effective_model = prev_effective_model;
-    if (level.model_options.has_value()) {
-      effective_model.merge(*level.model_options);
+    const auto effective_model =
+        advance_model(level, level_name, /*warn=*/level_idx > 0);
+    if (const auto err = cascade_inherited_loss_off(
+            level_name,
+            level.model_options.value_or(ModelOptions {}),
+            effective_model,
+            loss_off_source))
+    {
+      SPDLOG_ERROR("Cascade [{}]: {}", level_name, *err);
     }
-    prev_effective_model = effective_model;
+    if (level.model_options && level.model_options->use_line_losses) {
+      loss_off_source = level_name;
+    }
 
     // A non-empty system_file always forces a fresh LP build for this
     // level — the network topology is being swapped wholesale, so the
@@ -691,7 +906,7 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
                                            ? level_output_dir.string()
                                            : base_output_dir.string());
       if (write_this_level) {
-        std::filesystem::create_directories(level_output_dir);
+        sandbox_create_directories_or_throw(level_output_dir);
         SPDLOG_INFO("Cascade [{}]: level output -> {}",
                     level_name,
                     level_output_dir.string());
@@ -707,7 +922,9 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
     {
       const auto& merge = current_lp->simulation().scene_merge();
       const bool inherits = level_idx > 0 && level.transition
-          && level.transition->inherit_optimality_cuts.value_or(0) != 0;
+          && level.transition->inherit_optimality_cuts.value_or(
+                 default_cascade_inherit_optimality_cuts)
+              != 0;
       if (inherits && (merge.has_value() || prev_level_merged)) {
         return std::unexpected(Error {
             .code = ErrorCode::InvalidInput,
@@ -741,11 +958,11 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
       } else if (write_this_level) {
         // Keep the level's cuts inside its own output directory.
         const auto level_cut_dir = level_output_dir / "cuts";
-        std::filesystem::create_directories(level_cut_dir);
+        sandbox_create_directories_or_throw(level_cut_dir);
         level_opts.cuts_output_file = (level_cut_dir / base_name).string();
       } else {
         const auto level_dir = base_dir / level_name;
-        std::filesystem::create_directories(level_dir);
+        sandbox_create_directories_or_throw(level_dir);
         level_opts.cuts_output_file = (level_dir / base_name).string();
       }
     }
@@ -854,6 +1071,7 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
     // released before this level built its own LP.  Here we just load
     // the resulting file into the new solver.
     int inherited_cut_count = 0;
+    std::optional<CutLoadResult> inherited_load;
     if (level.transition && level_idx > 0 && !m_prev_cuts_file_.empty()
         && std::filesystem::exists(m_prev_cuts_file_))
     {
@@ -867,13 +1085,108 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
       // (including the alpha column, which is registered as a state
       // variable by initialize_alpha_variables) runs against the new
       // level's sv_map.
-      auto load_result = current_solver->load_cuts(m_prev_cuts_file_);
+      // Unresolved state keys (renumbered / aggregated / dropped
+      // elements in this level's system): `skip_cut` (default) leaves
+      // the cut out, `drop` (the pre-2026-11 behaviour) keeps the cut
+      // without the coefficient, `error` fails the level.  The load itself
+      // warns with the counts and the first keys.
+      const auto missing_key_mode =
+          level.transition->inherit_cuts_missing_key
+              .transform(
+                  [](const std::string& name)
+                  {
+                    return gtopt::require_enum<CutMissingKeyMode>(
+                        "inherit_cuts_missing_key", name);
+                  })
+              .value_or(default_cascade_inherit_cuts_missing_key);
+      // A hand-off file this run wrote is sealed: refuse a stale file of
+      // another run or an edited / forged one.  A resumed run's persisted
+      // cuts (--recover) are user artifacts and carry no seal.
+      const CutSealKey* expect_seal =
+          m_seal_key_ && is_owned_temp_file(m_prev_cuts_file_) ? &*m_seal_key_
+                                                               : nullptr;
+      const auto& tr = *level.transition;
+      // Optional explicit state map of the transition: x_prev = M x_this.
+      std::optional<StateMap> state_map;
+      if (tr.inherit_cuts_state_map_file
+          && !tr.inherit_cuts_state_map_file->empty())
+      {
+        std::filesystem::path map_path {*tr.inherit_cuts_state_map_file};
+        if (map_path.is_relative() && !std::filesystem::exists(map_path)) {
+          map_path =
+              std::filesystem::path {
+                  planning_lp.planning().options.input_directory.value_or(
+                      std::string {})}
+              / map_path;
+        }
+        auto loaded = load_state_map_csv(map_path.string());
+        if (!loaded) {
+          return std::unexpected(Error {
+              .code = loaded.error().code,
+              .message = std::format(
+                  "Cascade [{}]: {}", level_name, loaded.error().message),
+          });
+        }
+        SPDLOG_INFO("Cascade [{}]: state map {} ({} row(s))",
+                    level_name,
+                    map_path.string(),
+                    loaded->size());
+        state_map = std::move(*loaded);
+      }
+      const CutLoadOptions load_opts {
+          .missing_key_mode = missing_key_mode,
+          .key_match = tr.inherit_cuts_key_match
+                           .transform(
+                               [](const std::string& name)
+                               {
+                                 return gtopt::require_enum<CutKeyMatchMode>(
+                                     "inherit_cuts_key_match", name);
+                               })
+                           .value_or(CutKeyMatchMode::uid_or_name),
+          .key_mismatch =
+              tr.inherit_cuts_key_mismatch
+                  .transform(
+                      [](const std::string& name)
+                      {
+                        return gtopt::require_enum<CutKeyMismatchMode>(
+                            "inherit_cuts_key_mismatch", name);
+                      })
+                  .value_or(CutKeyMismatchMode::error),
+          .state_map = state_map ? &*state_map : nullptr,
+          .max_lost_fraction = tr.inherit_cuts_max_loss.value_or(0.10),
+      };
+      auto load_result = current_solver->load_cuts(
+          m_prev_cuts_file_,
+          load_opts,
+          std::format("Cascade [{}]: inherited cuts", level_name),
+          expect_seal);
+      if (!load_result.has_value() && expect_seal != nullptr
+          && load_result.error().message.contains("cut seal: "))
+      {
+        // an authentication failure is never downgraded to a warning
+        return std::unexpected(Error {
+            .code = load_result.error().code,
+            .message = std::format(
+                "Cascade [{}]: {}", level_name, load_result.error().message),
+        });
+      }
       if (load_result.has_value()) {
         inherited_cut_count = load_result->count;
+        inherited_load = *load_result;
         SPDLOG_INFO("Cascade [{}]: transferred {} cuts from {}",
                     level_name,
                     load_result->count,
                     m_prev_cuts_file_);
+      } else if (missing_key_mode == CutMissingKeyMode::error
+                 || load_result.error().status == cut_transfer_refused_status)
+      {
+        // `error` mode, a reused uid (key mismatch) or a corrupt /
+        // non-physical cut file: never continue silently.
+        return std::unexpected(Error {
+            .code = load_result.error().code,
+            .message = std::format(
+                "Cascade [{}]: {}", level_name, load_result.error().message),
+        });
       } else {
         SPDLOG_WARN("Cascade [{}]: cut load failed: {}",
                     level_name,
@@ -902,8 +1215,8 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
     // trial values, so carrying them across levels is not meaningful.
     int forget_threshold = 0;
     if (level.transition && inherited_cut_count > 0) {
-      const int opt_mode =
-          level.transition->inherit_optimality_cuts.value_or(0);
+      const int opt_mode = level.transition->inherit_optimality_cuts.value_or(
+          default_cascade_inherit_optimality_cuts);
       if (opt_mode > 0) {
         forget_threshold = opt_mode;
       }
@@ -1089,6 +1402,70 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
     const double gap0 = have_gap0 ? result->front().gap : last.gap;
     const double dgap = last.gap - gap0;
 
+    // ── Inherited-cut accounting and bound check ──
+    // An inherited cut set is a lower bound of this level's cost-to-go
+    // only when it was valid for the previous level AND transferred onto
+    // the right states.  After the first iteration LB must not exceed UB:
+    // if it does, the inherited cuts over-tighten (a coefficient lost in
+    // `drop` mode, a wrong state map, a level that is not a relaxation
+    // of this one).  The known exception is foreign boundary cuts
+    // (`boundary_cuts_file` from another system), whose negative gap is
+    // expected.
+    InheritedCutStats inherited {};
+    if (inherited_load) {
+      const auto& lr = *inherited_load;
+      inherited = InheritedCutStats {
+          .loaded = true,
+          .rows_read = lr.rows_read,
+          .installed = lr.count,
+          .lost = lr.cuts_lost(),
+          .lost_fraction = lr.lost_fraction(),
+          .coeffs_total = lr.coeffs_total,
+          .coeffs_identity = lr.coeffs_identity,
+          .coeffs_by_name = lr.coeffs_by_name,
+          .coeffs_mapped = lr.coeffs_mapped,
+          .coeffs_unmapped = lr.coeffs_unmapped,
+          .alpha_remapped = lr.alpha_remapped,
+          .key_mismatches = lr.key_mismatches,
+      };
+      if (!result->empty()) {
+        const auto& first = result->front();
+        inherited.first_lower_bound = first.lower_bound;
+        inherited.first_upper_bound = first.upper_bound;
+        const double lb_tol = level.transition
+            ? level.transition->inherit_cuts_lb_tol.value_or(1e-4)
+            : 1e-4;
+        if (const auto excess = inherited_bound_excess(
+                first.lower_bound, first.upper_bound, lb_tol);
+            excess && lr.count > 0)
+        {
+          inherited.lb_check_failed = true;
+          SPDLOG_ERROR(
+              "Cascade [{}]: ======== INHERITED CUTS OVER-TIGHTEN THE "
+              "BOUND ========\n    first iteration: LB {} > UB {} "
+              "(excess {:.3g} relative, tolerance {:.1g})\n    the {} "
+              "inherited cut(s) are not a valid lower bound for this "
+              "level ({} coefficient(s) by uid, {} by name, {} through the "
+              "state map, {} dropped)\n    likely causes: a missing-key "
+              "'drop', a state map whose coarse level is not a relaxation "
+              "of this one, or a previous level that is not a relaxation "
+              "(more expensive model, different costs or discounting).  "
+              "Exception: foreign boundary cuts give a negative gap by "
+              "design",
+              level_name,
+              format_si(first.lower_bound),
+              format_si(first.upper_bound),
+              *excess,
+              lb_tol,
+              lr.count,
+              lr.coeffs_identity,
+              lr.coeffs_by_name,
+              lr.coeffs_mapped,
+              lr.coeffs_dropped);
+        }
+      }
+    }
+
     m_level_stats_.push_back(CascadeLevelStats {
         .name = level_name,
         .iterations = iterations_reported,
@@ -1103,6 +1480,7 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
         .cuts_added = total_cuts,
         .lp_options = current_lp->flat_options(),
         .apertures = level_apertures,
+        .inherited = inherited,
     });
     if (write_levels) {
       write_cascade_levels_csv(base_output_dir, m_level_stats_);
@@ -1129,6 +1507,8 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
         .aperture_failed = level_apertures.failed,
         .aperture_dropped_last_iteration =
             level_apertures.dropped_in_last_iteration,
+        .aperture_fcuts = level_apertures.fcuts,
+        .aperture_fcut_fallbacks = level_apertures.fcut_fallbacks,
     });
 
     // Mark this level as `done` in the checkpoint.  The actual flush to
@@ -1152,8 +1532,10 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
           return "converged: statistical CI";
         }
         if (conv_it->stationary_converged) {
-          return "converged: UB stationary, gap below "
-                 "stationary_gap_ceiling";
+          return std::format(
+              "converged: {}, gap below "
+              "stationary_gap_ceiling",
+              stalled_bound_label(conv_it->stalled_bound));
         }
         return "converged: gap below convergence_tol";
       }
@@ -1292,7 +1674,8 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
         // inherited; the next level's forward pass regenerates them.
         auto stored_cuts = current_solver->stored_cuts();
         const auto& trans = *next_level.transition;
-        const int opt_cut_mode = trans.inherit_optimality_cuts.value_or(0);
+        const int opt_cut_mode = trans.inherit_optimality_cuts.value_or(
+            default_cascade_inherit_optimality_cuts);
         const bool want_opt_cuts = opt_cut_mode != 0;
         SPDLOG_INFO(
             "[DIAG] Cascade [{}]: opt_cut_mode={} want_opt_cuts={} "
@@ -1349,7 +1732,39 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
                     "of level {}",
                     level_idx + 1),
             });
-            if (!cuts_tmp.empty() && create_exclusive_file(cuts_tmp)) {
+            if (!cuts_tmp.empty() && m_seal_key_) {
+              // sealed hand-off: 0600 temporary + fsync + rename (no
+              // partial file is ever visible).  `file` seal: MAC of the
+              // written bytes in a 0600 `<file>.seal` sidecar; `rows`
+              // seal: run id + row digest + HMAC in the metadata.
+              const bool rows_seal =
+                  m_seal_key_->digest() == CutSealDigest::rows;
+              const CutParquetWriteOptions extras {
+                  .manifest_json = {},
+                  .seal = rows_seal ? &*m_seal_key_ : nullptr,
+              };
+              auto written = sealed_private_write(
+                  cuts_tmp,
+                  *m_seal_key_,
+                  [&](const std::filesystem::path& tmp)
+                      -> std::expected<void, std::string>
+                  {
+                    auto r = save_cuts_parquet(filtered,
+                                               *current_lp,
+                                               tmp.string(),
+                                               /*append_mode=*/false,
+                                               extras);
+                    if (!r) {
+                      return std::unexpected(r.error().message);
+                    }
+                    return {};
+                  });
+              save_result = written ? std::expected<void, Error> {}
+                                    : std::unexpected(Error {
+                                          .code = ErrorCode::FileIOError,
+                                          .message = written.error(),
+                                      });
+            } else if (!cuts_tmp.empty() && create_exclusive_file(cuts_tmp)) {
               save_result =
                   save_cuts_parquet(filtered, *current_lp, cuts_tmp.string());
             }
@@ -1384,7 +1799,9 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
         }
         std::error_code ec;
         if (!m_base_opts_.api_status_file.empty()
-            && std::filesystem::exists(m_base_opts_.api_status_file, ec))
+            && std::filesystem::exists(m_base_opts_.api_status_file, ec)
+            && sandbox_check(level_output_dir / "solver_status.json",
+                             SandboxAccess::write))
         {
           std::filesystem::copy_file(
               m_base_opts_.api_status_file,
@@ -1439,15 +1856,10 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
       // (~4-5s/level on plp/2_years); ``release_cells()`` now fans that
       // per-cell teardown across the solver work pool.
       const auto t_teardown_start = std::chrono::steady_clock::now();
-      try {
-        if (auto logger = spdlog::default_logger()) {
-          logger->flush();
-        }
-      } catch (...) {
-        // Best-effort: a flush failure must not prevent the cascade
-        // transition.  The next level will still run; we just lose
-        // the disk-flush guarantee for the prior level's tail logs.
-      }
+      // Best-effort: a flush failure must not prevent the cascade
+      // transition.  The next level will still run; we just lose the
+      // disk-flush guarantee for the prior level's tail logs.
+      flush_default_logger_best_effort();
 
       const auto owned_before = m_owned_lps_.size();
       const bool released_caller = (current_lp == &planning_lp);
@@ -1522,13 +1934,7 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
       // level's PlanningLP build starts emitting parallel-scene LP-
       // element log lines.  Cheap (queue is usually near-empty
       // immediately after the previous flush).
-      try {
-        if (auto logger = spdlog::default_logger()) {
-          logger->flush();
-        }
-      } catch (...) {
-        // Best-effort — same rationale as above.
-      }
+      flush_default_logger_best_effort();
     }
 
     // Flush progress AFTER cuts have been written.  Order matters: a
@@ -1629,6 +2035,28 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
   log_aperture_summary(total_apertures, "Cascade [total]");
 
   return converged ? 1 : 0;
+}
+
+std::optional<std::string> cascade_inherited_loss_off(
+    std::string_view level,
+    const ModelOptions& level_options,
+    const ModelOptions& effective,
+    std::string_view source)
+{
+  if (source.empty() || level_options.use_line_losses.has_value()
+      || effective.use_line_losses.value_or(true)
+      || !effective.line_losses_mode.has_value()
+      || *effective.line_losses_mode == "none")
+  {
+    return std::nullopt;
+  }
+  return std::format(
+      "use_line_losses = false inherited from '{}' overrides "
+      "line_losses_mode '{}': this level runs WITHOUT line losses; set "
+      "use_line_losses = true on level '{}' if it should have them",
+      source,
+      *effective.line_losses_mode,
+      level);
 }
 
 }  // namespace gtopt

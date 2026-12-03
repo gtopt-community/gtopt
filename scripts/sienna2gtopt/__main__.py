@@ -22,6 +22,8 @@ import logging
 import sys
 from pathlib import Path
 
+from gtopt_config import add_log_level_argument, configure_logging
+from gtopt_shared.json_planning import write_planning
 from gtopt_shared.source_versions import (
     add_source_version_argument,
     apply_source_version,
@@ -100,8 +102,9 @@ def main(argv: list[str] | None = None) -> int:
             "or auto (stacked when the golden modelled the ORDC)."
         ),
     )
+    add_log_level_argument(parser)
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    configure_logging(args, fmt="%(levelname)s %(message)s")
 
     builder = VARIANTS[args.variant]
     if args.variant == "reserves":
@@ -146,9 +149,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _write(payload: dict, output: Path, variant: str) -> int:
     """Write ``payload`` to ``output`` and print the element summary."""
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open("w") as fh:
-        json.dump(payload, fh, indent=2)
+    write_planning(payload, output)
 
     sys_block = payload.get("system", {})
     print(

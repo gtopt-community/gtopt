@@ -161,7 +161,10 @@ TEST_CASE("ReservoirSeepage: inactive waterway omits the row")  // NOLINT
   };
 
   const auto simulation = three_stage_simulation();
-  const PlanningOptionsLP options;
+  PlanningOptions popts;
+  // One equality row per block: the PLP form (segment at the stage start).
+  popts.model_options.seepage_mode = OptName {"segment_at_start"};
+  const PlanningOptionsLP options {std::move(popts)};
   SimulationLP simulation_lp(simulation, options);
   std::unique_ptr<SystemLP> system_lp;
   REQUIRE_NOTHROW(system_lp =

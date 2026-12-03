@@ -29,6 +29,13 @@ The families (ordered, first match wins; anything unmatched lands in
     End-of-horizon future-cost (FCF / SDDP terminal value) rows.
 ``operational``
     Default: genuine generation/flow floors, ramps and caps.
+
+The name rules are the fallback.  The converter may pass a *structural*
+family read from the PLEXOS coefficient memberships of the row
+(:mod:`plexos2gtopt._reserve_structure`, ``--plexos-reserve-classification
+structural``): it wins over every name rule except the three
+families matched before ``reserve`` (``config_exclusivity``,
+``gas_offtake``, ``commitment``), so the first-match order is kept.
 """
 
 from __future__ import annotations
@@ -84,9 +91,22 @@ UC_FAMILY_ORDER: tuple[str, ...] = tuple(name for name, _ in _UC_FAMILIES) + (
 )
 
 
-def uc_family(name: str) -> str:
-    """Map a PLEXOS constraint name to its emitted ``.pampl`` family."""
-    return next((f for f, pred in _UC_FAMILIES if pred(name)), _UC_DEFAULT_FAMILY)
+# Families whose name rule is matched before ``reserve`` (first match wins):
+# a structural family never overrides them.
+_BEFORE_RESERVE = frozenset({"config_exclusivity", "gas_offtake", "commitment"})
+
+
+def uc_family(name: str, structural: str | None = None) -> str:
+    """Map a PLEXOS constraint name to its emitted ``.pampl`` family.
+
+    ``structural``: family read from the row's coefficient memberships
+    (``None``/``""``: name rules only).  It replaces the name rules from
+    ``reserve`` on; the families matched before ``reserve`` keep winning.
+    """
+    by_name = next((f for f, pred in _UC_FAMILIES if pred(name)), _UC_DEFAULT_FAMILY)
+    if structural and by_name not in _BEFORE_RESERVE:
+        return structural
+    return by_name
 
 
 __all__ = [

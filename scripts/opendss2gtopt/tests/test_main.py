@@ -64,6 +64,37 @@ def test_convert_dc_and_ldf(tmp_path: Path) -> None:
     assert _run([str(TINY), "-o", str(tmp_path / "c"), "--line-rating", "emerg"]) == 0
 
 
+def _sinks(out: Path) -> list[dict]:
+    p = json.loads((out / "tiny.json").read_text())
+    return [d for d in p["system"]["demand_array"] if d.get("type") == "export"]
+
+
+@pytest.mark.parametrize(
+    ("flags", "sink"),
+    [
+        ([], None),
+        (["--export-sink"], "envelope"),
+        (["--export-cap", "0.3"], 0.3),
+        (["--export-price", "-5"], "envelope"),
+        (["--export-sink", "--export-cap", "0"], None),
+        (["--export-cap", "0", "--export-price", "5"], None),
+    ],
+)
+def test_export_sink_flags(tmp_path: Path, flags: list[str], sink: object) -> None:
+    """The export sink is opt-in: --export-sink, or implied by a positive
+    --export-cap / an --export-price; --export-cap 0 always turns it off."""
+    assert _run([str(TINY), "-o", str(tmp_path), *flags]) == 0
+    sinks = _sinks(tmp_path)
+    if sink is None:
+        assert not sinks
+        return
+    assert [d["name"] for d in sinks] == ["source_export"]
+    if sink != "envelope":
+        assert sinks[0]["lmax"] == [[sink]]
+    if "--export-price" in flags:
+        assert sinks[0]["sink_price"] == -5.0
+
+
 def test_convert_default_outdir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

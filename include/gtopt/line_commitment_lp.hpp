@@ -154,13 +154,31 @@ public:
     return lookup_inner(status_cols_, scenario, stage, buid);
   }
 
+  /// `node_angle`, default big-M only: lower the M of this line's KVL
+  /// disjunction to @p path_m [rad] (the existing-path bound
+  /// `kirchhoff::candidate::path_bounds`) when it is smaller.  Called
+  /// after every element is in the LP (`kvl_big_m_mode =
+  /// shortest_path`).  No-op for +inf, a user `kvl_big_m` or blocks
+  /// without the disjunction.
+  void tighten_kvl_big_m(const ScenarioLP& scenario,
+                         const StageLP& stage,
+                         LinearProblem& lp,
+                         double path_m) const;
+
 private:
   ElementIndex<LineLP> line_index_;
   OptTBRealSched fixed_status_;
+  /// Energised-hour cost [$/h] per (scenario, stage, block) — the PSPS
+  /// ignition-risk price stamped on ``u_l`` (``status_cost · Δt``).
+  OptSTBRealSched status_cost_;
 
   STBIndexHolder<ColIndex> status_cols_;
   STBIndexHolder<RowIndex> capacity_p_rows_;
   STBIndexHolder<RowIndex> capacity_n_rows_;
+  /// node_angle KVL disjunction rows with the default big-M (the
+  /// `≤` half is the line's own theta row).
+  STBIndexHolder<RowIndex> kvl_upper_rows_;
+  STBIndexHolder<RowIndex> kvl_lower_rows_;
   /// u/v/w decomposition (v1.1): only populated when
   /// ``startup_cost`` or ``shutdown_cost`` is set on the schema.
   STBIndexHolder<ColIndex> startup_cols_;

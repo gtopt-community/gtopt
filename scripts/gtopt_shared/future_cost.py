@@ -44,6 +44,13 @@ FUTURE_COST_FIELDS: tuple[str, ...] = (
     "valuation",
     "use_user_alpha",
     "user_alpha_uid",
+    "cut_splice",
+    "cut_scale",
+    "cut_phase_map",
+    "cut_state_map",
+    "cut_source_discount_rate",
+    "cut_pv_offset_hours",
+    "cut_missing_state",
 )
 
 _SDDP_METHODS = frozenset({"sddp", "cascade"})

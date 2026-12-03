@@ -22,7 +22,9 @@
 #include <arrow/compute/api.h>
 #include <arrow/csv/api.h>
 #include <arrow/io/api.h>
+#include <gtopt/cut_audit.hpp>
 #include <gtopt/fmap.hpp>
+#include <gtopt/path_sandbox_arrow.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/sddp_cut_io.hpp>
 #include <gtopt/utils.hpp>
@@ -58,6 +60,55 @@ namespace gtopt
 
 // ─── Helper: state-variable name matching ───────────────────────────────────
 
+// ─── Boundary-cut table (CSV or Parquet) ────────────────────────────────────
+
+[[nodiscard]] auto read_boundary_cuts_table(const std::string& filepath)
+    -> std::expected<std::shared_ptr<arrow::Table>, std::string>
+{
+  // Parquet cut files (certified `gtopt-cuts-parquet/1` or the internal
+  // SDDP layout) are read by the Parquet cut reader into the same column
+  // layout a CSV gives: `[phase,][iteration,][scene,]rhs,<states>`.
+  if (cuts::is_parquet_file(filepath)) {
+    auto contents = cuts::read_cut_file(filepath);
+    if (!contents) {
+      return std::unexpected(contents.error());
+    }
+    return cuts::cut_table_to_arrow(contents->table);
+  }
+
+  // CSV: the Arrow CSV reader handles CRLF / whitespace / quoting / type
+  // coercion uniformly.  The structured columns are pinned (iteration /
+  // scene int32, rhs float64) so a malformed row surfaces here; the
+  // state-variable columns vary per case and are inferred (callers cast
+  // them to float64).
+  auto maybe_infile = sandbox_open_readable(filepath);
+  if (!maybe_infile.ok()) {
+    return std::unexpected(maybe_infile.status().ToString());
+  }
+  auto read_options = arrow::csv::ReadOptions::Defaults();
+  auto parse_options = arrow::csv::ParseOptions::Defaults();
+  auto convert_options = arrow::csv::ConvertOptions::Defaults();
+  convert_options.column_types["iteration"] = arrow::int32();
+  convert_options.column_types["scene"] = arrow::int32();
+  convert_options.column_types["rhs"] = arrow::float64();
+  // A missing ``iteration`` column (legacy file) is allowed.
+  convert_options.include_missing_columns = false;
+  auto maybe_reader =
+      arrow::csv::TableReader::Make(arrow::io::default_io_context(),
+                                    *maybe_infile,
+                                    read_options,
+                                    parse_options,
+                                    convert_options);
+  if (!maybe_reader.ok()) {
+    return std::unexpected(maybe_reader.status().ToString());
+  }
+  auto maybe_table = (*maybe_reader)->Read();
+  if (!maybe_table.ok()) {
+    return std::unexpected(maybe_table.status().ToString());
+  }
+  return *maybe_table;
+}
+
 // ─── Boundary-cut coefficient extraction ────────────────────────────────────
 
 [[nodiscard]] auto boundary_cut_coeff_stats(const std::string& filepath)
@@ -71,30 +122,8 @@ namespace gtopt
   // ``{name → {min, avg, max}}``.
   flat_map<std::string, BoundaryCutCoeffStats> stats;
 
-  auto maybe_infile = arrow::io::ReadableFile::Open(filepath);
-  if (!maybe_infile.ok()) {
-    return stats;
-  }
-
-  auto read_options = arrow::csv::ReadOptions::Defaults();
-  auto parse_options = arrow::csv::ParseOptions::Defaults();
-  auto convert_options = arrow::csv::ConvertOptions::Defaults();
-  convert_options.column_types["iteration"] = arrow::int32();
-  convert_options.column_types["scene"] = arrow::int32();
-  convert_options.column_types["rhs"] = arrow::float64();
-  convert_options.include_missing_columns = false;
-
-  auto maybe_reader =
-      arrow::csv::TableReader::Make(arrow::io::default_io_context(),
-                                    *maybe_infile,
-                                    read_options,
-                                    parse_options,
-                                    convert_options);
-  if (!maybe_reader.ok()) {
-    return stats;
-  }
-  auto maybe_table = (*maybe_reader)->Read();
-  if (!maybe_table.ok()) {
+  auto maybe_table = read_boundary_cuts_table(filepath);
+  if (!maybe_table) {
     return stats;
   }
   const auto& table = *maybe_table;
@@ -176,31 +205,8 @@ namespace gtopt
   // of distinct `scene` values (plane hydrologies) in the boundary-cut
   // CSV.  Same Arrow read configuration as `load_boundary_cuts_csv`, so
   // both derive the identical plane set from the identical rows.
-  auto maybe_infile = arrow::io::ReadableFile::Open(filepath);
-  if (!maybe_infile.ok()) {
-    return 0;
-  }
-
-  auto read_options = arrow::csv::ReadOptions::Defaults();
-  auto parse_options = arrow::csv::ParseOptions::Defaults();
-  auto convert_options = arrow::csv::ConvertOptions::Defaults();
-  convert_options.column_types["iteration"] = arrow::int32();
-  convert_options.column_types["scene"] = arrow::int32();
-  convert_options.column_types["rhs"] = arrow::float64();
-  convert_options.include_missing_columns = false;
-
-  auto maybe_reader =
-      arrow::csv::TableReader::Make(arrow::io::default_io_context(),
-                                    *maybe_infile,
-                                    read_options,
-                                    parse_options,
-                                    convert_options);
-  if (!maybe_reader.ok()) {
-    return 0;
-  }
-  const auto& reader = *maybe_reader;
-  auto maybe_table = reader->Read();
-  if (!maybe_table.ok()) {
+  auto maybe_table = read_boundary_cuts_table(filepath);
+  if (!maybe_table) {
     return 0;
   }
   const auto& table = *maybe_table;

@@ -1139,6 +1139,31 @@ def _family_from_pampl_name(filename: str) -> str:
     return "operational"
 
 
+def _read_cut_rows(path: Path) -> list[list[str]]:
+    """Header + data rows of a boundary-cut file, text CSV or Parquet.
+
+    A certified Parquet cut file (first bytes ``PAR1``) has the
+    same columns as the CSV; its values are returned as strings so both
+    formats share one reader.
+    """
+    with path.open("rb") as fh:
+        magic = fh.read(4)
+    if magic == b"PAR1":
+        import pyarrow.parquet as pq  # noqa: PLC0415
+
+        tbl = pq.ParquetFile(path).read()
+        cols = [tbl.column(i).to_pylist() for i in range(tbl.num_columns)]
+        body = [
+            ["" if c[r] is None else str(c[r]) for c in cols]
+            for r in range(tbl.num_rows)
+        ]
+        return [list(tbl.schema.names), *body]
+    import csv  # noqa: PLC0415
+
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        return list(csv.reader(fh))
+
+
 def _read_fcf_intercept(
     planning: dict[str, Any], base_dir: str | None
 ) -> tuple[float, int]:
@@ -1156,11 +1181,8 @@ def _read_fcf_intercept(
     if not path.is_file():
         return 0.0, 0
     try:
-        import csv  # noqa: PLC0415
-
-        with path.open("r", encoding="utf-8", newline="") as fh:
-            rows = list(csv.reader(fh))
-    except OSError:
+        rows = _read_cut_rows(path)
+    except (OSError, ValueError):
         return 0.0, 0
     if len(rows) < 2:
         return 0.0, 0
@@ -1193,11 +1215,8 @@ def _count_boundary_cuts(
     if not path.is_file():
         return 1, 0
     try:
-        import csv  # noqa: PLC0415
-
-        with path.open("r", encoding="utf-8", newline="") as fh:
-            rows = list(csv.reader(fh))
-    except OSError:
+        rows = _read_cut_rows(path)
+    except (OSError, ValueError):
         return 1, 0
     if not rows:
         return 0, 0

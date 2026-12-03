@@ -34,6 +34,9 @@ public:
   static constexpr std::string_view ThetaName {"theta"};
   /// LinDistFlow squared voltage magnitude `w = |V|²` [p.u.²].
   static constexpr std::string_view VsqName {"vsq"};
+  static constexpr std::string_view VacName {"vac"};
+  /// AC check (`model_options.ac_check`) voltage angle [rad].
+  static constexpr std::string_view ThetaAcName {"thetaac"};
   /// LinDistFlow reactive-power balance row.
   static constexpr std::string_view QBalanceName {"qbalance"};
   /// Metadata key published by `add_to_lp` so user-constraint filters
@@ -108,6 +111,20 @@ public:
     return find_or_empty_inner(qbalance_rows, scenario, stage);
   }
 
+  /// DC-zone bus of the mixed per-zone model (`ldf_voltage_max`).
+  [[nodiscard]] bool ldf_dc_zone(const SystemContext& sc) const;
+
+  /// LinDistFlow `w` columns of (scenario, stage) for a line end: the
+  /// bus's own columns in the LinDistFlow zone; at a DC-zone bus of the
+  /// mixed model, columns fixed at `reference_voltage²` (1 p.u. unset),
+  /// created on first use (no reactive balance: the boundary branch's
+  /// reactive flow is the upstream supply).
+  [[nodiscard]] const BIndexHolder<ColIndex>& ldf_vsq_cols(
+      const SystemContext& sc,
+      const ScenarioLP& scenario,
+      const StageLP& stage,
+      LinearProblem& lp) const;
+
   [[nodiscard]]
   constexpr auto theta_cols_at(const SystemContext& sc,
                                const ScenarioLP& scenario,
@@ -135,10 +152,44 @@ public:
     return lookup_inner(theta_cols, scenario, stage, buid);
   }
 
+  /// AC check voltage magnitude [p.u.] of a block (`ldf_ac_check`).
+  void set_ac_voltage(const ScenarioLP& scenario,
+                      const StageLP& stage,
+                      BlockUid block,
+                      double vpu) const
+  {
+    m_vac_[{scenario.uid(), stage.uid()}][block] = vpu;
+  }
+  /// AC check voltage angle [rad] of a block (`ac_check`).
+  void set_ac_angle(const ScenarioLP& scenario,
+                    const StageLP& stage,
+                    BlockUid block,
+                    double rad) const
+  {
+    m_thetaac_[{scenario.uid(), stage.uid()}][block] = rad;
+  }
+  /// AC check results of a block (nullopt: not checked / not solved).
+  [[nodiscard]] std::optional<double> ac_voltage(const ScenarioLP& scenario,
+                                                 const StageLP& stage,
+                                                 BlockUid block) const
+  {
+    return lookup_inner(m_vac_, scenario, stage, block);
+  }
+  [[nodiscard]] std::optional<double> ac_angle(const ScenarioLP& scenario,
+                                               const StageLP& stage,
+                                               BlockUid block) const
+  {
+    return lookup_inner(m_thetaac_, scenario, stage, block);
+  }
+
 private:
+  mutable STBIndexHolder<double> m_vac_;
+  mutable STBIndexHolder<double> m_thetaac_;
   void add_lindistflow(const ScenarioLP& scenario,
                        const StageLP& stage,
-                       LinearProblem& lp);
+                       LinearProblem& lp,
+                       double vmin_margin,
+                       double vmax_margin);
 
   [[nodiscard]]
   auto lazy_add_theta(const SystemContext& sc,
@@ -149,7 +200,7 @@ private:
       -> const BIndexHolder<ColIndex>&;
 
   STBIndexHolder<RowIndex> balance_rows;
-  STBIndexHolder<ColIndex> vsq_cols;
+  mutable STBIndexHolder<ColIndex> vsq_cols;
   STBIndexHolder<RowIndex> qbalance_rows;
   mutable STBIndexHolder<ColIndex> theta_cols;
 };

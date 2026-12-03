@@ -13,6 +13,9 @@
  *  - `redactJobTokens()`  — shortens job tokens (UUIDs) in log lines.
  *  - `publicJobError()`   — the job error reported through the API
  *    (exit code only; the solver output stays in the per-job logs).
+ *  - `checkExtraArgs()`   — argument allow-list for `GTOPT_EXTRA_ARGS`.
+ *  - `jobLimits()` / `jobCommand()` — optional `prlimit` resource limits
+ *    and the final (program, argv) pair; never a shell.
  *
  * Pure helpers (no Next.js imports) so jest can cover them directly.
  */
@@ -191,4 +194,236 @@ export function redactJobTokens(line: string): string {
 export function publicJobError(code: number | null, signal?: string | null): string {
   const how = signal ? `was terminated by ${signal}` : `exited with code ${code}`;
   return `gtopt ${how}; see the job logs (GET /api/jobs/<token>/logs)`;
+}
+
+// ---------------------------------------------------------------------------
+// Extra arguments (GTOPT_EXTRA_ARGS) allow-list
+// ---------------------------------------------------------------------------
+
+/** Environment variable with extra gtopt arguments (whitespace separated). */
+export const EXTRA_ARGS_ENV = "GTOPT_EXTRA_ARGS";
+
+/**
+ * `allowlist` (default): every extra argument must be a known gtopt flag
+ * that changes neither paths nor commands; `any`: pass them unchecked
+ * (the behaviour before the allow-list, for trusted operators only).
+ */
+export const EXTRA_ARGS_POLICY_ENV = "GTOPT_EXTRA_ARGS_POLICY";
+
+/**
+ * Allowed gtopt flags: `true` = takes a value (`--flag v` or `--flag=v`),
+ * `false` = a switch (an inline `=value` is still accepted).  Flags that
+ * name files or directories (`--lp-file`, `--json-file`, `--trace-log`,
+ * `--config`, `--*-directory`, `--lp-debug`, ...) are absent on purpose.
+ */
+export const EXTRA_ARGS_ALLOWED: Readonly<Record<string, boolean>> = {
+  "--write-out": true,
+  "--solver": true,
+  "--threads": true,
+  "--algorithm": true,
+  "--use-single-bus": false,
+  "--use-kirchhoff": false,
+  "--no-mip": false,
+  "--no-scale": false,
+  "--lp-reduction": false,
+  "--no-lp-reduction": false,
+  "--allow-oversupply": false,
+  "--mip-gap": true,
+  "--time-limit": true,
+  "--memory-limit": true,
+  "--memory-quota": true,
+  "--memory-saving": true,
+  "--cpu-factor": true,
+  "--cpu-quota": true,
+  "--build-mode": true,
+  "--pricing-mode": true,
+  "--constraint-mode": true,
+  "--sddp-max-iterations": true,
+  "--sddp-min-iterations": true,
+  "--sddp-convergence-tol": true,
+  "--sddp-num-apertures": true,
+  "--aperture-chunk-mode": true,
+  "--aperture-chunk-size": true,
+  "--input-format": true,
+  "--output-format": true,
+  "--output-compression": true,
+  "--redact-paths": false,
+  "--quiet": false,
+  "--verbose": false,
+  "--set": true,
+};
+
+/** Short aliases of allowed long flags. */
+const SHORT_FLAGS: Readonly<Record<string, string>> = {
+  "-t": "--threads",
+  "-a": "--algorithm",
+  "-b": "--use-single-bus",
+  "-k": "--use-kirchhoff",
+  "-F": "--input-format",
+  "-f": "--output-format",
+  "-C": "--output-compression",
+  "-q": "--quiet",
+  "-v": "--verbose",
+};
+
+/** `--set` keys that are refused: debug dumps and file-writing options. */
+const DENIED_SET_LEAVES = new Set([
+  "lp_debug",
+  "lp_debug_passes",
+  "lp_error",
+  "lp_file",
+  "lp_scales",
+  "trace_log",
+  "fcut_log",
+  "json_file",
+]);
+
+/** A `--set` value: no path separators, no NUL, no leading `~`. */
+const SAFE_SET_VALUE_RE = /^[A-Za-z0-9_.,:+@%=-]*$/;
+
+export type ArgsCheck =
+  | { ok: true; args: string[] }
+  | { ok: false; error: string };
+
+function checkSetAssignment(assign: string): string | null {
+  const eq = assign.indexOf("=");
+  if (eq <= 0) return `--set ${assign}: expected key=value`;
+  const key = assign.slice(0, eq);
+  const value = assign.slice(eq + 1);
+  if (!/^[A-Za-z0-9_.]+$/.test(key)) return `--set ${key}: invalid key`;
+  const leaf = key.split(".").pop() ?? key;
+  if (PATH_KEY_RE.test(leaf) || DENIED_SET_LEAVES.has(leaf)) {
+    return `--set ${key}: path or debug options are not allowed`;
+  }
+  if (!SAFE_SET_VALUE_RE.test(value)) return `--set ${key}: value not allowed`;
+  return null;
+}
+
+/** Split `GTOPT_EXTRA_ARGS` (whitespace separated, no quoting). */
+export function splitExtraArgs(raw: string | undefined): string[] {
+  return (raw ?? "").split(/\s+/).filter((s) => s.length > 0);
+}
+
+/**
+ * Check extra gtopt arguments against {@link EXTRA_ARGS_ALLOWED}.  Returns
+ * the arguments unchanged when they are all allowed (or the policy is
+ * `any`), otherwise the first offending argument.
+ */
+export function checkExtraArgs(
+  args: readonly string[],
+  env: Record<string, string | undefined> = process.env
+): ArgsCheck {
+  const policy = (env[EXTRA_ARGS_POLICY_ENV] ?? "allowlist").trim().toLowerCase();
+  if (policy === "any") return { ok: true, args: [...args] };
+  if (policy !== "allowlist" && policy !== "") {
+    return { ok: false, error: `${EXTRA_ARGS_POLICY_ENV}=${policy} is invalid (allowlist|any)` };
+  }
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    const eq = arg.indexOf("=");
+    const rawName = arg.startsWith("--") && eq > 0 ? arg.slice(0, eq) : arg;
+    const name = SHORT_FLAGS[rawName] ?? rawName;
+    if (!Object.prototype.hasOwnProperty.call(EXTRA_ARGS_ALLOWED, name)) {
+      return { ok: false, error: `extra argument '${arg}' is not allowed` };
+    }
+    let value: string | null = null;
+    if (rawName !== arg) {
+      value = arg.slice(eq + 1);
+    } else if (EXTRA_ARGS_ALLOWED[name]) {
+      if (i + 1 >= args.length) {
+        return { ok: false, error: `extra argument '${arg}' needs a value` };
+      }
+      value = args[++i];
+    }
+    if (value === null) continue;
+    if (name === "--set") {
+      const why = checkSetAssignment(value);
+      if (why !== null) return { ok: false, error: why };
+    } else if (!SAFE_SET_VALUE_RE.test(value) || value.startsWith("--")) {
+      return { ok: false, error: `value '${value}' of ${name} is not allowed` };
+    }
+  }
+  return { ok: true, args: [...args] };
+}
+
+// ---------------------------------------------------------------------------
+// Resource limits (prlimit)
+// ---------------------------------------------------------------------------
+
+/** Per-job resource limits; all unset by default (no limit). */
+export const JOB_LIMIT_ENVS = {
+  /** RLIMIT_AS (bytes of address space). */
+  memory: "GTOPT_JOB_MAX_MEMORY_BYTES",
+  /** RLIMIT_CPU (CPU seconds, summed over all threads). */
+  cpu: "GTOPT_JOB_MAX_CPU_SECONDS",
+  /** RLIMIT_FSIZE (largest file the job may write, bytes). */
+  fsize: "GTOPT_JOB_MAX_FILE_BYTES",
+  /** RLIMIT_NPROC (processes / threads of the job user). */
+  nproc: "GTOPT_JOB_MAX_PROCESSES",
+} as const;
+
+/** prlimit binary (util-linux); `GTOPT_PRLIMIT` overrides the path. */
+export const DEFAULT_PRLIMIT = "/usr/bin/prlimit";
+
+const PRLIMIT_FLAGS: Readonly<Record<keyof typeof JOB_LIMIT_ENVS, string>> = {
+  memory: "--as",
+  cpu: "--cpu",
+  fsize: "--fsize",
+  nproc: "--nproc",
+};
+
+export type LimitsCheck =
+  | { ok: true; prlimitArgs: string[] }
+  | { ok: false; error: string };
+
+/** `prlimit` options for the configured limits (empty when none is set). */
+export function jobLimits(
+  env: Record<string, string | undefined> = process.env
+): LimitsCheck {
+  const out: string[] = [];
+  for (const [what, name] of Object.entries(JOB_LIMIT_ENVS) as Array<
+    [keyof typeof JOB_LIMIT_ENVS, string]
+  >) {
+    const raw = (env[name] ?? "").trim();
+    if (raw === "") continue;
+    if (!/^[1-9][0-9]*$/.test(raw)) {
+      return { ok: false, error: `${name}=${raw} must be a positive integer` };
+    }
+    out.push(`${PRLIMIT_FLAGS[what]}=${raw}`);
+  }
+  return { ok: true, prlimitArgs: out };
+}
+
+export interface JobCommand {
+  /** Program to execute (gtopt, or prlimit wrapping it). */
+  program: string;
+  /** Its argument vector. */
+  args: string[];
+}
+
+/**
+ * The (program, args) pair that runs a job: the validated system file,
+ * the allowed extra arguments and the forced options, wrapped in
+ * `prlimit --as=... -- gtopt ...` when limits are configured.
+ */
+export function jobCommand(
+  gtoptBin: string,
+  systemFileArg: string,
+  outputDir: string,
+  logDir: string,
+  env: Record<string, string | undefined> = process.env
+): { ok: true; command: JobCommand } | { ok: false; error: string } {
+  const extra = checkExtraArgs(splitExtraArgs(env[EXTRA_ARGS_ENV]), env);
+  if (!extra.ok) return extra;
+  const limits = jobLimits(env);
+  if (!limits.ok) return limits;
+  const gtoptArgs = [systemFileArg, ...extra.args, ...jobForcedOptions(outputDir, logDir)];
+  if (limits.prlimitArgs.length === 0) {
+    return { ok: true, command: { program: gtoptBin, args: gtoptArgs } };
+  }
+  const prlimit = (env.GTOPT_PRLIMIT ?? "").trim() || DEFAULT_PRLIMIT;
+  return {
+    ok: true,
+    command: { program: prlimit, args: [...limits.prlimitArgs, "--", gtoptBin, ...gtoptArgs] },
+  };
 }

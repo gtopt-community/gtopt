@@ -18,7 +18,15 @@
 # rotting silently.
 #
 # Skipped files: converter state snapshots (`*_state.json`), golden
-# reference outputs (`golden*.json`) and pandapower exports (`*_pp.json`).
+# reference outputs (`golden*.json`), pandapower exports (`*_pp.json`)
+# and `expected.json` reference values.
+#
+# Cases that use N-1 (`"contingency_mode"`) run through
+# tools/n1_gate.py, which skips them (exit 77) on a binary without the
+# option.  N-1 expansion cases (`"expmod"` too) register only with
+# -DGTOPT_N1_TEP_TESTS=ON, where they fail by design until N-1 in
+# expansion exists (roadmap Phase 3: the MVP rejects expansion candidates
+# with contingency_mode).
 
 function(add_case_lp_only_tests prefix cases_root)
   cmake_parse_arguments(ARG "" "TIMEOUT" "LABELS" ${ARGN})
@@ -49,7 +57,7 @@ function(add_case_lp_only_tests prefix cases_root)
   foreach(_json IN LISTS _jsons)
     get_filename_component(_name "${_json}" NAME)
     if(_name MATCHES "_state\\.json$" OR _name MATCHES "^golden"
-       OR _name MATCHES "_pp\\.json$")
+       OR _name MATCHES "_pp\\.json$" OR _name STREQUAL "expected.json")
       continue()
     endif()
 
@@ -79,9 +87,22 @@ function(add_case_lp_only_tests prefix cases_root)
       set(_solver_args --solver ${_mip_solver})
     endif()
 
+    set(_gate "")
+    string(FIND "${_content}" "\"contingency_mode\"" _has_n1)
+    string(FIND "${_content}" "\"expmod\"" _has_expmod)
+    if(NOT _has_n1 EQUAL -1 AND NOT _has_expmod EQUAL -1
+       AND NOT GTOPT_N1_TEP_TESTS)
+      continue()  # N-1 in expansion: Phase 3 (GTOPT_N1_TEP_TESTS)
+    endif()
+    if(NOT _has_n1 EQUAL -1)
+      set(_gate ${Python3_EXECUTABLE}
+          "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../tools/n1_gate.py"
+          --gtopt "${GTOPT_EXECUTABLE_FILE}" --)
+    endif()
+
     add_test(
       NAME "${_test}"
-      COMMAND "${GTOPT_EXECUTABLE_FILE}" "${_name}"
+      COMMAND ${_gate} "${GTOPT_EXECUTABLE_FILE}" "${_name}"
         --lp-only
         --quiet
         ${_solver_args}
@@ -89,6 +110,7 @@ function(add_case_lp_only_tests prefix cases_root)
       WORKING_DIRECTORY "${_case_dir}"
     )
     set_tests_properties("${_test}" PROPERTIES
+      SKIP_RETURN_CODE 77
       TIMEOUT ${ARG_TIMEOUT}
       LABELS "cases;${ARG_LABELS}")
     math(EXPR _count "${_count} + 1")

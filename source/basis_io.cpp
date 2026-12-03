@@ -16,6 +16,7 @@
 #include <span>
 
 #include <gtopt/basis_io.hpp>
+#include <gtopt/path_sandbox.hpp>
 
 namespace gtopt
 {
@@ -92,7 +93,7 @@ std::expected<void, Error> save_basis(const std::filesystem::path& path,
     buf.push_back(static_cast<char>(static_cast<uint8_t>(s)));
   }
 
-  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  auto out = sandbox_ofstream(path, std::ios::binary | std::ios::trunc);
   if (!out) {
     return std::unexpected(file_error(std::format(
         "save_basis: cannot open '{}' for writing", path.string())));
@@ -107,7 +108,7 @@ std::expected<void, Error> save_basis(const std::filesystem::path& path,
 
 std::expected<Basis, Error> load_basis(const std::filesystem::path& path)
 {
-  std::ifstream in(path, std::ios::binary | std::ios::ate);
+  auto in = sandbox_ifstream(path, std::ios::binary | std::ios::ate);
   if (!in) {
     return std::unexpected(
         file_error(std::format("load_basis: cannot open '{}'", path.string())));

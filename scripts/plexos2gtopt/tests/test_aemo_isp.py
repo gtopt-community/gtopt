@@ -9,6 +9,7 @@ storage with a head-storage turbine and a daily inflow trace.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import date
 from xml.sax.saxutils import escape
@@ -18,6 +19,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from plexos2gtopt import aemo_isp as isp_mod
 from plexos2gtopt.aemo_isp import IspCaseOptions, build_dispatch_case, main, write_case
 from plexos2gtopt.isp_traces import (
     TimesliceCalendar,
@@ -426,6 +428,71 @@ def test_write_case_and_cli(isp_case: tuple[Path, Path], tmp_path: Path) -> None
     case = build_dispatch_case(_opts(xml, traces, date(2027, 1, 18), 1))
     path = write_case(case, tmp_path / "out2", "x")
     assert path.is_file()
+
+
+def test_cli_writes_provenance(isp_case: tuple[Path, Path], tmp_path: Path) -> None:
+    """``<name>.provenance.json`` cites the source, never local paths."""
+    xml, traces = isp_case
+    out = tmp_path / "out"
+    rc = main(
+        [str(xml), "-t", str(traces), "-s", "2027-01-18", "-d", "1"]
+        + ["-o", str(out), "-n", "wk", "--hydro-end=free"]
+    )
+    assert rc == 0
+    prov = json.loads((out / "wk.provenance.json").read_text())
+    src = prov["source"]
+    assert src["publisher"] == "Australian Energy Market Operator"
+    assert src["page"].startswith("https://aemo.com.au/")
+    assert src["terms"].startswith("https://aemo.com.au/")
+    assert src["redistributable"] is False
+    assert src["xml"] == xml.name
+    assert src["xml_sha256"] == hashlib.sha256(xml.read_bytes()).hexdigest()
+    stats = json.loads((out / "wk.stats.json").read_text())
+    assert src["trace_files"] == stats["trace_files"]
+    assert src["trace_files"]
+    assert prov["window"] == {"start": "2027-01-18", "days": 1, "blocks": 24}
+    conv = prov["converter"]
+    assert conv["tool"] == "python -m plexos2gtopt.aemo_isp"
+    # paths are reduced to basenames (no local directories leak)
+    assert conv["args"][0] == xml.name
+    assert conv["args"][conv["args"].index("-t") + 1] == traces.name
+    assert conv["args"][conv["args"].index("-o") + 1] == "out"
+    assert str(tmp_path) not in json.dumps(prov)
+
+
+def test_public_args_reduces_paths() -> None:
+    args = isp_mod._public_args(  # pylint: disable=protected-access
+        ["/a/b/m.xml", "--trace-root=/x/y/tr", "--odp-augmentations", "/q/w.xlsx"]
+        + ["-s", "2027-01-18", "--output-dir=/o/p"]
+    )
+    assert args == [
+        "m.xml",
+        "--trace-root=tr",
+        "--odp-augmentations",
+        "w.xlsx",
+        "-s",
+        "2027-01-18",
+        "--output-dir=p",
+    ]
+
+
+def test_provenance_without_xml_file(isp_case: tuple[Path, Path]) -> None:
+    """A missing XML (in-memory build) gives no hash instead of failing."""
+    xml, traces = isp_case
+    case = build_dispatch_case(_opts(xml, traces, date(2027, 1, 18), 1))
+    opts = _opts(xml.with_name("gone.xml"), traces, date(2027, 1, 18), 1)
+    prov = isp_mod.build_provenance(case, opts)
+    assert prov["source"]["xml"] == "gone.xml"
+    assert prov["source"]["xml_sha256"] is None
+    assert not prov["converter"]["args"]
+
+
+def test_git_revision_outside_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*_a: object, **_k: object) -> None:
+        raise OSError("no git")
+
+    monkeypatch.setattr(isp_mod.subprocess, "run", boom)
+    assert isp_mod.git_revision() is None
 
 
 # ---------------------------------------------------------------------------

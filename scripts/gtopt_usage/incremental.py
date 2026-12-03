@@ -758,7 +758,7 @@ def incremental_maintenance(
     for name in sorted(set(ua) | set(ub)):
         a, b = ua.get(name), ub.get(name)
         ref = b or a
-        assert ref is not None
+        assert ref is not None  # noqa: S101 - invariant / type narrowing
         p = params.for_unit(name, ref.technology)
         if p is None or not p.types:
             continue

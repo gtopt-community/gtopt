@@ -1,0 +1,966 @@
+{
+ "options": {
+  "output_format": "csv",
+  "output_compression": "uncompressed",
+  "model_options": {
+   "use_single_bus": false,
+   "use_kirchhoff": true,
+   "network_model": "lindistflow",
+   "ldf_radiality": true,
+   "ldf_radiality_form": "scf",
+   "ldf_big_m": "bounds",
+   "line_losses_mode": "piecewise",
+   "loss_segments": 16,
+   "ldf_q_loss_segments": 16,
+   "loss_cost_eps": 0.0,
+   "ldf_ac_check": "off",
+   "demand_fail_cost": 100000.0,
+   "scale_objective": 1
+  },
+  "solver_options": {
+   "mip_gap": 0.0,
+   "mip_gap_abs": 0.0001,
+   "threads": 0
+  }
+ },
+ "simulation": {
+  "block_array": [
+   {
+    "uid": 1,
+    "duration": 1
+   }
+  ],
+  "stage_array": [
+   {
+    "uid": 1,
+    "first_block": 0,
+    "count_block": 1
+   }
+  ],
+  "scenario_array": [
+   {
+    "uid": 1,
+    "probability_factor": 1
+   }
+  ]
+ },
+ "system": {
+  "name": "case33bw_recon",
+  "bus_array": [
+   {
+    "uid": 1,
+    "name": "b1",
+    "voltage": 12.66,
+    "reference_theta": 0,
+    "reference_voltage": 1.0
+   },
+   {
+    "uid": 2,
+    "name": "b2",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 3,
+    "name": "b3",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 4,
+    "name": "b4",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 5,
+    "name": "b5",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 6,
+    "name": "b6",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 7,
+    "name": "b7",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 8,
+    "name": "b8",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 9,
+    "name": "b9",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 10,
+    "name": "b10",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 11,
+    "name": "b11",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 12,
+    "name": "b12",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 13,
+    "name": "b13",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 14,
+    "name": "b14",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 15,
+    "name": "b15",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 16,
+    "name": "b16",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 17,
+    "name": "b17",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 18,
+    "name": "b18",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 19,
+    "name": "b19",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 20,
+    "name": "b20",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 21,
+    "name": "b21",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 22,
+    "name": "b22",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 23,
+    "name": "b23",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 24,
+    "name": "b24",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 25,
+    "name": "b25",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 26,
+    "name": "b26",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 27,
+    "name": "b27",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 28,
+    "name": "b28",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 29,
+    "name": "b29",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 30,
+    "name": "b30",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 31,
+    "name": "b31",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 32,
+    "name": "b32",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 33,
+    "name": "b33",
+    "voltage": 12.66,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   }
+  ],
+  "generator_array": [
+   {
+    "uid": 1,
+    "name": "substation",
+    "bus": "b1",
+    "gcost": 1000.0,
+    "pmax": 48.062857020780626,
+    "qmin": -48.062857020780626,
+    "qmax": 48.062857020780626
+   }
+  ],
+  "demand_array": [
+   {
+    "uid": 2,
+    "name": "d2",
+    "bus": "b2",
+    "lmax": 0.1,
+    "qload": 0.06
+   },
+   {
+    "uid": 3,
+    "name": "d3",
+    "bus": "b3",
+    "lmax": 0.09,
+    "qload": 0.04
+   },
+   {
+    "uid": 4,
+    "name": "d4",
+    "bus": "b4",
+    "lmax": 0.12,
+    "qload": 0.08
+   },
+   {
+    "uid": 5,
+    "name": "d5",
+    "bus": "b5",
+    "lmax": 0.06,
+    "qload": 0.03
+   },
+   {
+    "uid": 6,
+    "name": "d6",
+    "bus": "b6",
+    "lmax": 0.06,
+    "qload": 0.02
+   },
+   {
+    "uid": 7,
+    "name": "d7",
+    "bus": "b7",
+    "lmax": 0.2,
+    "qload": 0.1
+   },
+   {
+    "uid": 8,
+    "name": "d8",
+    "bus": "b8",
+    "lmax": 0.2,
+    "qload": 0.1
+   },
+   {
+    "uid": 9,
+    "name": "d9",
+    "bus": "b9",
+    "lmax": 0.06,
+    "qload": 0.02
+   },
+   {
+    "uid": 10,
+    "name": "d10",
+    "bus": "b10",
+    "lmax": 0.06,
+    "qload": 0.02
+   },
+   {
+    "uid": 11,
+    "name": "d11",
+    "bus": "b11",
+    "lmax": 0.045,
+    "qload": 0.03
+   },
+   {
+    "uid": 12,
+    "name": "d12",
+    "bus": "b12",
+    "lmax": 0.06,
+    "qload": 0.035
+   },
+   {
+    "uid": 13,
+    "name": "d13",
+    "bus": "b13",
+    "lmax": 0.06,
+    "qload": 0.035
+   },
+   {
+    "uid": 14,
+    "name": "d14",
+    "bus": "b14",
+    "lmax": 0.12,
+    "qload": 0.08
+   },
+   {
+    "uid": 15,
+    "name": "d15",
+    "bus": "b15",
+    "lmax": 0.06,
+    "qload": 0.01
+   },
+   {
+    "uid": 16,
+    "name": "d16",
+    "bus": "b16",
+    "lmax": 0.06,
+    "qload": 0.02
+   },
+   {
+    "uid": 17,
+    "name": "d17",
+    "bus": "b17",
+    "lmax": 0.06,
+    "qload": 0.02
+   },
+   {
+    "uid": 18,
+    "name": "d18",
+    "bus": "b18",
+    "lmax": 0.09,
+    "qload": 0.04
+   },
+   {
+    "uid": 19,
+    "name": "d19",
+    "bus": "b19",
+    "lmax": 0.09,
+    "qload": 0.04
+   },
+   {
+    "uid": 20,
+    "name": "d20",
+    "bus": "b20",
+    "lmax": 0.09,
+    "qload": 0.04
+   },
+   {
+    "uid": 21,
+    "name": "d21",
+    "bus": "b21",
+    "lmax": 0.09,
+    "qload": 0.04
+   },
+   {
+    "uid": 22,
+    "name": "d22",
+    "bus": "b22",
+    "lmax": 0.09,
+    "qload": 0.04
+   },
+   {
+    "uid": 23,
+    "name": "d23",
+    "bus": "b23",
+    "lmax": 0.09,
+    "qload": 0.05
+   },
+   {
+    "uid": 24,
+    "name": "d24",
+    "bus": "b24",
+    "lmax": 0.42,
+    "qload": 0.2
+   },
+   {
+    "uid": 25,
+    "name": "d25",
+    "bus": "b25",
+    "lmax": 0.42,
+    "qload": 0.2
+   },
+   {
+    "uid": 26,
+    "name": "d26",
+    "bus": "b26",
+    "lmax": 0.06,
+    "qload": 0.025
+   },
+   {
+    "uid": 27,
+    "name": "d27",
+    "bus": "b27",
+    "lmax": 0.06,
+    "qload": 0.025
+   },
+   {
+    "uid": 28,
+    "name": "d28",
+    "bus": "b28",
+    "lmax": 0.06,
+    "qload": 0.02
+   },
+   {
+    "uid": 29,
+    "name": "d29",
+    "bus": "b29",
+    "lmax": 0.12,
+    "qload": 0.07
+   },
+   {
+    "uid": 30,
+    "name": "d30",
+    "bus": "b30",
+    "lmax": 0.2,
+    "qload": 0.6
+   },
+   {
+    "uid": 31,
+    "name": "d31",
+    "bus": "b31",
+    "lmax": 0.15,
+    "qload": 0.07
+   },
+   {
+    "uid": 32,
+    "name": "d32",
+    "bus": "b32",
+    "lmax": 0.21,
+    "qload": 0.1
+   },
+   {
+    "uid": 33,
+    "name": "d33",
+    "bus": "b33",
+    "lmax": 0.06,
+    "qload": 0.04
+   }
+  ],
+  "line_array": [
+   {
+    "uid": 1,
+    "name": "l1",
+    "bus_a": "b1",
+    "bus_b": "b2",
+    "voltage": 12.66,
+    "resistance": 0.0922,
+    "reactance": 0.047,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 2,
+    "name": "l2",
+    "bus_a": "b2",
+    "bus_b": "b3",
+    "voltage": 12.66,
+    "resistance": 0.493,
+    "reactance": 0.2511,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 3,
+    "name": "l3",
+    "bus_a": "b3",
+    "bus_b": "b4",
+    "voltage": 12.66,
+    "resistance": 0.366,
+    "reactance": 0.1864,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 4,
+    "name": "l4",
+    "bus_a": "b4",
+    "bus_b": "b5",
+    "voltage": 12.66,
+    "resistance": 0.3811,
+    "reactance": 0.1941,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 5,
+    "name": "l5",
+    "bus_a": "b5",
+    "bus_b": "b6",
+    "voltage": 12.66,
+    "resistance": 0.819,
+    "reactance": 0.707,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 6,
+    "name": "l6",
+    "bus_a": "b6",
+    "bus_b": "b7",
+    "voltage": 12.66,
+    "resistance": 0.1872,
+    "reactance": 0.6188,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 7,
+    "name": "l7",
+    "bus_a": "b7",
+    "bus_b": "b8",
+    "voltage": 12.66,
+    "resistance": 0.7114,
+    "reactance": 0.2351,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 8,
+    "name": "l8",
+    "bus_a": "b8",
+    "bus_b": "b9",
+    "voltage": 12.66,
+    "resistance": 1.03,
+    "reactance": 0.74,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 9,
+    "name": "l9",
+    "bus_a": "b9",
+    "bus_b": "b10",
+    "voltage": 12.66,
+    "resistance": 1.044,
+    "reactance": 0.74,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 10,
+    "name": "l10",
+    "bus_a": "b10",
+    "bus_b": "b11",
+    "voltage": 12.66,
+    "resistance": 0.1966,
+    "reactance": 0.065,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 11,
+    "name": "l11",
+    "bus_a": "b11",
+    "bus_b": "b12",
+    "voltage": 12.66,
+    "resistance": 0.3744,
+    "reactance": 0.1238,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 12,
+    "name": "l12",
+    "bus_a": "b12",
+    "bus_b": "b13",
+    "voltage": 12.66,
+    "resistance": 1.468,
+    "reactance": 1.155,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 13,
+    "name": "l13",
+    "bus_a": "b13",
+    "bus_b": "b14",
+    "voltage": 12.66,
+    "resistance": 0.5416,
+    "reactance": 0.7129,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 14,
+    "name": "l14",
+    "bus_a": "b14",
+    "bus_b": "b15",
+    "voltage": 12.66,
+    "resistance": 0.591,
+    "reactance": 0.526,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 15,
+    "name": "l15",
+    "bus_a": "b15",
+    "bus_b": "b16",
+    "voltage": 12.66,
+    "resistance": 0.7463,
+    "reactance": 0.545,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 16,
+    "name": "l16",
+    "bus_a": "b16",
+    "bus_b": "b17",
+    "voltage": 12.66,
+    "resistance": 1.289,
+    "reactance": 1.721,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 17,
+    "name": "l17",
+    "bus_a": "b17",
+    "bus_b": "b18",
+    "voltage": 12.66,
+    "resistance": 0.732,
+    "reactance": 0.574,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 18,
+    "name": "l18",
+    "bus_a": "b2",
+    "bus_b": "b19",
+    "voltage": 12.66,
+    "resistance": 0.164,
+    "reactance": 0.1565,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 19,
+    "name": "l19",
+    "bus_a": "b19",
+    "bus_b": "b20",
+    "voltage": 12.66,
+    "resistance": 1.5042,
+    "reactance": 1.3554,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 20,
+    "name": "l20",
+    "bus_a": "b20",
+    "bus_b": "b21",
+    "voltage": 12.66,
+    "resistance": 0.4095,
+    "reactance": 0.4784,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 21,
+    "name": "l21",
+    "bus_a": "b21",
+    "bus_b": "b22",
+    "voltage": 12.66,
+    "resistance": 0.7089,
+    "reactance": 0.9373,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 22,
+    "name": "l22",
+    "bus_a": "b3",
+    "bus_b": "b23",
+    "voltage": 12.66,
+    "resistance": 0.4512,
+    "reactance": 0.3083,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 23,
+    "name": "l23",
+    "bus_a": "b23",
+    "bus_b": "b24",
+    "voltage": 12.66,
+    "resistance": 0.898,
+    "reactance": 0.7091,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 24,
+    "name": "l24",
+    "bus_a": "b24",
+    "bus_b": "b25",
+    "voltage": 12.66,
+    "resistance": 0.896,
+    "reactance": 0.7011,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 25,
+    "name": "l25",
+    "bus_a": "b6",
+    "bus_b": "b26",
+    "voltage": 12.66,
+    "resistance": 0.203,
+    "reactance": 0.1034,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 26,
+    "name": "l26",
+    "bus_a": "b26",
+    "bus_b": "b27",
+    "voltage": 12.66,
+    "resistance": 0.2842,
+    "reactance": 0.1447,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 27,
+    "name": "l27",
+    "bus_a": "b27",
+    "bus_b": "b28",
+    "voltage": 12.66,
+    "resistance": 1.059,
+    "reactance": 0.9337,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 28,
+    "name": "l28",
+    "bus_a": "b28",
+    "bus_b": "b29",
+    "voltage": 12.66,
+    "resistance": 0.8042,
+    "reactance": 0.7006,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 29,
+    "name": "l29",
+    "bus_a": "b29",
+    "bus_b": "b30",
+    "voltage": 12.66,
+    "resistance": 0.5075,
+    "reactance": 0.2585,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 30,
+    "name": "l30",
+    "bus_a": "b30",
+    "bus_b": "b31",
+    "voltage": 12.66,
+    "resistance": 0.9744,
+    "reactance": 0.963,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 31,
+    "name": "l31",
+    "bus_a": "b31",
+    "bus_b": "b32",
+    "voltage": 12.66,
+    "resistance": 0.3105,
+    "reactance": 0.3619,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 32,
+    "name": "l32",
+    "bus_a": "b32",
+    "bus_b": "b33",
+    "voltage": 12.66,
+    "resistance": 0.341,
+    "reactance": 0.5302,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 33,
+    "name": "l33",
+    "bus_a": "b21",
+    "bus_b": "b8",
+    "voltage": 12.66,
+    "resistance": 2.0,
+    "reactance": 2.0,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 34,
+    "name": "l34",
+    "bus_a": "b9",
+    "bus_b": "b15",
+    "voltage": 12.66,
+    "resistance": 2.0,
+    "reactance": 2.0,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 35,
+    "name": "l35",
+    "bus_a": "b12",
+    "bus_b": "b22",
+    "voltage": 12.66,
+    "resistance": 2.0,
+    "reactance": 2.0,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 36,
+    "name": "l36",
+    "bus_a": "b18",
+    "bus_b": "b33",
+    "voltage": 12.66,
+    "resistance": 0.5,
+    "reactance": 0.5,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   },
+   {
+    "uid": 37,
+    "name": "l37",
+    "bus_a": "b25",
+    "bus_b": "b29",
+    "voltage": 12.66,
+    "resistance": 0.5,
+    "reactance": 0.5,
+    "tmax_ab": 4.806285702078062,
+    "tmax_ba": 4.806285702078062,
+    "switchable": true
+   }
+  ]
+ }
+}

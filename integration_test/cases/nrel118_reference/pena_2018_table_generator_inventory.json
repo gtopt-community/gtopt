@@ -31,7 +31,7 @@
   },
 
   "subset_used_by_cpp_test": {
-    "_description": "test_emission_nrel118_port.cpp picks one representative generator per IPCC-distinct fuel kind, NOT the full inventory above. The capacities are CHOSEN (not from Generators.csv) so the single-block LP is non-degenerate; the heat rates ARE the pmax-weighted segment averages computed by scripts/nrel118_to_gtopt/_converter.py:collapse_piecewise_heat_rate on the named rows.",
+    "_description": "test_emission_nrel118_port.cpp picks one representative generator per IPCC-distinct fuel kind, NOT the full inventory above. The capacities are CHOSEN (not from Generators.csv) so the single-block LP is non-degenerate; the heat rates ARE the pmax-weighted segment averages computed by scripts/nrel2gtopt/_converter.py:collapse_piecewise_heat_rate on the named rows.",
     "generators": [
       {"name": "nuclear_baseload",     "tag_in_nrel118": "synthetic baseload (no NREL-118 nuclear row in the 339-row file)"},
       {"name": "ST_Coal_01",           "tag_in_nrel118": "ST Coal 01"},

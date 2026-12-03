@@ -57,11 +57,12 @@ GTOPT_BIN=$PWD/build/standalone/gtopt \
           'l26_30,l38_65,l89_92,t8_5,t68_69,t38_37,t65_66,t116_68,l8_9,l9_10'
 ```
 
-LP-relax reaches the same obj as MIP on this case ($84 840 ⇒
-100 % of congestion eliminated) — the integrality gap closes
-because the optimal topology rearrangement requires no fully-
-open lines, just a small angle-relaxation that the LP can
-exploit through the KVL big-M slack.
+The MIP optimum opens 4 of the 10 candidates (l38_65, l89_92,
+t8_5, t38_37) and reaches $84 840, 100 % of the congestion cost.
+That saving is 0.37 % of the objective, below a 1 % MIP gap, so
+pass a tight `--mip-gap` (the smoke test uses 1e-6): with 1 % the
+all-closed baseline is an acceptable incumbent.  An open line
+carries no flow in either direction.
 
 ## CLI flags
 

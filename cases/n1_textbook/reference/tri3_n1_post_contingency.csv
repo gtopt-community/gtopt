@@ -1,0 +1,7 @@
+contingency,line,flow,limit,rating_used,loading,dual,violation,binding,unique
+ctg_l1_2,l1_3,300,500,normal,0.6,0,0,0,1
+ctg_l1_2,l2_3,150,500,normal,0.3,0,0,0,1
+ctg_l1_3,l1_2,300,300,ste,1,-40,0,1,1
+ctg_l1_3,l2_3,450,500,normal,0.9,0,0,0,1
+ctg_l2_3,l1_2,-150,300,ste,0.5,0,0,0,1
+ctg_l2_3,l1_3,450,500,normal,0.9,0,0,0,1

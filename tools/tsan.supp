@@ -33,6 +33,14 @@
 # during LinearInterface::clone.  In every observed report one side is a
 # HiGHS-internal worker thread.  The module pattern deliberately does NOT
 # match gtopt's own plugin (libgtopt_solver_highs.so).
+#
+# The pattern cannot cover every HiGHS report: TSan stacks hold
+# instrumented frames only, so when a HiGHS worker is inside libstdc++
+# (std::string / std::stringstream of HighsMipSolverData, HiGHS 1.16
+# parallel MIP) the stack is "memcpy <- libstdc++ <- gtopt::
+# LinearInterface::resolve" with no libhighs frame.  Do
+# NOT suppress those by the gtopt frame; run TSan against an instrumented
+# HiGHS instead (tools/build_tsan_highs.sh), which reports none of them.
 race:libhighs.so
 
 # ---- dynamic TLS of dlopen()ed solver plugins ------------------------------

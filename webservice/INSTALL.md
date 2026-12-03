@@ -89,7 +89,9 @@ wget https://packages.apache.org/artifactory/arrow/$(lsb_release --id --short \
 sudo apt-get install -y -V ./apache-arrow-apt-source-latest-$(lsb_release \
   --codename --short).deb
 sudo apt-get update
-sudo apt-get install -y -V libarrow-dev libparquet-dev
+# Exactly the pinned release: the pkg-config:arrow row of
+# tools/dep_audit.lock (the gtopt configure refuses another major).
+sudo apt-get install -y -V "libarrow-dev=24.0.0-*" "libparquet-dev=24.0.0-*"
 ```
 
 ### CBC Solver

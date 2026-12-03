@@ -25,25 +25,50 @@ preparing, converting, visualizing, and post-processing data for use with GTOpt.
   - [psse2gtopt](#psse2gtopt) · [full docs](scripts/psse2gtopt.md)
   - [opendss2gtopt / gtopt2opendss](#opendss2gtopt) · [full docs](scripts/opendss2gtopt.md)
   - [pp2gtopt](#pp2gtopt) · [full docs](scripts/pp2gtopt.md)
-  - [nrel118_to_gtopt](#nrel118_to_gtopt) · [full docs](scripts/nrel118_to_gtopt.md)
+  - [nrel2gtopt](#nrel2gtopt) · [full docs](scripts/nrel2gtopt.md)
   - [cucdata2gtopt](#cucdata2gtopt) · [full docs](scripts/cucdata2gtopt.md)
   - [sienna2gtopt](#sienna2gtopt) · [full docs](scripts/sienna2gtopt.md)
   - [gasnet2gtopt](scripts/gasnet2gtopt.md) — gas networks with native gas elements
   - [dlr2gtopt](scripts/dlr2gtopt.md) — dynamic line rating inputs (critical spans)
+  - [infotec2gtopt](scripts/infotec2gtopt.md) — SEN AC network from CEN
+    Infotécnica, per-block AC power flow checks
   - [tcheby2gtopt](scripts/tcheby2gtopt.md) — Chebyshev point-stage test cases
-    (`python -m`)
-  - [rts_gmlc_to_gtopt](scripts/rts_gmlc_to_gtopt.md) — RTS-GMLC emission /
-    reserve benchmark (`python -m`)
+  - [rtsgmlc2gtopt](scripts/rtsgmlc2gtopt.md) — RTS-GMLC emission /
+    reserve benchmark
+  - [mpdist2gtopt](scripts/mpdist2gtopt.md) — MATPOWER distribution
+    reconfiguration benchmarks (LinDistFlow MIP, exact AC score)
+  - [re2gtopt](scripts/re2gtopt.md) — wind / PV profiles on the DLR
+    typical year
+  - [gtopt_weather](scripts/gtopt_weather.md) — consistent weather
+    scenarios for transmission and distribution studies
   - [gtopt2pp](#gtopt2pp) — convert gtopt JSON back to pandapower
   - [igtopt](#igtopt) · [full docs](scripts/igtopt.md) · [Excel
     template](templates/gtopt_template.xlsx) · `igtopt --make-template`
     regenerates the template
   - [cvs2parquet](#cvs2parquet) · [full docs](scripts/cvs2parquet.md)
   - [ts2gtopt](#ts2gtopt) · [full docs](scripts/ts2gtopt.md)
-  - [gtopt_compare](#gtopt_compare) · [full docs](scripts/gtopt_compare.md)
+  - [gtopt_compare](scripts/gtopt_compare.md)
   - [gtopt_compare_runs](scripts/gtopt_compare_runs.md) — compare two gtopt
     output directories (or a PLP / SDDP / PLEXOS solution imported with
     `--results`)
+- **Analysis & Post-processing**
+  - [gtopt_usage](scripts/gtopt_usage.md) — operating hours, starts,
+    cycles and maintenance accounting of runs
+  - [gtopt_cost_recovery](scripts/gtopt_cost_recovery.md) /
+    [gtopt_private_eval](scripts/gtopt_private_eval.md) — cost recovery and
+    private-investor evaluation of expansion plans
+  - [gtopt_unit_study](scripts/gtopt_unit_study.md) — market statistics
+    of one added unit
+  - [gtopt-marginal-units](scripts/gtopt_marginal_units.md) /
+    [gtopt_emission_dual](scripts/gtopt_emission_dual.md) — marginal
+    emissions and the carbon value of storage
+  - [gtopt_sced](scripts/gtopt_sced.md) /
+    [gtopt_opsim](scripts/gtopt_opsim.md) — sub-hourly re-dispatch and the
+    operation simulator
+  - [gtopt-daily](scripts/gtopt_daily.md) — one short / medium-term case
+    per day from CEN programming inputs
+  - [gtopt-cuts](scripts/gtopt_cuts.md) — inspect, verify, certify and
+    transform Benders cut files
 - **Running & Monitoring**
   - [run_gtopt](#run_gtopt) — smart solver wrapper with pre/post-flight checks
   - [gtopt_monitor](#gtopt_monitor) — live solver convergence dashboard
@@ -153,12 +178,17 @@ One line per console script installed by `pip install ./scripts`:
 | `gasnet2gtopt` | `*.gasnet.json` gas network + power system → gtopt JSON with native gas elements | [gasnet2gtopt](scripts/gasnet2gtopt.md) |
 | `pp2gtopt` | pandapower network → gtopt JSON | [pp2gtopt](scripts/pp2gtopt.md) |
 | `gtopt2pp` | gtopt JSON → pandapower network | [gtopt2pp](#gtopt2pp) |
-| `nrel118_to_gtopt` | NREL-118 test system → multi-stage gtopt case | [nrel118_to_gtopt](scripts/nrel118_to_gtopt.md) |
+| `nrel2gtopt` | NREL test systems (`--case`, default `nrel118`) → multi-stage gtopt case (`nrel118_to_gtopt` is a deprecated alias) | [nrel2gtopt](scripts/nrel2gtopt.md) |
 | `sienna2gtopt` | Sienna (PowerSimulations.jl) reference systems → gtopt JSON (`sienna_to_gtopt` is a deprecated alias) | [sienna2gtopt](scripts/sienna2gtopt.md) |
 | `cucdata2gtopt` | Clustered-UC benchmark (Morales-España & Tejada-Arango 2019, IEEE 39/118-bus) → gtopt IUC case | [cucdata2gtopt](scripts/cucdata2gtopt.md) |
 | `dlr2gtopt` | Towers + weather → IEEE 738 span ratings → critical spans (Matus et al. 2012) → `Line.dlr` input | [dlr2gtopt](scripts/dlr2gtopt.md) |
+| `infotec2gtopt` | CEN Infotécnica API → SEN AC network (R/X/B, taps, shunts, Q limits) + per-block operating points of a gtopt dispatch → pandapower AC power flow | [infotec2gtopt](scripts/infotec2gtopt.md) |
 | `tcheby2gtopt` | tcheby SQLite test systems → gtopt JSON (hourly block and Chebyshev point-stage cases) | [tcheby2gtopt](scripts/tcheby2gtopt.md) |
-| `rts_gmlc_to_gtopt` | RTS-GMLC test system → single-day gtopt dispatch case with emissions, reserves and inertia | [rts\_gmlc\_to\_gtopt](scripts/rts_gmlc_to_gtopt.md) |
+| `rtsgmlc2gtopt` | RTS-GMLC test system → single-day gtopt dispatch case with emissions, reserves and inertia (`rts_gmlc_to_gtopt` is a deprecated alias) | [rtsgmlc2gtopt](scripts/rtsgmlc2gtopt.md) |
+| `mpdist2gtopt` | MATPOWER distribution reconfiguration benchmarks (`case33bw`, `case69`, `case136ma`) → gtopt LinDistFlow MIP, solved and scored with an exact AC flow | [mpdist2gtopt](scripts/mpdist2gtopt.md) |
+| `re2gtopt` | Wind / PV plant profiles (`GeneratorProfile`) on the hours of the `dlr2gtopt` typical year | [re2gtopt](scripts/re2gtopt.md) |
+| `gtopt_weather` | Consistent weather scenarios (ERA5 bias-corrected onto Explorador Solar) → block schedules for transmission and distribution studies | [gtopt_weather](scripts/gtopt_weather.md) |
+| `opendss2gtopt-vad-cascade`, `opendss2gtopt-vad-days`, `opendss2gtopt-vad-decomp`, `opendss2gtopt-vad-stochastic`, `opendss2gtopt-atd`, `opendss2gtopt-bench-itdep`, `opendss2gtopt-bench-tsodso` | Distribution-study drivers and T&D literature benchmarks built on `opendss2gtopt` | [opendss2gtopt](scripts/opendss2gtopt.md#study-drivers) |
 | `igtopt` | Excel workbook → gtopt JSON (and `--make-template`) | [igtopt](scripts/igtopt.md) |
 | `cvs2parquet` | CSV → Parquet converter for gtopt input tables | [cvs2parquet](scripts/cvs2parquet.md) |
 | `ts2gtopt` | Project time series onto a gtopt block horizon | [ts2gtopt](scripts/ts2gtopt.md) |
@@ -178,32 +208,37 @@ One line per console script installed by `pip install ./scripts`:
 | `gtopt_compare` | Compare gtopt results with pandapower / PLP references | [gtopt_compare](scripts/gtopt_compare.md) |
 | `gtopt_compare_runs` | Compare two gtopt output directories: objective, every stream, top differing elements, elements in one run only; exit 1 beyond tolerance | [gtopt_compare_runs](scripts/gtopt_compare_runs.md) |
 | `gtopt_diagram` | Network topology and planning-structure diagrams | [gtopt_diagram](scripts/gtopt_diagram.md) |
+| `gtopt_usage` | Usage accounting of runs (operating hours, starts, hours at pmin, ramp mileage, reserve MW·h, BESS cycles), maintenance-cost deltas between runs | [gtopt_usage](scripts/gtopt_usage.md) |
+| `gtopt-cuts` | Inspect, verify, certify (sign), transform and convert auditable Benders cut files | [gtopt-cuts](scripts/gtopt_cuts.md) |
 | `gtopt_results_summary` | Summarise a gtopt output directory | — |
+| `gtopt-mcp` | MCP server: gtopt tools (validate, run, summarize, Excel, unit economics, case diff / derive) for AI assistants | [MCP server](mcp.md) |
 | `gtopt_pricing_uplift` | Make-whole and lost-opportunity uplift and price statistics of unit-commitment runs (compare `pricing_mode`s) | [Pricing modes](unit-commitment.md#111-pricing-modes) |
-| `gtopt_cost_recovery` | Per-project cost recovery of expansion runs: revenue at marginal prices vs opex + annualised capex, profit, make-whole uplift, market balance | [Investment economics](methods/investment-economics.md#8-the-gtopt_cost_recovery-tool) |
-| `gtopt_private_eval` | Private-investor (pre-tax EBIT) evaluation of the selected projects under a market model (`energy_only`, `capacity_market`, `reliability_option`, `cfd`, `cl` Chile): revenue stack, EBITDA, NPV, IRR, payback, LCOE vs the planning annuity; `capex-trajectory` sub-command | [Private-investor evaluation](methods/private-investor-evaluation.md) |
+| `gtopt_cost_recovery` | Per-project cost recovery of expansion runs: revenue at marginal prices vs opex + annualised capex, profit, make-whole uplift, market balance | [gtopt_cost_recovery](scripts/gtopt_cost_recovery.md) |
+| `gtopt_private_eval` | Private-investor (pre-tax EBIT) evaluation of the selected projects under a market model (`energy_only`, `capacity_market`, `reliability_option`, `cfd`, `cl` Chile): revenue stack, EBITDA, NPV, IRR, payback, LCOE vs the planning annuity; `capex-trajectory` and `fuel-trajectory` sub-commands | [gtopt_private_eval](scripts/gtopt_private_eval.md) |
+| `gtopt_emission_dual` | Carbon value of stored water and energy: solves the case with `objective_mode = emissions` and writes `Reservoir` / `Battery` `emission_value_dual.parquet` in tCO₂-eq per stored unit (optionally next to the cost-mode dual) | [gtopt_emission_dual](scripts/gtopt_emission_dual.md) |
+| `gtopt_opsim` | Operation simulator for the 1-15 min redispatch line: a closed-loop SCADA emulator (truth demand / renewables with forecast errors, unit ramps and delays, governors, frequency / ACE, AGC, trips, line trips, noisy late measurements) that drives a dispatch engine (stub or `gtopt_sced`) under a deadline; Parquet logs, CPS1 / BAAL / cost / ramp / latency metrics | [gtopt_opsim](scripts/gtopt_opsim.md) |
+| `gtopt_sced` | Sub-hourly (1-60 min) rolling look-ahead SCED around a solved case, and 1-min optimal AGC | [gtopt_sced](scripts/gtopt_sced.md) |
+| `gtopt_unit_study` | Add one unit to a solved base, re-solve SDDP and report its market statistics (revenue, capture price, NPV / IRR, system impact) | [gtopt_unit_study](scripts/gtopt_unit_study.md) |
+| `gtopt-daily` | One consistent short / medium-term case per day from the CEN programming inputs (hourly UC week + monthly medium term) | [gtopt-daily](scripts/gtopt_daily.md) |
 | `gtopt_timeseries_export` | Export gtopt results as tidy time series | — |
 | `gtopt2pbi` | Reshape gtopt Parquet outputs for Power BI | — |
-| `gtopt-marginal-units` | Marginal-unit / marginal-emission identification from gtopt results | [plan](scripts/gtopt_marginal_units_plan.md) |
+| `gtopt-marginal-units` | Marginal-unit / marginal-emission identification from gtopt results (negative LMPs kept by default, `--clamp-negative-lmp`); `storage-impact` and `bess-screen` sub-commands | [gtopt-marginal-units](scripts/gtopt_marginal_units.md) |
 | `plp_compress_case` | Compress / decompress PLP case directories | [plp_compress_case](#plp_compress_case) |
 | `plexos_compress_case` | Compress / decompress PLEXOS bundle directories | — |
 | `cen_demanda` | Download CEN SIPUB hourly demand data | — |
-| `cen2gtopt` | Fetch CEN real-operation data into a canonical feed | [review](scripts/cen_marginal_emissions_review.md) |
-| `cen2gtopt-marginal-period` | Multi-day CEN marginal-unit runs → Parquet dataset | [review](scripts/cen_marginal_emissions_review.md) |
-| `cen2gtopt-buses` | CEN bus catalogue and operational islands | [review](scripts/cen_marginal_emissions_review.md) |
-| `cen2gtopt-cache` | Inspect / pre-warm the CEN download cache | [review](scripts/cen_marginal_emissions_review.md) |
+| `cen2gtopt` | Fetch CEN real-operation data into a canonical feed | `--help` |
+| `cen2gtopt-marginal-period` | Multi-day CEN marginal-unit runs → Parquet dataset | `--help` |
+| `cen2gtopt-buses` | CEN bus catalogue and operational islands | `--help` |
+| `cen2gtopt-cache` | Inspect / pre-warm the CEN download cache | `--help` |
 | `gtopt-fetch` | Download operator data (CEN, AMM, EOR, AEMO, …) through the source registry, with a checksummed cache | [gtopt-fetch](#gtopt-fetch) |
-| `cen2gtopt-pcp-archive` | Download CEN PCP base / solution bundles (deprecated: use `gtopt-fetch cen`) | [review](scripts/cen_marginal_emissions_review.md) |
-| `cen2gtopt-pcp-inputs` | Read CEN PCP LP-input CSV bundles | [review](scripts/cen_marginal_emissions_review.md) |
-| `cen2gtopt-pcp-solution` | Read CEN PCP `.accdb` solution files (needs `mdbtools`) | [review](scripts/cen_marginal_emissions_review.md) |
+| `cen2gtopt-pcp-archive` | Download CEN PCP base / solution bundles (deprecated: use `gtopt-fetch cen`) | `--help` |
+| `cen2gtopt-pcp-inputs` | Read CEN PCP LP-input CSV bundles | `--help` |
+| `cen2gtopt-pcp-solution` | Read CEN PCP `.accdb` solution files (needs `mdbtools`) | `--help` |
+| `cen2gtopt-heat-rate` | CEN declared specific-consumption curves → Generator heat-rate segments (needs `pdftotext`) | [README](../scripts/cen2gtopt/README.md) |
 
-Two converters have no console script; they are installed with the
-package and run as modules:
-
-| Module | Purpose | Docs |
-|--------|---------|------|
-| `python -m tcheby2gtopt` | Chebyshev scheduling SQLite test systems → hourly-block and Chebyshev point-stage cases; rebuilds `cases/cheby_small` | [tcheby2gtopt](scripts/tcheby2gtopt.md) |
-| `python -m rts_gmlc_to_gtopt` | RTS-GMLC → single-bus 24 h case with per-generator multi-pollutant emissions, optional reserves and inertia | [rts_gmlc_to_gtopt](scripts/rts_gmlc_to_gtopt.md) |
+Deprecated aliases (each prints a note and runs the new name):
+`nrel118_to_gtopt` → `nrel2gtopt`, `rts_gmlc_to_gtopt` →
+`rtsgmlc2gtopt`, `sienna_to_gtopt` → `sienna2gtopt`.
 
 ### Supported source versions
 
@@ -225,10 +260,10 @@ may apply at once and an unsupported one is ignored with a warning.
 | `psse2gtopt` | PSS®E RAW | `32`, `33` | `32`, `33` | `REV` field of the case-id line | log |
 | `pp2gtopt` | pandapower | `2.13`, `2.14`, `3.0`–`3.5` | `3.4`, `3.5` | `net.version` | log, `pp2gtopt_state.json` (time-series mode) |
 | `cen2gtopt` | CEN SIP API | `4` | `4` (recorded fixtures) | endpoint versions in a `--cache` fetch cache | log, `manifest.json` |
-| `rts_gmlc_to_gtopt` | RTS-GMLC release | `0.2.3` | `0.2.3` (slow CTest) | `SOURCE_VERSION` marker of a fresh cache | log, summary line |
+| `rtsgmlc2gtopt` | RTS-GMLC release | `0.2.3` | `0.2.3` (slow CTest) | `SOURCE_VERSION` marker of a fresh cache | log, summary line |
 | `sienna2gtopt` | PowerSystemsTestData commit | `a2ecae9…` | `a2ecae9…` | bundle files matching the manifest SHA-256 | log |
 | `cucdata2gtopt` | CUC-data commit | `624abbb…` | `624abbb…` (synthetic workbook + cached data) | files matching the manifest SHA-256 | log |
-| `nrel118_to_gtopt` | PowerSystemsTestData commit | `a2ecae9…` | none | `SOURCE_REF` marker of a fresh cache, or a checkout's `HEAD` | log, `nrel118_to_gtopt_state.json` |
+| `nrel2gtopt` | PowerSystemsTestData commit | `a2ecae9…` | none | `SOURCE_REF` marker of a fresh cache, or a checkout's `HEAD` | log, `nrel2gtopt_state.json` |
 | `gasnet2gtopt` | `*.gasnet.json` schema | `1` | `1` | optional top-level `schema_version` | log, `.meta.json` |
 
 `plexos2gtopt` adopts the same helper separately.  `ts2gtopt` and
@@ -649,7 +684,14 @@ failure tiers, solver files, …).
 | `--stationary-tol TOL` | `--convergence-tol` | Secondary convergence tolerance for stationary-gap detection |
 | `--stationary-window N` | not set (gtopt uses 4) | Iterations to look back when checking gap stationarity |
 | `-l, --log-level LEVEL` | `INFO` | Verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
+| `--author NAME` | `git config user.name`, else `$USER` | Author recorded in the case credential `gtopt_case.cred.json` |
+| `--case-sign-key KEY` | unsigned | Sign the case credential with a minisign key (`gtopt-case keygen`) |
+| `--no-case-credential` | written | Do not write the case credential |
 | `-V, --version` | — | Print version and exit |
+
+Every converter that writes the planning JSON through the shared writer
+also writes the case credential and a `SHA256SUMS` next to it; see
+[Security, case credentials](security.md#case-credentials-and-run-certificates).
 
 ### Isolated centrals
 
@@ -674,8 +716,7 @@ centrals by name so the user can verify that they are genuinely unused.
 ## gtopt-fetch
 
 Common download CLI over the per-operator source registries
-(`scripts/gtopt_operators/<op>/sources.toml`; design in
-[operator-split](design/operator-split.md)).  The registry holds only
+(`scripts/gtopt_operators/<op>/sources.toml`).  The registry holds only
 URLs, file-name patterns and the *names* of the environment variables
 that carry API keys: keys are never stored in the repository and never
 logged.
@@ -704,9 +745,12 @@ gtopt-fetch verify case/source                     # sha256 vs MANIFEST.jsonl
 - Exit status: 0 ok, 1 error, 2 missing credential, 3 manual download
   required.
 - TLS: every operator client (`gtopt-fetch`, `cen2gtopt*`) verifies
-  server certificates.  Set `GTOPT_CA_BUNDLE=/path/ca.pem` behind a
-  proxy or private CA; `GTOPT_INSECURE_TLS=1` turns verification off
-  (local debugging only, logged as a warning).  Public intermediate
+  server certificates; verification can not be turned off.  Behind a
+  proxy or private CA pass `--ca-bundle /path/ca.pem` (`gtopt-fetch`,
+  `cen2gtopt`) or set `GTOPT_CA_BUNDLE=/path/ca.pem`; a missing bundle
+  is an error.  A certificate failure is not retried: it stops the run
+  with a message naming these options.  The retired
+  `GTOPT_INSECURE_TLS=1` is refused.  Public intermediate
   certificates that a server omits from its chain ship in
   `gtopt_operators/<op>/certs/`.
 
@@ -859,12 +903,14 @@ sienna2gtopt reserves --golden reserves_uc.json --ordc auto -o res.json
 | `--ordc {auto,stacked,omit}` | `reserves` only: ORDC as stacked priced reserve zones, omitted, or as in the golden |
 | `--source-version X` | Assume this PowerSystemsTestData version |
 
-## nrel118_to_gtopt
+## nrel2gtopt
 
-> **[→ Full documentation](scripts/nrel118_to_gtopt.md)**
+> **[→ Full documentation](scripts/nrel2gtopt.md)**
 
-Builds the **NREL-118** extended IEEE 118-bus test system (Peña et al.
-2018) as a full-network gtopt case: 118 buses, 186 lines, 327 generators
+Converts NREL test systems; `--case` picks the dataset (only `nrel118`
+today, the default).  `nrel118_to_gtopt` is kept as a deprecated alias.
+With `--case nrel118` it builds the **NREL-118** extended IEEE 118-bus
+test system (Peña et al. 2018) as a full-network gtopt case: 118 buses, 186 lines, 327 generators
 at their buses, hourly regional load distributed by bus participation
 factors (`Demand/lmax.parquet`), hourly wind / solar / hydro
 availability (`GeneratorProfile/profile.parquet`) and IPCC AR6 CO₂
@@ -872,9 +918,9 @@ factors.  Source CSVs are downloaded on demand (pinned commit) into
 `~/.cache/gtopt/nrel118/` and never vendored.
 
 ```bash
-nrel118_to_gtopt -o nrel118/nrel118.json               # 366 daily stages x 24 h
-nrel118_to_gtopt --hours 168+168 -o week2/nrel118.json  # one week
-nrel118_to_gtopt --block-hours 4 --stage-hours 168 -o y/nrel118.json
+nrel2gtopt -o nrel118/nrel118.json               # 366 daily stages x 24 h
+nrel2gtopt --hours 168+168 -o week2/nrel118.json  # one week
+nrel2gtopt --block-hours 4 --stage-hours 168 -o y/nrel118.json
 ```
 
 ---
@@ -1433,6 +1479,57 @@ directory.  The dashboard, the stop
 request, the post-run report and the post-flight checks all use this
 directory.
 
+### Signed runs (`--sign-run`, `--sign-key`)
+
+```bash
+run_gtopt case.json --sign-run          # fresh per-run key, verified after the run
+run_gtopt case.json --sign-key ~/.config/gtopt/keys/org.key   # long-term key
+gtopt-case verify case/output           # later, on any machine
+```
+
+`--sign-run` makes an Ed25519 key for this run, passes it to gtopt as a
+private file (0600 in a fresh 0700 directory; never on the command line or
+in the environment), turns the run certificate `gtopt_output.cert.json`
+on, removes the key after the run and verifies the certificate, printing
+one line (`run_gtopt: certificate OK: ...`) and writing
+`run_gtopt.verify.json`.  A run whose certificate fails verification
+exits 1.  A per-run key proves the outputs are unchanged since the run;
+only a long-term key (`--sign-key`, `gtopt-case keygen`) identifies the
+signer to an auditor who holds its `.pub`.
+
+**Binary check.** `run_gtopt --verify-binary` (also on with
+`GTOPT_SECURITY_CHECKS=full`) compares the gtopt it is about to run and
+its solver plugins with the install manifest
+`<prefix>/share/gtopt/install-manifest.json` and stops with exit 2 on a
+difference (or, with the flag, a missing manifest).  It also runs `ldd` on the
+binary and the plugins in the environment gtopt will get: a shared
+library the binary needs but the loader cannot find (e.g. a user-level
+Arrow outside the RPATH without `LD_LIBRARY_PATH`) stops with exit 2
+naming the soname, since the loader would abort before gtopt could say
+anything; a plugin's missing library is a warning (that solver will not
+load).
+
+**Certified cases.** When the case has a credential
+(`gtopt_case.cred.json` next to the planning JSON, or
+`integrity_options.case_credential`), `run_gtopt` does not write a
+sanitized copy: gtopt reads the certified files byte for byte, so
+`integrity_options.input_verify = strict` passes.  `-C` and `-t` travel
+as `--set output_compression=...` / `--set solver_options.threads=...`;
+these run-environment options are outside the credential's model-options
+pin (certification-spec.md, section 2.3) and the run certificate records
+them.  Option problems the sanitizer would auto-fix are only logged
+(`certified case: not auto-fixed ...`): fix the case and re-certify it.
+`--export-json FILE` still writes a sanitized copy (and runs it).  Its
+bytes differ from the certified JSON, so run_gtopt also writes
+`FILE`'s `.derived.json` (`--export-provenance derived`, the default):
+the copy keeps the certification as a derived artifact when only
+run-environment members changed and it reaches the same input files,
+and is marked `"certified": false` (with a warning naming
+`gtopt-case certify`) otherwise.  `gtopt-case verify FILE` checks the
+chain and prints OK, UNCERTIFIED (intact, not certified) or FAIL (edited
+after the export); certification-spec.md, section 4.4.
+`--export-provenance none` writes the plain copy only.
+
 ### Pre-flight checks (enabled by default)
 
 Before invoking the solver, `run_gtopt` validates:
@@ -1444,18 +1541,66 @@ Before invoking the solver, `run_gtopt` validates:
   slow; enable with `--enable-check check_json`)
 
 `run_gtopt --list-checks` prints every check with its stage and default.
-Disable all with `--no-check`, abort on any warning with `--strict`.
+Skip the pre-flight checks (and `check_lp`) with `--no-check`, abort on
+any warning with `--strict`.
 
 ### Post-flight checks
 
 After the solver completes, `run_gtopt`:
 
 - Analyzes any error LP files via `gtopt_check_lp` (`check_lp`)
-- Validates solver output via `gtopt_check_output` (`check_output`)
+- Validates solver output via `gtopt_check_output` (`check_output`).
+  This check runs after **every** gtopt run -- monolithic, SDDP and
+  cascade, and also after a non-zero exit when output was written --
+  even with `--no-check` and with any `--enable-check` set.  Only
+  `--disable-check check_output` or `--skip-all-checks` (the old
+  `--no-check`: no check at all) turn it off, and both log a warning.  A
+  failure inside the analysis is logged as a WARNING with the exception
+  text.  It ends with a `== run_gtopt final validation ==` block: the
+  negative-dual status (any negative bus-hour is a WARN, with the count,
+  share, most negative LMP and its bus / time) and its A (KVL angular
+  coupling) / B (other, actionable, with the binding element) /
+  unattributed split (see [gtopt_check_output](#gtopt_check_output)).
+  The full report is written to `<output>/check_output_summary.json`
+  (the `gtopt_check_output --summary-json` format).  On a run with
+  sealed inputs (confidential market mode) the operator key FILE given
+  to gtopt — `run_gtopt case -- --decrypt-key-file operator.key`, or
+  `$GTOPT_DECRYPT_KEY_FILE` — is forwarded to check_output (the path
+  only; run_gtopt never reads it), which then decrypts the sealed
+  outputs in memory; without it, or when the key is unusable (a
+  warning says why), the checks that need a sealed file are reported
+  `SKIPPED` and the others still run.  With `encrypt_outputs` and the
+  key the summary is written sealed, as
+  `check_output_summary.json.gtseal` (see
+  [Sealed outputs](#sealed-outputs-confidential-market-mode))
 - Prints a results summary: solution status, objective, output
   directory, gtopt log file and status file.  A `solution.csv` older than
   the run is reported as "NO NEW SOLUTION" rather than as this run's
   result.
+
+### Check workers (`--check-workers`)
+
+The checks of each phase are independent, so `run_gtopt` runs them at
+the same time on a thread pool (`json_syntax`, `input_files`,
+`output_dir`, `check_json` before the solve; `check_output` and
+`check_lp` after it).  Each check writes into its own buffer and the
+results are logged and printed in the registration order once all of
+them are done, so the console output and the final-validation block are
+the same as a serial run.  The worker count is also passed to
+`check_output` as its `--workers`.
+
+- `--check-workers N` sets it; `1` is the serial path of old;
+- else `$GTOPT_CHECK_WORKERS`;
+- else the cores you gave gtopt: `run_gtopt --threads N`, or after `--`
+  `--threads N` / `-t N` / `--set solver_options.threads=N`; else
+  gtopt's `--cpu-quota PCT` and a `--cpu-factor` below 1 shrink the
+  detected cores the way gtopt shrinks its work pool (a factor ≥ 1 is
+  an over-commit of the same cores and changes nothing);
+- else every core gtopt detects (see
+  [gtopt_check_output](#parallel-checks---workers)).
+
+The checks start after gtopt has exited, so using the same cores as
+gtopt does not oversubscribe the host.
 
 ### Display: dashboard and plain mode
 
@@ -1538,15 +1683,18 @@ With `--attach`, `q` detaches and leaves gtopt running.
 | `--convert-dir DIR` (`-o`, `--output-dir`) | — | Output directory of the PLP / PLEXOS **conversion** (the solve output is gtopt's `-d`, pass it after `--`) |
 | `--plp-args ARGS` | — | Extra arguments for `plp2gtopt` (quote the whole string) |
 | `--plexos-args ARGS` | — | Extra arguments for `plexos2gtopt` (quote the whole string) |
-| `--check / --no-check` | enabled | Run the pre-/post-flight checks |
+| `--check / --no-check` | enabled | Run the pre-flight checks and `check_lp`; `check_output` runs either way |
+| `--skip-all-checks` | off | The old `--no-check`: skip every check, `check_output` included (logs a warning) |
 | `--strict` | off | Abort on any pre-flight warning |
-| `--enable-check NAME` | — | Run only the named check(s) (repeatable; replaces the default set) |
-| `--disable-check NAME` | — | Skip a check (repeatable) |
+| `--check-workers N` | auto | Workers of the pre- / post-flight checks and of `check_output`; `1` = serial (see [Check workers](#check-workers---check-workers)) |
+| `--enable-check NAME` | — | Run only the named check(s) (repeatable; replaces the default set; `check_output` still runs) |
+| `--disable-check NAME` | — | Skip a check (repeatable); `check_output` logs a warning |
 | `--list-checks` | — | Table of checks with stage and default, then exit |
 | `--list` | — | List live gtopt runs and exit |
 | `--attach [PID\|PATH]` | — | Attach the dashboard to a running gtopt; without an argument, the only live run |
 | `--convert-only` | off | Convert the case but do not run gtopt |
 | `--export-json FILE` | — | Write the sanitized planning JSON to FILE and keep it |
+| `--export-provenance MODE` | `derived` | Certified case + `--export-json`: `derived` writes `FILE`'s `.derived.json`; `none` writes the plain copy only |
 | `--dry-run` | off | Print the sanitize changes and the exact gtopt command line |
 | `--log-level LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` (`-l` is a deprecated alias) |
 | `--ui {auto,tui,plain}` | `auto` | Dashboard or line-oriented output |
@@ -1697,15 +1845,69 @@ The automatic runs by `gtopt` and `run_gtopt` also pass `--no-neos` and
 `--no-ai`: an LP of your case is never sent to the public NEOS server or
 to an AI provider unless you run `gtopt_check_lp` yourself and ask for it.
 
+### Solver timeout
+
+Each solver may run `--timeout` seconds (config key `timeout` in
+`[gtopt_check_lp]`; default **7200 s = 2 h**, since proving a MIP
+infeasible and refining the conflict on a real day LP takes 30-60+
+minutes).  Values below 1 are rejected; values above 7 days are clamped
+with a warning (larger ones used to crash with `OverflowError`).  No
+solver path applies a smaller hidden cap.
+
+A solver that hits the budget is killed (the binary runners) or
+cancelled (highspy gets `time_limit` and `cancelSolve()`), and is
+reported as
+
+```text
+CPLEX stopped by timeout after 7200 s (--timeout); no conflict/IIS obtained. Re-run with a larger --timeout.
+```
+
+never as a solver error or an infeasibility verdict.  A final "Solver
+timeout" section closes the console output and the `--output` report,
+also when fallback solvers ran afterwards.  The NEOS request and AI HTTP
+timeouts are separate network timeouts and are not changed by
+`--timeout`.
+
+An existing `~/.gtopt.conf` written by `--init-config` with the old
+`timeout = 5` keeps that value: edit it or re-run `--init-config`.
+
+### Presolve and parallel barrier
+
+Presolve stays **on**: CPLEX detects the infeasibility quickly and the
+conflict refiner still reports rows of the original model.
+`--no-presolve` restores the old behaviour (CPLEX `set preprocessing
+presolve n`, also in the NEOS script; HiGHS `presolve=off`; CLP/CBC
+`presolve off`).
+
+The CPLEX script solves with parallel barrier: `set threads N`
+(`--threads N`, default 0 = automatic, all cores), `set lpmethod 4` and,
+for MIP inputs, `set mip strategy startalgorithm 4` (root relaxation by
+barrier).  An explicit `--algo primal|dual|default` overrides both.
+highspy gets `threads` when N > 0; the HiGHS binary, CLP/CBC and NEOS do
+not take it.
+
+### Exit codes
+
+| Code | Meaning |
+|------|---------|
+| 0 | analysis done (always 0 with `--quiet`) |
+| 1 | fatal error (LP file missing, static analysis failed) |
+| 2 | invalid command line |
+| 3 | a solver stopped by timeout: its conflict/IIS is missing; re-run with a larger `--timeout` |
+
 ### All options
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `LP_FILE` (positional) | — | Path to LP file (`.lp`, `.lp.gz`, `.lp.gzip`) |
+| `LP_FILE` (positional) | — | Path to LP file (`.lp`, `.lp.gz`, `.lp.gzip`); several files are checked one after the other, or `--workers` at a time |
+| `--workers N` | auto | Several `LP_FILE`s: N worker processes, each report printed whole in argument order; `--threads 0` becomes `cores / N` per file; `--output R.txt` writes `R.<lp name>.txt` per file; exit code 1 if any file failed, else 3 if any solver timed out; `1` = one after the other; default `$GTOPT_CHECK_WORKERS`, else every core gtopt detects |
 | `--last` | off | Auto-find newest `error*.lp[.gz]` |
 | `--analyze-only` | off | Static analysis only, no solver |
 | `-q, --quiet` | off | Non-failing quiet mode |
 | `--solver SOLVER` | `all` | Solver strategy: `all`, `auto`, `cplex`, `highs`, `coinor`, `glpk`, `neos` |
+| `--timeout SECONDS` | `7200` | Time budget of each solver (1 s .. 7 days; larger values clamped) |
+| `--threads N` | `0` | CPLEX / highspy threads (0 = automatic, all cores) |
+| `--no-presolve` | off | Disable solver presolve before the conflict / IIS run |
 | `--no-neos` | off | Skip NEOS submissions |
 | `--email EMAIL` | — | Email for NEOS submissions |
 | `--output FILE` | — | Write report to file |
@@ -1749,6 +1951,86 @@ gtopt_check_output --init-config
 - **Generation/demand balance** — validates energy conservation
 - **Line congestion ranking** — identifies most congested transmission lines
 - **LMP statistics** — locational marginal price analysis
+- **Negative bus duals** — one-pass streaming report on `Bus/balance_dual`
+  with an OK/WARN status line (also shown by the `run_gtopt` final
+  validation): count and share of (bus, block) cells below `-tol`, share
+  of bus-hours (weighted by the block durations of the planning JSON;
+  unweighted when there is no `block_array`), share of buses and of time
+  cells with a negative dual, min / mean / p50 / p95 of the negative
+  values (exact up to 10⁶ negative cells, else a 20-bins-per-decade log
+  histogram, < 6 % error), the top-N buses by % of hours negative, and a
+  scenario/stage breakdown.  **Any** negative bus-hour is a WARNING by
+  default (`--neg-dual-warn-share 0`): it carries the count, the share,
+  the most negative LMP with its bus and `s/t/b` time cell, and the
+  top-N buses, and points to the loss-arbitrage checks.
+  `--neg-dual-warn-share 0.01` restores the old status (OK below 1 % of
+  the bus-hours).  Negative LMPs are reported, never clipped to 0: they
+  are what makes fictitious losses profitable.  Long-layout outputs drop
+  zero rows, so their cell count is `time cells seen x buses`
+- **Negative-dual attribution** (default on, `--no-neg-dual-attribution`
+  skips it) — every negative (bus, block) cell goes to one class:
+  - **A, KVL angular coupling** (a known, open source): Kirchhoff on
+    (`use_kirchhoff`, not `use_single_bus`) and, in the same block, a
+    line on a loop (not a bridge of the planning graph) in the bus's
+    connected component at its thermal limit with a nonzero limit dual
+    (`Line/flow_cost`, `Line/{thermal,capacity}{p,n}_dual` or a
+    rating-part dual), confirmed by `|flow| ≥ tmax` when `Line/flow_sol`
+    and a scalar `tmax` are known.  Without any limit-dual stream the
+    flow-at-`tmax` test is used alone.  Lists the congested looped lines.
+  - **B, other (actionable)**, with the binding element: battery or
+    converter-generator discharge (`storage`), a generator with
+    `gcost < 0` producing (`negative-cost injection`), a binding
+    `UserConstraint/constraint_dual` whose expression names an element
+    at the bus (`user constraint`), a producing generator whose reserve
+    zone requirement binds (`reserve-driven must-run`), any other
+    producing generator (`must-run / pmin`: at a negative price a
+    `gcost ≥ 0` unit produces only when its lower bound forces it), and,
+    when there is no KVL evidence, a loss booked on an incident line
+    (`loss segments`).  A direct B cause wins over the KVL condition;
+    such cells are counted as `also KVL-coupled`.
+  - **unattributed**: neither.
+
+  gtopt does not write the duals of the KVL angle rows (`Line` theta
+  rows); under Kirchhoff they are equalities and always active, so A is
+  inferred from the congested loop.  Per (scene, phase) partition only
+  the negative cells are read first; the other streams are read for the
+  partitions with a negative cell and only for the elements at, incident
+  to or looped near the negative buses.  The A / B / unattributed lines
+  are part of the `run_gtopt` final validation
+- **Loss eps exposure** (`loss_eps_exposure`) — residual
+  exposure of the default loss guard (`tangent_signed_flow` with
+  `loss_cost_eps` ε = 0.1 $/MWh).  A (line, block) cell is *exposed*
+  when either end bus has a negative LMP (or the dual sum is negative)
+  and `ε < ½·|λ_a + λ_b|`: there the guard does not rule out loss
+  arbitrage or phantom flow.  `linear` / `piecewise_direct` count with
+  ε = 0 (no loss column); the SOS2 λ-form is never exposed.  Reports the
+  count and % of line-hours, a per-loss-mode breakdown, the worst lines
+  (worst `λ_a + λ_b` and the ε that would close it), and whether the
+  exposure is *realised*: loss above the physical `r·f²` (`r = R/V²`)
+  beyond `1e-3 MW + 5 %` (plus the secant overstatement `r·(E/K)²/4` for
+  the piecewise-family modes), idle-line loss, and phantom bidirectional
+  flow.  Status `OK` / `EXPOSED` (INFO) / `WARN` (realised) / `not
+  available`.  One streaming pass over the written `Bus/balance_dual`,
+  `Line/flow_sol`, `Line/loss_sol`, one (scene, phase) partition at a
+  time; nothing is re-solved.  Missing streams are reported as `not
+  available`: `Bus/balance_dual` needs `dual` and the Line streams need
+  `sol` in `--write-out` (both in the default); `Line/flown_sol`
+  (phantom flow) is opt-in with `--write-out ...,extras:Line`.  Also in
+  the `run_gtopt` final validation; `--no-loss-eps-exposure` skips it
+- **Battery simultaneity** (`battery_simultaneity`) — battery
+  blocks that charge and discharge at once: `min(p_c, p_d) > tol`
+  (`--battery-simultaneity-tol`, default `1e-4` MW) from
+  `Battery/finp_sol` and `Battery/fout_sol`.  Per battery: flagged
+  blocks, MWh cycled (`min(p_c, p_d)·Δt`), MWh burned
+  (`min(p_c, p_d)·Δt·(1/η_out − η_in)`, scalar efficiencies, else 1),
+  and the lowest `Bus/balance_dual` at the battery bus (its own `bus`,
+  else the bus of its converter's generator).  Status `OK` / `TIES`
+  (INFO: no flagged block at a negative price, a degenerate LP tie) /
+  `WARN` (a flagged block at a negative bus price: the battery is paid
+  to burn energy; fix with `Battery.commitment` or
+  `model_options.battery_energy_envelope`) / `not available`.  One
+  streaming pass, one (scene, phase) partition at a time;
+  `--no-battery-simultaneity` skips it
 - **Cost breakdown** — dispatches by generator cost tier
 - **Loss arbitrage** — per-line phantom circulation, loss inflation and
   idle-line loss, with a `loss_cost_eps` override snippet
@@ -1758,6 +2040,123 @@ gtopt_check_output --init-config
   above `−ε`.  Each bus-hour below `−ε` of its lossy lines is a WARNING
   `loss eps invalidated: bus B block H lambda=λ < -eps=-ε, excess loss X
   MW on <lines>`, where `X` is the booked loss beyond `(R/V²)·f²`
+- **Transmission losses** — total losses estimated two ways (energy
+  balance closure Σ generation − Σ load, and the sum of `Line/loss_sol`);
+  the gap is storage internal losses plus numerical residue
+- **Battery and reservoir levels** — negative or out-of-range
+  `Battery/energy_sol` / `Reservoir/energy_sol` values
+- **Renewable curtailment** — spilled energy per generator profile
+  (`GeneratorProfile/spillover_sol`), top-N profiles by MWh
+- **Seepage floor** — (scenario, stage) cells where a seepage row is what
+  holds the reservoir volume up (an implied minimum volume above `emin`
+  when the seepage constant is negative), or, under the default
+  `seepage_mode = max_of_lines`, where the seepage flow sits above its
+  piecewise envelope because the water has no value there.  Skipped,
+  with a reason, when the output has no seepage duals or no
+  `efin` / `eini` solution
+
+Every finding is classified CRITICAL, WARNING or INFO; `--quiet` shows
+only the first two, and `--summary-json` writes the counts and each
+check's status for scripts and CI.
+
+### Sealed outputs (confidential market mode)
+
+A run with sealed inputs seals its price-revealing outputs
+(`<file>.gtseal`: every reduced cost, every dual but the Bus and Line
+duals, the clearing price and the payments) or omits them
+(`confidential_audit: omit`); with `encrypt_outputs` every output is
+sealed ([encrypted inputs](security/encrypted-inputs.md), §5 / §6).
+Confidential mode is detected from the output itself: a sealed file at
+the top of the output directory, `solution.csv` with `obj_value`
+blanked, a run manifest listing `+gtseal:` inputs, or a sealed public
+stream (`Bus/balance_dual`); `encrypt_outputs`, `confidential_audit`
+and `publish_requirement_dual` come from the planning options.
+
+- **With the key** (`--decrypt-key-file FILE`, else
+  `$GTOPT_DECRYPT_KEY_FILE`; the file is read like gtopt does: owner
+  only, `0600` / `0400`, no symlink; the key itself is never accepted on
+  the command line): every sealed table is decrypted **in memory**, its
+  role checked (`output:<path relative to the output directory>`, so a
+  renamed or swapped file is refused) and parsed from the buffer
+  (Parquet / Arrow CSV, also `.csv.zst` / `.csv.gz`); no plaintext temp
+  file is written.  A sealed planning file (`planning.json.gtseal`) is
+  read the same way.  A key that is not a recipient of the sealed
+  outputs is an error (exit 2) naming the key ids, never a traceback.
+  Sealed streams are read whole (not streamed per partition):
+  confidential runs are monolithic market cases.
+- **Without the key**: every check whose inputs are plaintext runs
+  (in confidential mode without `encrypt_outputs` that includes the
+  bus-dual negatives and the line flows); each stream a check needed
+  but could not read gives a WARNING `SKIPPED <checks>: <stream>
+  sealed, no --decrypt-key-file [<files>]` (or `omitted in
+  confidential mode`, or `cannot decrypt: …`).  Nothing is skipped
+  silently and ciphertext never crashes the tool.  The negative-dual
+  attribution does not guess: a cell a sealed / omitted stream could
+  decide (a reserve-zone generator while the `ReserveZone` duals are
+  sealed, a sealed user constraint at the bus, a sealed limit dual) is
+  counted as `unattributed (sealed inputs)`.
+- **What check_output prints and writes**: in confidential mode no
+  value read from a sealed file is shown in the clear.  A check that
+  read a decrypted price-revealing stream has its findings replaced by
+  `<check>: values redacted (confidential mode: computed from sealed
+  …)` and its indicator dropped; only the negative-dual attribution
+  keeps its text, as it uses the reserve / user-constraint / reduced-cost
+  streams as a yes / no binding signal and prints bus LMPs and element
+  names only.  Bus LMPs and line flows are printed (they are public).
+  **Under `encrypt_outputs`** (every output sealed) the rule is
+  stricter: no dual or reduced-cost value at all reaches stdout, the
+  logs or an unsealed summary, the Bus and Line duals included.  The
+  negative-dual report then prints averages only — the
+  duration-weighted mean LMP over the negative bus-hours and the system
+  mean LMP — with the counts and shares of negative bus-hours and the
+  bus names (per bus: share of hours negative and cell count, no LMP);
+  the most negative LMP, its bus, the per-bus minima and the
+  quantiles are dropped.  `lmp_stats` prints the mean only.  Binding
+  reserve zones and user constraints may be named (with counts); every
+  other check that read a dual is redacted.  The full statistics stay in
+  the sealed summary.  Plaintext and confidential runs without
+  `encrypt_outputs` are unchanged.
+  With `encrypt_outputs` and the key, `--summary-json FILE` writes
+  `FILE.gtseal`, sealed to exactly the recipients of the run's sealed
+  outputs (the operator key and the `integrity_options.seal_recipients`
+  public key files, matched to the key ids of a sealed output header);
+  when one recipient cannot be resolved a REDACTED plaintext summary
+  (counts and per-check status only) is written instead.  Read the
+  sealed summary with `gtopt-seal decrypt --key operator.key`.
+
+### Parallel checks (`--workers`)
+
+`--workers N` runs the analysis on N workers; `--workers 1` is the
+serial code path of old.  The output is the same for every N: stdout,
+the `--summary-json` file and the exit code are byte-identical to the
+serial run, because the results are merged in a fixed order (check
+order, then (scene, phase) partition order) and the float sums of the
+attribution are replayed term by term in that order.
+
+- **Independent checks: threads.**  The checks share the planning dict
+  in memory and, with a decrypt key, read sealed streams decrypted in
+  memory; their work is pyarrow scans and Arrow / NumPy kernels, which
+  release the GIL.  Each check reads under its own copy of the
+  sealed-output context, folded back in check order, so redaction and
+  the `SKIPPED` lines are unchanged.
+- **Partitions of the streaming checks: processes.**  The negative-dual
+  attribution, the loss eps exposure and the battery simultaneity read
+  one (scene, phase) partition at a time; their per-partition work is
+  pandas merges, groupbys and row loops that hold the GIL.  The
+  partitions are cut into contiguous chunks, computed by worker
+  processes and folded in partition order with the serial code (the
+  attribution replays its float sums term by term).  With a decrypt key
+  the chunks run on **threads** instead: the key bytes never leave the
+  process, are never pickled and never logged.
+
+Default `auto`: `$GTOPT_CHECK_WORKERS` (`N` or `auto`), else every core
+gtopt itself would use: the physical cores of the
+`/sys/devices/system/cpu` topology (distinct package / core ids, as
+gtopt's `physical_concurrency()`), restricted to the CPUs of the
+process affinity mask (`taskset`), else the logical CPU count.  gtopt
+does not read a cgroup `cpu.max` quota, so neither does this.  The
+partition pools run inside their checks while other checks are still
+running, so with N workers more than N tasks can be busy for a while.
 
 ### All options
 
@@ -1769,9 +2168,32 @@ gtopt_check_output --init-config
 | `--no-color` | off | Disable colored output |
 | `-q, --quiet` | off | Only show warnings and critical findings |
 | `-l, --log-level LEVEL` | `WARNING` | Verbosity: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
+| `--emit-overrides [FILE]` | — | Write a `loss_cost_eps` override snippet for the lines flagged by the loss-arbitrage check (stdout without FILE); merge, re-solve and re-check |
+| `--loss-tol TOL` | `1e-3` | Loss-arbitrage detection tolerance (MW per block) |
+| `--circulation-factor K` | `3.0` | Phantom circulation when `flow_p + flow_n > K·|net flow|` |
+| `--neg-dual-tol TOL` | `1e-6` | A bus dual is negative when below `-TOL` $/MWh |
+| `--neg-dual-warn-share SHARE` | `0` | WARN above this share of bus-hours negative; `0`: any negative bus-hour warns, `0.01`: the old 1 % threshold |
+| `--neg-dual-warn-pct PCT` | — | The same threshold as a percentage (exclusive with `--neg-dual-warn-share`) |
+| `--neg-dual-top N` | `10` | Buses / scenario-stage groups listed |
+| `--no-neg-dual-stats` | off | Legacy: bare negative-LMP count in `lmp_stats` only |
+| `--no-neg-dual-attribution` | off | Skip the A (KVL) / B (other) split of the negative duals |
+| `--no-loss-eps-exposure` | off | Skip the residual `loss_cost_eps` exposure check |
+| `--no-battery-simultaneity` | off | Skip the battery simultaneous charge/discharge check |
+| `--battery-simultaneity-tol MW` | `1e-4` | `min(p_c, p_d)` above which a battery block is simultaneous |
+| `--summary-json FILE` | — | Write finding counts, per-check status and the `negative_duals` / `loss_eps_exposure` / `battery_simultaneity` / `sealed_outputs` indicators as JSON (sealed as `FILE.gtseal` under `encrypt_outputs`, see above) |
+| `--decrypt-key-file FILE` | `$GTOPT_DECRYPT_KEY_FILE` | Operator secret key file of a confidential-market run: sealed outputs are decrypted in memory; without it those checks are `SKIPPED` |
+| `--workers N` | auto | Checks (threads) and the partitions of the streaming checks (processes; threads with a key) on N workers; `1` = serial; same output for every N (see [Parallel checks](#parallel-checks---workers)) |
 | `--config FILE` | `~/.gtopt.conf` | Config file path |
 | `--init-config` | off | Initialize config section |
 | `-V, --version` | — | Print version and exit |
+
+`gtopt_check_output --numerics` is a separate mode, the numerical-stability
+monitor: it optionally runs gtopt on a case (`--gtopt`, `--case-json`),
+then compares the solution's `kappa`, the solver's numerical warnings, the
+coefficient ranges of the written LPs and of the SDDP cuts with a baseline
+file (`--case`, `--solver`, `--work-dir`, `--baselines`;
+`--update-baselines` rewrites it).  Exit code 0 pass, 1 regression, 77
+skipped.  See [Numerical stability](numerical-stability.md).
 
 ---
 

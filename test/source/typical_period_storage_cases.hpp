@@ -191,10 +191,10 @@ template<typename StorageLPT>
   out.obj = li.get_obj_value();
   for (const auto& stage : sys.phase().stages()) {
     StageLevels lv;
-    lv.eini = st.to_physical(sol[st.eini_col_at(scenario, stage)]);
-    lv.efin = st.to_physical(sol[st.efin_col_at(scenario, stage)]);
+    lv.eini = sol[st.eini_col_at(scenario, stage)];
+    lv.efin = sol[st.efin_col_at(scenario, stage)];
     for (const auto& [buid, col] : st.energy_cols_at(scenario, stage)) {
-      lv.x.push_back(st.to_physical(sol[col]));
+      lv.x.push_back(sol[col]);
     }
     out.stages.push_back(std::move(lv));
   }

@@ -308,6 +308,28 @@ public:
     return m_snapshot_holder_.snapshot().compressed_lp.xor_base != nullptr;
   }
 
+  /// Header version of the compressed snapshot (`CompressedBuffer::
+  /// kFormatPlain` = no checksum, `kFormatChecksum` = XXH3-64), or 0 when
+  /// no compressed snapshot is held: `low_memory_mode` off / snapshot, not
+  /// compressed yet, or already dropped (`clear_snapshot()`, e.g. by
+  /// `PlanningLP::drop_sim_snapshots()` after the SDDP simulation pass or
+  /// by `PlanningLP::write_out`).  0 is never a buffer format.
+  [[nodiscard]] std::uint8_t snapshot_format_version() const noexcept
+  {
+    const auto& cbuf = m_snapshot_holder_.snapshot().compressed_lp;
+    return cbuf.empty() ? std::uint8_t {0} : cbuf.format_version();
+  }
+
+  /// Header version of the shared cross-scene base the snapshot is a
+  /// delta against (see `is_snapshot_deduplicated()`), or 0 when the
+  /// snapshot is not deduplicated.  The base is written by the first
+  /// cell of its (kind, phase) with that cell's checksum setting.
+  [[nodiscard]] std::uint8_t snapshot_base_format_version() const noexcept
+  {
+    const auto& base = m_snapshot_holder_.snapshot().compressed_lp.xor_base;
+    return base == nullptr ? std::uint8_t {0} : base->format_version();
+  }
+
   /// Diagnostic resident-byte breakdown for the memory-accounting pass.
   /// Read-only; sums the retainers this interface holds between solves.
   struct DiagResidentBytes
@@ -1307,6 +1329,13 @@ public:
   /// Current solver log verbosity level (0 = off).
   [[nodiscard]] auto get_log_level() const { return backend().get_log_level(); }
 
+  /// Absolute MIP gap the native solver holds, in RAW (scaled) objective
+  /// units (`SolverBackend::get_mip_gap_abs`; nullopt = no MIP gap).
+  [[nodiscard]] auto get_mip_gap_abs() const
+  {
+    return backend().get_mip_gap_abs();
+  }
+
   /// Solver's representation of +infinity for variable bounds.
   ///
   /// Safe to call even when the backend has been released (low-memory
@@ -1929,6 +1958,18 @@ public:
   }
 
   /**
+   * @brief Feed the non-finite entries recorded by `flatten()` into this
+   *        LP's validation stats.
+   *
+   * Called once per built LP, right after `set_validation_options` (the
+   * low-memory reload path re-runs `load_flat`, which must not count the
+   * same entries again, so `load_flat` itself does not do this).  Each
+   * recorded entry is logged at ERROR; entries past the record cap only
+   * bump the count.  No-op when validation is disabled.
+   */
+  void note_flat_non_finite(const FlatLinearProblem& flat_lp);
+
+  /**
    * @brief Analyze coefficient range for a single row.
    *
    * Iterates over all columns to find non-zero coefficients and reports
@@ -2022,6 +2063,18 @@ public:
   /// flip on CPLEX, a per-column loop otherwise).
   /// @return Number of columns restored to integer.
   Index restore_integers(std::span<const int> integer_cols);
+
+  /// Release a successful `fix_integers_and_resolve` pass: give the pinned
+  /// integer / SOS-member columns back their pre-fix bounds and restore
+  /// integrality, so the next `resolve()` re-optimizes the full MIP.
+  /// Without this call every backend keeps the frozen-plan LP after the
+  /// pass (edits and re-solves keep the discrete plan fixed) — see
+  /// `SolverBackend::unfix_mip`.  Delegates to the backend.
+  /// @return Number of columns released (0 when no fixed pass is active).
+  Index unfix_mip();
+
+  /// True while a successful fix pass is active (frozen-plan LP).
+  [[nodiscard]] bool mip_fixed();
 
   /**
    * @brief Outcome of `fix_integers_and_resolve`.
@@ -3094,6 +3147,24 @@ public:
                           std::string key) noexcept
   {
     m_snapshot_holder_.set_dedup(std::move(registry), std::move(key));
+  }
+
+  /// Store an XXH3-64 integrity checksum in the compressed snapshot
+  /// (`sddp_options.memory_checksum`, default on).  Like the dedup it
+  /// must precede the first compression.
+  void set_memory_checksum(bool enable) noexcept
+  {
+    m_snapshot_holder_.set_checksum(enable);
+  }
+  [[nodiscard]] bool memory_checksum() const noexcept
+  {
+    return m_snapshot_holder_.checksum();
+  }
+
+  /// Cell label used in snapshot decompression errors.
+  void set_snapshot_label(std::string label) noexcept
+  {
+    m_snapshot_holder_.set_label(std::move(label));
   }
 
   /// @brief Returns the LabelMaker driving label generation for add_col/row.

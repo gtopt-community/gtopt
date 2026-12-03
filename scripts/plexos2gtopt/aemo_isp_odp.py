@@ -171,7 +171,7 @@ def resolve_builds(  # pylint: disable=too-many-locals,too-many-branches,too-man
     from .aemo_isp_constraints import REZ_CATEGORIES, classify, evaluate
 
     odp = opts.odp
-    assert odp is not None
+    assert odp is not None  # noqa: S101 - invariant / type narrowing
     res, day0 = view.res, view.day0
     fy = fy_label(day0)
     aug_cid = {

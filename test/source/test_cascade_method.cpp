@@ -6,8 +6,12 @@
  *            see LICENSING.md
  */
 
+#include <string>
+#include <vector>
+
 #include <doctest/doctest.h>
 #include <gtopt/cascade_method.hpp>
+#include <gtopt/csv_table_writer.hpp>
 #include <gtopt/enum_option.hpp>
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/planning_options_lp.hpp>
@@ -808,3 +812,76 @@ TEST_CASE(  // NOLINT
 }  // anonymous namespace
 
 // NOLINTEND(modernize-use-designated-initializers)
+
+TEST_CASE("Cascade: a level that inherits use_line_losses = false")  // NOLINT
+{
+  // transport level: use_line_losses = false; full_network does not set
+  // it, the global options name a loss mode → loud error
+  ModelOptions global;
+  global.line_losses_mode = OptName {"tangent_signed_flow"};
+  ModelOptions transport;
+  transport.use_line_losses = false;
+  ModelOptions full;
+  full.use_kirchhoff = true;
+  auto eff = global;
+  eff.merge(transport);
+  eff.merge(full);
+  const auto err =
+      cascade_inherited_loss_off("full_network", full, eff, "transport");
+  REQUIRE(err.has_value());
+  CHECK(err.value_or("").find("'transport'") != std::string::npos);
+  CHECK(err.value_or("").find("tangent_signed_flow") != std::string::npos);
+  CHECK(err.value_or("").find("'full_network'") != std::string::npos);
+  // the level that sets the flag itself (the transport level, or a
+  // full_network with use_line_losses = true) is fine
+  CHECK_FALSE(
+      cascade_inherited_loss_off("transport", transport, eff, "transport"));
+  full.use_line_losses = true;
+  auto eff2 = global;
+  eff2.merge(transport);
+  eff2.merge(full);
+  CHECK_FALSE(cascade_inherited_loss_off("full_network", full, eff2, "x"));
+  // no loss mode, mode none, or a global false: no error
+  auto none = eff;
+  none.line_losses_mode = OptName {"none"};
+  CHECK_FALSE(cascade_inherited_loss_off("l", ModelOptions {}, none, "t"));
+  auto unset = eff;
+  unset.line_losses_mode = {};
+  CHECK_FALSE(cascade_inherited_loss_off("l", ModelOptions {}, unset, "t"));
+  CHECK_FALSE(cascade_inherited_loss_off("l", ModelOptions {}, eff, ""));
+}
+
+TEST_CASE("cascade_levels.csv: tricky level names round-trip")  // NOLINT
+{
+  const std::string tricky = "L0, \"reduced\"\nnet";
+  std::vector<CascadeLevelStats> stats(2);
+  stats[0].name = "L0_plain";
+  stats[0].iterations = 3;
+  stats[0].lower_bound = 1.0 / 3.0;
+  stats[0].elapsed_s = 1.25;
+  stats[1].name = tricky;
+  stats[1].converged = true;
+  stats[1].inherited.lb_check_failed = true;
+
+  SUBCASE("plain names keep the historical bytes")
+  {
+    const auto csv = cascade_levels_csv_table({stats[0]}).to_csv().value_or("");
+    CHECK(csv.starts_with("level,name,iterations,lower_bound,"));
+    CHECK(csv.contains("\n0,L0_plain,3,0.33333333333333331,0,0,0,0,1.250,"));
+  }
+
+  SUBCASE("a name with comma, quote and newline is quoted by Arrow")
+  {
+    const auto csv = cascade_levels_csv_table(stats).to_csv();
+    REQUIRE(csv.has_value());
+    const auto back = read_csv_strings(*csv);
+    REQUIRE(back.has_value());
+    REQUIRE(back->rows.size() == 2);
+    CHECK(back->at(0, "name") == "L0_plain");
+    CHECK(back->at(1, "name") == tricky);
+    CHECK(back->at(1, "level") == "1");
+    CHECK(back->at(1, "converged") == "1");
+    CHECK(back->at(1, "inherited_lb_check_failed") == "1");
+    CHECK(std::stod(back->at(0, "lower_bound")) == doctest::Approx(1.0 / 3.0));
+  }
+}

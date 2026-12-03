@@ -25,16 +25,15 @@ exist — operación uses ``content`` instead of ``data``). The
 client's ``paginate(...)`` helper concatenates pages transparently
 and stops at ``page >= totalPages``.
 
-TLS: certificate verification is ON by default.  If the gateway
-chain is not trusted by your system bundle, point ``REQUESTS_CA_BUNDLE``
-at a bundle that contains it.  As a last resort for local probes,
-verification can be disabled explicitly with the ``--insecure`` CLI
-flag or ``CEN2GTOPT_INSECURE_TLS=1`` — a WARNING is logged whenever
-that happens.
+TLS: certificates are always verified.  ``verify_tls`` defaults to
+:func:`gtopt_operators.tls.tls_verify`: the certifi bundle, or the file
+named by ``--ca-bundle`` / ``$GTOPT_CA_BUNDLE`` (private CA / proxy).
+``verify_tls=False`` is refused; a certificate failure is not retried
+and raises :class:`CenTlsError` naming the CA-bundle option.
 
-Secrets: the ``user_key`` travels as a query parameter, so every URL
-or exception text that could reach a log is passed through
-:func:`redact_secrets` first.
+The 3scale gateway takes the key as the ``user_key`` query parameter;
+it never reaches a log line or an exception message unredacted
+(:func:`gtopt_operators.auth.redact`).
 """
 
 from __future__ import annotations
@@ -50,7 +49,6 @@ from typing import Any, Optional
 from urllib.parse import urlencode
 
 import requests
-import urllib3
 
 from gtopt_operators.auth import (
     MissingCredentialError,
@@ -60,6 +58,7 @@ from gtopt_operators.auth import (
     resolve_credential,
 )
 from gtopt_operators.registry import load_registry
+from gtopt_operators.tls import TLS_HINT, require_verification, tls_verify
 
 _LOG = logging.getLogger("cen2gtopt.client")
 install_http_log_redaction()
@@ -201,6 +200,10 @@ class CenServerError(CenApiError):
     """The upstream service returned 5xx after retries."""
 
 
+class CenTlsError(CenApiError):
+    """The server certificate could not be verified (never retried)."""
+
+
 @dataclass(slots=True)
 class CenApiConfig:
     """Configuration for one CenApiClient instance."""
@@ -209,7 +212,9 @@ class CenApiConfig:
     timeout: float = 30.0
     max_retries: int = 3
     backoff_base: float = 0.5  # seconds; doubles each retry
-    verify_tls: bool = field(default_factory=tls_verify_default)
+    #: ``requests`` ``verify=`` value: True or a CA bundle path (``False``
+    #: is refused by :class:`CenApiClient`).
+    verify_tls: bool | str = field(default_factory=tls_verify)
     user_agent: str = "cen2gtopt/1.0 (+https://github.com/gtopt-community/gtopt)"
 
 
@@ -217,19 +222,11 @@ class CenApiClient:
     """Multi-service HTTP client for the CEN public APIs."""
 
     def __init__(self, config: CenApiConfig) -> None:
+        require_verification(config.verify_tls)
         self.config = config
         self._session = requests.Session()
         self._session.headers["Accept"] = "application/json"
         self._session.headers["User-Agent"] = config.user_agent
-        if not config.verify_tls:
-            _LOG.warning(
-                "TLS certificate verification DISABLED for CEN API calls — "
-                "only use this for local probes"
-            )
-            # Suppress the urllib3 InsecureRequestWarning when verify=False.
-            # urllib3 is a hard dependency of requests, so it is always
-            # importable here.
-            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
     def close(self) -> None:
         self._session.close()
@@ -280,6 +277,12 @@ class CenApiClient:
                     timeout=self.config.timeout,
                     verify=self.config.verify_tls,
                 )
+            except requests.exceptions.SSLError as exc:
+                # A certificate problem does not go away on retry.
+                raise CenTlsError(
+                    f"TLS verification failed for {service}{path}: "
+                    f"{redact(str(exc))}; {TLS_HINT}"
+                ) from None
             except requests.RequestException as exc:
                 last_exc = exc
                 wait = self.config.backoff_base * (2**attempt)

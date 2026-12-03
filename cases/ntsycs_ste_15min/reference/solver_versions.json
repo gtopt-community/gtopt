@@ -1,0 +1,7 @@
+{
+ "python": "3.13.7",
+ "numpy": "2.3.5",
+ "scipy": "1.18.1",
+ "backend": "highspy",
+ "highs": "1.16.1"
+}

@@ -187,7 +187,7 @@ class PlexosResultsWriter:
         return out
 
     def _names(self, cls: str) -> Mapping[str, str]:
-        assert self.writer is not None
+        assert self.writer is not None  # noqa: S101 - invariant / type narrowing
         return self.writer.names.get(cls, {})
 
     def _by_name(
@@ -207,7 +207,7 @@ class PlexosResultsWriter:
 
     def series(self) -> dict[tuple[str, str], dict[str, np.ndarray]]:
         """``(class, property) -> {object: (n_scenarios, n_blocks)}``."""
-        assert self.writer is not None
+        assert self.writer is not None  # noqa: S101 - invariant / type narrowing
         w = self.writer
         g = self.case.grid
         out: dict[tuple[str, str], dict[str, np.ndarray]] = {}
@@ -260,7 +260,7 @@ class PlexosResultsWriter:
         cid = {c: k + 1 for k, c in enumerate(classes)}
         t["t_class"] = [(cid[c], c) for c in classes]
         coll = {c: k for k, c in enumerate(classes[1:], start=1)}
-        assert self.writer is not None
+        assert self.writer is not None  # noqa: S101 - invariant / type narrowing
         plural = {
             "Battery": "Batteries",
             "Storage": "Storages",
@@ -291,7 +291,7 @@ class PlexosResultsWriter:
         self._time()
 
     def _objects(self, cls: str) -> list[str]:
-        assert self.writer is not None
+        assert self.writer is not None  # noqa: S101 - invariant / type narrowing
         return self.writer.db.objects_of(cls)
 
     def _samples(self, arr: np.ndarray) -> list[tuple[int, np.ndarray]]:
@@ -325,7 +325,7 @@ class PlexosResultsWriter:
                     )
 
     def _time(self) -> None:
-        assert self.writer is not None
+        assert self.writer is not None  # noqa: S101 - invariant / type narrowing
         start = datetime.combine(self.writer.start_date, datetime.min.time())
         interval = 0
         for period, n in enumerate(self.hours, start=1):

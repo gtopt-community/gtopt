@@ -201,6 +201,7 @@ public:
   [[nodiscard]] int get_threads() const override;
   [[nodiscard]] bool get_presolve() const override;
   [[nodiscard]] int get_log_level() const override;
+  [[nodiscard]] std::optional<double> get_mip_gap_abs() const override;
 
   // ---- diagnostics ----
   [[nodiscard]] std::optional<double> get_kappa() const override;
@@ -244,6 +245,35 @@ private:
 
   /// Capture the last solve's SolutionTime (ticks=time) into m_last_effort_.
   void capture_effort_();
+
+  /// MDOoptimize with the MIP guard: MindOpt 2.3.0 segfaults inside its
+  /// MIP warm-start path (MipSolverData::solveMIPwithWarmstart) when the
+  /// model env has Method = 2 (barrier) on a model with integer columns.
+  /// Barrier is an LP choice: a MIP solve runs with
+  /// Method = -1 (auto) and the env's Method is restored afterwards, so
+  /// a later LP solve (e.g. the fixed-integer polish) still uses barrier.
+  /// Returns MDOoptimize's code.
+  int optimize_();
+
+  /// The env whose parameters the live model solves with: MindOpt gives
+  /// every model its own COPY of the env at MDOnewmodel / MDOcopymodel,
+  /// so a parameter set on m_env_ afterwards never reaches an existing
+  /// model.  m_env_ when there is no model yet.
+  [[nodiscard]] MDOenv* model_env_() const noexcept;
+
+  /// Call `f(env)` on m_env_ (inherited by the next model) and on the
+  /// live model's own env, so a parameter takes effect now and survives
+  /// the next load_problem().  Every parameter write goes through here.
+  template<typename F>
+  void for_each_param_env_(F&& f) const
+  {
+    if (m_env_ != nullptr) {
+      f(m_env_);
+    }
+    if (auto* menv = model_env_(); menv != nullptr && menv != m_env_) {
+      f(menv);
+    }
+  }
 
   MDOenv* m_env_ {};
   MDOmodel* m_model_ {};

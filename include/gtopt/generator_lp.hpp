@@ -35,6 +35,19 @@ public:
   static constexpr std::string_view CapacityName {"capacity"};
   /// LinDistFlow reactive output column (`qmin`/`qmax` set).
   static constexpr std::string_view QgenName {"qgen"};
+  /// LinDistFlow capability polygon of `Generator::smax`
+  /// (`model_options.ldf_use_smax`).
+  static constexpr std::string_view SmaxName {"smax"};
+  /// Inverter capability rows (`q_capability_pu` with an expansion
+  /// column): `±Q − q·C ≤ 0`.
+  static constexpr std::string_view QcapName {"qcap"};
+  /// Inverter apparent-power polygon (`s_rating_pu`).
+  static constexpr std::string_view SratingName {"srating"};
+  /// Volt-var droop row `Q = −slope·C·d` (`volt_var`).
+  static constexpr std::string_view VoltVarName {"volt_var"};
+  /// Volt-var dead-band split columns / rows (`volt_var.deadband`).
+  static constexpr std::string_view VvDevName {"vv_dev"};
+  static constexpr std::string_view VvSelName {"vv_sel"};
   /// PAMPL-visible slack column name for the convex piecewise heat-rate
   /// encoding.  Disambiguated by segment index via the outer vector
   /// `heat_rate_slack_cols_` (one holder per segment k = 1..K-1).
@@ -152,9 +165,9 @@ public:
   {
     return pmin.at(s, b);
   }
-  [[nodiscard]] auto param_gcost(StageUid s, BlockUid b) const
+  [[nodiscard]] auto param_gcost(ScenarioUid sc, StageUid s, BlockUid b) const
   {
-    return gcost.at(s, b);
+    return gcost.at(sc, s, b);
   }
   /// Short-run marginal cost (VOM + active-segment fuel, $/MWh) of the
   /// generation column at (scenario, stage, block), as built by
@@ -276,14 +289,47 @@ public:
     return heat_rate_kink_breakpoints_;
   }
 
+  /// Every `capacity` row (`capainst · avail − generation ≥ 0`) of this
+  /// generator, keyed (scenario, stage) → block.  Empty when the unit
+  /// has no capacity column.  Read by the SDDP investment master to sum
+  /// the capacity duals without relying on row label metadata (which
+  /// `release_backend()` drops under `low_memory = compress`).
+  [[nodiscard]] constexpr const auto& all_capacity_rows() const noexcept
+  {
+    return capacity_rows;
+  }
+
 private:
   /// `options.output_usage_metrics` streams (see `add_to_output`).
   void add_usage_to_output(OutputContext& out) const;
 
+  /// Validate the inverter fields (`q_capability_pu`, `s_rating_pu`,
+  /// `volt_var`); fails the LP build on a bad value.
+  void check_inverter(const ScenarioLP& scenario,
+                      const StageLP& stage,
+                      std::optional<double> capacity,
+                      bool has_capacity_col) const;
+
+  /// Inverter reactive capability, apparent-power polygon and volt-var
+  /// droop of one block; returns the `qgen` column (none under a fixed
+  /// `power_factor` with only `s_rating_pu`).
+  std::optional<ColIndex> add_inverter(const SystemContext& sc,
+                                       const ScenarioLP& scenario,
+                                       const StageLP& stage,
+                                       const BlockLP& block,
+                                       LinearProblem& lp,
+                                       ColIndex gcol,
+                                       RowIndex qbalance_row,
+                                       std::optional<double> capacity,
+                                       std::optional<ColIndex> capacity_col,
+                                       double avail);
+
   OptTBRealSched pmin;
   OptTBRealSched pmax;
   OptTBRealSched lossfactor;
-  OptTBRealSched gcost;
+  /// Per-(stage, block) cost, optionally per scenario (see
+  /// `OptTBSTBRealSched`).
+  OptTBSTBRealSched gcost;
   OptTBRealSched pmin_fcost;
   OptTBRealSched heat_rate;
   OptTBRealSched emission_rate;
@@ -325,7 +371,7 @@ private:
   /// `add_to_lp` and emitted as
   /// `Generator/{vom_cost,fuel_cost,srmc}_sol.parquet` by `add_to_output`.
   /// PLEXOS-aligned naming:
-  ///   - VOM Cost: `Generator.gcost(stage, block)`.
+  ///   - VOM Cost: `Generator.gcost(scenario, stage, block)`.
   ///   - Fuel Cost: `heat_rate · fuel.price` (primary segment for piecewise).
   ///   - SRMC: VOM + Fuel (Short-Run Marginal Cost; matches the
   ///     coefficient on the primary generation column).  Emission

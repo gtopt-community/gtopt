@@ -217,3 +217,25 @@ TEST_CASE(
   CHECK_FALSE(options.model_options.use_single_bus.has_value());
   CHECK_FALSE(options.model_options.demand_fail_cost.has_value());
 }
+
+TEST_CASE(
+    "json_options - solver_options string members survive the "
+    "constructor move")  // NOLINT
+{
+  // PlanningOptionsConstructor moves `solver_options` into the result
+  // (it used to copy it; cppcheck passedByValue).  The heap-owning
+  // member must arrive intact.
+  const std::string json_string = R"({
+    "solver_options": {
+      "threads": 3,
+      "param_file": "solvers/a_rather_long_cplex_parameter_file_name.prm"
+    }
+  })";
+
+  const auto options =
+      daw::json::from_json<PlanningOptions>(json_string, StrictParsePolicy);
+
+  CHECK(options.solver_options.threads == 3);
+  CHECK(options.solver_options.param_file.value_or("")
+        == "solvers/a_rather_long_cplex_parameter_file_name.prm");
+}

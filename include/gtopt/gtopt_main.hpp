@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include <gtopt/log_flush.hpp>
 #include <gtopt/lp_matrix_options.hpp>
 #include <gtopt/solver_options.hpp>
 
@@ -138,6 +139,18 @@ struct MainOptions
    * use only for diagnosis. */
   std::optional<bool> async_logger {};
 
+  /** @brief Seconds between periodic flushes of the default logger
+   * (`--log-flush-interval`).
+   *
+   * Unset = `default_log_flush_interval_s` (5 s).  A positive value
+   * flushes `gtopt_N.log` (and every other sink) at that interval, sets
+   * `flush_on(warn)` so warnings / errors reach disk at once, and turns
+   * on the phase-boundary flushes (LP build done, solve start / end,
+   * write-out start / end).  `0` disables all three — the behaviour
+   * earlier, where the file only grew in stdio-buffer chunks.
+   * Negative values are rejected. */
+  std::optional<double> log_flush_interval {};
+
   /** @brief Directory to dump backward-pass tgt LPs (one .lp file per
    * `(iter, scene, phase)`) immediately before each `tgt_li.resolve(opts)`.
    *
@@ -172,6 +185,49 @@ struct MainOptions
    * analogue of PLP's `plpfact.log` (FactDBL ≥ 1), for cross-tool
    * cut comparison.  See `docs/methods/sddp.md` §5.4. */
   std::optional<bool> fcut_log {};
+
+  /** @brief `--manifest`: write the run manifest (`gtopt_manifest.json`,
+   * see docs/design/integrity.md); shorthand for
+   * `--set integrity_options.manifest=<bool>`. */
+  std::optional<bool> run_manifest {};
+
+  /** @brief `--deterministic`: deterministic re-run mode (one solver
+   * thread, fingerprint level >= 3, manifest on); shorthand for
+   * `--set integrity_options.deterministic=<bool>`. */
+  std::optional<bool> deterministic {};
+
+  /** @brief `--policy FILE`: signed run policy to verify and enforce
+   * (signature `FILE.minisig`); shorthand for
+   * `--set integrity_options.policy_file=FILE`. */
+  std::optional<std::string> policy_file {};
+
+  /** @brief `--input-verify off|warn|strict`: verification of the input
+   * case credential; shorthand for
+   * `--set integrity_options.input_verify=MODE`. */
+  std::optional<std::string> input_verify {};
+
+  /** @brief `--output-cert on|off`: output certificate; shorthand for
+   * `--set integrity_options.output_cert=on|off`. */
+  std::optional<std::string> output_cert {};
+
+  /** @brief `--decrypt-key-file FILE`: operator X25519 secret key file
+   * (0600, owner-only, no symlink) that opens sealed inputs (`*.gtseal`);
+   * shorthand for `--set integrity_options.decrypt_key_file=FILE` and
+   * read before the planning files, so sealed planning files can be
+   * opened.  The key itself never goes on the command line.  See
+   * docs/security/encrypted-inputs.md. */
+  std::optional<std::string> decrypt_key_file {};
+
+  /** @brief `--bidder-keys-dir DIR`: allow-list of minisign public keys
+   * (`*.pub`) whose signatures (`<file>.gtseal.minisig`) sealed inputs
+   * must carry; shorthand for `--set integrity_options.bidder_keys_dir`,
+   * read before the planning files.  See docs/security/encrypted-inputs.md. */
+  std::optional<std::string> bidder_keys_dir {};
+
+  /** @brief `--encrypt-outputs`: seal every output file to the operator
+   * key (confidential mode only); shorthand for
+   * `--set integrity_options.encrypt_outputs=true`. */
+  std::optional<bool> encrypt_outputs {};
 
   // ---- SDDP-specific directories ----
   /** @brief Directory for Benders cut files (default: "cuts") */
@@ -208,7 +264,11 @@ struct MainOptions
    *  "auto"/0 = formula).  Legacy mode selector when no mode is given
    *  (deprecated): -1 → per_scene, 1 → per_aperture, K > 1 → chunked K. */
   std::optional<int> sddp_aperture_chunk_size {};
-  /** @brief Enable SDDP hot-start from previously saved cuts */
+  /** @brief SDDP hot start from saved cuts (`--hot-start`).
+   *
+   * true: keep a JSON / `--set` `cut_recovery_mode`, else `replace`, and
+   * enable cut-only recovery unless `recover` is set; false: hot start off.
+   */
   std::optional<bool> sddp_hot_start {};
 
   /** @brief Enable recovery from a previous SDDP run.
@@ -246,6 +306,11 @@ struct MainOptions
    * Bound to `--memory-saving`; `--low-memory` remains as a hidden
    * deprecated alias for one release. */
   std::optional<std::string> memory_saving {};
+
+  /** @brief XXH3-64 integrity checksum of the in-memory LP snapshots
+   * (`sddp_options.memory_checksum`, default on).  Bound to
+   * `--memory-checksum on|off`. */
+  std::optional<bool> memory_checksum {};
 
   // ---- resource limits ----
   /** @brief Process memory limit for work pool throttling.
@@ -548,17 +613,6 @@ void install_async_default_logger();
 void switch_to_sync_default_logger();
 
 /**
- * @brief Best-effort flush of spdlog's default logger.
- *
- * Wraps `spdlog::default_logger()->flush()` in try/catch + noexcept so
- * it can be called immediately before `std::abort()`, `std::terminate()`,
- * or a fatal `return` without risking an exception inside a noexcept
- * frame or a terminate handler.  Silently swallows any failure — at the
- * call sites it's the last thing we do before tearing the process down.
- */
-void flush_default_logger_best_effort() noexcept;
-
-/**
  * @brief Return true when the planning has no demand-shedding penalty.
  *
  * A shedding penalty can come from one of three places:
@@ -579,7 +633,9 @@ void flush_default_logger_best_effort() noexcept;
  * Examines @p error for keywords indicating input-related errors vs
  * internal/solver errors.
  *
- * @return 2 for input errors (missing file, parse error, invalid JSON),
+ * @return 2 for input errors (missing file, parse error, invalid JSON,
+ *         a path refused by the path sandbox, a solver plugin refused
+ *         under `--plugin-trust strict`),
  *         3 for internal/solver errors.
  */
 [[nodiscard]] inline int classify_error_exit_code(
@@ -587,7 +643,9 @@ void flush_default_logger_best_effort() noexcept;
 {
   if (error.contains("not found") || error.contains("not exist")
       || error.contains("Cannot open") || error.contains("parse")
-      || error.contains("Invalid") || error.contains("JSON"))
+      || error.contains("Invalid") || error.contains("JSON")
+      || error.contains("path sandbox")
+      || error.contains("plugin trust 'strict' refused"))
   {
     return 2;  // input error
   }

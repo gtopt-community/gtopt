@@ -13,8 +13,12 @@
  *
  * Only inline values are inspected: file-backed schedules (`FileSched`)
  * resolve at LP-build time and are skipped, as everywhere else in
- * validate_planning.  The Python converters run the same checks on the
- * written Parquet files (`gtopt_shared.sanity_report`).
+ * validate_planning.  The per-(stage, block) bound inversions that make
+ * the LP infeasible (pmin > pmax, a must-run floor above capacity, ...)
+ * are checked, file-backed schedules included and as errors by default,
+ * by `check_bound_consistency` (validate_planning_bounds.cpp).  The
+ * Python converters run the same checks on the written Parquet files
+ * (`gtopt_shared.sanity_report`).
  */
 
 #include <algorithm>
@@ -431,8 +435,8 @@ void check_zero_capacity_units(ValidationResult& result,
       off.add(static_cast<double>(why.size()),
               std::format("Generator '{}' ({})",
                           gen.name,
-                          std::views::join_with(why, std::string_view {", "})
-                              | std::ranges::to<std::string>()));
+                          std::ranges::to<std::string>(std::views::join_with(
+                              why, std::string_view {", "}))));
     }
   }
 
@@ -457,8 +461,8 @@ void check_zero_capacity_units(ValidationResult& result,
       off.add(static_cast<double>(why.size()),
               std::format("Battery '{}' ({})",
                           bat.name,
-                          std::views::join_with(why, std::string_view {", "})
-                              | std::ranges::to<std::string>()));
+                          std::ranges::to<std::string>(std::views::join_with(
+                              why, std::string_view {", "}))));
     }
   }
 
@@ -466,6 +470,31 @@ void check_zero_capacity_units(ValidationResult& result,
                 std::format("{} unit(s) with pmax = 0 over the whole horizon "
                             "that still carry commitment binaries or a "
                             "pmin > 0 (dead binaries / infeasible floor)",
+                            off.count()));
+}
+
+/// A generator's LP column is bounded below by max(0, pmin): a negative
+/// pmin is clamped, so the unit can never absorb power.  A source meant
+/// to export (feeder head, interconnection) silently loses that
+/// direction and the surplus is curtailed instead.
+void check_negative_pmin(ValidationResult& result,
+                         const System& sys,
+                         std::size_t max_listed)
+{
+  Offenders off {max_listed};
+  for (const auto& gen : sys.generator_array) {
+    if (is_inactive(gen.active)) {
+      continue;
+    }
+    if (const auto ext = opt_field_extrema(gen.pmin); ext && ext->min < 0.0) {
+      off.add(-ext->min,
+              std::format("Generator '{}' (pmin = {:g})", gen.name, ext->min));
+    }
+  }
+  off.summarise(result,
+                std::format("{} generator(s) with pmin < 0, clamped to 0 "
+                            "(a generator cannot absorb power; model export "
+                            "with a Demand sink_price = the export price)",
                             off.count()));
 }
 
@@ -604,10 +633,9 @@ void check_line_impedance(ValidationResult& result,
     if (members.size() < min_size) {
       continue;
     }
-    const double med = median_of(
+    const double med = median_of(std::ranges::to<std::vector>(
         members
-        | std::views::transform([](const auto* li) { return li->x_eff; })
-        | std::ranges::to<std::vector>());
+        | std::views::transform([](const auto* li) { return li->x_eff; })));
     if (med <= 0.0) {
       continue;
     }
@@ -702,8 +730,8 @@ void check_reserve_levels(ValidationResult& result,
             std::format("Reservoir '{}' (reserve level {:g} hm³ in {})",
                         res.name,
                         level,
-                        std::views::join_with(who, std::string_view {", "})
-                            | std::ranges::to<std::string>()));
+                        std::ranges::to<std::string>(std::views::join_with(
+                            who, std::string_view {", "}))));
   }
   off.summarise(result,
                 std::format("{} reservoir(s) without emin whose volume drives "
@@ -726,6 +754,7 @@ void check_model_sanity(ValidationResult& result, const Planning& planning)
   check_reward_vs_coupled_penalty(result, planning.system, opts, max_listed);
   check_profiles(result, planning.system, opts, max_listed);
   check_zero_capacity_units(result, planning.system, max_listed);
+  check_negative_pmin(result, planning.system, max_listed);
   check_line_impedance(
       result,
       planning.system,

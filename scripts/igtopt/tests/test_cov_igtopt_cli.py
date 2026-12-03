@@ -304,6 +304,16 @@ def test_df_to_file_parquet_with_codec_and_level(tmp_path: pathlib.Path) -> None
     assert pd.read_parquet(plain)["uid"].tolist() == [3]
 
 
+@pytest.mark.parametrize(("cname", "fname"), [("../x", "lmax"), ("Demand", "a/b")])
+def test_df_to_file_refuses_path_names(
+    tmp_path: pathlib.Path, cname: str, fname: str
+) -> None:
+    df = pd.DataFrame({"block": [1], "uid:3": [2.5]})
+    with pytest.raises(ValueError, match="unsafe"):
+        ig.df_to_file(df, tmp_path / "in", cname, fname, "parquet", "", None)
+    assert not (tmp_path / "x").exists()
+
+
 def test_nest_sub_options_merges_prebuilt_sections() -> None:
     flat = {
         "sddp_options": {"z": 0},

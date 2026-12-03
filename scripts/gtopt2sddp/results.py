@@ -142,7 +142,7 @@ class SddpResultsWriter:
 
     def _agent(self, kind: str, uid: int | None) -> str | None:
         w = self.writer
-        assert w is not None
+        assert w is not None  # noqa: S101 - invariant / type narrowing
         return None if uid is None else w.agents.get((kind, uid))
 
     # ── main entry ─────────────────────────────────────────────────────
@@ -186,7 +186,7 @@ class SddpResultsWriter:
                     agents.append((name, self._gwh(mw)))
             self._write_graf(fname, "GWh", agents)
         w = self.writer
-        assert w is not None
+        assert w is not None  # noqa: S101 - invariant / type narrowing
         hydro = []
         for plant in w.plants:
             gen = plant.generator or {}
@@ -209,7 +209,7 @@ class SddpResultsWriter:
     def _buses(self) -> None:
         c = self.case
         w = self.writer
-        assert w is not None
+        assert w is not None  # noqa: S101 - invariant / type narrowing
         buses = c.elements("bus_array")
         dem: dict[int, np.ndarray] = {}
         fail: dict[int, np.ndarray] = {}
@@ -264,7 +264,7 @@ class SddpResultsWriter:
     def _hydro(self) -> None:
         c = self.case
         w = self.writer
-        assert w is not None
+        assert w is not None  # noqa: S101 - invariant / type narrowing
         g = c.grid
         seep = {s.get("waterway") for s in c.elements("reservoir_seepage_array")}
         qt, qv, vol, wv = [], [], [], []

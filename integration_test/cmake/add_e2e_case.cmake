@@ -29,6 +29,11 @@ compare test unless listed in ``integration_test/golden_fallback.txt``.
 Cases without ``output_<solver>/`` compare against ``output/``
 (non-strict).  See ``compare_csv.cmake``.
 
+A MIP case run on an LP-only solver (``GTOPT_SOLVER=clp``) is reported
+as **skipped**, not failed: gtopt refuses to relax the integers, and
+``run_gtopt.cmake`` turns that refusal into exit code 77 plus a marker
+that the validate / compare steps of the case honour.
+
 Required variables (must be set before ``include(AddE2ECase)``):
 
 ``CASES_DIR``
@@ -100,6 +105,10 @@ function(add_e2e_case case_name system_json)
     WORKING_DIRECTORY "${case_dir}"
   )
 
+  # Exit 77 = skipped: a MIP case on an LP-only solver (CLP) is skipped
+  # by run_gtopt.cmake, and its validate / compare steps follow.
+  set_tests_properties(e2e_${case_name}_solve PROPERTIES SKIP_RETURN_CODE 77)
+
   # Apply labels to solve test
   if(ARG_LABELS)
     set_tests_properties(e2e_${case_name}_solve PROPERTIES LABELS "${ARG_LABELS}")
@@ -118,7 +127,7 @@ function(add_e2e_case case_name system_json)
       --expected-dir ${expected_dir}
   )
   set_tests_properties(e2e_${case_name}_validate_solution
-    PROPERTIES DEPENDS e2e_${case_name}_solve
+    PROPERTIES DEPENDS e2e_${case_name}_solve SKIP_RETURN_CODE 77
   )
   if(ARG_LABELS)
     set_tests_properties(e2e_${case_name}_validate_solution
@@ -145,7 +154,7 @@ function(add_e2e_case case_name system_json)
         -P ${CMAKE_SCRIPTS_DIR}/compare_csv.cmake
     )
     set_tests_properties(e2e_${case_name}_compare_${test_suffix}
-      PROPERTIES DEPENDS e2e_${case_name}_solve
+      PROPERTIES DEPENDS e2e_${case_name}_solve SKIP_RETURN_CODE 77
     )
     if(ARG_LABELS)
       set_tests_properties(e2e_${case_name}_compare_${test_suffix}

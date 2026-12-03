@@ -17,14 +17,20 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <limits>
+#include <ranges>
 #include <span>
+#include <string>
+#include <string_view>
 #include <utility>
 
 #include <elf.h>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/sha256.hpp>
+#include <gtopt/solver_cfg.hpp>
 #include <link.h>
 #include <spdlog/spdlog.h>
+#include <sys/stat.h>
 
 namespace gtopt
 {
@@ -59,7 +65,10 @@ std::string to_hex(std::span<const unsigned char> bytes)
 std::string find_gnu_build_id(std::span<const unsigned char> notes,
                               std::size_t align)
 {
-  align = std::max<std::size_t>(align, 4);
+  // ELF notes are 4- or 8-byte aligned.  p_align comes from the file: a
+  // huge value made align_up() wrap around to an earlier offset, an
+  // endless loop on a crafted plugin (found by fuzz/fuzz_elf_identity).
+  align = align == 8 ? 8 : 4;
   std::size_t off = 0;
   while (off + sizeof(Elf64_Nhdr) <= notes.size()) {
     Elf64_Nhdr nh {};
@@ -87,8 +96,15 @@ bool read_at(std::ifstream& in,
              void* dst,
              std::size_t size)
 {
+  // An ELF offset past the streamoff range would turn negative.
+  if (std::cmp_greater(offset, std::numeric_limits<std::streamoff>::max())
+      || std::cmp_greater(size, std::numeric_limits<std::streamsize>::max()))
+  {
+    return false;
+  }
   in.clear();
   in.seekg(static_cast<std::streamoff>(offset));
+  // istream::read takes char*; dst is raw ELF struct storage.
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
   in.read(reinterpret_cast<char*>(dst), static_cast<std::streamsize>(size));
   return in.good() || std::cmp_equal(in.gcount(), size);
@@ -198,6 +214,7 @@ std::expected<ElfIdentity, std::string> read_elf_identity(
   std::optional<std::uint64_t> soname_off;
   std::optional<std::uint64_t> runpath_off;
   std::optional<std::uint64_t> rpath_off;
+  std::vector<std::uint64_t> needed_off;
   // Elf64_Dyn::d_un is a union by the ELF ABI: which member is valid
   // depends on d_tag, checked by the switch.
   // NOLINTBEGIN(cppcoreguidelines-pro-type-union-access)
@@ -221,6 +238,9 @@ std::expected<ElfIdentity, std::string> read_elf_identity(
       case DT_RPATH:
         rpath_off = d.d_un.d_val;
         break;
+      case DT_NEEDED:
+        needed_off.push_back(d.d_un.d_val);
+        break;
       default:
         break;
     }
@@ -233,18 +253,19 @@ std::expected<ElfIdentity, std::string> read_elf_identity(
       phdrs,
       [strtab_vaddr](const Elf64_Phdr& ph)
       {
+        // Wrap-safe: `p_vaddr + p_filesz` may overflow on hostile input.
         return ph.p_type == PT_LOAD && strtab_vaddr >= ph.p_vaddr
-            && strtab_vaddr < ph.p_vaddr + ph.p_filesz;
+            && strtab_vaddr - ph.p_vaddr < ph.p_filesz;
       });
   if (load_it == phdrs.end()) {
     return id;
   }
+  const auto delta = strtab_vaddr - load_it->p_vaddr;
+  if (delta > std::numeric_limits<std::uint64_t>::max() - load_it->p_offset) {
+    return id;  // the file offset would wrap
+  }
   std::string strtab(strsz, '\0');
-  if (!read_at(in,
-               strtab_vaddr - load_it->p_vaddr + load_it->p_offset,
-               strtab.data(),
-               strtab.size()))
-  {
+  if (!read_at(in, load_it->p_offset + delta, strtab.data(), strtab.size())) {
     return id;
   }
   const auto str_at = [&strtab](std::uint64_t off) -> std::string
@@ -252,10 +273,17 @@ std::expected<ElfIdentity, std::string> read_elf_identity(
     if (off >= strtab.size()) {
       return {};
     }
-    return {strtab.c_str() + off};  // NOLINT
+    // NUL-terminated string at `off`, bounded by the table itself.
+    const auto tail = std::string_view {strtab}.substr(off);
+    return std::string {tail.substr(0, tail.find('\0'))};
   };
   if (soname_off) {
     id.soname = str_at(*soname_off);
+  }
+  for (const auto off : needed_off) {
+    if (auto name = str_at(off); !name.empty()) {
+      id.needed.push_back(std::move(name));
+    }
   }
   if (runpath_off) {
     id.runpath = split_path_list(str_at(*runpath_off));
@@ -396,7 +424,6 @@ std::optional<PluginCheckMode> parse_plugin_check_mode(std::string_view text)
 
 std::optional<PluginCheckMode> plugin_check_mode_from_env()
 {
-  // NOLINTNEXTLINE(concurrency-mt-unsafe)
   const char* v = std::getenv(std::string(k_plugin_check_env).c_str());
   if (v == nullptr || *v == '\0') {
     return std::nullopt;
@@ -434,13 +461,19 @@ IntegrityDecision integrity_finding(std::string status,
                                     std::string message,
                                     const PluginIntegrityPolicy& policy)
 {
-  const bool refuse = policy.mode == PluginCheckMode::error;
-  message += refuse ? std::format(
-                          " {}; use --plugin-check=warning or "
-                          "GTOPT_PLUGIN_CHECK=warning to load it anyway).",
-                          k_plugin_refused_marker)
-                    : " Loading it anyway (use --plugin-check=error or "
-                      "GTOPT_PLUGIN_CHECK=error to refuse it).";
+  const bool refuse = policy.strict || policy.mode == PluginCheckMode::error;
+  if (policy.strict) {
+    message += std::format(
+        " {}; forced by plugin trust 'strict', which has no override).",
+        k_plugin_refused_marker);
+  } else {
+    message += refuse ? std::format(
+                            " {}; use --plugin-check=warning or "
+                            "GTOPT_PLUGIN_CHECK=warning to load it anyway).",
+                            k_plugin_refused_marker)
+                      : " Loading it anyway (use --plugin-check=error or "
+                        "GTOPT_PLUGIN_CHECK=error to refuse it).";
+  }
   return make(refuse ? IntegrityVerdict::refuse : IntegrityVerdict::warn,
               std::move(status),
               std::move(message));
@@ -586,6 +619,17 @@ IntegrityDecision overridable_finding(std::string_view solver,
                                       bool identity = true)
 {
   const auto env = solver_allow_unpinned_env(solver);
+  if (policy.strict) {
+    // Production mode: no override, not even an explicit one.
+    message += std::format(
+        " {}; forced by plugin trust 'strict', which ignores ${} and "
+        "-D{}=ON).",
+        k_plugin_refused_marker,
+        env,
+        env);
+    return make(
+        IntegrityVerdict::refuse, std::move(status), std::move(message));
+  }
   std::string reason;
   if (overrides.env_allow_unpinned) {
     reason = std::format("${} is set", env);
@@ -627,7 +671,6 @@ std::optional<bool> parse_env_flag(std::string_view text)
 bool solver_allow_unpinned_from_env(std::string_view solver)
 {
   const auto name = solver_allow_unpinned_env(solver);
-  // NOLINTNEXTLINE(concurrency-mt-unsafe)
   const char* v = std::getenv(name.c_str());
   if (v == nullptr) {
     return false;
@@ -723,17 +766,7 @@ const LinkedLibraryRecord* match_linked_library(
 
 std::string sha256_file(const std::filesystem::path& path)
 {
-  std::error_code ec;
-  const auto size = std::filesystem::file_size(path, ec);
-  if (ec) {
-    return {};
-  }
-  std::ifstream in(path, std::ios::binary);
-  std::string data(size, '\0');
-  if (!in || !in.read(data.data(), static_cast<std::streamsize>(size))) {
-    return {};
-  }
-  return sha256_hex(data);
+  return sha256_file_hex(path).value_or(std::string {});
 }
 
 IntegrityDecision check_solver_library_identity(
@@ -817,6 +850,11 @@ IntegrityDecision check_solver_library_identity(
     // be copied into a different file; the content hash cannot.
     if (loaded.sha256 == expected->sha256) {
       return make(IntegrityVerdict::ok, "verified, sha256 verified", {});
+    }
+    if (loaded.sha256.empty() && loaded.sha256_skipped) {
+      return make(IntegrityVerdict::ok,
+                  "verified (build-id; sha256 skipped: security checks light)",
+                  {});
     }
     const bool unread = loaded.sha256.empty();
     return overridable_finding(
@@ -940,6 +978,192 @@ std::string describe_solver_library(const SolverLibraryReport& lib)
     out += std::format(" -- SHADOWS RUNPATH {}", lib.runpath_library.string());
   }
   return out;
+}
+
+// ── Plugin trust ────────────────────────────────────────────────────────
+
+std::optional<PluginTrustMode> parse_plugin_trust_mode(std::string_view text)
+{
+  std::string lower;
+  lower.reserve(text.size());
+  for (const char c : text) {
+    lower.push_back(
+        static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+  }
+  if (lower == "standard" || lower == "default") {
+    return PluginTrustMode::standard;
+  }
+  if (lower == "strict") {
+    return PluginTrustMode::strict;
+  }
+  return std::nullopt;
+}
+
+std::string strict_trust_error(const std::vector<std::string>& failures)
+{
+  if (failures.empty()) {
+    return {};
+  }
+  std::string out = std::format(
+      "{} the solver plugins: {} plugin check{} failed.  Every check is "
+      "fatal in strict mode (no fallback to another solver, no "
+      "--plugin-check=warning, GTOPT_<SOLVER>_ALLOW_UNPINNED or "
+      "GTOPT_SOLVER_FALLBACK_ON_REFUSED override):",
+      k_strict_trust_error_marker,
+      failures.size(),
+      failures.size() == 1 ? "" : "s");
+  for (const auto& f : failures) {
+    out += std::format("\n  - {}", f);
+  }
+  out +=
+      "\nFix the plugin installation (owner, permissions, allow-list, "
+      "build) or run with --plugin-trust standard.";
+  return out;
+}
+
+PluginTrustMode plugin_trust_mode_from_env()
+{
+  const auto* env = std::getenv(std::string {k_plugin_trust_env}.c_str());
+  if (env == nullptr || *env == '\0') {
+    return k_default_plugin_trust_mode;
+  }
+  if (const auto mode = parse_plugin_trust_mode(env)) {
+    return *mode;
+  }
+  spdlog::warn("${}='{}' is not 'standard' or 'strict'; using 'strict'",
+               k_plugin_trust_env,
+               env);
+  return PluginTrustMode::strict;
+}
+
+std::filesystem::path pinned_plugin_directory(
+    const std::filesystem::path& exe_dir)
+{
+  if (!k_plugin_pinned_dir.empty()) {
+    return std::filesystem::path {k_plugin_pinned_dir};
+  }
+  if (exe_dir.empty()) {
+    return {};
+  }
+  return (exe_dir / ".." / "lib" / "gtopt" / "plugins").lexically_normal();
+}
+
+std::string plugin_ownership_problem(const std::filesystem::path& path,
+                                     unsigned euid)
+{
+  const auto problem = [euid](const std::filesystem::path& p,
+                              std::string_view what) -> std::string
+  {
+    struct stat st {};
+    if (::stat(p.c_str(), &st) != 0) {
+      return std::format("cannot stat its {} '{}'", what, p.string());
+    }
+    if (st.st_uid != 0 && st.st_uid != euid) {
+      return std::format(
+          "its {} '{}' is owned by uid {}, not by root or the user gtopt "
+          "runs as (uid {})",
+          what,
+          p.string(),
+          st.st_uid,
+          euid);
+    }
+    if ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+      return std::format("its {} '{}' is writable by {}",
+                         what,
+                         p.string(),
+                         (st.st_mode & S_IWOTH) != 0 ? "others" : "its group");
+    }
+    return {};
+  };
+  if (auto why = problem(path, "file"); !why.empty()) {
+    return why;
+  }
+  auto dir = path.parent_path();
+  if (dir.empty()) {
+    dir = ".";
+  }
+  return problem(dir, "directory");
+}
+
+std::expected<std::vector<PluginAllowEntry>, std::string>
+parse_plugin_allowlist(std::string_view text)
+{
+  std::vector<PluginAllowEntry> out;
+  std::size_t line_no = 0;
+  constexpr std::string_view ws = " \t\r";
+  constexpr std::size_t sha256_hex_len = 64;
+  for (auto part : text | std::views::split('\n')) {
+    ++line_no;
+    std::string_view line {part.begin(), part.end()};
+    const auto b = line.find_first_not_of(ws);
+    if (b == std::string_view::npos || line[b] == '#') {
+      continue;
+    }
+    line.remove_prefix(b);
+    const auto hash_end = line.find_first_of(ws);
+    const auto hash = line.substr(0, hash_end);
+    if (hash.size() != sha256_hex_len
+        || !std::ranges::all_of(
+            hash,
+            [](char c)
+            { return std::isxdigit(static_cast<unsigned char>(c)); }))
+    {
+      return std::unexpected(std::format(
+          "plugin allow-list line {}: '{}' is not a SHA-256 hex digest",
+          line_no,
+          hash));
+    }
+    PluginAllowEntry e;
+    for (const char c : hash) {
+      e.sha256.push_back(
+          static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    if (hash_end != std::string_view::npos) {
+      auto name = line.substr(hash_end);
+      const auto nb = name.find_first_not_of(ws);
+      if (nb != std::string_view::npos) {
+        name = name.substr(nb, name.find_last_not_of(ws) - nb + 1);
+        if (name.starts_with('*')) {
+          name.remove_prefix(1);
+        }
+        e.file_name = std::filesystem::path {name}.filename().string();
+      }
+    }
+    out.push_back(std::move(e));
+  }
+  return out;
+}
+
+IntegrityDecision check_plugin_allowlist(
+    const std::filesystem::path& plugin_path,
+    std::string_view sha256,
+    const std::vector<PluginAllowEntry>& allowlist)
+{
+  const auto file_name = plugin_path.filename().string();
+  const bool listed = !sha256.empty()
+      && std::ranges::any_of(
+          allowlist,
+          [&](const PluginAllowEntry& e)
+          {
+            return e.sha256 == sha256
+                && (e.file_name.empty() || e.file_name == file_name);
+          });
+  if (listed) {
+    return {.verdict = IntegrityVerdict::ok, .status = "allow-listed"};
+  }
+  return {
+      .verdict = IntegrityVerdict::refuse,
+      .status = "NOT ALLOW-LISTED",
+      .message = std::format(
+          "Refusing to load plugin {}: its SHA-256 {} is not in the plugin "
+          "allow-list (${}); add `{}  {}` to the list if this plugin is "
+          "trusted",
+          plugin_path.string(),
+          sha256.empty() ? std::string_view {"(unreadable)"} : sha256,
+          k_plugin_allowlist_env,
+          sha256,
+          file_name),
+  };
 }
 
 }  // namespace gtopt

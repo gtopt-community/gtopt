@@ -7,6 +7,11 @@ cmake_minimum_required(VERSION 3.14)
 #         -DWORKING_DIR=<path> -P run_gtopt.cmake
 #
 # Creates the output directory, runs the gtopt binary, and checks the exit code.
+# Exits 77 (skipped) when the case is a MIP and the solver is LP-only.
+
+# Marker of a skipped case (see the LP-only check below); compare_csv.cmake
+# and tools/validate_solution.py look for the same name.
+set(GTOPT_E2E_SKIP_MARKER "e2e_skipped_lp_only.txt")
 
 if(NOT EXISTS "${GTOPT_BINARY}")
   message(FATAL_ERROR "gtopt binary does not exist: ${GTOPT_BINARY}")
@@ -58,6 +63,39 @@ execute_process(
 )
 
 if(NOT exit_code EQUAL 0)
+  # `--quiet` turns every log level off, so a failed run left neither the
+  # reason nor the LP-only refusal below in stdout / stderr.  Run it once
+  # more with the log on (failures only; a refused MIP stops at load).
+  # Only its log is used: the test fails on the first exit code, so a
+  # flaky failure is not hidden by a passing second run.
+  execute_process(
+    COMMAND "${GTOPT_BINARY}"
+      "${INPUT_FILE}"
+      --output-directory "${OUTPUT_DIR}"
+      --write-out all
+      --set solver_options.deterministic_parallel=true
+    WORKING_DIRECTORY "${WORKING_DIR}"
+    RESULT_VARIABLE _diag_exit_code
+    OUTPUT_VARIABLE stdout
+    ERROR_VARIABLE stderr
+  )
+endif()
+
+if(NOT exit_code EQUAL 0)
+  # A MIP case on an LP-only solver (CLP): gtopt refuses to relax the
+  # integers and says so (LinearInterface::load_flat).  That is not a
+  # failure of the case -- skip it (exit 77, SKIP_RETURN_CODE of the
+  # e2e tests) and leave a marker so the validate / compare steps of the
+  # same case skip too instead of failing on the missing output.
+  string(FIND "${stdout}${stderr}" "is LP-only but the problem has" _lp_only)
+  if(NOT _lp_only EQUAL -1)
+    file(WRITE "${OUTPUT_DIR}/${GTOPT_E2E_SKIP_MARKER}"
+      "MIP case: the LP-only solver cannot solve it\n")
+    message(STATUS
+      "SKIPPED: MIP case on an LP-only solver (pick a MIP-capable "
+      "solver, e.g. GTOPT_SOLVER=highs, to run it)")
+    cmake_language(EXIT 77)
+  endif()
   message(FATAL_ERROR
     "gtopt exited with code ${exit_code}\n"
     "stdout: ${stdout}\n"

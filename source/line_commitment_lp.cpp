@@ -35,6 +35,8 @@ LineCommitmentLP::LineCommitmentLP(const LineCommitment& lc,
     , line_index_(ic.element_index(line_sid()))
     , fixed_status_(
           ic, Element::class_name, id(), std::move(object().fixed_status))
+    , status_cost_(
+          ic, Element::class_name, id(), std::move(object().status_cost))
 {
 }
 
@@ -47,6 +49,12 @@ namespace
 ///   * ``flowp_cols_at`` / ``flown_cols_at`` — split flow path (``none``
 ///     / ``linear`` / ``piecewise`` / ``bidirectional``)
 ///   * ``flows_cols_at`` — single signed flow (``tangent_signed_flow``)
+///
+/// ``line_losses_mode = none`` (``add_none``) registers ONE signed column
+/// under ``flowp`` (lower bound ``-tmax_ba``, no ``flown``).  It is
+/// reported as the signed column ``fs`` so the reverse gating row stamps
+/// ``-f``; read as a forward-only ``fp`` the reverse direction would stay
+/// open with ``u = 0``.
 struct FlowCols
 {
   std::optional<ColIndex> fp;  ///< Forward (A→B) flow column.
@@ -57,7 +65,8 @@ struct FlowCols
 [[nodiscard]] FlowCols resolve_flow_cols(const LineLP& line_lp,
                                          const ScenarioLP& scenario,
                                          const StageLP& stage,
-                                         BlockUid buid)
+                                         BlockUid buid,
+                                         const LinearProblem& lp)
 {
   FlowCols out;
 
@@ -72,6 +81,10 @@ struct FlowCols
   const auto& fs_map = line_lp.flows_cols_at(scenario, stage);
   if (const auto it = fs_map.find(buid); it != fs_map.end()) {
     out.fs = it->second;
+  }
+  if (out.fp && !out.fn && !out.fs && lp.get_col_lowb(*out.fp) < 0.0) {
+    out.fs = out.fp;
+    out.fp.reset();
   }
   return out;
 }
@@ -110,8 +123,8 @@ bool LineCommitmentLP::add_to_lp(SystemContext& sc,
   const auto cuid = uid();
 
   const auto& lc = line_commitment();
-  const auto is_relax = lc.relax.value_or(false)
-      || sc.simulation().phases()[stage.phase_index()].is_continuous();
+  const auto is_relax =
+      lc.relax.value_or(false) || sc.simulation().phase_is_continuous(stage);
   const auto is_must_run = lc.must_run.value_or(false);
 
   const auto st_key = std::tuple {scenario.uid(), stage.uid()};
@@ -158,7 +171,7 @@ bool LineCommitmentLP::add_to_lp(SystemContext& sc,
     //     ``test_line_losses_commitment_leak.cpp``).  Warn loudly
     //     instead of silently discarding the operator's breaker
     //     instruction.
-    const auto flow = resolve_flow_cols(line_lp, scenario, stage, buid);
+    const auto flow = resolve_flow_cols(line_lp, scenario, stage, buid, lp);
     if (!flow.fp && !flow.fn && !flow.fs) {
       const auto& segp = line_lp.flowp_seg_cols_at(scenario, stage);
       const auto& segn = line_lp.flown_seg_cols_at(scenario, stage);
@@ -251,6 +264,16 @@ bool LineCommitmentLP::add_to_lp(SystemContext& sc,
       u_lowb = u_uppb = (init >= 0.5) ? 1.0 : 0.0;
     }
 
+    // Energised-hour cost (PSPS ignition-risk price): ``status_cost``
+    // [$/h] charged on every hour the breaker stays closed, weighted by
+    // the block duration, scenario probability and stage discount like
+    // any energy cost.  Unset / 0 ⇒ exactly 0 (LP byte-identical).
+    const auto status_cost =
+        status_cost_.at(scenario.uid(), stage.uid(), buid).value_or(0.0);
+    const auto u_cost = status_cost != 0.0
+        ? CostHelper::block_ecost(scenario, stage, block, status_cost)
+        : 0.0;
+
     // Create binary status variable u_l.  IntegerScope::Block matches
     // the per-block grouping of a block-formulation Commitment.
     const auto u_domain =
@@ -268,7 +291,7 @@ bool LineCommitmentLP::add_to_lp(SystemContext& sc,
                            SparseCol {
                                .lowb = u_lowb,
                                .uppb = u_uppb,
-                               .cost = 0.0,
+                               .cost = u_cost,
                                // pin scale on all three commitment
                                // vars (status u + startup v + shutdown
                                // w), not just the integer one — u is
@@ -417,7 +440,10 @@ bool LineCommitmentLP::add_to_lp(SystemContext& sc,
     // Default big-M = ``2·θ_max + |φ_rad|`` (Fisher 2008 baseline,
     // refined for the φ shift).  Per-line ``LineCommitment.kvl_big_m``
     // overrides — the v1 iterative-tightening pre-solve (Pineda 2024)
-    // writes back into that override field.
+    // writes back into that override field.  Under ``kvl_big_m_mode =
+    // shortest_path`` (default) ``tighten_kvl_big_m`` later lowers the
+    // default M to the existing-path bound (Binato 2001) once every
+    // line is in the LP.
     //
     // **Derivation note** (review P1-2): Issue #509 §"Big-M source"
     // states ``M_l = |b_eff| · (θ_max − θ_min)`` for the canonical
@@ -472,13 +498,20 @@ bool LineCommitmentLP::add_to_lp(SystemContext& sc,
             .lowb = -big_m + rhs_eq,
             .uppb = SparseRow::DblMax,
             .cmap = std::move(coeffs_copy),
+            .post_scale = original.post_scale,  // kvl_row_scale parity
             .class_name = cname,
             .constraint_name = KvlMinusName,
             .variable_uid = cuid,
             .context = ctx,
         };
         lower_row[ucol] = -big_m;
-        [[maybe_unused]] auto lower_idx = lp.add_row(std::move(lower_row));
+        const auto lower_idx = lp.add_row(std::move(lower_row));
+        if (big_m_override <= 0.0) {
+          // Default M: `tighten_kvl_big_m` may lower it to the
+          // existing-path bound once every line is in the LP.
+          kvl_upper_rows_[st_key][buid] = trow_it->second;
+          kvl_lower_rows_[st_key][buid] = lower_idx;
+        }
       }
     }
   }
@@ -1135,6 +1168,41 @@ bool LineCommitmentLP::add_to_output(OutputContext& out) const
   out.add_row_dual(cname, WarmWindowName, pid, warm_window_rows_);
 
   return true;
+}
+
+void LineCommitmentLP::tighten_kvl_big_m(const ScenarioLP& scenario,
+                                         const StageLP& stage,
+                                         LinearProblem& lp,
+                                         double path_m) const
+{
+  if (!std::isfinite(path_m) || path_m <= 0.0) {
+    return;
+  }
+  const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+  const auto up_it = kvl_upper_rows_.find(st_key);
+  const auto lo_it = kvl_lower_rows_.find(st_key);
+  if (up_it == kvl_upper_rows_.end() || lo_it == kvl_lower_rows_.end()) {
+    return;
+  }
+  for (const auto& [buid, upper_idx] : up_it->second) {
+    const auto lower_it = lo_it->second.find(buid);
+    const auto ucol = lookup_status_col(scenario, stage, buid);
+    if (lower_it == lo_it->second.end() || !ucol) {
+      continue;
+    }
+    auto& upper = lp.row_at(upper_idx);
+    const double old_m = upper.get_coeff(*ucol);
+    if (!(path_m < old_m)) {
+      continue;
+    }
+    // upper: LHS + M·u ≤ M + rhs   lower: LHS − M·u ≥ −M + rhs
+    const double rhs = upper.uppb - old_m;
+    upper[*ucol] = path_m;
+    upper.uppb = path_m + rhs;
+    auto& lower = lp.row_at(lower_it->second);
+    lower[*ucol] = -path_m;
+    lower.lowb = -path_m + rhs;
+  }
 }
 
 }  // namespace gtopt

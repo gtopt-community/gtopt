@@ -183,8 +183,7 @@ void InertiaZoneLP::add_credits(const SystemContext& sc,
   if (credits_.empty() || rows_it == rr.requirement_rows.end()) {
     return;
   }
-  const bool continuous_phase =
-      sc.simulation().phases()[stage.phase_index()].is_continuous();
+  const bool continuous_phase = sc.simulation().phase_is_continuous(stage);
 
   // Status column of a generator at one block; nullopt when the unit has
   // no commitment here.
@@ -192,7 +191,8 @@ void InertiaZoneLP::add_credits(const SystemContext& sc,
                               BlockUid buid) -> std::optional<ColIndex>
   {
     for (const auto& cm : sc.elements<CommitmentLP>()) {
-      if (sc.element_index(cm.generator_sid()) != gi) {
+      if (!cm.targets_generator() || sc.element_index(cm.generator_sid()) != gi)
+      {
         continue;
       }
       if (auto ucol = cm.lookup_status_col(scenario, stage, buid)) {
@@ -270,10 +270,13 @@ void InertiaZoneLP::check_credit_generators(const SystemContext& sc,
   // result).  strict / debug: abort; normal: warn once and drop the term.
   const auto has_commitment = [&](const ElementIndex<GeneratorLP>& gi)
   {
-    return std::ranges::any_of(
-        sc.elements<CommitmentLP>(),
-        [&](const auto& cm)
-        { return sc.element_index(cm.generator_sid()) == gi; });
+    return std::ranges::any_of(sc.elements<CommitmentLP>(),
+                               [&](const auto& cm)
+                               {
+                                 return cm.targets_generator()
+                                     && sc.element_index(cm.generator_sid())
+                                     == gi;
+                               });
   };
 
   const auto mode = sc.options().constraint_mode();

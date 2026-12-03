@@ -158,6 +158,10 @@ _RUN_CLASSES = frozenset(
 _TERM_RE = re.compile(r"^([A-Za-z]*)(\d+)(?:-(\d+))?$")
 
 
+#: Last index of each timeslice letter's cycle (wrap point of ``lo > hi``).
+_TIMESLICE_CYCLE: dict[str, int] = {"M": 12, "H": 24, "W": 7, "D": 31}
+
+
 def timeslice_matcher(pattern: str) -> Callable[[datetime, int], bool] | None:
     """Compile a PLEXOS timeslice pattern into ``f(day, period) -> bool``.
 
@@ -189,7 +193,14 @@ def timeslice_matcher(pattern: str) -> Callable[[datetime, int], bool] | None:
         kind = letter
         lo = int(m.group(2))
         hi = int(m.group(3)) if m.group(3) else lo
-        sets.setdefault(letter, set()).update(range(lo, hi + 1))
+        if lo <= hi:
+            sets.setdefault(letter, set()).update(range(lo, hi + 1))
+        else:
+            # Wrapping range (``H22-6`` = 22..24 then 1..6): wrap at the
+            # cycle end instead of yielding an empty set.
+            top = _TIMESLICE_CYCLE[letter]
+            sets.setdefault(letter, set()).update(range(lo, top + 1))
+            sets[letter].update(range(1, hi + 1))
     if not sets:
         return None
 
@@ -421,6 +432,10 @@ class MaterialiseReport:
     n_days: int = 0
     sample: int = 1
     data_files: dict[str, str] = field(default_factory=dict)
+    #: ``{class: {object: [data file names]}}`` -- the Data Files each
+    #: object's values were read from (directly or through a Variable),
+    #: so descriptions / provenance can name the real source files.
+    object_data_files: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     csv_written: dict[str, int] = field(default_factory=dict)
     rows_kept: int = 0
     rows_dropped_scenario: int = 0
@@ -439,6 +454,7 @@ class MaterialiseReport:
             "n_days": self.n_days,
             "sample": self.sample,
             "data_files": self.data_files,
+            "object_data_files": self.object_data_files,
             "csv_written": self.csv_written,
             "rows_kept": self.rows_kept,
             "rows_dropped_scenario": self.rows_dropped_scenario,
@@ -585,6 +601,9 @@ class _Resolver:
             self.by_obj_prop[(mid, db.prop_name[pid])].append(band)
             self.index[(mid, db.prop_name[pid], band)] = rows
         self._files: dict[int, _DataFile | None] = {}
+        #: object whose value is being evaluated (Variables and Data Files
+        #: read on its behalf are attributed to it)
+        self._owner: int | None = None
 
     # -- generic -------------------------------------------------------
     def rows(self, mid: int, prop: str, band: int = 1) -> list[_Row]:
@@ -611,12 +630,27 @@ class _Resolver:
         return self.row_value(row, ts, period)
 
     def row_value(self, row: _Row, ts: datetime, period: int) -> float:
+        if not row.exprs:
+            return row.value
+        outer = self._owner is None
+        if outer:
+            mem = self.db.mem.get(row.membership_id)
+            self._owner = mem[2] if mem is not None else None
+        try:
+            return self._apply_exprs(row, ts, period)
+        finally:
+            if outer:
+                self._owner = None
+
+    def _apply_exprs(self, row: _Row, ts: datetime, period: int) -> float:
         val = row.value
         for oid, action in row.exprs:
             cls = self.db.cls_of(oid)
             operand: float | None
             if cls == "Data File":
                 operand = self.data_file_value(oid, ts, period)
+                if operand is not None:
+                    self._attribute(oid)
             elif cls == "Variable":
                 operand = self.variable_value(oid, ts, period)
             else:
@@ -670,6 +704,18 @@ class _Resolver:
                     self.report.data_files[self.db.obj_name[oid]] = path.name
         self._files[oid] = df
         return df
+
+    def _attribute(self, data_file_oid: int) -> None:
+        """Record that the current owner object read ``data_file_oid``."""
+        owner = self._owner
+        fname = self.report.data_files.get(self.db.obj_name[data_file_oid])
+        if owner is None or fname is None:
+            return
+        names = self.report.object_data_files.setdefault(
+            self.db.cls_of(owner), {}
+        ).setdefault(self.db.obj_name[owner], [])
+        if fname not in names:
+            names.append(fname)
 
     def data_file_value(self, oid: int, ts: datetime, period: int) -> float | None:
         """Data File value at the hour (sample column); ``None`` if unread."""

@@ -1,0 +1,1 @@
+state(reservoir("R1").efin) - reservoir('R1').eini >= 0

@@ -6,7 +6,7 @@
  *            see LICENSING.md
  *
  * Tests:
- *  1. SceneIterationTracker unit tests (report, query, ring buffer)
+ *  1. SceneIterationTracker unit tests (report, query, release)
  *  2. Async spread observability (scenes run at different iterations)
  *  3. Spread limiting (max_async_spread=1 bounds the gap)
  *  4. Convergence correctness (async vs sync produce similar results)
@@ -95,31 +95,48 @@ TEST_CASE("SceneIterationTracker - report and query")  // NOLINT
   }
 }
 
-TEST_CASE("SceneIterationTracker - ring buffer depth")  // NOLINT
+TEST_CASE(  // NOLINT
+    "SceneIterationTracker - bounds are kept until released")
 {
-  // max_spread=1 → ring buffer depth = 1 + 2 = 3
-  SceneIterationTracker tracker(1, /*max_spread=*/1);
+  // A scene far ahead of the slowest one (more than max_spread) must not
+  // lose the bounds of iterations that are not aggregated yet.  The old
+  // ring buffer (depth max_spread + 2) evicted them, so the aggregate of
+  // iteration 0 saw scene 1 as an empty, infeasible entry.
+  SceneIterationTracker tracker(2, /*max_spread=*/1);
+  const auto s0 = first_scene_index();
+  const auto s1 = next(s0);
 
-  // Report 5 iterations for scene 0
-  for (int i = 0; i < 5; ++i) {
+  for (int i = 0; i < 8; ++i) {
     tracker.report_complete(
-        first_scene_index(), IterationIndex {i}, 100.0 + i, 80.0 + i, true);
+        s1, IterationIndex {i}, 100.0 + i, 80.0 + i, /*feasible=*/true);
   }
+  CHECK_FALSE(tracker.all_complete(IterationIndex {0}));
+  CHECK(tracker.held_bounds() == 8);
 
-  // Only recent iterations should be retrievable
-  // Iteration 4 (most recent) should always be present
-  auto bounds4 = tracker.bounds_for_iteration(IterationIndex {4});
-  REQUIRE(bounds4.size() == 1);
-  CHECK(bounds4[0].upper_bound == doctest::Approx(104.0));
+  tracker.report_complete(s0, IterationIndex {0}, 50.0, 40.0, true);
+  REQUIRE(tracker.all_complete(IterationIndex {0}));
+  const auto b0 = tracker.bounds_for_iteration(IterationIndex {0});
+  REQUIRE(b0.size() == 2);
+  CHECK(b0[0].upper_bound == doctest::Approx(50.0));
+  CHECK(b0[0].lower_bound == doctest::Approx(40.0));
+  CHECK(b0[1].feasible);
+  CHECK(b0[1].upper_bound == doctest::Approx(100.0));
+  CHECK(b0[1].lower_bound == doctest::Approx(80.0));
 
-  // Iteration 3 should also be present (within ring buffer depth 3)
-  auto bounds3 = tracker.bounds_for_iteration(IterationIndex {3});
-  CHECK(bounds3[0].upper_bound == doctest::Approx(103.0));
+  // Releasing the aggregated iteration drops exactly its entries.
+  tracker.release_through(IterationIndex {0});
+  CHECK(tracker.held_bounds() == 7);
+  CHECK_FALSE(tracker.all_complete(IterationIndex {0}));
 
-  // Iteration 0 should have been evicted (depth 3 keeps only iters 2,3,4)
-  auto bounds0 = tracker.bounds_for_iteration(IterationIndex {0});
-  // When not found, returns default SceneBounds with upper_bound=0
-  CHECK(bounds0[0].upper_bound == doctest::Approx(0.0));
+  // Later iterations of the fast scene are still there.
+  tracker.report_complete(s0, IterationIndex {1}, 51.0, 41.0, true);
+  REQUIRE(tracker.all_complete(IterationIndex {1}));
+  const auto b1 = tracker.bounds_for_iteration(IterationIndex {1});
+  CHECK(b1[1].upper_bound == doctest::Approx(101.0));
+
+  // Releasing past every reported iteration empties the history.
+  tracker.release_through(IterationIndex {7});
+  CHECK(tracker.held_bounds() == 0);
 }
 
 TEST_CASE("SceneIterationTracker - multiple iterations with spread")  // NOLINT

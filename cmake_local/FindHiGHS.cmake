@@ -52,6 +52,29 @@ set(HIGHS_ROOT_DIR
     CACHE PATH "HiGHS installation prefix"
 )
 
+# find_path / find_library never search again once their cache entry is
+# set.  Re-search when the cached hit is gone (a HiGHS prefix removed
+# after an upgrade: the build then failed at link time with "libhighs.so
+# ... missing" and, with no HConfig.h to read, the pin check in
+# plugins/CMakeLists.txt was skipped) or when HIGHS_ROOT_DIR changed
+# since the cached paths were found.  (An explicit -DHIGHS_LIBRARY /
+# -DHIGHS_INCLUDE_DIR that exists is kept on the first configure.)
+if(DEFINED _GTOPT_HIGHS_FOUND_ROOT
+   AND NOT _GTOPT_HIGHS_FOUND_ROOT STREQUAL HIGHS_ROOT_DIR)
+  unset(HIGHS_INCLUDE_DIR CACHE)
+  unset(HIGHS_LIBRARY CACHE)
+endif()
+if(HIGHS_INCLUDE_DIR AND NOT EXISTS "${HIGHS_INCLUDE_DIR}/Highs.h")
+  unset(HIGHS_INCLUDE_DIR CACHE)
+endif()
+if(HIGHS_LIBRARY AND NOT EXISTS "${HIGHS_LIBRARY}")
+  unset(HIGHS_LIBRARY CACHE)
+endif()
+set(_GTOPT_HIGHS_FOUND_ROOT
+    "${HIGHS_ROOT_DIR}"
+    CACHE INTERNAL "HIGHS_ROOT_DIR the cached HiGHS paths were found with"
+)
+
 find_path(
   HIGHS_INCLUDE_DIR Highs.h
   HINTS ${HIGHS_ROOT_DIR}/include/highs ${HIGHS_ROOT_DIR}/include

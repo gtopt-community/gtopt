@@ -23,7 +23,7 @@
 #include <vector>
 
 #include <doctest/doctest.h>
-#include <gtopt/array_index_traits.hpp>
+#include <gtopt/csv_table_writer.hpp>
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/lp_matrix_enums.hpp>
 #include <gtopt/planning_lp.hpp>
@@ -317,7 +317,7 @@ auto solve_ieee9b_eq(gtopt::LpEquilibrationMethod method,
                             int count) -> std::vector<double>
   {
     std::vector<double> out(static_cast<std::size_t>(count), 0.0);
-    auto tbl = csv_read_table(path);
+    auto tbl = read_csv_output_table(path);
     if (!tbl.has_value()) {
       return out;
     }

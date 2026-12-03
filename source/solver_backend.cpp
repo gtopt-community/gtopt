@@ -25,8 +25,12 @@ bool test_force_fix_duals_bail() noexcept
   // on the first fix pass of the process, breaking tests that scope the
   // variable with setenv/unsetenv.  The read is on a cold path (once
   // per MIP dual-recovery pass), so the getenv cost is irrelevant.
+#ifdef GTOPT_TEST_HOOKS
   const char* const v = std::getenv("GTOPT_TEST_FORCE_SOS_BAIL");
   return v != nullptr && v[0] == '1';
+#else
+  return false;  // test hooks compiled out (GTOPT_TEST_HOOKS, Release)
+#endif
 }
 
 }  // namespace gtopt

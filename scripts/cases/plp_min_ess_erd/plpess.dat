@@ -1,0 +1,5 @@
+# Archivo de caracteristicas de ess (plpess.dat)
+# Numero de ess
+ 1
+# CenNom          nd     nc     mloss[%]  Emax    DCMax  [DCMod CenPC]
+  HydroERD_ERD    1.000  1.000  0.0       120.0   100.0   2     HydroERD

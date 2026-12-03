@@ -40,7 +40,7 @@ implementation.
 The user surveyed Sienna's 228-case catalog and picked the three
 highest-marginal-coverage **non-emission** ports for gtopt — the
 emission territory is already covered by sister ports
-`nrel118_to_gtopt/` and `rts_gmlc_to_gtopt/`. Each variant exercises an
+`nrel2gtopt/` and `rtsgmlc2gtopt/`. Each variant exercises an
 **orthogonal pillar** of gtopt that previously lacked a peer-reviewed
 reference benchmark:
 
@@ -219,8 +219,8 @@ here so future ports avoid the same potholes:
 
 ## Related work
 
-- Sister ports `scripts/nrel118_to_gtopt/` (NREL-118 with IPCC factors)
-  and `scripts/rts_gmlc_to_gtopt/` (RTS-GMLC with per-gen native
+- Sister ports `scripts/nrel2gtopt/` (NREL-118 with IPCC factors)
+  and `scripts/rtsgmlc2gtopt/` (RTS-GMLC with per-gen native
   multi-pollutant CO₂) cover the emissions axis.
 - `integration_test/data/README.md` documents the data provenance and
   how the cached archives are built.

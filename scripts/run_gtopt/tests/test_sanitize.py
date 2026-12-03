@@ -5,7 +5,9 @@ import json
 import logging
 from pathlib import Path
 
-from run_gtopt._sanitize import sanitize_json
+import pytest
+
+from run_gtopt._sanitize import certified_overrides, is_certified_case, sanitize_json
 
 
 def _write_plan(path: Path, opts: dict | None = None) -> Path:
@@ -912,3 +914,56 @@ def test_compression_csv_compatible_codec_applied(tmp_path: Path):
 def test_compression_same_codec_no_change(tmp_path: Path):
     p = _write_plan(tmp_path / "plan.json", {"output_compression": "zstd"})
     assert sanitize_json(p, compression="zstd") == p
+
+
+# ── Certified cases ──────────────────────────────────────────────
+
+
+def test_is_certified_case(tmp_path: Path) -> None:
+    js = tmp_path / "c.json"
+    js.write_text('{"options": {}}', encoding="utf-8")
+    assert not is_certified_case(js)
+    js.write_text(
+        '{"options": {"integrity_options": {"case_credential": "x.cred.json"}}}',
+        encoding="utf-8",
+    )
+    assert is_certified_case(js)
+    js.write_text("{", encoding="utf-8")
+    assert not is_certified_case(js)
+    (tmp_path / "gtopt_case.cred.json").write_text("{}", encoding="utf-8")
+    assert is_certified_case(js)
+
+
+def test_certified_overrides(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    js = tmp_path / "c.json"
+    original = json.dumps(
+        {
+            "options": {
+                "scale_objective": -1,
+                "input_directory": "data",
+                "output_compression": "zstd",
+                "solver_options": {"threads": 2},
+            }
+        }
+    )
+    js.write_text(original, encoding="utf-8")
+    with caplog.at_level("WARNING"):
+        sets = certified_overrides(js, compression="lz4", threads=4)
+    assert sets == [
+        "--set",
+        "output_compression=lz4",
+        "--set",
+        "solver_options.threads=4",
+    ]
+    assert "not auto-fixed" in caplog.text
+    # The certified bytes are never touched, and no copy is written.
+    assert js.read_text(encoding="utf-8") == original
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["c.json"]
+    # Same values: nothing to override.
+    assert certified_overrides(js, compression="zstd", threads=2) == []
+    assert certified_overrides(js) == []
+    # CSV output keeps its own codec.
+    js.write_text('{"options": {"output_format": "csv"}}', encoding="utf-8")
+    assert certified_overrides(js, compression="lz4") == []
+    js.write_text("{", encoding="utf-8")
+    assert certified_overrides(js) is None

@@ -79,7 +79,7 @@ def test_git_revision_outside_git(monkeypatch: pytest.MonkeyPatch) -> None:
         raise OSError("no git")
 
     monkeypatch.setattr(subprocess, "run", boom)
-    assert exp._git_revision() is None
+    assert exp.git_revision() is None
 
 
 def test_write_expansion_case_skips_empty_schedules(tmp_path: Path) -> None:

@@ -379,6 +379,47 @@ TEST_CASE("sanity - zero-capacity units with commitment or pmin")  // NOLINT
   }
 }
 
+TEST_CASE("sanity - negative generator pmin is reported")  // NOLINT
+{
+  auto p = make_base();
+  p.system.generator_array = {
+      {
+          .uid = Uid {1},
+          .name = "feeder_source",
+          .bus = Uid {1},
+          .pmin = -1.0e4,
+          .pmax = 1.0e4,
+      },
+      {
+          .uid = Uid {2},
+          .name = "per_block",
+          .bus = Uid {1},
+          .pmin = std::vector<std::vector<Real>> {{0.0, -5.0}},
+          .pmax = 10.0,
+      },
+      {
+          .uid = Uid {3},
+          .name = "normal",
+          .bus = Uid {1},
+          .pmin = 0.0,
+          .pmax = 10.0,
+      },
+  };
+
+  const auto r = sanity(p);
+  CHECK(r.errors.empty());
+  REQUIRE(count_with(r, {"2 generator(s) with pmin < 0"}) == 1);
+  CHECK(count_with(r, {"Generator 'feeder_source' (pmin = -10000)"}) == 1);
+  CHECK(count_with(r, {"Generator 'per_block' (pmin = -5)"}) == 1);
+  CHECK(count_with(r, {"'normal'"}) == 0);
+
+  SUBCASE("sanity checks disabled -> no warning")
+  {
+    p.options.sanity_options.enable = false;
+    CHECK(count_with(sanity(p), {"pmin < 0"}) == 0);
+  }
+}
+
 TEST_CASE("sanity - line impedance per kV class")  // NOLINT
 {
   auto p = make_base();

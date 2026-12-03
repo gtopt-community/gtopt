@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,11 @@ from sddp2gtopt.sddp2gtopt import (
     convert_sddp_case,
     validate_sddp_case,
 )
+
+
+def _plan_jsons(out_dir: Path) -> Iterator[Path]:
+    """Planning JSONs in *out_dir*, without the gtopt_case.cred.json sidecar."""
+    return (p for p in out_dir.glob("*.json") if not p.name.endswith(".cred.json"))
 
 
 # --- validate_sddp_case ----------------------------------------------
@@ -115,7 +121,7 @@ def test_convert_case0_includes_thermal_and_hydro(
     out_dir = tmp_path / "case0_out"
     rc = convert_sddp_case({"input_dir": case0_dir, "output_dir": out_dir})
     assert rc == 0
-    out_file = next(out_dir.glob("*.json"))
+    out_file = next(_plan_jsons(out_dir))
     plan = json.loads(out_file.read_text(encoding="utf-8"))
     names = [g["name"] for g in plan["system"]["generator_array"]]
     assert "Thermal 1" in names
@@ -134,7 +140,7 @@ def test_convert_case_thermal_only(case_thermal_only_dir: Path, tmp_path: Path) 
     out_dir = tmp_path / "to"
     rc = convert_sddp_case({"input_dir": case_thermal_only_dir, "output_dir": out_dir})
     assert rc == 0
-    plan = json.loads(next(out_dir.glob("*.json")).read_text(encoding="utf-8"))
+    plan = json.loads(next(_plan_jsons(out_dir)).read_text(encoding="utf-8"))
     # 3 stages × 2 blocks
     assert len(plan["simulation"]["block_array"]) == 6
     # Two thermals, no hydro
@@ -170,7 +176,7 @@ def test_convert_two_systems_accepted(
     )
     assert rc == 0
 
-    plan = json.loads(next(out_dir.glob("*.json")).read_text(encoding="utf-8"))
+    plan = json.loads(next(_plan_jsons(out_dir)).read_text(encoding="utf-8"))
     # 2026-05-17 schema migration: ``use_single_bus`` is now nested
     # under ``options.model_options.*``.
     assert plan["options"]["model_options"]["use_single_bus"] is False
@@ -211,7 +217,7 @@ def test_case0_lp_only_smoke(case0_dir: Path, tmp_path: Path, gtopt_bin: str) ->
     """
     out_dir = tmp_path / "case0_e2e"
     convert_sddp_case({"input_dir": case0_dir, "output_dir": out_dir})
-    plan_file = next(out_dir.glob("*.json"))
+    plan_file = next(_plan_jsons(out_dir))
     proc = subprocess.run(
         [gtopt_bin, "--lp-only", "-s", str(plan_file)],
         capture_output=True,
@@ -238,5 +244,5 @@ def test_convert_omits_loss_cost_eps_by_default(
         }
     )
     assert rc == 0
-    text = next(out_dir.glob("*.json")).read_text(encoding="utf-8")
+    text = next(_plan_jsons(out_dir)).read_text(encoding="utf-8")
     assert '"loss_cost_eps"' not in text

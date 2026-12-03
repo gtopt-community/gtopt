@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import urllib.request
+
 import io
 from pathlib import Path
 
@@ -36,7 +38,7 @@ def test_offline_and_download(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
         urls.append(url)
         return io.BytesIO(b"! stub\n")
 
-    monkeypatch.setattr(feeders.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     path = feeders.feeder_path("ieee4")
     assert path is not None and path.is_file()
     assert any(u.endswith("4Bus-YY-Bal/4Bus-YY-Bal.DSS") for u in urls)
@@ -52,5 +54,5 @@ def test_download_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> No
     def boom(url: str, timeout: float = 0):
         raise OSError("no network")
 
-    monkeypatch.setattr(feeders.urllib.request, "urlopen", boom)
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
     assert feeders.feeder_path("ieee13") is None

@@ -50,6 +50,15 @@ def _parser_with_emissions() -> argparse.ArgumentParser:
     return parser
 
 
+def test_ghg_weights_flag() -> None:
+    """GWP-100 by default, the unit-weight mass sum on request."""
+    assert _parser_with_emissions().parse_args([]).ghg_weights == "gwp100"
+    args = _parser_with_emissions().parse_args(["--ghg-weights", "unit"])
+    assert args.ghg_weights == "unit"
+    with pytest.raises(SystemExit):
+        _parser_with_emissions().parse_args(["--ghg-weights", "gwp20"])
+
+
 def test_emissions_defaults_off() -> None:
     args = _parser_with_emissions().parse_args([])
     assert args.emissions is False

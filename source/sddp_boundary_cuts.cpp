@@ -16,14 +16,14 @@
 
 #include <arrow/api.h>
 #include <arrow/compute/api.h>
-#include <arrow/csv/api.h>
-#include <arrow/io/api.h>
 #include <gtopt/as_label.hpp>
 #include <gtopt/cost_helper.hpp>
+#include <gtopt/cut_audit.hpp>
 #include <gtopt/fmap.hpp>
 #include <gtopt/future_cost_lp.hpp>
 #include <gtopt/lp_context.hpp>
 #include <gtopt/planning_lp.hpp>
+#include <gtopt/run_manifest.hpp>
 #include <gtopt/sddp_cut_io.hpp>
 #include <gtopt/sddp_cut_io_internal.hpp>
 #include <gtopt/sddp_types.hpp>  // sddp_boundary_cut_tag
@@ -80,66 +80,25 @@ using namespace gtopt::detail;
       && (options.boundary_cut_sharing == BoundaryCutSharingMode::multicut);
 
   try {
-    // ── Read the CSV with the Arrow CSV reader ───────────────────
-    // Arrow's CSV reader handles CRLF / whitespace / quoting / type
-    // coercion uniformly and gives us a typed in-memory Table that
-    // downstream code can iterate column-major.  We pin explicit
-    // types for the structured columns (iteration / scene as int32;
-    // rhs and every state-variable column as float64) so a malformed
-    // row surfaces as an Arrow conversion error here instead of
-    // silently feeding ``std::stoi`` / ``std::stod`` a bad token
-    // further down the pipeline.
-    //
-    // The state-variable columns are unknown at read-configure time
-    // (they vary per case); we leave their types unset in
-    // ``column_types`` and rely on Arrow's automatic int/float
-    // inference plus a single explicit cast to float64 below.
-    auto maybe_infile = arrow::io::ReadableFile::Open(filepath);
-    if (!maybe_infile.ok()) {
+    // ── Read the cut file (CSV or Parquet) as an Arrow table ─────
+    // `read_boundary_cuts_table` is the one reader of the boundary-cut
+    // file: the Arrow CSV reader for a CSV (iteration / scene int32, rhs
+    // float64 pinned; state columns inferred and cast to float64 below),
+    // the Parquet cut reader for a certified / internal Parquet cut file
+    // — same column layout either way, so the loader below is
+    // format-independent.
+    const bool parquet = cuts::is_parquet_file(filepath);
+    auto maybe_table = read_boundary_cuts_table(filepath);
+    if (!maybe_table) {
       return std::unexpected(Error {
           .code = ErrorCode::FileIOError,
-          .message = std::format("Cannot open boundary cuts file for "
-                                 "reading: {} ({})",
+          .message = std::format("Cannot read boundary cuts file {}: {}",
                                  filepath,
-                                 maybe_infile.status().ToString()),
+                                 maybe_table.error()),
       });
     }
-
-    auto read_options = arrow::csv::ReadOptions::Defaults();
-    auto parse_options = arrow::csv::ParseOptions::Defaults();
-    auto convert_options = arrow::csv::ConvertOptions::Defaults();
-    convert_options.column_types["iteration"] = arrow::int32();
-    convert_options.column_types["scene"] = arrow::int32();
-    convert_options.column_types["rhs"] = arrow::float64();
-    // Permit a missing ``iteration`` column (legacy file without
-    // iteration tracking — see ``has_iteration_col`` below).  Arrow
-    // would otherwise raise on the unconsumed entry in column_types.
-    convert_options.include_missing_columns = false;
-
-    auto maybe_reader =
-        arrow::csv::TableReader::Make(arrow::io::default_io_context(),
-                                      *maybe_infile,
-                                      read_options,
-                                      parse_options,
-                                      convert_options);
-    if (!maybe_reader.ok()) {
-      return std::unexpected(Error {
-          .code = ErrorCode::FileIOError,
-          .message = std::format("Cannot create CSV reader for boundary cuts "
-                                 "{}: {}",
-                                 filepath,
-                                 maybe_reader.status().ToString()),
-      });
-    }
-    auto maybe_table = (*maybe_reader)->Read();
-    if (!maybe_table.ok()) {
-      return std::unexpected(Error {
-          .code = ErrorCode::FileIOError,
-          .message = std::format("Error parsing boundary cuts CSV {}: {}",
-                                 filepath,
-                                 maybe_table.status().ToString()),
-      });
-    }
+    record_input_file(
+        manifest_role::boundary_cuts, filepath, parquet ? "parquet" : "csv");
     const auto& table = *maybe_table;
     const auto schema = table->schema();
 

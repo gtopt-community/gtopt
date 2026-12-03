@@ -27,6 +27,7 @@ import pyarrow.parquet as pq
 
 from gtopt_shared.csv_io import write_csv
 from gtopt_shared.dataframe import to_long_layout
+from gtopt_shared.safe_archive import require_plain_name
 from gtopt_shared.parquet import (
     DEFAULT_COMPRESSION as _DEFAULT_COMPRESSION,
     probe_parquet_codec as _probe_parquet_codec,
@@ -661,7 +662,8 @@ def write_aperture_afluents(
     blocks = block_parser.items
 
     for central_data in aflce_parser.items:
-        central_name = central_data["name"]
+        # The name becomes a file name under flow_dir: refuse separators.
+        central_name = require_plain_name(central_data["name"], what="central name")
         # plpaflce.dat stores flow data as a 2-D numpy array:
         # shape = (num_central_blocks, num_hydrologies).
         # Key is "flow" (not "flows").

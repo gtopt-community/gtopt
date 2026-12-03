@@ -53,6 +53,12 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from gtopt_shared.system_builder import (
+    check_commitment_pmin,
+    commitment,
+    reserve_provision,
+    reserve_zone,
+)
 from sienna2gtopt._common import make_simulation
 
 ORDC_MODES = ("auto", "stacked", "omit")
@@ -187,17 +193,17 @@ def build_reserves(
             }
         )
         commitment_array.append(
-            {
-                "uid": len(commitment_array) + 1,
-                "name": f"{name}_uc",
-                "generator": name,
-                "pmin": float(unit["pmin_mw"]),
-                "startup_cost": float(unit.get("start_up_cost") or 0.0),
-                "shutdown_cost": float(unit.get("shut_down_cost") or 0.0),
-                "noload_cost": float(unit.get("fixed_cost") or 0.0)
+            commitment(
+                len(commitment_array) + 1,
+                f"{name}_uc",
+                name,
+                pmin=float(unit["pmin_mw"]),
+                startup_cost=float(unit.get("start_up_cost") or 0.0),
+                shutdown_cost=float(unit.get("shut_down_cost") or 0.0),
+                noload_cost=float(unit.get("fixed_cost") or 0.0)
                 + float(unit["variable_cost"].get("constant", 0.0)),
-                "initial_status": 1.0 if unit.get("status") else 0.0,
-            }
+                initial_status=1.0 if unit.get("status") else 0.0,
+            )
         )
     for name in sorted(data.get("renewable", {})):
         unit = data["renewable"][name]
@@ -251,6 +257,7 @@ def build_reserves(
     if zones:
         system["reserve_zone_array"] = zones
         system["reserve_provision_array"] = provisions
+    check_commitment_pmin(system)
 
     simulation = make_simulation(hours)
     simulation["stage_array"][0]["chronological"] = True
@@ -291,18 +298,20 @@ def reserve_elements(
         for dev in devices:
             if dev not in gen_pmax:
                 continue
-            entry: dict[str, Any] = {
-                "uid": len(provisions) + 1,
-                "name": f"{dev}_{label}",
-                "generator": dev,
-                "reserve_zones": [zone_uid],
-                "shared_headroom": True,
-                f"{side}max": cap(dev),
-                f"{side}_provision_factor": 1.0,
-            }
-            if cost > 0.0:
-                entry[f"{side}cost"] = cost
-            provisions.append(entry)
+            provisions.append(
+                reserve_provision(
+                    len(provisions) + 1,
+                    f"{dev}_{label}",
+                    dev,
+                    [zone_uid],
+                    shared_headroom=True,
+                    **{
+                        f"{side}max": cap(dev),
+                        f"{side}_provision_factor": 1.0,
+                        f"{side}cost": cost if cost > 0.0 else None,
+                    },
+                )
+            )
 
     for name in sorted(services):
         svc = services[name]
@@ -318,12 +327,9 @@ def reserve_elements(
                 zone_uid = len(zones) + 1
                 label = f"{name}_s{k}"
                 zones.append(
-                    {
-                        "uid": zone_uid,
-                        "name": label,
-                        f"{side}req": width,
-                        f"{side}cost": price,
-                    }
+                    reserve_zone(
+                        zone_uid, label, **{f"{side}req": width, f"{side}cost": price}
+                    )
                 )
                 add_provisions(
                     zone_uid,
@@ -340,7 +346,7 @@ def reserve_elements(
         if len(req) < hours:
             raise ValueError(f"reserve {name!r}: {len(req)} steps < {hours}")
         zone_uid = len(zones) + 1
-        zones.append({"uid": zone_uid, "name": name, f"{side}req": [req]})
+        zones.append(reserve_zone(zone_uid, name, **{f"{side}req": [req]}))
         mpf = float(svc.get("max_participation_factor") or 1.0)
 
         def cap(

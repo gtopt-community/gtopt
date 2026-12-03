@@ -17,9 +17,11 @@
 #include <format>
 #include <limits>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <arrow/csv/api.h>
@@ -30,7 +32,12 @@
 #include <gtopt/arrow_input_guards.hpp>
 #include <gtopt/arrow_types.hpp>
 #include <gtopt/input_context.hpp>
+#include <gtopt/path_sandbox.hpp>
+#include <gtopt/path_sandbox_arrow.hpp>
+#include <gtopt/resource_limits.hpp>
+#include <gtopt/run_manifest.hpp>
 #include <gtopt/system_context.hpp>
+#include <gtopt/utils.hpp>
 #include <parquet/arrow/reader.h>
 #include <spdlog/spdlog.h>
 
@@ -45,15 +52,17 @@ namespace
                                           arrow::Compression::type codec_type)
     -> arrow::Result<std::shared_ptr<arrow::io::InputStream>>
 {
-  ARROW_ASSIGN_OR_RAISE(auto raw_file, arrow::io::ReadableFile::Open(filename));
+  ARROW_ASSIGN_OR_RAISE(auto raw_file, sandbox_open_readable(filename));
   ARROW_ASSIGN_OR_RAISE(auto codec, arrow::util::Codec::Create(codec_type));
   return arrow::io::CompressedInputStream::Make(codec.get(), raw_file);
 }
 
 // Decompress a compressed file into a random-access buffer (needed for
 // Parquet).
-[[nodiscard]] auto decompress_to_buffer(const std::string& filename,
-                                        arrow::Compression::type codec_type)
+[[nodiscard]] auto decompress_to_buffer(
+    const std::string& filename,
+    arrow::Compression::type codec_type,
+    std::optional<std::uint64_t> max_bytes = std::nullopt)
     -> arrow::Result<std::shared_ptr<arrow::io::RandomAccessFile>>
 {
   ARROW_ASSIGN_OR_RAISE(auto stream,
@@ -67,6 +76,15 @@ namespace
     if (chunk->size() == 0) {
       break;
     }
+    if (max_bytes
+        && std::cmp_greater(builder.length() + chunk->size(), *max_bytes))
+    {
+      return arrow::Status::CapacityError(
+          std::format("{}: decompressed data exceeds "
+                      "resource_limits.max_input_file_size ({} bytes)",
+                      filename,
+                      *max_bytes));
+    }
     ARROW_RETURN_NOT_OK(builder.Append(chunk->data(), chunk->size()));
   }
   ARROW_ASSIGN_OR_RAISE(auto buffer, builder.Finish());
@@ -75,9 +93,24 @@ namespace
 
 }  // namespace
 
-[[nodiscard]] auto csv_read_table(const std::filesystem::path& fpath)
+[[nodiscard]] auto csv_read_table(
+    const std::filesystem::path& fpath,
+    std::string_view record_role,
+    std::optional<std::uint64_t> max_decompressed_bytes)
     -> std::expected<ArrowTable, std::string>
 {
+  const auto record =
+      [record_role](const std::string& file, std::string_view variant)
+  {
+    if (!record_role.empty()) {
+      record_input_file(record_role, file, variant);
+    }
+  };
+  // Confinement is checked on the stem so an escaping name fails loudly
+  // instead of as "file not found" after trying every extension.
+  if (auto ok = sandbox_check(fpath, SandboxAccess::read); !ok) {
+    return std::unexpected(ok.error());
+  }
   const auto filename = std::format("{}.csv", fpath.string());
   const auto gz_filename = std::format("{}.csv.gz", fpath.string());
   const auto zst_filename = std::format("{}.csv.zst", fpath.string());
@@ -97,6 +130,22 @@ namespace
   convert_options.include_missing_columns = true;
 
   const auto& io_context = arrow::io::default_io_context();
+
+  // With a size limit the compressed CSV is expanded into a capped buffer
+  // (a .csv.gz / .csv.zst bomb fails instead of exhausting memory);
+  // without one it is streamed as before.
+  const auto open_csv_stream = [max_decompressed_bytes](
+                                   const std::string& name,
+                                   arrow::Compression::type codec)
+      -> arrow::Result<std::shared_ptr<arrow::io::InputStream>>
+  {
+    if (!max_decompressed_bytes) {
+      return open_compressed_stream(name, codec);
+    }
+    ARROW_ASSIGN_OR_RAISE(
+        auto buffer, decompress_to_buffer(name, codec, max_decompressed_bytes));
+    return std::shared_ptr<arrow::io::InputStream>(std::move(buffer));
+  };
 
   // Helper: try to read a CSV table from an open InputStream.  The
   // ``reject_non_numeric_columns`` guard fires AFTER a successful Read
@@ -122,7 +171,7 @@ namespace
 
   // Try plain .csv first
   SPDLOG_DEBUG("csv_read_table: opening file '{}'", filename);
-  auto maybe_infile = arrow::io::ReadableFile::Open(filename);
+  auto maybe_infile = sandbox_open_readable(filename);
   if (maybe_infile.ok()) {
     SPDLOG_DEBUG("csv_read_table: creating CSV reader for '{}'", filename);
     auto maybe_table = try_read_csv(*maybe_infile, filename);
@@ -131,6 +180,7 @@ namespace
                    filename,
                    (*maybe_table)->num_rows(),
                    (*maybe_table)->num_columns());
+      record(filename, "csv");
       return *maybe_table;
     }
     SPDLOG_DEBUG("csv_read_table: failed to read '{}': {}",
@@ -144,8 +194,7 @@ namespace
 
   // Try .csv.gz as first fallback
   SPDLOG_DEBUG("csv_read_table: trying gzip file '{}'", gz_filename);
-  auto maybe_gz_stream =
-      open_compressed_stream(gz_filename, arrow::Compression::GZIP);
+  auto maybe_gz_stream = open_csv_stream(gz_filename, arrow::Compression::GZIP);
   if (maybe_gz_stream.ok()) {
     auto maybe_table = try_read_csv(*maybe_gz_stream, gz_filename);
     if (maybe_table.ok()) {
@@ -153,6 +202,7 @@ namespace
                    gz_filename,
                    (*maybe_table)->num_rows(),
                    (*maybe_table)->num_columns());
+      record(gz_filename, "csv.gz");
       return *maybe_table;
     }
     SPDLOG_DEBUG("csv_read_table: failed to read '{}': {}",
@@ -165,16 +215,22 @@ namespace
   SPDLOG_DEBUG("csv_read_table: failed to open '{}': {}",
                gz_filename,
                maybe_gz_stream.status().ToString());
+  if (maybe_gz_stream.status().IsCapacityError()) {
+    return std::unexpected(maybe_gz_stream.status().message());
+  }
 
   // Try .csv.zst as second fallback (zstd is the default
   // `output_compression` codec since 2026-05-19).
   SPDLOG_DEBUG("csv_read_table: trying zstd file '{}'", zst_filename);
   auto maybe_zst_stream =
-      open_compressed_stream(zst_filename, arrow::Compression::ZSTD);
+      open_csv_stream(zst_filename, arrow::Compression::ZSTD);
   if (!maybe_zst_stream.ok()) {
     SPDLOG_DEBUG("csv_read_table: failed to open '{}': {}",
                  zst_filename,
                  maybe_zst_stream.status().ToString());
+    if (maybe_zst_stream.status().IsCapacityError()) {
+      return std::unexpected(maybe_zst_stream.status().message());
+    }
     return std::unexpected(std::format(
         "Can't open file {}, {} or {}", filename, gz_filename, zst_filename));
   }
@@ -193,12 +249,28 @@ namespace
                zst_filename,
                (*maybe_table)->num_rows(),
                (*maybe_table)->num_columns());
+  record(zst_filename, "csv.zst");
   return *maybe_table;
 }
 
-[[nodiscard]] auto parquet_read_table(const std::filesystem::path& fpath)
+[[nodiscard]] auto parquet_read_table(
+    const std::filesystem::path& fpath,
+    std::string_view record_role,
+    std::optional<std::uint64_t> max_decompressed_bytes)
     -> std::expected<ArrowTable, std::string>
 {
+  const auto record =
+      [record_role](const std::string& file, std::string_view variant)
+  {
+    if (!record_role.empty()) {
+      record_input_file(record_role, file, variant);
+    }
+  };
+  // Confinement is checked on the stem so an escaping name fails loudly
+  // instead of as "file not found" after trying every extension.
+  if (auto ok = sandbox_check(fpath, SandboxAccess::read); !ok) {
+    return std::unexpected(ok.error());
+  }
   const auto filename = std::format("{}.parquet", fpath.string());
   const auto gz_filename = std::format("{}.parquet.gz", fpath.string());
   const auto zst_filename = std::format("{}.parquet.zst", fpath.string());
@@ -214,7 +286,8 @@ namespace
 #if ARROW_VERSION_MAJOR >= 19
     auto&& ofile = parquet::arrow::OpenFile(std::move(buf), pool);
     if (!ofile.ok()) {
-      return std::unexpected(std::format("Arrow can't open file {}", path));
+      return std::unexpected(std::format(
+          "Arrow can't open file {}: {}", path, ofile.status().ToString()));
     }
     reader = std::move(ofile).ValueUnsafe();
 #else
@@ -223,12 +296,13 @@ namespace
       return std::unexpected(std::format("Arrow can't open file {}", path));
     }
 #endif
-    ArrowTable table;
-    const arrow::Status st = reader->ReadTable(&table);
-    if (!st.ok()) {
-      return std::unexpected(
-          std::format("Can't read Parquet table from {}", path));
+    auto otable = reader->ReadTable();
+    if (!otable.ok()) {
+      return std::unexpected(std::format("Can't read Parquet table from {}: {}",
+                                         path,
+                                         otable.status().ToString()));
     }
+    ArrowTable table = std::move(otable).ValueUnsafe();
     SPDLOG_DEBUG(
         "parquet_read_table: successfully read '{}' ({} rows, {} cols)",
         path,
@@ -238,10 +312,15 @@ namespace
     return table;
   };
 
+  // Arrow's reason when the plain .parquet exists but cannot be read
+  // (corrupt footer, unknown codec, too deep a schema, ...): kept for
+  // the final error, which would otherwise only say "can't open".
+  std::string plain_error;
+
   // Try plain .parquet first
   SPDLOG_DEBUG("parquet_read_table: opening file '{}'", filename);
   {
-    auto&& ofile = arrow::io::ReadableFile::Open(filename);
+    auto&& ofile = sandbox_open_readable(filename);
     if (ofile.ok()) {
       const std::shared_ptr<arrow::io::RandomAccessFile> input =
           std::move(ofile).ValueUnsafe();
@@ -252,6 +331,8 @@ namespace
       auto&& oreader = parquet::arrow::OpenFile(input, pool);
       if (oreader.ok()) {
         reader = std::move(oreader).ValueUnsafe();
+      } else {
+        plain_error = oreader.status().ToString();
       }
 #else
       auto st = parquet::arrow::OpenFile(input, pool, &reader);
@@ -261,20 +342,22 @@ namespace
 #endif
       if (reader) {
         SPDLOG_DEBUG("parquet_read_table: reading table from '{}'", filename);
-        ArrowTable table;
-        const arrow::Status st = reader->ReadTable(&table);
-        if (st.ok()) {
+        auto otable = reader->ReadTable();
+        if (otable.ok()) {
+          ArrowTable table = std::move(otable).ValueUnsafe();
           SPDLOG_DEBUG(
               "parquet_read_table: successfully read '{}' ({} rows, {} cols)",
               filename,
               table->num_rows(),
               table->num_columns());
           reject_nan_in_float_columns(*table, filename);
+          record(filename, "parquet");
           return table;
         }
         SPDLOG_DEBUG("parquet_read_table: failed to read table from '{}': {}",
                      filename,
-                     st.ToString());
+                     otable.status().ToString());
+        plain_error = otable.status().ToString();
       }
     } else {
       SPDLOG_DEBUG("parquet_read_table: failed to open '{}'", filename);
@@ -284,39 +367,88 @@ namespace
   // Try .parquet.gz as first fallback
   SPDLOG_DEBUG("parquet_read_table: trying gzip file '{}'", gz_filename);
   {
-    auto maybe_buffer =
-        decompress_to_buffer(gz_filename, arrow::Compression::GZIP);
+    auto maybe_buffer = decompress_to_buffer(
+        gz_filename, arrow::Compression::GZIP, max_decompressed_bytes);
     if (maybe_buffer.ok()) {
-      return try_open_parquet(*maybe_buffer, gz_filename);
+      auto table = try_open_parquet(*maybe_buffer, gz_filename);
+      if (table) {
+        record(gz_filename, "parquet.gz");
+      }
+      return table;
     }
     SPDLOG_DEBUG("parquet_read_table: failed to open '{}': {}",
                  gz_filename,
                  maybe_buffer.status().ToString());
+    if (maybe_buffer.status().IsCapacityError()) {
+      return std::unexpected(maybe_buffer.status().message());
+    }
   }
 
   // Try .parquet.zst as second fallback
   SPDLOG_DEBUG("parquet_read_table: trying zstd file '{}'", zst_filename);
   {
-    auto maybe_buffer =
-        decompress_to_buffer(zst_filename, arrow::Compression::ZSTD);
+    auto maybe_buffer = decompress_to_buffer(
+        zst_filename, arrow::Compression::ZSTD, max_decompressed_bytes);
     if (maybe_buffer.ok()) {
-      return try_open_parquet(*maybe_buffer, zst_filename);
+      auto table = try_open_parquet(*maybe_buffer, zst_filename);
+      if (table) {
+        record(zst_filename, "parquet.zst");
+      }
+      return table;
     }
     SPDLOG_DEBUG("parquet_read_table: failed to open '{}': {}",
                  zst_filename,
                  maybe_buffer.status().ToString());
+    if (maybe_buffer.status().IsCapacityError()) {
+      return std::unexpected(maybe_buffer.status().message());
+    }
   }
 
+  if (!plain_error.empty()) {
+    return std::unexpected(
+        std::format("Arrow can't read Parquet file {}: {} (no readable {} "
+                    "or {} either)",
+                    filename,
+                    plain_error,
+                    gz_filename,
+                    zst_filename));
+  }
   return std::unexpected(std::format("Arrow can't open file {}, {} or {}",
                                      filename,
                                      gz_filename,
                                      zst_filename));
 }
 
+std::optional<std::string> unsafe_table_ref(std::string_view cname,
+                                            std::string_view fname)
+{
+  const auto pos = fname.find('@');
+  const auto cls = pos == std::string_view::npos ? cname : fname.substr(0, pos);
+  const auto fld =
+      pos == std::string_view::npos ? fname : fname.substr(pos + 1);
+  if (auto why = unsafe_relative_path(cls)) {
+    return std::format("class directory '{}' {}", cls, *why);
+  }
+  if (auto why = unsafe_relative_path(fld)) {
+    return std::format("table name '{}' {}", fld, *why);
+  }
+  return std::nullopt;
+}
+
 [[nodiscard]] std::filesystem::path build_table_path(std::string_view input_dir,
                                                      std::string_view cname,
                                                      std::string_view fname)
 {
+  // Both parts come from user JSON (`"<Class>@<field>"`): an absolute or
+  // `..` part would read a table outside the input directory.
+  if (auto why = unsafe_table_ref(cname, fname)) {
+    throw std::runtime_error(std::format(
+        "input table reference '{}' (class '{}'): {}; it must stay inside "
+        "the input directory",
+        fname,
+        cname,
+        *why));
+  }
   auto fpath = std::filesystem::path(input_dir);
 
   if (const auto pos = fname.find('@'); pos != std::string_view::npos) {
@@ -330,14 +462,17 @@ namespace
   return fpath;
 }
 
-[[nodiscard]] auto try_read_table(const std::filesystem::path& fpath,
-                                  std::string_view format)
+[[nodiscard]] auto try_read_table(
+    const std::filesystem::path& fpath,
+    std::string_view format,
+    std::optional<std::uint64_t> max_decompressed_bytes)
     -> std::expected<ArrowTable, std::string>
 {
   if (format == "parquet") {
     SPDLOG_DEBUG("try_read_table: trying parquet format first for '{}'",
                  fpath.string());
-    auto table = parquet_read_table(fpath);
+    auto table = parquet_read_table(
+        fpath, manifest_role::input_table, max_decompressed_bytes);
     if (table) {
       return table;
     }
@@ -346,12 +481,14 @@ namespace
         "falling back to CSV: {}",
         fpath.string(),
         table.error());
-    return csv_read_table(fpath);
+    return csv_read_table(
+        fpath, manifest_role::input_table, max_decompressed_bytes);
   }
 
   SPDLOG_DEBUG("try_read_table: trying CSV format first for '{}'",
                fpath.string());
-  auto table = csv_read_table(fpath);
+  auto table =
+      csv_read_table(fpath, manifest_role::input_table, max_decompressed_bytes);
   if (table) {
     return table;
   }
@@ -360,14 +497,17 @@ namespace
       "falling back to parquet: {}",
       fpath.string(),
       table.error());
-  return parquet_read_table(fpath);
+  return parquet_read_table(
+      fpath, manifest_role::input_table, max_decompressed_bytes);
 }
 
 namespace
 {
 
-// Append every value of `a` (downcast to the concrete unsigned ArrayT)
-// to `builder`, widened to int32.  The downcast is guarded by the
+// Append every value of `a` (downcast to the concrete uint8 / uint16
+// ArrayT) to `builder`, widened to int32.  Wider integer columns are
+// narrowed, range-checked, when the table is read
+// (`narrow_wide_int_columns`).  The downcast is guarded by the
 // caller's type_id() switch, hence the single localized NOLINT.
 template<typename ArrayT>
 void append_uint_as_int32(arrow::Int32Builder& builder, const arrow::Array& a)
@@ -383,10 +523,11 @@ void append_uint_as_int32(arrow::Int32Builder& builder, const arrow::Array& a)
   }
 }
 
-// Widen any integer Arrow array (signed or unsigned, 8-64 bit) to Int32.
-// `cast_to_int32_array` in arrow_types.hpp only covers signed ints; the
-// long index/uid columns can also arrive as uint16 (gtopt's own long
-// output) so we need the wider net here.
+// Widen an integer Arrow array to Int32: signed via `cast_to_int32_array`
+// (arrow_types.hpp; an int64 outside int32 gives nullptr), unsigned 8/16
+// bit here -- the long index/uid columns can arrive as uint16 (gtopt's
+// own long output).  INT64 / UINT32 / UINT64 file columns are narrowed,
+// range-checked, when the table is read (`narrow_wide_int_columns`).
 [[nodiscard]] auto widen_any_int_to_int32(
     const std::shared_ptr<arrow::Array>& a)
     -> std::shared_ptr<arrow::Int32Array>
@@ -407,12 +548,6 @@ void append_uint_as_int32(arrow::Int32Builder& builder, const arrow::Array& a)
       break;
     case arrow::Type::UINT16:
       append_uint_as_int32<arrow::UInt16Array>(builder, *a);
-      break;
-    case arrow::Type::UINT32:
-      append_uint_as_int32<arrow::UInt32Array>(builder, *a);
-      break;
-    case arrow::Type::UINT64:
-      append_uint_as_int32<arrow::UInt64Array>(builder, *a);
       break;
     default:
       return nullptr;
@@ -529,6 +664,12 @@ template<typename CType>
   ArrowTable table = table_in;
   if (auto combined = table_in->CombineChunks(); combined.ok()) {
     table = *combined;
+  } else {
+    // Without one chunk per column, chunk(0) is shorter than num_rows and
+    // the row loops below would read past it.
+    throw std::runtime_error(
+        std::format("pivot_long_to_wide: cannot combine chunks: {}",
+                    combined.status().ToString()));
   }
 
   const int64_t n_rows = table->num_rows();
@@ -538,8 +679,12 @@ template<typename CType>
     return table_in;
   }
 
-  const auto first_chunk = [](const ArrowChunkedArray& col)
-  { return col->num_chunks() > 0 ? col->chunk(0) : nullptr; };
+  const auto first_chunk = [n_rows](const ArrowChunkedArray& col)
+  {
+    return col->num_chunks() == 1 && col->chunk(0)->length() == n_rows
+        ? col->chunk(0)
+        : nullptr;
+  };
 
   auto uid_arr =
       widen_any_int_to_int32(first_chunk(table->GetColumnByName("uid")));
@@ -569,6 +714,9 @@ template<typename CType>
 
   if (is_compatible_double_type(vtid)) {
     auto va = cast_to_double_array(value_chunk);
+    if (!va) {
+      throw std::runtime_error("pivot_long_to_wide: 'value' column is empty");
+    }
     std::vector<double> vals(static_cast<std::size_t>(n_rows));
     for (int64_t r = 0; r < n_rows; ++r) {
       vals[static_cast<std::size_t>(r)] = va->IsNull(r) ? 0.0 : va->Value(r);
@@ -600,7 +748,35 @@ template<typename CType>
                fname,
                fpath.string());
 
-  const auto result = try_read_table(fpath, sc.options().input_format());
+  // Opt-in size limit (options.resource_limits.max_input_file_size): reject
+  // an oversized candidate before any reader touches it, whichever format
+  // would have been tried first.
+  if (const auto max_bytes =
+          sc.options().resource_limits().effective_max_input_file_size())
+  {
+    for (const auto* ext : {".parquet",
+                            ".parquet.gz",
+                            ".parquet.zst",
+                            ".csv",
+                            ".csv.gz",
+                            ".csv.zst"})
+    {
+      if (auto err = check_input_file_size(fpath.string() + ext, max_bytes)) {
+        const auto msg =
+            std::format("Can't read table for class '{}' field '{}': {}",
+                        cname,
+                        fname,
+                        *err);
+        SPDLOG_CRITICAL(msg);
+        throw std::runtime_error(msg);
+      }
+    }
+  }
+
+  const auto result = try_read_table(
+      fpath,
+      sc.options().input_format(),
+      sc.options().resource_limits().effective_max_input_file_size());
   if (!result) {
     const auto msg =
         std::format("Can't read table for class '{}' field '{}': {}",
@@ -617,11 +793,13 @@ template<typename CType>
                (*result)->num_rows(),
                (*result)->num_columns());
 
-  // Return the raw table unchanged.  get_arrow_index now owns the long/wide
-  // decision: long input is indexed directly (per-uid submaps over the long
-  // rows) for the (Scenario, Stage, Block) reader, and only pivoted to wide
-  // as a fallback for arities without a long-direct index builder.
-  return *result;
+  // INT64 / UINT32 / UINT64 columns (pandas and Arrow CSV default to
+  // int64) become int32 here, once, range-checked: the readers below only
+  // ever see int32.  Otherwise the table is returned unchanged:
+  // get_arrow_index owns the long/wide decision (long input is indexed
+  // directly, and only pivoted to wide as a fallback for arities without
+  // a long-direct index builder).
+  return narrow_wide_int_columns(*result, std::format("{}/{}", cname, fname));
 }
 
 namespace
@@ -703,11 +881,6 @@ void append_int_as_double(arrow::DoubleBuilder& builder, const arrow::Array& a)
                                        std::string_view fname)
     -> std::shared_ptr<arrow::Int32Array>
 {
-  constexpr auto lo =
-      static_cast<double>(std::numeric_limits<std::int32_t>::min());
-  constexpr auto hi =
-      static_cast<double>(std::numeric_limits<std::int32_t>::max());
-
   arrow::Int32Builder builder;
   if (!builder.Reserve(dbl.length()).ok()) {
     return nullptr;
@@ -718,16 +891,18 @@ void append_int_as_double(arrow::DoubleBuilder& builder, const arrow::Array& a)
       continue;
     }
     const double v = dbl.Value(i);
-    if (!std::isfinite(v) || v != std::trunc(v) || v < lo || v > hi) {
+    const auto iv = checked_integral<std::int32_t>(v);
+    if (!iv) {
       throw_value_column_error(
           cname,
           fname,
           std::format("holds {} at row {}, but this field is an integer "
-                      "schedule (e.g. `active`: 0/1) and needs whole numbers",
+                      "schedule (e.g. `active`: 0/1) and needs whole numbers "
+                      "in the int32 range",
                       v,
                       row_base + i));
     }
-    builder.UnsafeAppend(static_cast<std::int32_t>(v));
+    builder.UnsafeAppend(*iv);
   }
   std::shared_ptr<arrow::Array> out;
   if (!builder.Finish(&out).ok()) {

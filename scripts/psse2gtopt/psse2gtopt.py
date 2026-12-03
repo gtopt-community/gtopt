@@ -225,7 +225,7 @@ def convert_psse_case(options: dict[str, Any]) -> int:
         name=name,
         gcost=options.get("gcost", 10.0),
         gcost_step=options.get("gcost_step", 1.0),
-        demand_fail_cost=options.get("demand_fail_cost", 1000.0),
+        demand_fail_cost=options.get("demand_fail_cost"),
         scale_objective=options.get("scale_objective", 1000.0),
         single_bus=bool(options.get("single_bus", False)),
         rating_set=options.get("rating_set", "A"),

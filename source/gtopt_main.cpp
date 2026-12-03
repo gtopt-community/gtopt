@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -36,19 +37,36 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <optional>
 #include <ranges>
 #include <string>
 #include <utility>
 
+#include <gtopt/attestation.hpp>
+#include <gtopt/builtin_defaults.hpp>
+#include <gtopt/case_credential.hpp>
+#include <gtopt/confidential_mode.hpp>
+#include <gtopt/csv_table_writer.hpp>
 #include <gtopt/future_cost_aliases.hpp>
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/gtopt_lp_runner.hpp>
 #include <gtopt/gtopt_main.hpp>
+#include <gtopt/install_manifest.hpp>
+#include <gtopt/log_flush.hpp>
+#include <gtopt/log_redact.hpp>
 #include <gtopt/main_options.hpp>
+#include <gtopt/output_cert.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/path_sandbox.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/process_util.hpp>
+#include <gtopt/reserve_market_book.hpp>
 #include <gtopt/resolve_planning_args.hpp>
+#include <gtopt/resource_limits.hpp>
+#include <gtopt/run_manifest.hpp>
+#include <gtopt/run_policy.hpp>
+#include <gtopt/security_checks.hpp>
+#include <gtopt/sha256.hpp>
 #include <gtopt/validate_planning.hpp>
 #include <gtopt/work_pool.hpp>
 #include <spdlog/async.h>
@@ -126,8 +144,8 @@ bool enable_jemalloc_background_thread() noexcept
     return cached;
   }
   try {
-    std::filesystem::create_directories(log_dir);
-  } catch (const std::filesystem::filesystem_error& fe) {
+    sandbox_create_directories_or_throw(log_dir);
+  } catch (const std::exception& fe) {
     spdlog::warn(
         "could not create log directory '{}': {}", log_dir.string(), fe.what());
   }
@@ -236,6 +254,7 @@ void ensure_default_logger_async()
       spdlog::async_overflow_policy::overrun_oldest);
   async->set_level(previous_level);
   spdlog::set_default_logger(async);
+  log_flush_retarget(async);
 }
 
 /// Set up trace-level file sink for detailed SPDLOG_TRACE output.
@@ -268,7 +287,7 @@ void setup_trace_log(const MainOptions& opts)
   try {
     const auto parent = std::filesystem::path(trace_path).parent_path();
     if (!parent.empty()) {
-      std::filesystem::create_directories(parent);
+      sandbox_create_directories_or_throw(parent);
     }
     // NOTE: do NOT call `ensure_default_logger_async()` here.  The
     // gtopt_main entry point already installs the async wrapper; if
@@ -279,6 +298,7 @@ void setup_trace_log(const MainOptions& opts)
     // under `-T` it would re-enable the very `overrun_oldest` policy
     // that drops trace lines under load.  Just attach the sink to
     // whichever default logger is currently registered.
+    sandbox_require_write(trace_path, "trace log");
     auto trace_sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(
         trace_path, /*truncate=*/true);
     trace_sink->set_level(spdlog::level::trace);
@@ -289,14 +309,175 @@ void setup_trace_log(const MainOptions& opts)
     // matches the stdout sink's terse pattern (`[%H:%M:%S.%e] %v`).
     // TRACE-level lines emitted via `spdlog::trace(...)` (function form)
     // never carried source-location anyway, so this is a no-op for them.
-    trace_sink->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%l] %v");
+    trace_sink->set_formatter(
+        make_log_formatter("[%Y-%m-%d %H:%M:%S.%e] [%l] %v"));
     auto logger = spdlog::default_logger();
     logger->sinks().push_back(std::move(trace_sink));
     logger->set_level(spdlog::level::trace);
     spdlog::info("trace log file: {}", trace_path);
   } catch (const spdlog::spdlog_ex& ex) {
     spdlog::warn("could not open trace log file: {}", ex.what());
+  } catch (const SandboxViolation& ex) {
+    spdlog::error("{}", ex.what());
   }
+}
+
+/// Deterministic re-run mode (`integrity_options.deterministic`): one
+/// solver thread for every solver option set, the exact flat-LP hash
+/// (fingerprint level >= 3) and the run manifest.  The SDDP scene /
+/// aperture dispatch stays parallel, so SDDP results are reproducible
+/// only within a tolerance (see docs/design/integrity.md).
+void apply_deterministic_mode(PlanningOptions& options)
+{
+  const auto single_thread = [](SolverOptions& so) { so.threads = 1; };
+  const auto single_thread_opt = [&](std::optional<SolverOptions>& so)
+  {
+    if (so) {
+      single_thread(*so);
+    }
+  };
+  single_thread(options.solver_options);
+  single_thread_opt(options.monolithic_options.solver_options);
+  if (options.monolithic_options.mip_start) {
+    single_thread_opt(
+        options.monolithic_options.mip_start->relax.solver_options);
+  }
+  single_thread_opt(options.sddp_options.forward_solver_options);
+  single_thread_opt(options.sddp_options.backward_solver_options);
+  single_thread_opt(
+      options.cascade_options.sddp_options.forward_solver_options);
+  single_thread_opt(
+      options.cascade_options.sddp_options.backward_solver_options);
+
+  auto& integrity = options.integrity_options;
+  integrity.fingerprint_level =
+      std::max<Int>(integrity.fingerprint_level.value_or(0), 3);
+  integrity.manifest = true;
+  spdlog::info(
+      "deterministic mode: solver threads=1, fingerprint level {}, run "
+      "manifest on",
+      *integrity.fingerprint_level);
+}
+
+/// Signed run policy (`integrity_options.policy_file`, `--policy`):
+/// resolve the trusted key, verify the signature, parse the policy and
+/// check the rules that can be checked before the LP build (expiry, test
+/// hooks, integrity level, options, binary, the inputs read so far).
+/// No-op without a policy.  A failure leaves a manifest with status
+/// `policy_rejected` and is fatal.
+[[nodiscard]] std::expected<void, std::string> activate_run_policy(
+    const Planning& planning, const std::string& out_dir)
+{
+  const auto& integrity = planning.options.integrity_options;
+  if (!integrity.has_policy()) {
+    return {};
+  }
+  const auto reject =
+      [&out_dir](std::string message) -> std::expected<void, std::string>
+  {
+    auto& manifest = RunManifest::instance();
+    manifest.complete_hashes();
+    if (const auto path = manifest.write(out_dir, "policy_rejected");
+        !path.empty())
+    {
+      spdlog::info("  run manifest (policy_rejected): {}", path.string());
+    }
+    return std::unexpected(std::move(message));
+  };
+
+  const auto policy_file = integrity.policy_file.value_or("");
+  auto keys = load_trusted_policy_keys();
+  if (!keys) {
+    return reject(std::format("policy {}: {}", policy_file, keys.error()));
+  }
+  auto& guard = PolicyGuard::instance();
+  if (auto r = guard.activate(
+          policy_file, integrity.policy_signature.value_or(""), *keys);
+      !r)
+  {
+    return reject(std::move(r.error()));
+  }
+  auto state = policy_state_from_manifest();
+  const PlanningOptionsLP lp_opts(planning.options);
+  state.options_json = planning_options_to_json(planning.options);
+  state.fingerprint_level = static_cast<int>(lp_opts.fingerprint_level());
+  state.deterministic = integrity.effective_deterministic();
+  // The case credential was verified before (activate_case_credential):
+  // the input_verify / case_signing_keys rules check its outcome.
+  state.input_verify = integrity.input_verify.value_or("warn");
+  state.case_credentials = policy_case_credentials();
+  if (auto r = guard.check("activation", state); !r) {
+    return reject(std::move(r.error()));
+  }
+  return {};
+}
+
+/// Input-case credential (`integrity_options.input_verify`):
+/// verify the credential of every planning file read.  A credential that
+/// pins an LP fingerprint raises the fingerprint level to what it needs
+/// (2 for a value root), compared after the LP build.
+[[nodiscard]] std::expected<void, std::string> activate_case_credential(
+    Planning& planning)
+{
+  auto& integrity = planning.options.integrity_options;
+  const auto mode =
+      cuts::parse_cut_verify_mode(integrity.input_verify.value_or("warn"));
+  if (!mode) {
+    return std::unexpected(
+        std::format("Invalid integrity_options.input_verify '{}': expected "
+                    "off, warn or strict",
+                    integrity.input_verify.value_or("")));
+  }
+  if (*mode == cuts::CutVerifyMode::off) {
+    return {};
+  }
+  std::vector<std::string> planning_files;
+  for (const auto& e : RunManifest::instance().entries()) {
+    if (e.role == manifest_role::planning_json) {
+      planning_files.push_back(e.abs_path);
+    }
+  }
+  if (planning_files.empty()) {
+    return {};
+  }
+  auto act = case_cred::CaseCredentialGuard::instance().activate(
+      *mode,
+      planning_files,
+      integrity.case_credential.value_or(""),
+      case_cred::resolve_trust_dir(integrity.case_trust_dir.value_or("")),
+      integrity.effective_manifest(),
+      case_cred::security_checks_full());
+  if (!act) {
+    return std::unexpected(std::move(act.error()));
+  }
+  if (act->required_fingerprint_level > 0) {
+    // An explicit `fingerprint_level = 0` switches the comparison off: a
+    // configuration error under strict, a warning under warn.
+    if (integrity.fingerprint_level.has_value()
+        && *integrity.fingerprint_level == 0)
+    {
+      if (*mode == cuts::CutVerifyMode::strict) {
+        return std::unexpected(
+            "Invalid configuration: the case credential pins the LP "
+            "fingerprint but integrity_options.fingerprint_level = 0 under "
+            "input_verify = strict");
+      }
+      spdlog::warn(
+          "Case: the credential pins the LP fingerprint but "
+          "fingerprint_level = 0: the fingerprint is not compared");
+      return {};
+    }
+    if (integrity.fingerprint_level.value_or(0)
+        < act->required_fingerprint_level)
+    {
+      integrity.fingerprint_level = act->required_fingerprint_level;
+      spdlog::info(
+          "Case: the credential pins the LP fingerprint: fingerprint level "
+          "raised to {}",
+          *integrity.fingerprint_level);
+    }
+  }
+  return {};
 }
 
 /// Apply --set overrides, CLI flags, codec probing, user constraint
@@ -326,6 +507,10 @@ void setup_trace_log(const MainOptions& opts)
 
   // Specific CLI flags override --set
   apply_cli_options(planning, opts);
+
+  if (planning.options.integrity_options.effective_deterministic()) {
+    apply_deterministic_mode(planning.options);
+  }
 
   // Publish the work-pool swap-gate knobs process-wide BEFORE any pool is
   // created: every pool factory default-constructs its `WorkPoolConfig`,
@@ -365,6 +550,11 @@ void setup_trace_log(const MainOptions& opts)
     return std::unexpected(std::move(uc_result.error()));
   }
 
+  // Reserve-market book tables and the operator δ table (input tables).
+  if (auto rm_result = load_reserve_market_tables(planning); !rm_result) {
+    return std::unexpected(std::move(rm_result.error()));
+  }
+
   // Warn when there is no demand-shedding penalty anywhere in the
   // model.  See `has_no_shedding_penalty` for the full rule.
   if (has_no_shedding_penalty(planning)) {
@@ -380,7 +570,9 @@ void setup_trace_log(const MainOptions& opts)
     const auto vresult = validate_planning(planning);
     if (!vresult.ok()) {
       return std::unexpected(
-          std::format("Planning validation failed with {} error(s)",
+          // "Invalid" maps to exit code 2 (input error) in
+          // `classify_error_exit_code`.
+          std::format("Invalid planning: validation failed with {} error(s)",
                       vresult.errors.size()));
     }
   }
@@ -440,17 +632,8 @@ void switch_to_sync_default_logger()
   auto sync = std::make_shared<spdlog::logger>(
       "gtopt_sync", sinks.begin(), sinks.end());
   sync->set_level(previous_level);
-  spdlog::set_default_logger(std::move(sync));
-}
-
-void flush_default_logger_best_effort() noexcept
-{
-  try {
-    if (auto logger = spdlog::default_logger()) {
-      logger->flush();
-    }
-  } catch (...) {
-  }
+  spdlog::set_default_logger(sync);
+  log_flush_retarget(sync);
 }
 
 void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
@@ -462,13 +645,15 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
   const std::string log_path = numbered_log_path(log_dir, "gtopt");
 
   try {
+    sandbox_require_write(log_path, "log file");
     auto file_sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(
         log_path, /*truncate=*/true);
     // Inherit the default logger's level so --verbose / --quiet behave
     // the same on the file as they did on stdout.
     file_sink->set_level(spdlog::default_logger()->level());
     // Match the trace sink: drop source-location, keep date + level.
-    file_sink->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%l] %v");
+    file_sink->set_formatter(
+        make_log_formatter("[%Y-%m-%d %H:%M:%S.%e] [%l] %v"));
 
     // Assemble the new sink set, then atomically install a FRESH async
     // logger — never mutate the live default logger's `sinks()` vector
@@ -500,7 +685,7 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
       auto stderr_sink =
           std::make_shared<spdlog::sinks::stderr_color_sink_mt>();
       stderr_sink->set_level(spdlog::level::err);
-      stderr_sink->set_pattern("gtopt: [%l] %v");
+      stderr_sink->set_formatter(make_log_formatter("gtopt: [%l] %v"));
       sinks.push_back(std::move(stderr_sink));
     } else if (current) {
       // Preserve the existing sinks (stdout console, any trace sink, …).
@@ -525,9 +710,12 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
         spdlog::thread_pool(),
         spdlog::async_overflow_policy::overrun_oldest);
     async->set_level(level);
-    spdlog::set_default_logger(std::move(async));
+    spdlog::set_default_logger(async);
+    log_flush_retarget(async);
   } catch (const spdlog::spdlog_ex& ex) {
     spdlog::warn("could not open log file '{}': {}", log_path, ex.what());
+  } catch (const SandboxViolation& ex) {
+    spdlog::error("{}", ex.what());
   }
 }
 
@@ -596,12 +784,42 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
 [[nodiscard]] std::expected<int, std::string> gtopt_main(
     const MainOptions& raw_opts)
 {
+  // Built-in option defaults: a missing or invalid defaults
+  // file is an input error of the run, never a silent fallback.
+  if (const auto& defaults = try_builtin_defaults(); !defaults) {
+    return std::unexpected(defaults.error());
+  }
+
   // Resolve directory arguments and auto-detect CWD context
   auto resolved = resolve_planning_args(raw_opts);
   if (!resolved) {
     return std::unexpected(std::move(resolved.error()));
   }
   const auto& opts = *resolved;
+
+  // Fresh run-manifest scope: drops the inputs of a previous gtopt_main()
+  // in this process and draws a new manifest id.  Recording stays cheap
+  // (path only) until the planning turns the manifest on.
+  RunManifest::instance().begin_run();
+  PolicyGuard::instance().reset();
+  case_cred::CaseCredentialGuard::instance().reset();
+  output_cert::OutputHashRegistry::instance().reset(/*active=*/false);
+  // Confidential market mode starts off for every run; the decrypt key
+  // FILE comes from --decrypt-key-file, else $GTOPT_DECRYPT_KEY_FILE
+  // (the JSON option is offered while the planning files are parsed).
+  ConfidentialMode::instance().reset();
+  if (opts.decrypt_key_file) {
+    ConfidentialMode::instance().offer_key_file(
+        *opts.decrypt_key_file, ConfidentialMode::KeySource::cli);
+  } else if (const char* env =
+                 std::getenv(std::string {kDecryptKeyFileEnv}.c_str());
+             env != nullptr && *env != '\0')
+  {
+    ConfidentialMode::instance().offer_key_file(
+        env, ConfidentialMode::KeySource::env);
+  }
+  ConfidentialMode::instance().offer_signer_policy(
+      opts.bidder_keys_dir, std::nullopt, ConfidentialMode::KeySource::cli);
 
   // Upgrade the default logger to async once, before any sink-attaching
   // helper runs.  All subsequent spdlog::info / warn / trace calls
@@ -618,6 +836,13 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
 
   // Every GTOPT_* variable can change behaviour: make them visible.
   log_gtopt_environment();
+  if (const auto& defaults = try_builtin_defaults(); defaults) {
+    spdlog::info("defaults file: {} (schema {}, sha256 {}{})",
+                 defaults->path().string(),
+                 defaults->schema_version(),
+                 defaults->sha256().substr(0, 16),
+                 defaults->hash_verified() ? "" : ", hash NOT verified");
+  }
 
   // Two cases force the default logger back to synchronous:
   //   1. The user explicitly disabled async via `--no-async-logger` /
@@ -637,6 +862,22 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
 
   setup_trace_log(opts);
 
+  // Keep gtopt_N.log on disk during long runs: periodic
+  // flush + flush_on(warn) + phase-boundary flushes, all off with
+  // `--log-flush-interval 0`.  Configured last, on the final default
+  // logger (async or sync, with every sink attached).
+  {
+    const double flush_interval =
+        opts.log_flush_interval.value_or(default_log_flush_interval_s);
+    if (!std::isfinite(flush_interval) || flush_interval < 0.0) {
+      return std::unexpected(
+          std::format("--log-flush-interval must be a number of seconds >= 0 "
+                      "(0 = off), got {}",
+                      flush_interval));
+    }
+    configure_log_flush(flush_interval);
+  }
+
   try {
     // Parse planning JSON files.  `opts.naming_dialect` arrives from the
     // CLI flag `--naming-dialect <name>`; when set, the parse-time
@@ -654,12 +895,34 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
     if (!file_search_dir && opts.config_defaults) {
       file_search_dir = opts.config_defaults->input_directory;
     }
+    // Opt-in size limit on the planning JSON files themselves.  The case
+    // options are not known before the parse, so only the command line
+    // (`--set resource_limits.max_input_file_size=BYTES`) can set it here;
+    // the same option in the JSON limits the input data files.
+    if (auto err =
+            check_planning_file_sizes(opts.planning_files, opts.set_options))
+    {
+      return std::unexpected(std::move(*err));
+    }
     auto parse_result = parse_planning_files(
         opts.planning_files, file_search_dir, enforce_dialect);
     if (!parse_result) {
       return std::unexpected(std::move(parse_result.error()));
     }
     Planning my_planning = std::move(*parse_result);
+
+    // A reloaded planning.json sidecar carries the provenance of the run
+    // that wrote it: remember it as the parent of this run and drop it, so
+    // it never reaches the model input hash.
+    if (my_planning.provenance) {
+      if (const auto& id = my_planning.provenance->manifest_id;
+          id && !id->empty())
+      {
+        spdlog::info("  input planning was produced by run manifest {}", *id);
+        RunManifest::instance().set_parent_manifest_id(*id);
+      }
+      my_planning.provenance.reset();
+    }
 
     // Apply options, load user constraints, and validate
     auto cfg = configure_planning(my_planning, opts);
@@ -668,6 +931,78 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
     }
     if (*cfg != 0) {
       return *cfg;
+    }
+
+    // Confidential market mode (a sealed input was opened): refuse every
+    // option that would write offer data, then set up the sealed outputs.
+    if (auto cc = check_confidential_options(my_planning.options,
+                                             opts.lp_file.has_value(),
+                                             opts.trace_log.has_value());
+        !cc)
+    {
+      return std::unexpected(std::move(cc.error()));
+    }
+    if (confidential_mode_active()
+        || my_planning.options.integrity_options.encrypt_outputs.value_or(
+            false))
+    {
+      if (auto co = ConfidentialMode::instance().configure_outputs(
+              my_planning.options,
+              my_planning.options.output_directory.value_or(
+                  opts.output_directory.value_or(std::string {"output"})));
+          !co)
+      {
+        return std::unexpected(std::move(co.error()));
+      }
+    }
+
+    // Security-check profile (`integrity_options.security_checks`; the CLI
+    // flag and $GTOPT_SECURITY_CHECKS win): set before any solver plugin
+    // is loaded, since the costly plugin hashes depend on it.
+    {
+      const auto& sc = my_planning.options.integrity_options.security_checks;
+      std::optional<SecurityChecksMode> option_mode;
+      if (sc.has_value() && !sc->empty()) {
+        option_mode = parse_security_checks_mode(*sc);
+        if (!option_mode) {
+          return std::unexpected(std::format(
+              "integrity_options.security_checks '{}': expected auto, full "
+              "or light",
+              *sc));
+        }
+      }
+      set_security_checks_option(option_mode);
+      const auto resolved_checks = effective_security_checks();
+      spdlog::info("{}", resolved_checks.describe());
+      log_security_checks_marker(resolved_checks);
+    }
+
+    // Binary pre-flight: the running gtopt and its solver plugins
+    // against the install manifest, with --verify-binary or under the full
+    // security checks (always for an installed sealed build).  Before any
+    // plugin is loaded.
+    if (auto r = install_manifest::check_running_binary(
+            install_manifest::verify_requested()
+                || install_manifest::sealed_default_verify(),
+            costly_security_checks_enabled());
+        !r)
+    {
+      return std::unexpected(std::move(r.error()));
+    }
+
+    // Input-case credential: signature + planning JSON / PAMPL
+    // hashes now (cheap); data tables now (full tier) or against the
+    // manifest hashes before the solve.
+    if (auto cr = activate_case_credential(my_planning); !cr) {
+      return std::unexpected(std::move(cr.error()));
+    }
+
+    // Opt-in run manifest: hash what was read so far (planning JSON,
+    // PAMPL, config file) and every input read from here on.
+    if (my_planning.options.integrity_options.effective_manifest()) {
+      RunManifest::instance().enable();
+      spdlog::info("  run manifest enabled (id {})",
+                   RunManifest::instance().manifest_id());
     }
 
     // ── Resolve relative input_directory against JSON file location ──
@@ -716,10 +1051,48 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
       }
     }
 
+    // ── Bound-consistency check ──
+    //
+    // Runs once input_directory is final, so file-backed schedules are
+    // read from the right place, and before any LP is built: a bound
+    // inversion (pmin > pmax, must-run floor above capacity, ...) is
+    // infeasible by construction and costs minutes to hours of LP build
+    // to discover otherwise.
+    {
+      ValidationResult bres;
+      const auto inversions = check_bound_consistency(bres, my_planning);
+      for (const auto& warn : bres.warnings) {
+        spdlog::warn("Validation: {}", warn);
+      }
+      for (const auto& err : bres.errors) {
+        spdlog::error("Validation: {}", err);
+      }
+      if (!bres.ok()) {
+        return std::unexpected(
+            // "Invalid" maps to exit code 2 (input error).
+            std::format("Invalid planning: bound check failed with {} "
+                        "bound inversion(s) (sanity_options.bound_check = "
+                        "strict)",
+                        inversions));
+      }
+    }
+
     // Resolve the solver (pin + [solver.<name>] + solvers/<name>.prm)
     // before the JSON dump and the pre-solve snapshot, so both record the
     // solver and the parameter file the run actually uses.
     resolve_solver_setup(my_planning, opts);
+
+    // Signed run policy: verified and checked before the JSON dump, the
+    // snapshot and the LP build; a bad signature or a broken rule stops
+    // the run here.
+    if (auto pr = activate_run_policy(
+            my_planning,
+            my_planning.options.output_directory.value_or(
+                opts.output_directory.value_or(std::string {"output"})));
+        !pr)
+    {
+      return std::unexpected(std::move(pr.error()));
+    }
 
     // Write JSON output if requested
     if (opts.json_file) {
@@ -771,12 +1144,27 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
       //      ``PlanningOptionsLP::output_directory``)
       const std::string out_dir = my_planning.options.output_directory.value_or(
           opts.output_directory.value_or(std::string {"output"}));
+      // Under a path sandbox an output directory outside the root is an
+      // input error up front, not a stream of refused writes after the
+      // solve (the per-file gates stay in place behind this check).
+      if (path_sandbox_active()) {
+        if (auto ok = sandbox_check(out_dir, SandboxAccess::write); !ok) {
+          return std::unexpected(
+              std::format("output_directory '{}': {}", out_dir, ok.error()));
+        }
+        if (const auto& in_dir = my_planning.options.input_directory; in_dir) {
+          if (auto ok = sandbox_check(*in_dir, SandboxAccess::read); !ok) {
+            return std::unexpected(
+                std::format("input_directory '{}': {}", *in_dir, ok.error()));
+          }
+        }
+      }
       const auto snapshot_path =
           (std::filesystem::path(out_dir) / "gtopt_state.json").string();
       // Best-effort: ensure the directory exists (the post-solve
       // write_out will recreate it anyway, but we land HERE first).
       std::error_code ec;
-      std::filesystem::create_directories(out_dir, ec);
+      sandbox_create_directories(out_dir, ec);
       // Snapshot is SELF-CONTAINED: the PAMPL files were already
       // parsed and merged into ``user_constraint_array`` (+
       // ``user_param_array``) before we got here.  Strip the
@@ -790,9 +1178,35 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
       Planning snapshot_planning = my_planning;
       snapshot_planning.system.user_constraint_file.reset();
       snapshot_planning.system.user_constraint_files.clear();
+      // A credential may pin the resolved model options: the
+      // run-environment members (directories, compression, threads,
+      // integrity setup) are left out, so run_gtopt / --set may change
+      // them.
+      if (auto& guard = case_cred::CaseCredentialGuard::instance();
+          guard.active())
+      {
+        const auto canon = attestation::jcs_model_options(
+            planning_options_to_json(snapshot_planning.options));
+        if (auto r = guard.check_options(canon ? sha256_hex(*canon)
+                                               : std::string {});
+            !r)
+        {
+          return std::unexpected(std::move(r.error()));
+        }
+      }
       auto snap = write_json_output(snapshot_planning, snapshot_path);
       if (snap) {
         spdlog::info("  pre-solve state snapshot: {}", snapshot_path);
+        // The snapshot is the canonical "what was solved": its SHA-256 is
+        // the model input hash of the manifest.
+        if (auto& manifest = RunManifest::instance(); manifest.enabled()) {
+          manifest.set_model_input(
+              ConfidentialMode::instance().encrypt_outputs()
+                  ? snapshot_path + std::string {seal::file_suffix}
+                  : snapshot_path);
+          manifest.set_options_json(
+              planning_options_to_json(snapshot_planning.options));
+        }
       } else {
         spdlog::warn("  failed to save pre-solve state snapshot {}: {}",
                      snapshot_path,
@@ -808,7 +1222,7 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
       const auto readme_path =
           (std::filesystem::path(out_dir) / "README.md").string();
       try {
-        std::ofstream f(readme_path, std::ios::trunc);
+        auto f = sandbox_ofstream(readme_path, std::ios::trunc);
         f << R"MD(# gtopt output directory
 
 This directory contains the output of a `gtopt` run.
@@ -876,8 +1290,13 @@ jq '.system | keys' gtopt_state.json
       {
         const auto bt_path =
             (std::filesystem::path(out_dir) / "block_time.csv").string();
-        std::ofstream f(bt_path, std::ios::trunc);
-        f << "stage,block,sampling,time,duration\n";
+        CsvTable table {{
+            {.name = "stage", .kind = CsvKind::number},
+            {.name = "block", .kind = CsvKind::number},
+            {.name = "sampling", .kind = CsvKind::text},
+            {.name = "time", .kind = CsvKind::number},
+            {.name = "duration", .kind = CsvKind::number},
+        }};
         for (const auto& st : sim.stage_array) {
           const auto sampling = st.sampling.value_or("block");
           double clock = 0.0;
@@ -889,16 +1308,19 @@ jq '.system | keys' gtopt_state.json
             const auto& blk = sim.block_array[b];
             const double t = blk.time.value_or(clock);
             clock += blk.duration;
-            f << std::format("{},{},{},{:.12g},{:.12g}\n",
-                             st.uid,
-                             blk.uid,
-                             sampling,
-                             t,
-                             blk.duration);
+            table.add_row({
+                std::format("{}", st.uid),
+                std::format("{}", blk.uid),
+                std::string {sampling},
+                std::format("{:.12g}", t),
+                std::format("{:.12g}", blk.duration),
+            });
           }
         }
-        if (f) {
+        if (auto written = table.write(bt_path); written) {
           spdlog::info("  block times: {}", bt_path);
+        } else {
+          spdlog::warn("  failed to write block times: {}", written.error());
         }
       }
     }

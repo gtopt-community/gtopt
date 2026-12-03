@@ -2,7 +2,7 @@
 //
 // Port of the RTS-GMLC (GridMod 2019) test system into gtopt's emission-
 // framework integration test.  The Python converter
-// ``scripts/rts_gmlc_to_gtopt`` does the full 158-generator / 73-bus
+// ``scripts/rtsgmlc2gtopt`` does the full 158-generator / 73-bus
 // conversion with per-pollutant accounting wired from RTS-GMLC's native
 // ``Emissions <X> Lbs/MMBTU`` columns; the C++ test below mirrors that
 // path on a tractable named subset chosen to cover the multi-pollutant

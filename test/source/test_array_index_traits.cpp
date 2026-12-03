@@ -15,7 +15,9 @@
 
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 
 #include <arrow/api.h>
 #include <arrow/io/api.h>
@@ -204,6 +206,35 @@ TEST_CASE("build_table_path - empty input_dir")
 {
   const auto p = build_table_path("", "Bus", "theta");
   CHECK(p == std::filesystem::path("Bus/theta"));
+}
+
+TEST_CASE("build_table_path - refuses references leaving input_dir")
+{
+  // `<Class>@<field>` parts come from user JSON: an absolute or `..` part
+  // used to resolve outside the input directory.
+  using gtopt::build_table_path;
+  using gtopt::unsafe_table_ref;
+  CHECK_FALSE(unsafe_table_ref("Generator", "pmax").has_value());
+  CHECK_FALSE(unsafe_table_ref("Generator", "Battery@act").has_value());
+  CHECK(unsafe_table_ref("Generator", "../../x@y").has_value());
+  CHECK(unsafe_table_ref("Generator", "a@/etc/z").has_value());
+  CHECK(unsafe_table_ref("Generator", "/etc/passwd").has_value());
+  CHECK(unsafe_table_ref("Generator", "../secret").has_value());
+  CHECK(unsafe_table_ref("..", "pmax").has_value());
+  CHECK(unsafe_table_ref("Generator", "@pmax").has_value());
+
+  CHECK_THROWS_AS((void)build_table_path("/data", "Generator", "../../x@y"),
+                  std::runtime_error);
+  CHECK_THROWS_AS((void)build_table_path("/data", "Generator", "a@/etc/z"),
+                  std::runtime_error);
+  CHECK_THROWS_AS((void)build_table_path("/data", "Generator", "../secret"),
+                  std::runtime_error);
+  try {
+    (void)build_table_path("/data", "Generator", "a@/etc/z");
+  } catch (const std::runtime_error& e) {
+    CHECK(std::string_view {e.what()}.contains("absolute"));
+    CHECK(std::string_view {e.what()}.contains("a@/etc/z"));
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -855,6 +855,33 @@ TEST_CASE("--recover flag - parsed via CLI")  // NOLINT
   }
 }
 
+TEST_CASE("--hot-start flag - parsed via CLI")  // NOLINT
+{
+  auto desc = make_options_description();
+
+  SUBCASE("not passed → sddp_hot_start is nullopt")
+  {
+    auto vm = parse_args({}, desc);
+    const auto opts = parse_main_options(vm, {});
+    CHECK_FALSE(opts.sddp_hot_start.has_value());
+  }
+
+  SUBCASE("--hot-start → true")
+  {
+    auto vm = parse_args({"--hot-start"}, desc);
+    const auto opts = parse_main_options(vm, {});
+    CHECK(opts.sddp_hot_start.value_or(false) == true);
+  }
+
+  SUBCASE("--hot-start false → false")
+  {
+    auto vm = parse_args({"--hot-start", "false"}, desc);
+    const auto opts = parse_main_options(vm, {});
+    REQUIRE(opts.sddp_hot_start.has_value());
+    CHECK(opts.sddp_hot_start.value_or(true) == false);
+  }
+}
+
 TEST_CASE("--recover gates recovery_mode in apply_cli_options")  // NOLINT
 {
   SUBCASE("without --recover, recovery_mode forced to none")

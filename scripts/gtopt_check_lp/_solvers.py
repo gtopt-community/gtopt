@@ -9,9 +9,29 @@ infeasible subset.  In CPLEX 22.1+ the conflict refiner lives under the
 ``tools`` submenu; neither bare ``conflict`` nor ``refineconflict`` are
 top-level commands.
 
-To ensure the conflict refiner has a working LP basis, presolve must be
-disabled *before* solving (``set preprocessing presolve n``); otherwise CPLEX
-terminates in presolve and the conflict refiner has nothing to work with.
+Presolve stays ON by default: CPLEX detects the infeasibility quickly and
+the conflict refiner still reports rows of the original model.  The old
+behaviour -- presolve disabled before solving (CPLEX ``set preprocessing
+presolve n``, HiGHS ``presolve=off``, CLP/CBC ``presolve off``) so that the
+simplex method, not presolve, detects the infeasibility -- is reachable
+with ``presolve=False`` (CLI ``--no-presolve``).
+
+The CPLEX script solves with parallel barrier by default: ``set threads N``
+(``threads``, CLI ``--threads``; 0 = automatic, all cores), ``set lpmethod
+4`` and, for MIP inputs, ``set mip strategy startalgorithm 4`` (root
+relaxation by barrier).  An explicit ``algo`` overrides both methods.
+highspy gets ``threads`` when N > 0; the HiGHS binary, CLP/CBC and NEOS
+do not take it.
+
+Solver timeout
+--------------
+Every runner gets the same budget, ``timeout`` seconds (``--timeout``,
+default :data:`~._timeout.DEFAULT_SOLVER_TIMEOUT` = 7200 s); no runner
+applies a smaller cap.  Binary runners use :func:`subprocess.run`, which
+kills the child on timeout (and on any other exception).  The highspy
+runner gives HiGHS a ``time_limit`` and cancels the solve when the
+worker thread outlives the budget.  A timeout is reported with
+:func:`~._timeout.timeout_message`, never as a solver error.
 """
 
 import logging
@@ -24,7 +44,12 @@ from pathlib import Path
 
 from . import _colors as col
 from ._compress import as_plain_lp, as_sanitized_lp
-from ._neos import NeosClient
+from ._neos import NEOS_REQUEST_TIMEOUT, NeosClient, _cplex_presolve_cmd
+from ._timeout import (
+    DEFAULT_SOLVER_TIMEOUT,
+    clamp_solver_timeout,
+    timeout_message,
+)
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +140,8 @@ def _cplex_script(
     optimal_eps: float = 0.0,
     feasible_eps: float = 0.0,
     barrier_eps: float = 0.0,
+    presolve: bool = True,
+    threads: int = 0,
 ) -> str:
     """Return CPLEX interactive commands to find and display the conflict.
 
@@ -134,9 +161,13 @@ def _cplex_script(
 
     Command sequence rationale
     --------------------------
-    1. Disable presolve so the simplex method (not presolve) detects
-       infeasibility and builds an infeasibility certificate.
-    2. Optionally set the LP method (barrier, primal, or dual).
+    1. Only when *presolve* is False (``--no-presolve``): disable presolve
+       so the simplex method (not presolve) detects infeasibility and
+       builds an infeasibility certificate.  By default presolve stays on.
+    2. ``set threads N`` (``--threads``; 0 = automatic, all cores, so the
+       barrier runs in parallel) and the LP method (barrier by default,
+       or primal / dual) -- also as ``set mip strategy startalgorithm``
+       so a MIP root relaxation uses the same (parallel barrier) method.
     3. Optionally set numerical tolerances.
     4. Re-solve with ``optimize``.
     5. Invoke the CPLEX conflict refiner with ``tools conflict``.
@@ -156,6 +187,17 @@ def _cplex_script(
         "default": "",
     }
     method_cmd = cplex_method_cmds.get(effective_algo, "")
+    # MIP inputs: solve the root relaxation with the same algorithm
+    # (barrier by default).  CPLEX ignores this parameter for an LP.
+    cplex_start_cmds = {
+        "barrier": "set mip strategy startalgorithm 4\n",
+        "primal": "set mip strategy startalgorithm 1\n",
+        "dual": "set mip strategy startalgorithm 2\n",
+        "default": "",
+    }
+    start_cmd = cplex_start_cmds.get(effective_algo, "")
+    # 0 = CPLEX automatic (all cores): the barrier runs in parallel.
+    threads_cmd = f"set threads {max(threads, 0)}\n"
 
     tol_cmds = ""
     if optimal_eps > 0:
@@ -195,8 +237,10 @@ def _cplex_script(
         "set logfile *\n"
         "set output clonelog -1\n"
         f"read {lp_path}\n"
-        "set preprocessing presolve n\n"
+        f"{_cplex_presolve_cmd(presolve)}"
+        f"{threads_cmd}"
         f"{method_cmd}"
+        f"{start_cmd}"
         f"{bar_limit_cmd}"
         f"{tol_cmds}"
         "optimize\n"
@@ -208,11 +252,13 @@ def _cplex_script(
 
 def run_local_cplex(
     lp_path: Path,
-    timeout: int = 120,
+    timeout: int = DEFAULT_SOLVER_TIMEOUT,
     algo: str = "",
     optimal_eps: float = 0.0,
     feasible_eps: float = 0.0,
     barrier_eps: float = 0.0,
+    presolve: bool = True,
+    threads: int = 0,
 ) -> tuple[bool, str]:
     """
     Run the local ``cplex`` binary to identify the infeasible conflict.
@@ -249,6 +295,8 @@ def run_local_cplex(
                 optimal_eps=optimal_eps,
                 feasible_eps=feasible_eps,
                 barrier_eps=barrier_eps,
+                presolve=presolve,
+                threads=threads,
             )
             with tempfile.NamedTemporaryFile(
                 mode="w", suffix=".cplex_cmds", delete=False, encoding="utf-8"
@@ -256,7 +304,7 @@ def run_local_cplex(
                 tf.write(script)
                 script_path = tf.name
 
-            result = subprocess.run(
+            result = subprocess.run(  # noqa: S603 - argument list, no shell
                 [cplex_bin, "-f", script_path],
                 capture_output=True,
                 text=True,
@@ -265,7 +313,7 @@ def run_local_cplex(
             )
         return True, result.stdout + result.stderr
     except subprocess.TimeoutExpired:
-        return False, f"CPLEX timed out after {timeout}s."
+        return False, timeout_message("CPLEX", timeout)
     except OSError as exc:
         return False, f"Failed to run CPLEX: {exc}"
     finally:
@@ -278,7 +326,9 @@ def run_local_cplex(
 # ---------------------------------------------------------------------------
 
 
-def run_local_highs_binary(lp_path: Path, timeout: int = 120) -> tuple[bool, str]:
+def run_local_highs_binary(
+    lp_path: Path, timeout: int = DEFAULT_SOLVER_TIMEOUT, presolve: bool = True
+) -> tuple[bool, str]:
     """
     Run the ``highs`` binary to solve the LP and report infeasibility info.
 
@@ -293,13 +343,13 @@ def run_local_highs_binary(lp_path: Path, timeout: int = 120) -> tuple[bool, str
     log.debug("Running HiGHS from: %s", highs_bin)
     try:
         with as_plain_lp(lp_path) as plain_path:
-            result = subprocess.run(
+            result = subprocess.run(  # noqa: S603 - argument list, no shell
                 [
                     highs_bin,
                     "--model_file",
                     str(plain_path),
                     "--presolve",
-                    "off",
+                    "on" if presolve else "off",
                     "--solver",
                     "simplex",
                 ],
@@ -310,7 +360,7 @@ def run_local_highs_binary(lp_path: Path, timeout: int = 120) -> tuple[bool, str
             )
         return True, result.stdout + result.stderr
     except subprocess.TimeoutExpired:
-        return False, f"HiGHS timed out after {timeout}s."
+        return False, timeout_message("HiGHS (binary)", timeout)
     except OSError as exc:
         return False, f"Failed to run HiGHS: {exc}"
 
@@ -319,8 +369,28 @@ def run_local_highs_binary(lp_path: Path, timeout: int = 120) -> tuple[bool, str
 # HiGHS (Python/highspy)
 # ---------------------------------------------------------------------------
 
+_HIGHSPY_CANCEL_GRACE = 5.0
+"""Seconds to wait for the highspy worker after cancelling the solve."""
 
-def run_local_highs_python(lp_path: Path, timeout: int = 30) -> tuple[bool, str]:
+
+def _cancel_highs(holder: list[object]) -> None:
+    """Best-effort cancel of the HiGHS solve in the worker thread."""
+    for h in holder:
+        cancel = getattr(h, "cancelSolve", None)
+        if cancel is None:
+            continue
+        try:
+            cancel()
+        except Exception:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+            log.debug("highspy cancelSolve() failed", exc_info=True)
+
+
+def run_local_highs_python(
+    lp_path: Path,
+    timeout: int = DEFAULT_SOLVER_TIMEOUT,
+    presolve: bool = True,
+    threads: int = 0,
+) -> tuple[bool, str]:
     """
     Use the ``highspy`` Python package to find the IIS (if installed).
 
@@ -470,15 +540,28 @@ def run_local_highs_python(lp_path: Path, timeout: int = 30) -> tuple[bool, str]
             lines.append(f"    … and {len(violations) - 50} more")
         return True
 
+    highs_holder: list[object] = []
+
     def _run(plain_lp_path: Path) -> None:
         lines: list[str] = []
         try:
             h = highspy.Highs()
+            highs_holder.append(h)
             h.silent()
             h.readModel(str(plain_lp_path))
-            h.setOptionValue("presolve", "off")
+            h.setOptionValue("presolve", "on" if presolve else "off")
+            if threads > 0:  # 0 = HiGHS automatic
+                h.setOptionValue("threads", threads)
+            # HiGHS stops itself at the budget; the join() below is the
+            # backstop for phases that ignore time_limit.
+            h.setOptionValue("time_limit", float(timeout))
             h.run()
             model_status = str(h.getModelStatus())
+            if "timelimit" in model_status.lower().replace(" ", ""):
+                result_holder.append(
+                    (False, timeout_message("HiGHS (highspy)", timeout))
+                )
+                return
             lines.append(f"HiGHS model status: {model_status}")
 
             if "infeasible" not in model_status.lower():
@@ -504,13 +587,22 @@ def run_local_highs_python(lp_path: Path, timeout: int = 30) -> tuple[bool, str]
         except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
             result_holder.append((False, f"highspy error: {exc}"))
 
+    timed_out = False
     with as_plain_lp(lp_path) as plain_path:
         worker = threading.Thread(target=_run, args=(plain_path,), daemon=True)
         worker.start()
         worker.join(timeout=timeout)
-    if worker.is_alive():
-        log.debug("highspy timed out after %ds", timeout)
-        return False, f"highspy timed out after {timeout}s."
+        if worker.is_alive():
+            timed_out = True
+            # A thread cannot be killed: ask HiGHS to stop and give it a
+            # short grace period.  The worker is a daemon, so it never
+            # keeps the process alive past exit either way.
+            _cancel_highs(highs_holder)
+            worker.join(timeout=_HIGHSPY_CANCEL_GRACE)
+    if timed_out:
+        # Whatever a cancelled solve left behind is not a verdict.
+        log.debug("highspy stopped by timeout after %ds", timeout)
+        return False, timeout_message("HiGHS (highspy)", timeout)
     if result_holder:
         return result_holder[0]
     return False, "highspy worker exited without a result."
@@ -552,11 +644,12 @@ _parse_coinor_infeasibility = parse_coinor_infeasibility
 
 def run_local_coinor(
     lp_path: Path,
-    timeout: int = 10,
+    timeout: int = DEFAULT_SOLVER_TIMEOUT,
     algo: str = "",
     optimal_eps: float = 0.0,
     feasible_eps: float = 0.0,
     barrier_eps: float = 0.0,
+    presolve: bool = True,
 ) -> tuple[bool, str]:
     """
     Run CBC (COIN-OR) to analyse the LP file for infeasibility.
@@ -608,7 +701,8 @@ def run_local_coinor(
     # barrier_eps has no direct CLP/CBC command-line equivalent; ignore.
 
     # Prefer cbc; fall back to clp only when cbc is absent.
-    extra_args = ["statistics"] + tol_args + algo_cmd
+    presolve_args = [] if presolve else ["presolve", "off"]
+    extra_args = ["statistics"] + presolve_args + tol_args + algo_cmd
     cbc_bin = shutil.which("cbc")
     clp_bin = shutil.which("clp")
     if cbc_bin:
@@ -623,7 +717,7 @@ def run_local_coinor(
         for binary_name, binary, extra_args in available:
             log.debug("Running COIN-OR %s from: %s", binary_name.upper(), binary)
             try:
-                proc = subprocess.run(
+                proc = subprocess.run(  # noqa: S603 - argument list, no shell
                     [binary, str(plain_path)] + extra_args,
                     capture_output=True,
                     text=True,
@@ -643,7 +737,7 @@ def run_local_coinor(
             except subprocess.TimeoutExpired:
                 results.append(
                     f"--- {binary_name.upper()} ---\n"
-                    f"{binary_name.upper()} timed out after {timeout}s."
+                    + timeout_message(binary_name.upper(), timeout)
                 )
             except OSError as exc:
                 log.debug("Failed to run %s: %s", binary_name, exc)
@@ -682,7 +776,9 @@ def _run_auto_solvers(
     barrier_eps: float = 0.0,
     email: str = "",
     neos_url: str = _NEOS_DEFAULT_URL,
-    timeout: int = 120,
+    timeout: int = DEFAULT_SOLVER_TIMEOUT,
+    presolve: bool = True,
+    threads: int = 0,
 ) -> tuple[bool, str, str]:
     """Run only HiGHS and CPLEX (local or NEOS) — the default ``auto`` strategy.
 
@@ -705,11 +801,13 @@ def _run_auto_solvers(
         pass
 
     if has_highspy:
-        ok, out = run_local_highs_python(lp_path, timeout=min(timeout, 30))
+        ok, out = run_local_highs_python(
+            lp_path, timeout=timeout, presolve=presolve, threads=threads
+        )
         any_success = any_success or ok
         parts.append(_format_solver_block("HiGHS (Python)", ok, out))
     elif highs_bin:
-        ok, out = run_local_highs_binary(lp_path, timeout=timeout)
+        ok, out = run_local_highs_binary(lp_path, timeout=timeout, presolve=presolve)
         any_success = any_success or ok
         parts.append(_format_solver_block("HiGHS (binary)", ok, out))
 
@@ -723,14 +821,20 @@ def _run_auto_solvers(
             optimal_eps=optimal_eps,
             feasible_eps=feasible_eps,
             barrier_eps=barrier_eps,
+            presolve=presolve,
+            threads=threads,
         )
         any_success = any_success or ok
         parts.append(_format_solver_block("CPLEX (local)", ok, out))
 
     # NEOS (only if no local CPLEX and email provided)
     if not has_local_cplex and email:
-        client = NeosClient(url=neos_url, timeout=max(timeout, 120))
-        ok, out = client.submit_and_wait(lp_path, email)
+        client = NeosClient(
+            url=neos_url,
+            timeout=max(timeout, 120),
+            request_timeout=NEOS_REQUEST_TIMEOUT,
+        )
+        ok, out = client.submit_and_wait(lp_path, email, presolve=presolve)
         any_success = any_success or ok
         parts.append(_format_solver_block("NEOS (CPLEX)", ok, out))
 
@@ -756,7 +860,9 @@ def run_all_solvers(
     barrier_eps: float = 0.0,
     email: str = "",
     neos_url: str = _NEOS_DEFAULT_URL,
-    timeout: int = 120,
+    timeout: int = DEFAULT_SOLVER_TIMEOUT,
+    presolve: bool = True,
+    threads: int = 0,
 ) -> tuple[bool, str, str]:
     """
     Run every available solver against *lp_path* and combine their output.
@@ -792,11 +898,13 @@ def run_all_solvers(
         pass
 
     if has_highspy:
-        ok, out = run_local_highs_python(lp_path, timeout=min(timeout, 30))
+        ok, out = run_local_highs_python(
+            lp_path, timeout=timeout, presolve=presolve, threads=threads
+        )
         any_success = any_success or ok
         parts.append(_format_solver_block("HiGHS (Python)", ok, out))
     elif highs_bin:
-        ok, out = run_local_highs_binary(lp_path, timeout=timeout)
+        ok, out = run_local_highs_binary(lp_path, timeout=timeout, presolve=presolve)
         any_success = any_success or ok
         parts.append(_format_solver_block("HiGHS (binary)", ok, out))
 
@@ -809,6 +917,7 @@ def run_all_solvers(
             optimal_eps=optimal_eps,
             feasible_eps=feasible_eps,
             barrier_eps=barrier_eps,
+            presolve=presolve,
         )
         any_success = any_success or ok
         parts.append(_format_solver_block("COIN-OR (cbc)", ok, out))
@@ -823,14 +932,20 @@ def run_all_solvers(
             optimal_eps=optimal_eps,
             feasible_eps=feasible_eps,
             barrier_eps=barrier_eps,
+            presolve=presolve,
+            threads=threads,
         )
         any_success = any_success or ok
         parts.append(_format_solver_block("CPLEX (local)", ok, out))
 
     # NEOS (only if no local CPLEX and email provided)
     if not has_local_cplex and email:
-        client = NeosClient(url=neos_url, timeout=max(timeout, 120))
-        ok, out = client.submit_and_wait(lp_path, email)
+        client = NeosClient(
+            url=neos_url,
+            timeout=max(timeout, 120),
+            request_timeout=NEOS_REQUEST_TIMEOUT,
+        )
+        ok, out = client.submit_and_wait(lp_path, email, presolve=presolve)
         any_success = any_success or ok
         parts.append(_format_solver_block("NEOS (CPLEX)", ok, out))
 
@@ -856,7 +971,9 @@ def run_iis(
     barrier_eps: float = 0.0,
     email: str = "",
     neos_url: str = _NEOS_DEFAULT_URL,
-    timeout: int = 120,
+    timeout: int = DEFAULT_SOLVER_TIMEOUT,
+    presolve: bool = True,
+    threads: int = 0,
 ) -> tuple[bool, str, str]:
     """
     Find the IIS for *lp_path* using the requested *solver*.
@@ -877,10 +994,16 @@ def run_iis(
     barrier_eps:
         Barrier convergence tolerance; 0.0 uses solver defaults.
 
+    timeout:
+        Seconds each solver may run (clamped to
+        :data:`~._timeout.MAX_SOLVER_TIMEOUT`).  A solver that hits it
+        reports :func:`~._timeout.timeout_message` in *output*.
+
     Returns
     -------
     ``(success, solver_name, output)``
     """
+    timeout = clamp_solver_timeout(timeout)
     if solver == "all":
         return run_all_solvers(
             lp_path,
@@ -891,6 +1014,8 @@ def run_iis(
             email=email,
             neos_url=neos_url,
             timeout=timeout,
+            presolve=presolve,
+            threads=threads,
         )
 
     if solver == "auto":
@@ -903,6 +1028,8 @@ def run_iis(
             email=email,
             neos_url=neos_url,
             timeout=timeout,
+            presolve=presolve,
+            threads=threads,
         )
 
     solver_lower = solver.lower()
@@ -915,6 +1042,8 @@ def run_iis(
             optimal_eps=optimal_eps,
             feasible_eps=feasible_eps,
             barrier_eps=barrier_eps,
+            presolve=presolve,
+            threads=threads,
         )
         return ok, "CPLEX", out
 
@@ -922,9 +1051,13 @@ def run_iis(
         try:
             import highspy  # noqa: F401, PLC0415  # pylint: disable=unused-import
 
-            ok, out = run_local_highs_python(lp_path, timeout=min(timeout, 30))
+            ok, out = run_local_highs_python(
+                lp_path, timeout=timeout, presolve=presolve, threads=threads
+            )
         except ImportError:
-            ok, out = run_local_highs_binary(lp_path, timeout=timeout)
+            ok, out = run_local_highs_binary(
+                lp_path, timeout=timeout, presolve=presolve
+            )
         return ok, "HiGHS", out
 
     if solver_lower == "coinor":
@@ -935,6 +1068,7 @@ def run_iis(
             optimal_eps=optimal_eps,
             feasible_eps=feasible_eps,
             barrier_eps=barrier_eps,
+            presolve=presolve,
         )
         return ok, "COIN-OR (cbc)", out
 
@@ -945,8 +1079,12 @@ def run_iis(
                 "NEOS",
                 "NEOS requires an e-mail address (--email EMAIL).",
             )
-        client = NeosClient(url=neos_url, timeout=max(timeout, 120))
-        ok, out = client.submit_and_wait(lp_path, email)
+        client = NeosClient(
+            url=neos_url,
+            timeout=max(timeout, 120),
+            request_timeout=NEOS_REQUEST_TIMEOUT,
+        )
+        ok, out = client.submit_and_wait(lp_path, email, presolve=presolve)
         return ok, "NEOS (CPLEX)", out
 
     return False, solver, f"Unknown solver '{solver}'."

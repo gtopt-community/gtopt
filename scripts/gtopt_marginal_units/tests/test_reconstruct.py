@@ -221,19 +221,18 @@ def test_multi_zone_independent_pricing():
 
 
 # ---------------------------------------------------------------------------
-# Negative-λ clamp — sister case to the demand_fail_cost upper-clamp test.
-# A catalogue with declared_MC < 0 (data error) must be pinned to zero with
-# confidence=fallback. Without this test the second arm of ``_maybe_clamp``
-# is effectively dead code from the test suite's point of view.
+# Negative λ — kept as it is by default (negative duals are real
+# signals), floored at 0 only with ``clamp_negative_lmp=True`` (the
+# legacy behaviour, second arm of ``_maybe_clamp``).
 # ---------------------------------------------------------------------------
 
 
-def test_negative_declared_mc_clamps_lambda_to_zero():
+def _negative_mc_zone(**kw):
     gens = [
         _gen(10, 0, 100, mc=10.0),
-        _gen(20, 0, 100, mc=-5.0),  # data error: negative MC
+        _gen(20, 0, 100, mc=-5.0),  # negative MC
     ]
-    res = reconstruct_zone_lambda(
+    return reconstruct_zone_lambda(
         zone_id=0,
         zone_buses=[1],
         generators_in_zone=gens,
@@ -241,11 +240,41 @@ def test_negative_declared_mc_clamps_lambda_to_zero():
         dispatch_by_uid={10: 100.0, 20: 50.0},
         zone_load=150.0,
         demand_fail_cost=_DFC,
+        **kw,
     )
+
+
+def test_negative_declared_mc_keeps_negative_lambda_by_default():
+    res = _negative_mc_zone()
+    assert res.lambda_z == -5.0
+    assert not res.clamped
+    assert "clamped" not in res.reason
+    assert res.confidence == Confidence.MERIT_ORDER
+
+
+def test_negative_declared_mc_clamps_lambda_to_zero_on_request():
+    res = _negative_mc_zone(clamp_negative_lmp=True)
     assert res.lambda_z == 0.0
     assert res.clamped
     assert "clamped_negative_to_zero" in res.reason
     assert res.confidence == Confidence.FALLBACK
+
+
+def test_reconstruct_all_zones_forwards_clamp_negative_lmp():
+    topo = Topology(
+        buses=[],
+        generators=[_gen(10, 0, 100, mc=10.0), _gen(20, 0, 100, mc=-5.0)],
+        lines=[],
+    )
+    kw = {
+        "topology": topo,
+        "zone_of": {1: 0},
+        "dispatch_by_uid": {10: 100.0, 20: 50.0},
+        "load_by_bus": {1: 150.0},
+        "demand_fail_cost": _DFC,
+    }
+    assert reconstruct_all_zones(**kw)[0].lambda_z == -5.0
+    assert reconstruct_all_zones(**kw, clamp_negative_lmp=True)[0].lambda_z == 0.0
 
 
 # ---------------------------------------------------------------------------

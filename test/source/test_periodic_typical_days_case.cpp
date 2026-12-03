@@ -80,11 +80,11 @@ void check_state_storage(const SystemLP& sys,
       continue;
     }
     for (const auto& stage : sys.phase().stages()) {
-      const double s = st.to_physical(sol[st.eini_col_at(scenario, stage)]);
-      const double efin = st.to_physical(sol[st.efin_col_at(scenario, stage)]);
+      const double s = sol[st.eini_col_at(scenario, stage)];
+      const double efin = sol[st.efin_col_at(scenario, stage)];
       double x_last = s;
       for (const auto& [buid, col] : st.energy_cols_at(scenario, stage)) {
-        x_last = st.to_physical(sol[col]);
+        x_last = sol[col];
       }
       CAPTURE(name);
       CAPTURE(stage.uid());

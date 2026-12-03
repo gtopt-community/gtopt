@@ -307,6 +307,52 @@ TEST_CASE("Integer schedule from a double column — validation")  // NOLINT
     CHECK(what.find("whole numbers") != std::string::npos);
   }
 
+  SUBCASE("int64 value column: in range loads, 2^32+1 is rejected")
+  {
+    // Narrowed once at read time (narrow_wide_int_columns): 4294967297
+    // used to truncate silently to 1 (active) in the int32 widening.
+    asf_write_stage_table(
+        input_dir,
+        "TestElem",
+        "act",
+        {1, 2},
+        {7, 7},
+        asf_array<arrow::Int64Builder>(std::vector<int64_t> {0, 1}));
+    {
+      SimulationLP simulation_lp {simulation, options};
+      const System sys;
+      SystemLP system_lp {sys, simulation_lp};
+      const SystemContext sc {simulation_lp, system_lp};
+      const InputContext ic {sc};
+      const ActiveSched sched {
+          ic, "TestElem", Id {Uid {7}, "e7"}, Active {FileSched {"act"}}};
+      CHECK(sched.at(make_uid<Stage>(1)) == False);
+      CHECK(sched.at(make_uid<Stage>(2)) == True);
+    }
+    asf_write_stage_table(
+        input_dir,
+        "TestElem",
+        "act",
+        {1, 2},
+        {7, 7},
+        asf_array<arrow::Int64Builder>(std::vector<int64_t> {0, 4294967297}));
+    SimulationLP simulation_lp {simulation, options};
+    const System sys;
+    SystemLP system_lp {sys, simulation_lp};
+    const SystemContext sc {simulation_lp, system_lp};
+    const InputContext ic {sc};
+    std::string what;
+    try {
+      const ActiveSched sched {
+          ic, "TestElem", Id {Uid {7}, "e7"}, Active {FileSched {"act"}}};
+    } catch (const std::runtime_error& e) {
+      what = e.what();
+    }
+    CHECK(what.find("TestElem/act") != std::string::npos);
+    CHECK(what.find("4294967297") != std::string::npos);
+    CHECK(what.find("int32 range") != std::string::npos);
+  }
+
   SUBCASE("unreadable column type fails naming the file")
   {
     arrow::StringBuilder sb;

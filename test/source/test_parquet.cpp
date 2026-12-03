@@ -121,9 +121,9 @@ TEST_CASE("Parquet file write and read test")
     REQUIRE(arrow_reader != nullptr);
 
     // Leer tabla completa
-    std::shared_ptr<arrow::Table> table;
-    auto read_status = arrow_reader->ReadTable(&table);
-    REQUIRE(read_status.ok());
+    auto read_result = arrow_reader->ReadTable();
+    REQUIRE(read_result.ok());
+    const std::shared_ptr<arrow::Table>& table = *read_result;
     REQUIRE(table != nullptr);
 
     // Verificar estructura de la tabla
@@ -470,9 +470,9 @@ TEST_CASE("Parquet file write and read test 2")
     REQUIRE(arrow_reader != nullptr);
 
     // Read complete table
-    std::shared_ptr<arrow::Table> table;
-    auto read_status = arrow_reader->ReadTable(&table);
-    REQUIRE(read_status.ok());
+    auto read_result = arrow_reader->ReadTable();
+    REQUIRE(read_result.ok());
+    const std::shared_ptr<arrow::Table>& table = *read_result;
     REQUIRE(table != nullptr);
 
     // Verify table structure

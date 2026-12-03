@@ -58,6 +58,15 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    * Requires a MIP-capable solver backend (implied: LP-only backends
    * refuse integer columns at load).  Pure-LP cells are unaffected. */
   std::optional<IntegerCutsMode> integer_cuts_mode {};
+  /** @brief Time limit [s] of the auxiliary Lagrangian MIP that tightens
+   * each strengthened cut's intercept (`integer_cuts_mode =
+   * strengthened`).  An administrative limit on one auxiliary sub-solve
+   * per backward cell — NOT a limit on the forward or backward solves:
+   * when it trips, the cell keeps the valid LP-relaxation cut (looser
+   * intercept) and the iteration goes on.  Unset → 30 s, or the
+   * backward `solver_options.time_limit` when that is set (historical
+   * behaviour); `> 0` → that limit; `<= 0` → no limit. */
+  OptReal strengthened_mip_time_limit {};
   /** @brief Scene → Markov-state assignment for
    * `cut_sharing_mode = markov`: one integer per scene (in scene
    * order), each in `[0, M)` where `M` is the transition matrix
@@ -496,6 +505,75 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    */
   OptBool aperture_seed_basis {};
 
+  /** @brief Handling of an aperture LP proven infeasible in the backward
+   *         pass.
+   *
+   * - `feasibility_cut` (alias `fcut`, default): build a Benders
+   *   feasibility cut from an elastic clone of the infeasible aperture at
+   *   phase s and install it on phase s-1 at the iteration boundary
+   *   (active from the next forward pass).  The cell's optimality cut is
+   *   skipped in that iteration.  When the cut cannot be built the
+   *   aperture falls back to `drop` (WARNING, counted as a fallback).
+   *   See `ApertureInfeasibilityMode`.
+   * - `drop`: drop the aperture and renormalise the expected cut over
+   *   the remaining ones (1.2.0 behaviour).
+   *
+   * Default: `nullopt` → `feasibility_cut`.
+   */
+  std::optional<ApertureInfeasibilityMode> aperture_infeasibility {};
+
+  /** @brief Install each aperture feasibility cut on phase s-1 of EVERY
+   *         scene instead of only the scene that produced it.
+   *
+   * Valid when the aperture LP of phase s has the same state-feasible set
+   * in every scene, i.e. scenes differ only in data the apertures
+   * overwrite (inflows): the aperture data comes from the aperture's
+   * source scenario, not from the scene.  Ignored under the async
+   * (`max_async_spread`) path, where scenes run unsynchronised.
+   *
+   * Default: `nullopt` → `false` (scene-local, always valid).
+   */
+  OptBool aperture_fcut_sharing {};
+
+  /** @brief Proven-infeasible drops an aperture takes before it switches
+   *         to feasibility cuts (`aperture_infeasibility =
+   *         feasibility_cut`).
+   *
+   * Counted per (scene, phase, aperture): every time that aperture's LP
+   * is proven infeasible and handled soft (drop-and-rescale) its counter
+   * grows.  Once the counter reaches N the triple switches to "hard"
+   * (INFO log with scene, phase, aperture and drop count) and from its
+   * next infeasibility on gets a feasibility cut, with the
+   * drop-plus-WARNING fallback when the cut cannot be built.  So the
+   * first N infeasibilities of an aperture are dropped and the (N+1)-th
+   * is cut; `0` → cut from the first infeasibility.  Apertures that are
+   * infeasible only occasionally (fewer than N times) are never cut.
+   * Counters persist across the iterations of one solve and restart for
+   * every solve (each cascade level starts from zero).  Ignored when
+   * `aperture_infeasibility = drop`.
+   *
+   * Default: `nullopt` → 2 (`default_aperture_fcut_after_drops`): a
+   * persistently infeasible aperture is cut at its third infeasibility.
+   */
+  OptInt aperture_fcut_after_drops {};
+
+  /** @brief State links kept in the aggregated forward-pass feasibility
+   *         cut.
+   *
+   * - `all` (default): every link with a nonzero fixing-row dual — the
+   *   classical Benders / L-shaped feasibility cut, valid with any number
+   *   of coupled reservoirs.
+   * - `plp`: PLP parity (`osicallsc.cpp`): also drop links whose elastic
+   *   slack barely moved.  Valid only with a single reservoir; with
+   *   several coupled reservoirs it can remove feasible states.
+   *
+   * Applies to `elastic_mode = single_cut` and to the aggregated fallback
+   * of `multi_cut` / `chinneck`.  See `FeasibilityCutLinks`.
+   *
+   * Default: `nullopt` → `all`.
+   */
+  std::optional<FeasibilityCutLinks> feasibility_cut_links {};
+
   /** @brief Cross-pass simplex-basis warm-start reuse between the forward and
    *         backward SDDP passes.
    *
@@ -663,6 +741,15 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// Accepted values: "auto", "none", "lz4", "snappy", "zstd", "gzip".
   std::optional<CompressionCodec> memory_codec {};
 
+  /// Integrity checksum of the in-memory LP snapshots (default true).
+  /// Every compressed snapshot stores the XXH3-64 of its ORIGINAL bytes
+  /// (before the cross-scene XOR delta and before compression); restoring
+  /// it recomputes the hash and fails the run on a mismatch instead of
+  /// solving a silently different LP (RAM bit flip, dedup bug).  Costs one
+  /// hash per compress and per decompress (XXH3 runs at tens of GB/s,
+  /// far faster than any codec).  false: legacy unchecked buffers.
+  OptBool memory_checksum {};
+
   /** @brief Absolute tolerance for filtering numerically tiny Benders cut
    * coefficients.
    *
@@ -674,7 +761,8 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    *
    * Inspired by PLP's OptiEPS mechanism (default 1e-8 there).
    *
-   * Default: 0.0 (no filtering — all coefficients are kept).
+   * Unset ⇒ `PlanningOptionsLP::default_sddp_cut_coeff_eps` (1e-8, the
+   * PLP value).  Set 0 to keep every coefficient.
    * Typical useful values: 1e-12 to 1e-8.
    */
   OptReal cut_coeff_eps {};
@@ -756,6 +844,32 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    *
    * Default: 0.02 (2 %).  Set to 1.0 to disable the ceiling. */
   OptReal stationary_gap_ceiling {};
+
+  /** @brief Signed gap floor for the stationary convergence stop.
+   *
+   * A ΔUB-stationary stop is refused (with a WARNING) while the signed
+   * relative gap is at or below this floor: LB that far above UB means
+   * the loaded cuts are not valid lower bounds for this system (foreign
+   * or hot-start cuts from a system with less capacity).
+   *
+   * Default: -1e30 (off): a negative gap is expected when the loaded
+   * cuts come from a different system (foreign boundary / hot-start base
+   * cuts).  Opt-in, e.g. -0.05, refuses LB more than 5 % above UB.  A
+   * stationary stop with LB more than 5 % above UB logs an INFO note. */
+  OptReal stationary_gap_floor {};
+
+  /** @brief Which bound signal the stationary stop watches.
+   *
+   * ``"ub_best"`` (default): stop when the best (minimum) UB seen so far
+   * has not improved by more than ``stationary_tol`` (relative) over the
+   * last ``stationary_window`` iterations — robust to a noisy UB; ignores
+   * the LB and the gap sign.  ``"ub"``: the pre-2026-12 ``|ΔUB|`` rule;
+   * ``"lb"``: LB stall only; ``"either"``: UB or LB stalled;
+   * ``"both"``: both must stall; ``"off"``: no stationary stop
+   * (``convergence_tol`` decides, like ``stationary_tol = 0``).  The gap
+   * ceiling / floor, the own-iteration window and ``min_iterations`` gate every
+   * mode. */
+  std::optional<StationaryBound> stationary_bound {};
 
   /** @brief Consecutive structural failures before terminal-skip kicks in.
    *
@@ -949,13 +1063,14 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// and `SDDP_OPTION_KEYS` in `scripts/gtopt_shared/options_meta.py`
   /// (a schema-parity pytest enforces the Python side; a `static_assert`
   /// in `json_sddp_options.hpp` enforces the tuple against this count).
-  static constexpr std::size_t json_field_count = 77;
+  static constexpr std::size_t json_field_count = 85;
 
   void merge(SddpOptions&& opts)
   {
     merge_opt(cut_sharing_mode, opts.cut_sharing_mode);
     merge_opt(forward_sampling_mode, opts.forward_sampling_mode);
     merge_opt(integer_cuts_mode, opts.integer_cuts_mode);
+    merge_opt(strengthened_mip_time_limit, opts.strengthened_mip_time_limit);
     merge_opt(markov_states, std::move(opts.markov_states));
     merge_opt(markov_transition, std::move(opts.markov_transition));
     merge_opt(cut_drain_mode, opts.cut_drain_mode);
@@ -995,6 +1110,10 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
     merge_opt(aperture_solve_mode, opts.aperture_solve_mode);
     merge_opt(aperture_screen_count, opts.aperture_screen_count);
     merge_opt(aperture_seed_basis, opts.aperture_seed_basis);
+    merge_opt(aperture_infeasibility, opts.aperture_infeasibility);
+    merge_opt(aperture_fcut_sharing, opts.aperture_fcut_sharing);
+    merge_opt(aperture_fcut_after_drops, opts.aperture_fcut_after_drops);
+    merge_opt(feasibility_cut_links, opts.feasibility_cut_links);
     merge_opt(basis_cross_mode, opts.basis_cross_mode);
     merge_opt(boundary_cuts_file, std::move(opts.boundary_cuts_file));
     merge_opt(boundary_cuts_mode, opts.boundary_cuts_mode);
@@ -1010,6 +1129,7 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
     merge_opt(simulation_mode, opts.simulation_mode);
     merge_opt(low_memory_mode, opts.low_memory_mode);
     merge_opt(memory_codec, opts.memory_codec);
+    merge_opt(memory_checksum, opts.memory_checksum);
     merge_opt(cut_coeff_eps, opts.cut_coeff_eps);
     merge_opt(state_variable_lookup_mode, opts.state_variable_lookup_mode);
     merge_opt(convergence_mode, opts.convergence_mode);
@@ -1017,6 +1137,8 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
     merge_opt(stationary_window, opts.stationary_window);
     merge_opt(convergence_confidence, opts.convergence_confidence);
     merge_opt(stationary_gap_ceiling, opts.stationary_gap_ceiling);
+    merge_opt(stationary_gap_floor, opts.stationary_gap_floor);
+    merge_opt(stationary_bound, opts.stationary_bound);
     merge_opt(terminal_failure_threshold, opts.terminal_failure_threshold);
     merge_opt(forward_max_fallbacks, opts.forward_max_fallbacks);
     merge_opt(forward_fail_stop, opts.forward_fail_stop);

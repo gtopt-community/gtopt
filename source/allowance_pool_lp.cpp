@@ -70,11 +70,23 @@ bool AllowancePoolLP::add_to_lp(SystemContext& sc,
 
   BIndexHolder<ColIndex> fa_cols;
   map_reserve(fa_cols, blocks.size());
+  // ``lp_reduction``: the free allocation is a constant (a column pinned
+  // at ``[rate, rate]``, cost 0, entering only the bank rows), so it is
+  // substituted out — folded into the balance-row RHS
+  // (`StorageOptions::fixed_finp`).  Same feasible set, optimum and bank
+  // duals; ``free_allocation_sol`` / the PAMPL attribute report the
+  // constant rate.
+  const bool fold_allocation = sc.options().lp_reduction();
+  BIndexHolder<double> fa_fixed;
 
   if (stage_delivery > 0.0 && stage_duration > 0.0) {
     const auto rate = stage_delivery / stage_duration;
     for (auto&& block : blocks) {
       const auto buid = block.uid();
+      if (fold_allocation) {
+        fa_fixed[buid] = rate;
+        continue;
+      }
       const auto col = lp.add_col(SparseCol {
           .lowb = rate,
           .uppb = rate,
@@ -105,6 +117,7 @@ bool AllowancePoolLP::add_to_lp(SystemContext& sc,
       .class_name = Element::class_name.full_name(),
       .variable_uid = uid(),
       .energy_scale = energy_scale,
+      .fixed_finp = fa_fixed.empty() ? nullptr : &fa_fixed,
   };
 
   if (!StorageBase::add_to_lp(
@@ -132,6 +145,19 @@ bool AllowancePoolLP::add_to_lp(SystemContext& sc,
 
   const auto st_key = std::tuple {scenario.uid(), stage.uid()};
   free_allocation_cols[st_key] = std::move(fa_cols);
+  if (!fa_fixed.empty()) {
+    // Folded free allocation: `allowance_pool.free_allocation` resolves
+    // to the constant rate (offset, no column); `free_allocation_sol`
+    // is written from it.
+    sc.add_ampl_variable(ampl_name,
+                         uid(),
+                         FreeAllocationName,
+                         scenario,
+                         stage,
+                         BIndexHolder<ColIndex> {},
+                         fa_fixed);
+    m_free_allocation_fixed_[st_key] = std::move(fa_fixed);
+  }
 
   // ── Auction-purchase columns ──────────────────────────────────────────
   // When ``auction_price`` is set on a (stage, block), add an ``auction``
@@ -198,9 +224,16 @@ bool AllowancePoolLP::add_to_output(OutputContext& out) const
 {
   static constexpr const auto& cname = Element::class_name;
 
-  if (!free_allocation_cols.empty()) {
+  if (m_free_allocation_fixed_.empty() && !free_allocation_cols.empty()) {
     out.add_col_sol(cname, FreeAllocationName, id(), free_allocation_cols);
     out.add_col_cost(cname, FreeAllocationName, id(), free_allocation_cols);
+  }
+
+  if (!m_free_allocation_fixed_.empty()) {
+    // `lp_reduction`: folded constant — same `free_allocation_sol`
+    // values, no reduced cost (no column).
+    out.add_col_sol_values(
+        cname, FreeAllocationName, id(), m_free_allocation_fixed_);
   }
 
   if (!auction_cols.empty()) {

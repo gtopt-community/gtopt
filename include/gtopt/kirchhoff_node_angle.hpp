@@ -22,8 +22,8 @@
  * — the per-block segment lists are passed via `seg_p_cols` /
  * `seg_n_cols` and the function picks the right path automatically.
  *
- * The sibling `KirchhoffMode::cycle_basis` strategy (the global default
- * since 2026-05-14) eliminates theta entirely and emits per-cycle
+ * This is the default form.  The sibling `KirchhoffMode::cycle_basis`
+ * strategy eliminates theta entirely and emits per-cycle
  * equalities — see `kirchhoff_cycle_basis.hpp`.
  */
 

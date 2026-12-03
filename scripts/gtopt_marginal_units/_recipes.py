@@ -20,6 +20,14 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from gtopt_canonical_feed import Generator, Topology
+from gtopt_marginal_units._lme import (
+    LME_METHOD_DEFAULT,
+    LME_METHODS,
+    LME_OK_STATUSES,
+    LmeCellInputs,
+    LmeResult,
+    SensitivityLme,
+)
 from gtopt_marginal_units._reconstruct import ZoneR3Result
 from gtopt_marginal_units._zones import is_phantom_bus
 from gtopt_marginal_units.constants import FormulaKind, GeneratorKind, Tolerances
@@ -274,20 +282,45 @@ class RecipeRow:
     # backfill thermal is the real carbon-marginal.
     marginal_all_profile: bool = False
     # Per-cell negative-LMP audit (independent of loss_factor_*).
-    # When the zone's lambda_z went negative we always clamp the
-    # recipe row's r_lmp and r_em to 0; ``negative_lmp_kind`` records
-    # WHICH regime fired so the operator and downstream consumers can
-    # filter the two cases separately:
-    #   "no_marginal"     — negative lambda_z + non-storage / no marginal
-    #                       (reactance loop / energy constraint /
-    #                       spillover penalty bound).  formula_kind is
-    #                       also overridden to NO_MARGINAL_NEG_LMP.
-    #   "storage_clamped" — negative lambda_z + storage marginal
-    #                       (spillover penalty / regulation /
-    #                       energy-constraint binding on the storage
-    #                       itself).  formula_kind is preserved.
-    #   ""                — no negative-LMP override applied (default).
+    # Negative duals are real signals (KVL coupling, penalties in soft
+    # constraints): they are monitored here and NEVER clipped by
+    # default — the recipe row carries the negative r_lmp as it is.
+    # Only an explicit ``clamp_negative_lmp=True`` (CLI
+    # ``--clamp-negative-lmp``) floors r_lmp and r_em at 0 (legacy
+    # behaviour).  ``negative_lmp_kind`` records WHICH regime fired so
+    # the operator and downstream consumers can filter the cases:
+    #   "no_marginal"      — negative lambda_z + non-storage / no
+    #                        marginal (KVL loop / energy constraint /
+    #                        penalty bound).  formula_kind is also
+    #                        overridden to NO_MARGINAL_NEG_LMP.
+    #   "storage_marginal" — negative lambda_z + storage marginal
+    #                        (spillover penalty / regulation /
+    #                        energy-constraint binding on the storage
+    #                        itself), value kept.  formula_kind is
+    #                        preserved.
+    #   "storage_clamped"  — same regime with ``clamp_negative_lmp``
+    #                        on: r_lmp and r_em were set to 0 (value
+    #                        kept from earlier releases).
+    #   ""                 — LMP not negative (default).
     negative_lmp_kind: str = ""
+    # Why the emission factor was forced to 0, "" when it was not.
+    # ``NEG_LMP_RENEWABLE_SPILL`` (only with ``neg_lmp_emissions =
+    # "zero"``): a negative energy LMP means surplus / spilled renewable
+    # energy at the margin, so every negative-LMP cell (any
+    # ``negative_lmp_kind``, clamp on or off) carries zero direct,
+    # consequential and effective emission intensity.
+    emission_zero_reason: str = ""
+    # Sensitivity LME audit (``--lme-method`` / ``--neg-lmp-emissions
+    # sensitivity``).  ``lme_method`` is the method that was asked for
+    # on this row ("zone" or "sensitivity"); ``lme_status`` is "" for
+    # zone rows, "exact" / "degenerate_unique" when the sensitivity LME
+    # was used, "fallback" when it was not (the zone / walk-up value
+    # stays, ``lme_fallback_reason`` says why).  ``lme_value`` is the
+    # signed LME (NaN unless used).
+    lme_method: str = LME_METHOD_DEFAULT
+    lme_status: str = ""
+    lme_fallback_reason: str = ""
+    lme_value: float = math.nan
 
     def to_dict(self, value_col: str) -> dict[str, object]:
         base = {
@@ -323,6 +356,11 @@ class RecipeRow:
             base["loss_factor_raw"] = float(self.loss_factor_raw)
             base["loss_factor_status"] = str(self.loss_factor_status)
             base["negative_lmp_kind"] = str(self.negative_lmp_kind)
+            base["emission_zero_reason"] = str(self.emission_zero_reason)
+            base["lme_method"] = str(self.lme_method)
+            base["lme_status"] = str(self.lme_status)
+            base["lme_fallback_reason"] = str(self.lme_fallback_reason)
+            base["lme_t_per_mwh"] = float(self.lme_value)
             # Effective per-cell marginal emission rate — the column
             # downstream tools (battery balance, arbitrage, dashboards)
             # SHOULD use to attribute CO2 at this bus.  Defined per
@@ -346,11 +384,19 @@ class RecipeRow:
             #     from an industrial process).  The walked-up next-up
             #     thermal captures the "marginal carbon if demand grew
             #     by 1 MWh" via the displacement chain.
-            if direct > 0.0 or self.marginal_all_profile:
+            if self.lme_status in LME_OK_STATUSES:
+                # Sensitivity LME: signed, never clipped, no walk-up.
+                base["effective_emission_intensity_t_per_mwh"] = float(self.lme_value)
+            elif direct > 0.0 or self.marginal_all_profile:
                 base["effective_emission_intensity_t_per_mwh"] = direct
             else:
                 base["effective_emission_intensity_t_per_mwh"] = cons
         return base
+
+
+NEG_LMP_RENEWABLE_SPILL = "neg_lmp_renewable_spill"
+NEG_LMP_EMISSIONS_MODES = ("walk_up", "zero", "sensitivity")
+NEG_LMP_EMISSIONS_DEFAULT = "walk_up"
 
 
 def _unpack_cell_key(cell_key: tuple) -> dict[str, object]:
@@ -458,11 +504,32 @@ def build_recipes_for_cell(
     srmc_by_uid: Optional[dict[int, float]] = None,
     demand_fail_cost: float | dict[int, float] = 1000.0,
     tol: Tolerances = Tolerances.default(),
+    clamp_negative_lmp: bool = False,
+    neg_lmp_emissions: str = NEG_LMP_EMISSIONS_DEFAULT,
+    lme: Optional[LmeCellInputs] = None,
 ) -> tuple[list[RecipeRow], list[RecipeRow]]:
     """Build (price_recipe_rows, emission_recipe_rows) for one cell.
 
+    Negative LMPs are written as they are by default; set
+    ``clamp_negative_lmp`` to floor them (and the emission factor) at 0
+    on the recipe rows.  ``negative_lmp_kind`` labels the cells either
+    way.  ``neg_lmp_emissions`` picks the emission factor of a
+    negative-LMP cell (independent of the clamp): ``"walk_up"``
+    (default) keeps the normal attribution (a storage marginal walks
+    up to the backfill thermal); ``"zero"`` reads a negative LMP as
+    spilled renewable at the margin and sets ε = 0 everywhere
+    (``emission_zero_reason = "neg_lmp_renewable_spill"``);
+    ``"sensitivity"`` uses the PTDF participation-factor LME (see
+    ``_lme``) on the negative-LMP buses.  ``lme.method == "sensitivity"``
+    uses it on every bus (``"zero"`` still wins on negative cells);
+    ``lme`` carries the method and the per-cell line / rc inputs
+    (``LmeCellInputs``).  The sensitivity LME needs ``lmp_by_bus``, the
+    signed ``Line/flow_cost`` and ideally the generator rc; when it
+    cannot be trusted the row keeps the zone / walk-up value and sets
+    ``lme_status = "fallback"`` with ``lme_fallback_reason``.
+
     The two lists have identical ``marginal_gen_uids`` and
-    ``marginal_weights`` per the Lin & Tang theorem — only
+    ``marginal_weights`` per the He, Tsang & Chen theorem — only
     ``marginal_data`` differs.
 
     Raises ``AttributionError`` when the writer-side invariant
@@ -491,6 +558,15 @@ def build_recipes_for_cell(
     # the Topology, not on the cell — caching them across the per-cell
     # loop turns an O(cells × N_lines + N_buses) hot path into O(1) per
     # cell.  Use module-level lru_cache keyed on the Topology identity.
+    if neg_lmp_emissions not in NEG_LMP_EMISSIONS_MODES:
+        raise ValueError(
+            f"neg_lmp_emissions must be one of {NEG_LMP_EMISSIONS_MODES}; "
+            f"got {neg_lmp_emissions!r}"
+        )
+    lme = lme or LmeCellInputs()
+    if lme.method not in LME_METHODS:
+        raise ValueError(f"lme_method must be one of {LME_METHODS}; got {lme.method!r}")
+    lme_results: Optional[dict[int, LmeResult]] = None
     aux = _topology_aux(topology)
     gen_by_uid = aux.gen_by_uid
     bus_name_by_uid = aux.bus_name_by_uid
@@ -533,25 +609,27 @@ def build_recipes_for_cell(
         marginal_uids = list(zres.marginal_gen_uids)
         weights, mcs, ems = _formula_data(kind_str, marginal_uids, gen_by_uid)
 
-        # Negative-LMP guard.  Negative zone lambda_z cannot reflect a
-        # real thermal marginal (thermal SRMC > 0 always).  Two regimes:
+        # Negative-LMP labelling.  A negative zone lambda_z cannot come
+        # from a thermal marginal (thermal SRMC > 0 always), but it IS
+        # a real LP signal (KVL coupling, penalty in a soft
+        # constraint), so the price is kept unless
+        # ``clamp_negative_lmp`` asks for the legacy floor at 0.  Two
+        # regimes:
         #
         #   1. Storage marginal (battery / hydro) → the negative dual
         #      is the LP signalling a spillover / regulation /
         #      energy-constraint binding on the storage itself.  This
-        #      IS a real marginal: keep the formula_kind, clamp the
-        #      recipe's recorded LMP to 0 (``storage_neg_clamp``) so
-        #      energy + CO2 arbitrage continues normally.
+        #      IS a real marginal: keep the formula_kind
+        #      (``storage_negative``).
         #
         #   2. Non-storage marginal OR no marginal at all → the
-        #      negative is a reactance-loop / energy-constraint
-        #      artefact, NOT a marginal generator.  Override
-        #      ``formula_kind`` to ``NO_MARGINAL_NEG_LMP`` so
-        #      downstream arbitrage / battery-balance scripts can
-        #      filter the cell out (no guaranteed payment /
-        #      attribution).
+        #      negative is set by network / constraint coupling, NOT
+        #      by a marginal generator.  Override ``formula_kind`` to
+        #      ``NO_MARGINAL_NEG_LMP`` so downstream arbitrage /
+        #      battery-balance scripts can filter the cell out (no
+        #      marginal-unit attribution).
         is_negative_lmp = zres.lambda_z < -tol.tol_price
-        storage_neg_clamp = False
+        storage_negative = False
         negative_lmp_kind = ""
         if is_negative_lmp:
             g0_neg = gen_by_uid.get(int(marginal_uids[0])) if marginal_uids else None
@@ -560,8 +638,10 @@ def build_recipes_for_cell(
                 "hydro",
             )
             if storage_marginal:
-                storage_neg_clamp = True
-                negative_lmp_kind = "storage_clamped"
+                storage_negative = True
+                negative_lmp_kind = (
+                    "storage_clamped" if clamp_negative_lmp else "storage_marginal"
+                )
             else:
                 kind_str = FormulaKind.NO_MARGINAL_NEG_LMP.value
                 marginal_uids = []
@@ -607,14 +687,13 @@ def build_recipes_for_cell(
             constant_em = 0.0
         elif kind_str == FormulaKind.NO_MARGINAL_NEG_LMP.value:
             # Negative LMP without a storage marginal → no real
-            # marginal unit (reactance loop / energy constraint /
-            # spillover penalty).  Set both LMP and emission factor to
-            # ZERO: there is no economic signal to attribute to this
-            # cell.  Downstream arbitrage / battery-balance scripts
-            # should filter on formula_kind == 'no_marginal_neg_lmp'
-            # and skip these blocks entirely.  The original (negative)
-            # lambda_z is preserved in the per-zone output, not on the
-            # per-bus recipe row.
+            # marginal unit (KVL loop / energy constraint / penalty in
+            # a soft constraint).  No emission attribution (r_em = 0).
+            # r_lmp starts at 0 here; unless ``clamp_negative_lmp`` is
+            # set, the negative-LMP block below replaces it by the
+            # actual (negative) bus / zone LMP.  Downstream arbitrage /
+            # battery-balance scripts should filter on
+            # formula_kind == 'no_marginal_neg_lmp'.
             r_lmp = 0.0
             r_em = 0.0
             constant_lmp = 0.0
@@ -750,23 +829,32 @@ def build_recipes_for_cell(
             # recovered.
             r_lmp = bus_lmp_actual
 
-        # Storage-marginal + negative lambda_z: clamp BOTH price and
-        # emission factor to 0 (per user instruction).  Rationale: a
-        # negative-LMP cell carries no real economic / carbon signal
-        # regardless of whether a storage marginal exists.  Downstream
-        # arbitrage / CO2 calculations should treat the cell as a
-        # zero-priced, zero-attribution block.  The original (negative)
-        # lambda_z is preserved in the per-zone output for audit.
-        # Skips the round-trip invariant below because the synthesised
-        # r_lmp would not match the negative lambda_z.
-        if storage_neg_clamp:
-            r_lmp = 0.0
-            r_em = 0.0
-            constant_lmp = 0.0
-            constant_em = 0.0
-            # Drop the consequential MOER too — no marginal attribution
-            # on a negative-LMP cell.  See NO_MARGINAL_NEG_LMP above for
-            # the symmetric non-storage branch.
+        # Negative lambda_z.  Policy: negative duals are real signals
+        # (KVL coupling, penalties in soft constraints); they are
+        # monitored (``negative_lmp_kind``) and NEVER clipped by
+        # default — r_lmp is the actual negative bus LMP (zone
+        # lambda_z when no bus dual is available).  Only an explicit
+        # ``clamp_negative_lmp`` (CLI ``--clamp-negative-lmp``)
+        # restores the legacy floor: BOTH price and emission factor
+        # set to 0 on the storage-marginal rows (the no-marginal rows
+        # are already 0 from the formula branch above).  The original
+        # lambda_z is preserved in the per-zone output either way.
+        # Storage rows skip the round-trip invariant below because
+        # r_lmp is not synthesised from the captured MCs.
+        if clamp_negative_lmp:
+            if storage_negative:
+                r_lmp = 0.0
+                r_em = 0.0
+                constant_lmp = 0.0
+                constant_em = 0.0
+        elif negative_lmp_kind and kind_str != FormulaKind.DEMAND_FAIL.value:
+            r_lmp = (
+                bus_lmp_actual if bus_lmp_actual is not None else float(zres.lambda_z)
+            )
+            if kind_str == FormulaKind.NO_MARGINAL_NEG_LMP.value:
+                # No marginal unit: the recipe's constant IS the price,
+                # so ``recompute_lmp`` reproduces it.
+                constant_lmp = r_lmp
 
         # Writer-side invariant — but only check for the unit-driven
         # formulas where mcs is non-empty (degenerate / clamped /
@@ -816,7 +904,7 @@ def build_recipes_for_cell(
                 FormulaKind.TIED_UNITS.value,
             }
             and zres.reason != "interior_rc_zero_lp_dual"
-            and not storage_neg_clamp
+            and not storage_negative
             and not bus_recovered
             and mcs
             and abs(r_lmp - zres.lambda_z) > scaled_tol
@@ -951,15 +1039,114 @@ def build_recipes_for_cell(
             for u in marginal_uids
         )
 
+        # Negative energy LMP rule, ``neg_lmp_emissions == "zero"``
+        # (opt-in; default "walk_up" keeps the normal attribution): a
+        # negative cmg means surplus / spilled renewable energy at the
+        # margin, so +1 MWh of demand absorbs spill and emits nothing.
+        # ε = 0 for EVERY negative-LMP cell — whatever ``negative_lmp_kind`` is (including a storage
+        # marginal, where the consequential walk-up would otherwise
+        # pick a backfill thermal) and whether or not the price is
+        # clamped.  The emission row drops its marginal units so
+        # ``recompute_emission`` (constant-driven when no uids) also
+        # returns 0; the price row keeps them.  A bus re-classified as
+        # demand_fail (its own LMP is at the rationing price) is not a
+        # negative-LMP cell.
+        em_uids = marginal_uids
+        em_weights = weights
+        em_data = ems
+        emission_zero_reason = ""
+        if (
+            neg_lmp_emissions == "zero"
+            and negative_lmp_kind
+            and kind_str != FormulaKind.DEMAND_FAIL.value
+        ):
+            direct_em = 0.0
+            constant_em = 0.0
+            cons_rate = 0.0
+            cons_uid = None
+            em_uids = []
+            em_weights = []
+            em_data = []
+            emission_zero_reason = NEG_LMP_RENEWABLE_SPILL
+            explanation_em = "ε_b = 0 (negative LMP: renewable spill at the margin)"
+
+        # Sensitivity (participation-factor) LME — ``_lme``.  Applies to
+        # every bus with ``lme_method == "sensitivity"`` and to the
+        # negative-LMP buses (zone OR own bus dual < 0) with
+        # ``neg_lmp_emissions == "sensitivity"``.  Rationing buses, the
+        # ``zero`` spill rule and ``--clamp-negative-lmp`` take
+        # precedence.  On success the price and emission rows share the
+        # signed weights α (Σ α c* = bus LMP was checked); otherwise the
+        # zone / walk-up value stays and the row is flagged "fallback".
+        lme_row_method = LME_METHOD_DEFAULT
+        lme_status = ""
+        lme_reason = ""
+        lme_value = math.nan
+        is_neg_bus = bool(negative_lmp_kind) or (
+            (bus_lmp_actual if bus_lmp_actual is not None else zres.lambda_z)
+            < -tol.tol_price
+        )
+        if _wants_sensitivity(
+            lme_method=lme.method,
+            neg_lmp_emissions=neg_lmp_emissions,
+            is_neg_bus=is_neg_bus,
+            excluded=(
+                kind_str == FormulaKind.DEMAND_FAIL.value
+                or bool(emission_zero_reason)
+                or (clamp_negative_lmp and is_neg_bus)
+            ),
+        ):
+            if lme_results is None:
+                lme_results = _sensitivity_lme_for_cell(
+                    topology=topology,
+                    buses=list(zone_of),
+                    lmp_by_bus=lmp_by_bus or {},
+                    dispatch_by_uid=dispatch_by_uid,
+                    lme=lme,
+                    srmc_by_uid=srmc_by_uid,
+                    rationing_cost_by_bus=(
+                        demand_fail_cost
+                        if isinstance(demand_fail_cost, dict)
+                        else dict.fromkeys(zone_of, float(demand_fail_cost))
+                    ),
+                    tol=tol,
+                )
+            res = lme_results[bus_uid]
+            lme_row_method = "sensitivity"
+            lme_status = res.status
+            lme_reason = res.fallback_reason
+            if res.ok:
+                lme_value = res.lme
+                direct_em = res.lme
+                constant_em = 0.0
+                em_uids = list(res.marginal_uids)
+                em_weights = list(res.weights)
+                em_data = list(res.rates)
+                loss_raw = 1.0
+                loss_status = "n/a"
+                explanation_em = (
+                    f"ε_b = Σ α_m e*_m over g{list(res.marginal_uids)} "
+                    "(PTDF sensitivity)"
+                )
+                # Shared sensitivity on the price row (He, Tsang & Chen).
+                price_rows[-1].marginal_gen_uids = list(res.marginal_uids)
+                price_rows[-1].marginal_weights = list(res.weights)
+                price_rows[-1].marginal_data = list(res.costs)
+                price_rows[-1].formula_constant = 0.0
+                price_rows[-1].formula_explanation = (
+                    f"λ_b = Σ α_m c*_m over g{list(res.marginal_uids)} "
+                    "(PTDF sensitivity)"
+                )
+
         emission_rows.append(
             RecipeRow(
                 cell_key=cell_key,
                 bus_uid=bus_uid,
                 zone_id=zid,
                 formula_kind=kind_str,
-                marginal_gen_uids=marginal_uids,
-                marginal_weights=weights,
-                marginal_data=ems,
+                marginal_gen_uids=em_uids,
+                marginal_weights=em_weights,
+                marginal_data=em_data,
                 formula_constant=constant_em,
                 formula_explanation=explanation_em,
                 recomputed_value=direct_em,
@@ -969,10 +1156,60 @@ def build_recipes_for_cell(
                 loss_factor_status=loss_status,
                 negative_lmp_kind=negative_lmp_kind,
                 marginal_all_profile=marginal_all_profile,
+                emission_zero_reason=emission_zero_reason,
+                lme_method=lme_row_method,
+                lme_status=lme_status,
+                lme_fallback_reason=lme_reason,
+                lme_value=lme_value,
             )
         )
 
     return price_rows, emission_rows
+
+
+def _wants_sensitivity(
+    *, lme_method: str, neg_lmp_emissions: str, is_neg_bus: bool, excluded: bool
+) -> bool:
+    """Whether a bus row uses the sensitivity LME (see the recipe loop)."""
+    if excluded:
+        return False
+    return lme_method == "sensitivity" or (
+        neg_lmp_emissions == "sensitivity" and is_neg_bus
+    )
+
+
+def _sensitivity_lme_for_cell(
+    *,
+    topology: Topology,
+    buses: list[int],
+    lmp_by_bus: dict[int, float],
+    dispatch_by_uid: dict[int, float],
+    lme: LmeCellInputs,
+    srmc_by_uid: Optional[dict[int, float]],
+    rationing_cost_by_bus: dict[int, float],
+    tol: Tolerances,
+) -> dict[int, LmeResult]:
+    """Sensitivity LME of every bus of one cell (``_lme``).
+
+    Storage marginals use the walk-up consequential rate of their
+    physical component as ``e*``.
+    """
+
+    def _storage_rate(gens: list[Generator], marginal: set[int]) -> float:
+        return _compute_consequential_moer(gens, dispatch_by_uid, marginal, tol)[0]
+
+    return SensitivityLme.for_topology(topology).compute(
+        buses=buses,
+        lmp_by_bus=lmp_by_bus,
+        dispatch_by_uid=dispatch_by_uid,
+        line_rc_by_uid=lme.line_rc_by_uid,
+        gen_rc_by_uid=lme.gen_rc_by_uid,
+        gen_srmc_by_uid=srmc_by_uid,
+        line_flow_by_uid=lme.line_flow_by_uid,
+        rationing_cost_by_bus=rationing_cost_by_bus,
+        storage_rate=_storage_rate,
+        tol=tol,
+    )
 
 
 def _formula_data(
@@ -1012,6 +1249,8 @@ def _explain_lmp(kind: str, marginal_uids: list[int]) -> str:
         return "λ_b = demand_fail_cost (rationing)"
     if kind == FormulaKind.RENEWABLE_CURTAILMENT.value:
         return "λ_b = 0 (renewable curtailment)"
+    if kind == FormulaKind.NO_MARGINAL_NEG_LMP.value:
+        return "λ_b = bus dual < 0 (no marginal unit)"
     return "λ_b = NA (unattributed)"
 
 
@@ -1028,4 +1267,6 @@ def _explain_em(kind: str, marginal_uids: list[int]) -> str:
         return "ε_b = 0 (rationing — no MWh generated to serve load)"
     if kind == FormulaKind.RENEWABLE_CURTAILMENT.value:
         return "ε_b = 0 (renewable curtailment)"
+    if kind == FormulaKind.NO_MARGINAL_NEG_LMP.value:
+        return "ε_b = 0 (negative LMP, no marginal unit)"
     return "ε_b = NA (unattributed)"

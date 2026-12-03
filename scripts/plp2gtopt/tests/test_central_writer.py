@@ -355,7 +355,9 @@ def test_524_no_fallback_for_large_zero_cost_unit(tmp_path):
     not a "small distributed" mini-hydro.  Capacity gate (#524)."""
     centrals = [
         {
-            "name": "IE_MEJILLONES_GN_B",  # 334 MW gas, scalar zero cost here
+            # 334 MW unit, scalar zero cost, no fuel token in the name (a
+            # ``_GN_`` token would make it ``gas`` before the gate).
+            "name": "IE_MEJILLONES_B",
             "number": 1,
             "bus": 1,
             "type": "termica",
@@ -419,3 +421,66 @@ def test_mance_split_outage_reference(tmp_path, monkeypatch):
     assert result["GAS_1"]["outage_fraction"] == "outage_fraction"
     assert result["GAS_1"]["pmax"] == 100.0
     assert "outage_fraction" not in result["GAS_2"]
+
+
+# ---------------------------------------------------------------------------
+# CEN fuel tokens (``_GN_``, ``_DIE``) are never mini-hydro
+# ---------------------------------------------------------------------------
+
+
+def _one_zero_cost_unit(tmp_path, name: str, *, auto: bool = True) -> dict:
+    """Convert one small zero-cost ``termica`` unit and return its JSON."""
+    centrals = [
+        {
+            "name": name,
+            "number": 1,
+            "bus": 1,
+            "type": "termica",
+            "pmax": 7.4,
+            "pmin": 0.0,
+            "gcost": 0.0,
+        },
+    ]
+    parser: typing.Any = _make_central_parser_from_list(centrals)
+    options: dict = {"output_dir": tmp_path, "auto_detect_tech": auto}
+    return CentralWriter(parser, options=options).to_json_array()[0]
+
+
+def test_677_gn_tranche_with_zero_cost_is_gas(tmp_path):
+    """``NEHUENCO_1-FA_GN_C``: 7.4 MW, ``CosVar = 0`` placeholder in PLP.
+
+    It used to fall through name detection (``GN`` is no substring
+    pattern) and land in the small zero-cost mini-hydro fallback.
+    """
+    gen = _one_zero_cost_unit(tmp_path, "NEHUENCO_1-FA_GN_C")
+    assert gen["type"] == "gas"
+
+
+def test_677_siblings_classify_alike(tmp_path):
+    """All tranches of one unit get the same type, costed or not."""
+    types = {
+        _one_zero_cost_unit(tmp_path, f"NEHUENCO_1-FA_GN_{t}")["type"] for t in "ABCD"
+    }
+    assert types == {"gas"}
+
+
+def test_677_diesel_token_is_diesel(tmp_path):
+    gen = _one_zero_cost_unit(tmp_path, "NEHUENCO_1-TG+TV_DIE")
+    assert gen["type"] == "diesel"
+
+
+def test_677_fossil_only_token_blocks_hydro_fallback(tmp_path):
+    """A fossil token with no dedicated tech stays ``thermal``, not hydro."""
+    gen = _one_zero_cost_unit(tmp_path, "REFINERIA_PETCOKE")
+    assert gen["type"] == "thermal"
+
+
+def test_677_no_token_keeps_mini_hydro_fallback(tmp_path):
+    """Without a fuel token the mini-hydro fallback is unchanged."""
+    gen = _one_zero_cost_unit(tmp_path, "ALTO_HOSPICIO")
+    assert gen["type"] == "renewable:hydro"
+
+
+def test_677_autodetect_off_keeps_thermal(tmp_path):
+    gen = _one_zero_cost_unit(tmp_path, "NEHUENCO_1-FA_GN_C", auto=False)
+    assert gen["type"] == "thermal"

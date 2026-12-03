@@ -44,7 +44,9 @@ shield.  This is deliberate: gtopt's annuities are pre-tax too, so the
 private NPV and the planning annuity are directly comparable — with no
 fixed O&M, insurance or guarantees, the energy-only market and the private WACC equal to the
 planning rate, every project the LP builds has NPV = 0 and IRR = WACC
-(checked on every `invest_*` golden, `test_goldens.py`).
+(checked on every `invest_*` golden, `test_goldens.py`).  Optional
+layers — after tax (§1.6), with debt (§1.7), lifecycle costs (§1.8) —
+are reported next to the pre-tax figures and are all off by default.
 
 ### 1.1 Formulas
 
@@ -101,17 +103,40 @@ Each is a separate EBIT line, looked up project → technology →
 Regulated lines recover insurance through the COMA (`regulated_coma` =
 capex × (fixed O&M + insurance)).
 
-**Fixed O&M in the LP.**  When the solved case already charges fixed
-O&M (a fixed-cost field on the element — `fixed_om_cost`,
-`annual_fixed_om`, `fom_cost`, `annual_fom` or `fixed_om`, \$/MW-yr or
-\$/MWh-yr; `finance.case_fom_fields` overrides the list), the tool
-uses the case's value instead of its 2 % (`finance.fom_in_case:
-"auto"`, the default); `true` declares that `annual_capcost` already
-includes it (the tool adds none), `false` always applies the
-percentage.  `finance.risk_costs: false` drops insurance, warranty and
-guarantee lines (the zero-profit test uses it);
+**Fixed O&M in the LP.**  gtopt charges the fixed O&M of an expansion
+candidate in the LP when the element sets `fixed_om_cost`
+[\$/unit-yr]: \$/MW-yr on generators, lines, converters and demands,
+\$/MWh-yr on a battery's energy, and `power_fixed_om_cost` [\$/MW-yr]
+on a battery's power (forwarded to its converter).  It is paid on the
+capacity built, from the stage it is built on, next to the annuity.
+The tool's yearly fixed O&M line $F$ follows `finance.fom_in_case`:
+
+$$
+F =
+\begin{cases}
+0 & \texttt{fom\_in\_case} = \texttt{true},\\
+f\ \Delta P \quad(\text{battery: } f_E\ \Delta E + f_P\ \Delta P)
+  & \texttt{"auto"} \text{ and the case sets } f,\\
+\varphi\ I & \text{otherwise,}
+\end{cases}
+$$
+
+with $\Delta P$ the new MW ($\Delta E$ the new MWh of a battery), $I$
+the overnight capex, $\varphi$ = `fom_pct_capex` (2 % by default,
+project → technology → `finance`) and $f$ the first of the case fields
+`fixed_om_cost`, `annual_fixed_om`, `fom_cost`, `annual_fom`,
+`fixed_om` present on the element (`finance.case_fom_fields`
+overrides the list; a per-stage schedule is read at its last value).
+`"auto"` (the default) therefore uses the LP's own value when the case
+has one, so nothing is counted twice; `true` declares that
+`annual_capcost` already includes fixed O&M (the tool adds none);
+`false` always applies the percentage.  Insurance, warranty and
+guarantees stay outside the LP and are always added by the tool:
+`finance.risk_costs: false` drops them (the zero-profit test uses it);
 `finance.insurance_in_fom: true` drops only the insurance line, for a
-fixed O&M percentage that already includes it.
+fixed O&M percentage that already includes it.  The formula is checked
+against `evaluate.fixed_om` by
+`gtopt_private_eval/tests/test_fom_doc.py`.
 
 ### 1.3 CO2 value and marginal emissions
 
@@ -268,6 +293,114 @@ and the gas units, whose own cost falls with the price, gain.  The
 battery buys and sells at thermal-set prices, so a lower and flatter
 price spread lowers its value.
 
+### 1.6 Optional after-tax view (`finance.tax`)
+
+The headline stays pre-tax (§1).  `finance.tax.enabled: true` adds an
+**unlevered after-tax** view next to it, without changing any pre-tax
+number:
+
+$$
+\mathrm{TI}_y = \mathrm{EBITDA}_y - D^{\text{tax}}_y - X_y, \qquad
+T_y = t\ \max\bigl(0,\ \mathrm{TI}_y - U_y\bigr), \qquad
+\mathrm{FCF}_y = \mathrm{EBITDA}_y - S_y - T_y,
+$$
+
+with $t$ the corporate rate (`rate`, default 27 %, Chile's *impuesto
+de primera categoría* [C22]), $D^{\text{tax}}$ the tax depreciation,
+$X_y$ the expensed lifecycle items (decommissioning, §1.8), $S_y$ the
+lifecycle cash of the year (§1.8) and $U_y$ the loss used.
+NPV, IRR and payback of $(-I, \mathrm{FCF}_1, \dots)$ are reported at
+the after-tax rate `wacc_after_tax` (default $r(1-t)$, the inverse of
+the gross-up §2 applies to regulated rates — exact only for a
+perpetuity whose tax depreciation equals its economic depreciation, so
+set the rate explicitly when it matters).
+
+* **Tax depreciation** (`depreciation`): `straight_line` over the
+  normal tax life $L$, or `accelerated` over $\lfloor L/3 \rfloor$
+  years — the SII's *depreciación acelerada* (LIR art. 31 N°5: a third
+  of the normal life, decimals dropped; only assets with $L \ge 3$)
+  [C43, C44].  $L$ = `tax.life`, else `tax_life` (project → technology
+  → `finance`), else the economic life.  Defaults from the SII table
+  (Res. Ex. 43/2002) [C43]: *equipos de generación y eléctricos
+  utilizados en la generación* 10 y (accelerated 3), transmission lines
+  and cables 20 y (6); hydro 20 y is a blend (dams 50, tunnels and
+  penstocks 20, canals 18, equipment 10 — an assumption).  Basis left
+  at the end of the economic life is written off in the last year; a
+  capitalised lifecycle investment is depreciated from the year after
+  it is paid.
+* **Losses** (`losses`): `carry_forward` (default; Chile has no time
+  limit, LIR art. 31 N°3 [C44]) with at most `loss_offset_limit` × the
+  year's taxable income used per year (1 = no cap); `lost`; or
+  `group_relief` (a sponsor with other taxable income uses the loss at
+  once: negative tax).
+* Per technology / project: a `tax` block under `technologies.<t>` or
+  `projects.<p>` is merged over `finance.tax`.
+
+The report adds `after_tax` (rate, method, tax life, after-tax WACC,
+NPV, IRR, payback and the yearly tax depreciation, taxable income, tax,
+loss carried and cash flow) to each project; the CSV adds the yearly
+columns.
+
+### 1.7 Optional debt / project finance (`finance.debt`)
+
+`finance.debt.enabled: true` adds a senior loan $D$ = `share` × the
+overnight capex at `rate`, repaid over `tenor` years (capped at the
+life):
+
+* `annuity` — constant debt service $D\ \mathrm{CRF}(i, n)$;
+* `linear` — constant principal $D/n$;
+* `sculpted` — debt service ∝ CFADS, i.e. a constant DSCR
+  $= \mathrm{PV}_i(\mathrm{CFADS}) / D$; with `target_dscr` $\tau$
+  the loan is sized to
+  $D = \min(s\ I,\ \mathrm{PV}_i(\mathrm{CFADS})/\tau)$, $s$ = `share`.
+
+$\mathrm{CFADS}_y = \mathrm{EBITDA}_y - S_y - T^{\text{lev}}_y$ and
+$\mathrm{DSCR}_y = \mathrm{CFADS}_y / \mathrm{DS}_y$.  With the tax
+on, $T^{\text{lev}}$ is computed with the interest deducted — the
+**interest tax shield** $T^{\text{unlev}} - T^{\text{lev}}$ (it may
+arrive late, through the loss carried forward); sculpting with tax is a
+fixed point (the tax depends on the interest, the interest on the
+CFADS), solved by iteration.  Without the tax the levered view is
+pre-tax.  Equity flows are $-(I - D)$, then
+$\mathrm{CFADS}_y - \mathrm{DS}_y$; the report gives the **equity
+IRR**, the equity NPV at `cost_of_equity` (when set), min / average
+DSCR and the yearly schedule (`levered` in the JSON; CFADS, interest,
+principal, service, balance, DSCR, equity flow in the CSV).  Default
+values (60 %, 15 y, 6 %, annuity) are placeholders, not market data.
+
+### 1.8 Lifecycle costs: degradation, augmentation, overhauls, decommissioning
+
+All off or zero by default; each is a `finance` key, overridable per
+technology / project (`degradation` and `overhauls` blocks merge):
+
+* **Degradation** (`degradation.enabled`): usable capacity
+  $s_1 = 1$, $s_{y+1} = (s_y + a_y)(1 - f)$ with $f$ =
+  `fade_pct_year`; the revenue and cost components that follow the
+  capacity (`components`, default energy, scarcity exclusion, variable
+  cost and VOM, sufficiency, reserves / SSCC, CO2, green tax) and the
+  energy (LCOE) are multiplied by $s_y$.  This is linear: a battery's
+  arbitrage scales with its usable MWh; its DS 70 sufficiency factor is
+  concave in duration (0.65 at 2 h, 0.98 at 4 h), so the linear rule
+  overstates the sufficiency loss of a battery of 3 h or more (drop
+  `sufficiency` from `components` to keep it whole).  Contract volumes
+  do not fade.
+* **Augmentation** $a_y$ added at the end of year $y$:
+  `top_up` — back to `top_up_to` when $s$ would fall below
+  `top_up_threshold`; `schedule` — `{year: fraction}`; never in the
+  last year.  Cost $a_y \times$ base $\times$ `cost_factor`, base = the
+  energy part of a battery's capex (\$/MWh × MWh), the whole capex
+  otherwise; `cost_factor` < 1 for cheaper future cells.
+* **Overhauls** (`overhauls`): `{year: fraction of capex}` paid at the
+  end of that year (inverter replacement, major inspection).
+* **Decommissioning** (`decommissioning_pct_capex`): paid in the last
+  year, expensed for tax.
+
+These are cash outside EBITDA: $S_y$ above, the pre-tax flow is
+$\mathrm{EBITDA}_y - S_y$, LCOE adds their PV, book and tax
+depreciation the capitalised ones; the report lists them per year
+(`investment`) and as life totals; streams discount them with the
+capital (§2.3).
+
 ## 2. Market remuneration models
 
 The table surveys how the main designs pay a unit; the five models in
@@ -281,7 +414,7 @@ The table surveys how the main designs pay a unit; the five models in
 | **Two-sided CfD** (`cfd`) | UK CfD, EU Reg. 2024/1747 | $\lambda_t q_t + (S - \lambda^{\text{ref}}_t) q_t$ | UK AR7 offshore wind 90.91 £/MWh (2024 prices), 15 y; EU: mandatory for new support from 17 Jul 2027 | [G10–G11] |
 | **Administered capacity payment** (`cl`) | Chile, Spain (legacy), Colombia | Chile: $`P^{\text{suf}}_{\text{def}} \cdot P_{\text{nudo,pot}}`$; Colombia: $\mathrm{CxC}\cdot\mathrm{OEF}$ with price capped at the *precio de escasez* | Chile 9,231.51 CLP/kW-month (jul-2026); Spain 26,000 €/MW-yr (ITC/3127/2011); Colombia CxC 2027-28: 18.2 \$/MWh firm | [C1–C2], [G12] |
 | Strategic reserve | Germany *Kapazitätsreserve*, Belgium (to 2021/22) | fixed €/MW-yr out of the market; no energy revenue | DE 1,205 MW contracted 2024-26 | [G13] |
-| Long-term supply auctions / PPAs | Chile *licitaciones*, Brazil *leilões*, corporate PPAs | pay-as-bid $p_c q$; baseload $p_c Q + \sum \lambda_t (q_t - Q)$ | Chile 2025/01: 64.499 \$/MWh; Brazil LRCAP: R\$2.33 M/MW-yr | [G15] |
+| Long-term supply auctions / PPAs (in `cl`: `supply_contract`) | Chile *licitaciones*, Brazil *leilões*, corporate PPAs | pay-as-bid $p_c q$; baseload $p_c Q + \sum \lambda_t (q_t - Q)$ | Chile 2025/01: 64.499 \$/MWh; Brazil LRCAP: R\$2.33 M/MW-yr | [G15] |
 | Regulated transmission | Chile VATT, building-block RAB | $\mathrm{AVI} + \mathrm{COMA}$ (+AEIR); $\mathrm{WACC}\cdot\mathrm{RAB} + \mathrm{Dep} + \mathrm{Opex}$ | Chile art. 118 rate 7 % after tax 2024-27 | [C5] |
 | Merchant transmission | US merchant DC, EU interconnectors | $\sum_t (\lambda_j - \lambda_i) f_t$ or FTR proceeds | free-riding, lumpiness, market power | [G16] |
 | Storage stacking | all | $\sum \lambda_t(d_t - c_t) + \sum$ AS $+ P_{\text{cap}} K d(h)$ | accreditation by duration (PJM, GB, Chile DS 70) | [G17–G18] |
@@ -363,7 +496,33 @@ gtopt_private_eval cases/invest_bat_1b/golden/lp \
 ```
 
 The CSV has one row per project and year: revenues and costs by
-component, EBITDA, depreciation, EBIT, EBIT margin.
+component, EBITDA, depreciation, EBIT, EBIT margin; with the optional
+layers also the lifecycle investments (`inv_*`), the after-tax columns
+(tax depreciation, taxable income, tax, loss carried, after-tax cash
+flow) and the debt columns (CFADS, interest, principal, debt service,
+balance, DSCR, equity flow).
+
+The optional layers (§1.6–§1.8), all off by default:
+
+```json
+{
+  "finance": {
+    "tax": {"enabled": true, "rate": 0.27, "depreciation": "accelerated",
+            "losses": "carry_forward", "wacc_after_tax": null},
+    "debt": {"enabled": true, "share": 0.6, "tenor": 15, "rate": 0.06,
+             "repayment": "sculpted", "target_dscr": 1.3,
+             "cost_of_equity": 0.12},
+    "degradation": {"enabled": true, "fade_pct_year": 0.02,
+                    "augmentation": "top_up", "top_up_threshold": 0.8,
+                    "cost_factor": 0.6},
+    "overhauls": {"12": 0.05},
+    "decommissioning_pct_capex": 0.03
+  },
+  "markets": {"cl": {"ppa_withdrawal_share": 0.5,
+                     "supply_contract": {"enabled": true,
+                                         "energy_price_usd_mwh": 64.499}}}
+}
+```
 
 **Storages (LNG, hydro, batteries).**  The evaluation is cash: a unit
 receives the marginal price for its energy (CMg × energy) and pays its
@@ -692,14 +851,19 @@ Chilean page discusses.)
 
 ### 3.1 Where and why the two views diverge
 
-1. **Fixed costs are not in the LP.**  Under `energy_only`, every LP
-   project — which recovers its annuity *exactly* in the plan — has
-   NPV < 0 and IRR ≈ 4–5 % at an 8 % WACC: fixed O&M, insurance and
-   warranty are costs the plan never charged.  With them removed the
-   private view reproduces the planning view (NPV 0, IRR = WACC; the
-   `test_lp_zero_npv_planning_equivalent` test).  Once gtopt charges
-   fixed O&M in the LP (planned on `feat/investment-economics`), the
-   tool reads the case's value instead of adding its own (§1.2).
+1. **Fixed costs the plan did not charge.**  The `invest_*` cases of
+   this table set no `fixed_om_cost` on their candidates, so the LP
+   recovers only the annuity and the tool adds its 2 % fixed O&M plus
+   insurance and warranty.  Under `energy_only` every LP project then
+   has NPV < 0 and IRR ≈ 4–5 % at an 8 % WACC.  With those lines
+   removed the private view reproduces the planning view (NPV 0,
+   IRR = WACC; the `test_lp_zero_npv_planning_equivalent` test).  A
+   case that sets `fixed_om_cost` (e.g. `cases/invest_fom_1c`,
+   `cases/invest_screening_1b/invest_screening_fom.json`) has the LP
+   charge it: the plan builds less and pays the fixed O&M through the
+   prices, and the tool reads the case's value instead of adding its
+   own (§1.2).  Insurance, warranty and guarantees remain costs the
+   plan never charges.
 2. **Scarcity rents.**  A least-cost LP pays peak capacity through the
    energy price: in the peak blocks the price rises above the peaker's
    cost until the rent equals its annuity (peak-load pricing) — with
@@ -734,9 +898,11 @@ Chilean page discusses.)
 
 ### 3.2 Recommendations for gtopt
 
-* **Charge fixed O&M in the LP** (decided; implemented on
-  `feat/investment-economics`), so plan and market agree.  The tool
-  reads the case's fixed-cost field and does not add its own 2 % then.
+* **Charge fixed O&M in the LP**: set `fixed_om_cost` (battery:
+  `fixed_om_cost` per MWh and `power_fixed_om_cost` per MW) on every
+  candidate, so plan and market agree.  gtopt supports it; the tool
+  then reads the case's value and adds no percentage of its own
+  (§1.2).
 * **Do not put a capacity / sufficiency requirement in the LP.**  The
   sufficiency payment is an administered transfer that is meant to pay
   the investment; adding it to the plan would pay capacity twice.  The
@@ -754,6 +920,47 @@ Chilean page discusses.)
   (contracted vs merchant vs fuel), or use certainty equivalents, but
   never both: `finance.stream_rates` (§2.3); background in
   [private-investment-literature.md §7](private-investment-literature.md#7-implications-for-gtopt).
+
+### 3.3 Worked example: pre-tax, after tax, levered (Chile battery)
+
+`cases/invest_cl_bat_1b` (LP golden: 84 MW / 289 MWh, capex 66.18 M\$,
+15 y, WACC 8 %), `--market cl`, the default fuel trajectory (STEPS),
+every layer switched on with `--set`:
+
+```bash
+cd scripts
+C="../cases/invest_cl_bat_1b/golden/lp --market cl \
+  --config gtopt_private_eval/configs/invest_bat.json"
+python -m gtopt_private_eval $C                                  # pre-tax
+python -m gtopt_private_eval $C --set finance.tax.enabled=true \
+  --set finance.tax.depreciation=accelerated                     # after tax
+python -m gtopt_private_eval $C --set finance.tax.enabled=true \
+  --set finance.tax.depreciation=accelerated \
+  --set finance.debt.enabled=true \
+  --set finance.debt.cost_of_equity=0.12                         # levered
+```
+
+| View | NPV M\$ | IRR | Notes |
+|---|--:|--:|---|
+| pre-tax (default) | 41.70 @ 8 % | 17.9 % | EBITDA₁ 14.18 M\$ |
+| after tax, straight line 10 y | 36.81 @ 5.84 % | 14.2 % | tax 2.04 M\$ in year 1, 31.99 M\$ over the life |
+| after tax, accelerated 3 y | 38.76 @ 5.84 % | 15.3 % | no tax in years 1–4 (24.6 M\$ loss carried at the end of year 3); same life total, paid later |
+| levered, 60 % annuity, 15 y, 6 %, pre-tax | equity 32.48 @ 12 % | equity 34.5 % | DSCR min 2.74, mean 3.01 |
+| levered, 60 % annuity + tax (accelerated) | equity 24.63 @ 12 % | equity 32.3 % | DSCR min 2.08, mean 2.58; interest tax shield 5.84 M\$ |
+| levered, sculpted, 80 % (target DSCR 1.3) + tax | equity 27.36 @ 12 % | equity 51.5 % | loan capped by the share (52.94 M\$), constant DSCR 2.05 |
+| + supply contract (§`cl` 1.8: 50 % at 64.499 \$/MWh, capacity at node price) | pre-tax 49.78; after tax 45.73 | 19.5 %; 16.7 % | equity IRR 35.3 %, DSCR min 2.30 |
+| + lifecycle (2 %/yr fade, top-up below 80 % at 60 % of today's energy capex, decommissioning 3 %) | pre-tax 28.76; after tax 27.17 | 15.5 %; 13.1 % | augmentation 7.46 M\$ in year 12 drives that year's DSCR to −0.20 (paid from CFADS; a reserve account would smooth it); equity IRR 28.9 % |
+
+Reading it: the tax costs 3–5 M\$ of NPV at the battery's 8 % /
+5.84 % rates; accelerated depreciation defers the tax by four years
+(+1.95 M\$).  Cheap debt (6 % < the 15 % after-tax project IRR)
+roughly doubles the equity IRR at DSCRs far above the usual 1.2–1.4
+covenants: the sufficiency payment (7.94 M\$/yr of the 14.18 M\$
+EBITDA) is the bankable part of this battery.  The contract adds a
+fixed margin on the contracted volume (64.5 \$/MWh against a
+load-weighted CMg of 48.8 \$/MWh, falling with the STEPS gas price)
+and so raises every view; fade, augmentation and decommissioning
+remove 12.9 M\$ of pre-tax NPV.
 
 ## References
 
@@ -822,5 +1029,5 @@ General:
   fuel prices by scenario", p. 117, 2026 (CC BY 4.0).
   <https://www.iea.org/reports/world-energy-outlook-2026>
 
-Chile: see [C1]–[C40] in
+Chile: see [C1]–[C46] in
 [private-investor-evaluation-cl.md](private-investor-evaluation-cl.md#references).

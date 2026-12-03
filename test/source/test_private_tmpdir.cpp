@@ -78,7 +78,6 @@ TEST_CASE("private TMPDIR - temp_directory_path is process-private")  // NOLINT
 #endif
 
   // Under ctest the directory sits in the per-build-dir root.
-  // NOLINTNEXTLINE(concurrency-mt-unsafe)
   if (const char* base = std::getenv("GTOPT_TEST_TMPDIR_BASE");
       base != nullptr && *base != '\0')
   {

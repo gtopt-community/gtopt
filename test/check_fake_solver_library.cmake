@@ -70,7 +70,8 @@ function(_run _name)
     COMMAND ${CMAKE_COMMAND} -E env --unset=GTOPT_SOLVER
             --unset=GTOPT_PLUGIN_CHECK --unset=GTOPT_HIGHS_ALLOW_UNPINNED
             --unset=GTOPT_SOLVER_FALLBACK_ON_REFUSED
-            --unset=GTOPT_PLUGIN_DIR ${_env} ${ARGN}
+            --unset=GTOPT_PLUGIN_DIR GTOPT_SECURITY_CHECKS=full ${_env}
+            ${ARGN}
     WORKING_DIRECTORY "${WORK}"
     RESULT_VARIABLE _rc
     OUTPUT_VARIABLE _out

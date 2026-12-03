@@ -32,9 +32,17 @@ objects, absorbs the two loss rows into the efficiencies, and rewrites
 other constraint references (``Generation(G)`` → ``battery(S).discharge``,
 ``Generation(L)`` → ``eff_L · input_efficiency · battery(S).charge``).
 Constraints that use a commitment / reserve term of ``G`` or ``L`` have no
-gtopt Battery equivalent and are dropped with a warning (the ``*_Uniq``
-no-simultaneous-charge rows: never optimal with η < 1, PLEXOS 2025+
-``Simultaneous Charge and Discharge = 0``).
+gtopt Battery equivalent and are dropped with a warning.  (PLEXOS 2025+
+``Battery`` objects carry charge/discharge exclusivity in the Battery
+property ``Simultaneous Charge and Discharge``, mapped by
+``--bess-simultaneous-mode``; the ``*_Uniq`` constraints of the CEN model
+are thermal / combined-cycle configuration rows, not battery rows.)
+Simultaneity is never optimal with η < 1 at positive prices, but under
+negative prices the LP battery can cycle to burn energy:
+gtopt reports it after the solve
+(``model_options.battery_simultaneity_check``); ``Battery.commitment`` or
+``model_options.battery_energy_envelope`` restore / approach the
+exclusivity.
 
 Groups whose generators are offline for the whole horizon (pmax = 0) keep
 the legacy hydro emulation (nothing dispatches); only their loss rows —

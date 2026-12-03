@@ -12,6 +12,7 @@ cmake_minimum_required(VERSION 3.14)
 #         [-DNOT_STDOUT_REGEX=<regex>]  must NOT match stdout
 #         [-DEXPECT_FILES=<|-list>]     paths (relative to WORK_DIR) that
 #                                       must exist afterwards (globs OK)
+#         [-DEXPECT_NO_FILES=<|-list>]  paths that must NOT exist afterwards
 #         [-DINPUT_NAME=<file> -DINPUT_CONTENT=<text>]
 #                                       write a fixture file into WORK_DIR
 #         -P run_cli_case.cmake
@@ -40,6 +41,7 @@ endif()
 
 string(REPLACE "|" ";" CLI_ARGS "${CLI_ARGS}")
 string(REPLACE "|" ";" EXPECT_FILES "${EXPECT_FILES}")
+string(REPLACE "|" ";" EXPECT_NO_FILES "${EXPECT_NO_FILES}")
 
 set(_args "")
 foreach(_a IN LISTS CLI_ARGS)
@@ -72,6 +74,12 @@ foreach(_f IN LISTS EXPECT_FILES)
   file(GLOB _hits "${WORK_DIR}/${_f}")
   if(NOT _hits)
     string(APPEND _fail "expected file missing: ${_f}\n")
+  endif()
+endforeach()
+foreach(_f IN LISTS EXPECT_NO_FILES)
+  file(GLOB _hits "${WORK_DIR}/${_f}")
+  if(_hits)
+    string(APPEND _fail "unexpected file present: ${_f}\n")
   endif()
 endforeach()
 

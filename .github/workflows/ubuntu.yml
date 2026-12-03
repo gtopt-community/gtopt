@@ -335,19 +335,19 @@ jobs:
             cp build/plugins/libgtopt_solver_*.so build/standalone/
             cp build/plugins/libgtopt_solver_*.so.build-id build/standalone/
           fi
-          # Ship the shared spdlog (SONAME libspdlog.so.1.15) alongside the
+          # Ship the shared spdlog (SONAME libspdlog.so.1.17) alongside the
           # binary.  The core and every plugin carry a DT_NEEDED on
-          # libspdlog.so.1.15 (spdlog is a shared lib so plugins share one
+          # libspdlog.so.1.17 (spdlog is a shared lib so plugins share one
           # logger), but a clean runner only has apt's libspdlog 1.12.  The
           # binary and plugins have `$ORIGIN` first in their RUNPATH, so a
           # sibling copy here resolves on any machine that downloads the
           # artifact.  Dereference the symlink (-L) so a real regular file with
           # the SONAME name is uploaded (upload-artifact drops symlinks).
-          spdlog_soname=$(find build -name 'libspdlog.so.1.15' 2>/dev/null | head -n1)
+          spdlog_soname=$(find build -name 'libspdlog.so.1.17' 2>/dev/null | head -n1)
           if [ -n "$spdlog_soname" ]; then
-            cp -L "$spdlog_soname" build/standalone/libspdlog.so.1.15
+            cp -L "$spdlog_soname" build/standalone/libspdlog.so.1.17
           else
-            echo "::warning::libspdlog.so.1.15 not found under build/; downloaded gtopt may fail to run on a clean machine"
+            echo "::warning::libspdlog.so.1.17 not found under build/; downloaded gtopt may fail to run on a clean machine"
           fi
           # Same for the pinned HiGHS (the runner has no system libhighs):
           # the HiGHS plugin's DT_NEEDED is libhighs.so.1.
@@ -355,6 +355,18 @@ jobs:
           if [ -n "$highs_so" ]; then
             cp -L "$highs_so" build/standalone/libhighs.so.1
           fi
+          # Supply chain: every CPM dependency pinned by commit, and a
+          # CycloneDX SBOM of this build (pinned source deps, HiGHS, Python
+          # locks, system library versions, SHA-256 of binary + plugins).
+          python3 tools/generate_sbom.py --check-pins
+          python3 tools/generate_sbom.py --build-dir build \
+            -o build/standalone/gtopt.cdx.json
+          # The built-in option defaults file (issue #592): the binary reads
+          # it only from <bindir>/../share/gtopt/ and checks its hash, so it
+          # travels flat in the artifact and every consumer puts it back at
+          # ../share/gtopt/gtopt-defaults.conf (tools/get_gtopt_binary.py
+          # does the same).
+          cp build/share/gtopt/gtopt-defaults.conf build/standalone/
           ls -la build/standalone/
 
       - name: upload gtopt binary
@@ -365,8 +377,10 @@ jobs:
             build/standalone/gtopt
             build/standalone/libgtopt_solver_*.so
             build/standalone/libgtopt_solver_*.so.build-id
-            build/standalone/libspdlog.so.1.15
+            build/standalone/libspdlog.so.1.17
             build/standalone/libhighs.so.1
+            build/standalone/gtopt.cdx.json
+            build/standalone/gtopt-defaults.conf
           retention-days: 7
           if-no-files-found: warn
 
@@ -627,7 +641,11 @@ jobs:
           coinor: 'false'
 
       - name: make gtopt executable
-        run: chmod +x gtopt-install/bin/gtopt
+        run: |
+          chmod +x gtopt-install/bin/gtopt
+          # Built-in option defaults at the fixed install-relative path.
+          install -D -m 0644 gtopt-install/bin/gtopt-defaults.conf \
+            gtopt-install/share/gtopt/gtopt-defaults.conf
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -726,11 +744,14 @@ jobs:
           # ...with their build-id manifests (plugin integrity check).
           cp ${{ runner.temp }}/gtopt-bin/libgtopt_solver_*.so.build-id $HOME/gtopt-install/bin/ 2>/dev/null || true
           # Copy the shared spdlog so the binary/plugins resolve their
-          # DT_NEEDED libspdlog.so.1.15 via $ORIGIN (apt only ships 1.12).
+          # DT_NEEDED libspdlog.so.1.17 via $ORIGIN (apt only ships 1.12).
           cp ${{ runner.temp }}/gtopt-bin/libspdlog.so.* $HOME/gtopt-install/bin/ 2>/dev/null || true
           # ...and the pinned libhighs.so.1 (DT_NEEDED of the HiGHS plugin,
           # the only solver plugin; the runner has no system HiGHS).
-          cp ${{ runner.temp }}/gtopt-bin/libhighs.so.* "$HOME/gtopt-install/bin/" 2>/dev/null || true
+          cp ${{ runner.temp }}/gtopt-bin/libhighs.so.* $HOME/gtopt-install/bin/ 2>/dev/null || true
+          # Built-in option defaults at the fixed install-relative path.
+          install -D -m 0644 ${{ runner.temp }}/gtopt-bin/gtopt-defaults.conf \
+            $HOME/gtopt-install/share/gtopt/gtopt-defaults.conf
           chmod +x $HOME/gtopt-install/bin/gtopt
 
       - name: cache Next.js build
@@ -763,7 +784,8 @@ jobs:
           if python3 -c "import pyarrow" 2>/dev/null; then
             echo "✓ pyarrow already available; leaving it untouched"
           else
-            uv pip install --system pyarrow
+            # Same major as the C++ pin (guiservice/pyproject.toml, #741).
+            uv pip install --system "$(grep -o 'pyarrow[<>=,0-9]*' guiservice/pyproject.toml | head -1)"
           fi
 
       - name: Verify launcher, systemd unit, and webservice build artefacts

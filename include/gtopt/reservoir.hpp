@@ -53,6 +53,7 @@
 
 #include <array>
 
+#include <gtopt/cycle_close.hpp>
 #include <gtopt/field_sched.hpp>
 #include <gtopt/lp_class_name.hpp>
 #include <gtopt/object.hpp>
@@ -212,6 +213,12 @@ struct Reservoir
   /// Default for reservoirs is false (disabled); can be enabled explicitly
   /// for small reservoirs that operate on a daily cycle.
   OptBool daily_cycle {};
+
+  /// Form of the per-stage `storage_close` row of a reservoir without a
+  /// state variable (`daily_cycle`, or `use_state_variable = false`):
+  /// `equal` (default), `le` or `none` (see Battery::cycle_close and
+  /// cycle_close.hpp).
+  OptCycleCloseSched cycle_close {};
 
   /// Point-stage storage integration rule of this element (`block` = `cc` |
   /// `trapezoid` | `lg4` | `lg6` | `lg4_pos` | `lg6_pos`); unset: the

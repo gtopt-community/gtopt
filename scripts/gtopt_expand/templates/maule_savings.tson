@@ -1,0 +1,212 @@
+{# ================================================================= #}
+{# Maule 2025 agreements — entities (opt-in, rendered only when the   #}
+{# canonical Maule config carries an enabled `agreements` block).     #}
+{#                                                                   #}
+{# * Acuerdo Ahorro y Devolución Colbún–Pehuenche–JVRM 2025–2035      #}
+{# * Acuerdo de Operación Porción Superior Laguna del Maule (DOH–Enel)#}
+{#                                                                   #}
+{# Design: docs/irrigation/analysis/maule_savings_2025_design.md.     #}
+{# Every schedule is pre-computed per stage by maule_savings.py.      #}
+{# None of these rights has a junction: they are rights accounting;   #}
+{# the physical effect comes from qa105 and the district offtakes.    #}
+{# ================================================================= #}
+{
+  "flow_right_array": [
+    {% set sv = savings %}
+    {% if sv %}
+    {# s: cut below the Res. 105 right during the saving months (§4.a). #}
+    {
+      "name": "maule_ahorro_deposito",
+      "purpose": "irrigation",
+      "direction": -1,
+      {% if sv.dep_fmin is not none %}
+      {# reported actual deposits: fixed (fmin = fmax). #}
+      "fmin": {{ sv.dep_fmin }},
+      {% endif %}
+      {% if sv.dep_target is not none %}
+      {# accumulation_mode = exogenous: soft-fixed deposit schedule. #}
+      "target": {{ sv.dep_target }},
+      "fcost": {{ sv.dep_fcost }},
+      {% endif %}
+      "fmax": {{ sv.dep_fmax }}
+    },
+    {# r: return above the Armerillo flow, <= return_pct x curve (§4.a). #}
+    {
+      "name": "maule_ahorro_devolucion",
+      "purpose": "irrigation",
+      "direction": -1,
+      {% if sv.release == "physical" %}
+      {# return_release = physical (default): a forced release out of   #}
+      {# Colbún at ONE constant rate per stage (the month's V_m / hours, #}
+      {# §3.2c); the water leaves the reservoir to the irrigators.       #}
+      "junction_a": {{ sv.colbun_junction }},
+      "flow_mode": "stage_uniform",
+      {% endif %}
+      {% if sv.ret_fmin is not none %}
+      {# reported actual withdrawals: fixed (fmin = fmax). #}
+      "fmin": {{ sv.ret_fmin }},
+      {% endif %}
+      {% if sv.ret_target is not none %}
+      {# return_mode = exogenous (default): the irrigators' withdrawal  #}
+      {# schedule, soft-fixed; the shortfall (balance short) is the     #}
+      {# visible gap target - flow, cheaper the later it falls.        #}
+      "target": {{ sv.ret_target }},
+      "fcost": {{ sv.ret_fcost }},
+      {% endif %}
+      "fmax": {{ sv.ret_fmax }}
+    }
+    {% if sv.spill %}
+    {# d: Colbún spill deducted from the savings; e: the part that   #}
+    {# could not be deducted (priced slack, design §4.2).            #}
+    ,{
+      "name": "maule_ahorro_descuento_vertimiento",
+      "purpose": "irrigation",
+      "direction": -1,
+      "fmax": {{ sv.spill_fmax }}
+    },
+    {
+      "name": "maule_ahorro_vertimiento_no_descontado",
+      "purpose": "irrigation",
+      "direction": -1,
+      "target": 0,
+      "fmax": {{ sv.spill_fmax }},
+      "uvalue": {{ -sv.spill_cost }}
+    }
+    {% endif %}
+    {% if sv.seepage %}
+    {# savings_seepage = proportional (opt-in, design §3.2d): the      #}
+    {# savings' stage-start share of Colbún's seepage, debited from   #}
+    {# the account (accounting only — the water already left through #}
+    {# the seepage waterway); the slack reports a share the live      #}
+    {# balance could not pay.                                          #}
+    ,{
+      "name": "maule_ahorro_filtracion",
+      "purpose": "irrigation",
+      "direction": -1,
+      "fmax": {{ sv.seepage.fmax }}
+    },
+    {
+      "name": "maule_ahorro_filtracion_no_debitada",
+      "purpose": "irrigation",
+      "direction": -1,
+      "target": 0,
+      "fmax": {{ sv.seepage.fmax }},
+      "uvalue": {{ -sv.seepage.slack_cost }}
+    }
+    {% endif %}
+    {% set ph = sv.pehuenche %}
+    {% if ph %}
+    {# Volumen Pehuenche compensation of Canal Melado + CMNA (§4.c):  #}
+    {# factor f_m (Dec 0.7, Jan-Feb 1.0); in the low-level months the #}
+    {# factor-1.0 column is gated by Colbún >= V(422.3 m) and the     #}
+    {# factor-1.6 column is the alternative.                          #}
+    ,{
+      "name": "maule_ahorro_peh_compensacion",
+      "purpose": "irrigation",
+      "direction": -1,
+      "fmax": {{ ph.fmax_norm }}
+    }
+    {% if ph.has_low %}
+    ,{
+      "name": "maule_ahorro_peh_compensacion_cota_alta",
+      "purpose": "irrigation",
+      "direction": -1,
+      "fmax": {{ ph.fmax_high }},
+      "bound_rule": {
+        "reservoir": {{ res_colbun }},
+        "segments": [
+          {"volume": 0, "slope": 0, "constant": 0},
+          {"volume": {{ ph.v4223 }}, "slope": 0, "constant": 1000.0}
+        ]
+      }
+    },
+    {
+      "name": "maule_ahorro_peh_compensacion_cota_baja",
+      "purpose": "irrigation",
+      "direction": -1,
+      "fmax": {{ ph.fmax_low }}
+    }
+    {% endif %}
+    {% if ph.complement %}
+    {# Laguna del Maule water for Melado/CMNA once the Volumen        #}
+    {# Pehuenche is used up; outside the Armerillo reconstitution.   #}
+    ,{
+      "name": "maule_ahorro_peh_complemento_lmaule",
+      "purpose": "irrigation",
+      "direction": -1,
+      "fmax": {{ sv.ret_fmax }}
+    }
+    {% endif %}
+    {% endif %}
+    {% endif %}
+  ],
+  "volume_right_array": [
+    {% set first = namespace(v=true) %}
+    {% if sv %}
+    {# Savings account in Colbún: deposit x0.98, cap = the season's  #}
+    {# volume (<= 250), drained by the return and the spill          #}
+    {# deduction, zeroed at the expiry month (no carry-over, §4.a).  #}
+    {
+      "name": "maule_vol_ahorro",
+      "purpose": "irrigation",
+      "eini": {{ sv.eini }},
+      "emax": {{ sv.emax }},
+      "fmax": {{ sv.vr_fmax }},
+      "saving_rate": {{ sv.dep_fmax }},
+      "use_state_variable": true,
+      "reset_month": {{ sv.expiry_month }},
+      "reset_value": 0.0
+    }
+    {% set first.v = false %}
+    {% if sv.pehuenche %}
+    ,{
+      "name": "maule_vol_ahorro_pehuenche",
+      "purpose": "irrigation",
+      "eini": {{ sv.pehuenche.eini }},
+      "emax": {{ sv.pehuenche.emax }},
+      "fmax": {{ sv.vr_fmax }},
+      "saving_rate": {{ sv.dep_fmax }},
+      "use_state_variable": true,
+      "reset_month": {{ sv.pehuenche.expiry_month }},
+      "reset_value": 0.0
+    }
+    {% endif %}
+    {% if sv.deficit %}
+    {# 1 Sep snapshot of Laguna del Maule (§4.b): provisioned every  #}
+    {# September with 100 if V >= trigger else 0; no flows, so the   #}
+    {# flag holds for the season (an SDDP state).                    #}
+    ,{
+      "name": "maule_vol_lmaule_1sep",
+      "purpose": "irrigation",
+      "eini": {{ sv.deficit.eini }},
+      "emax": {{ sv.deficit.flag }},
+      "fmax": 0.0,
+      "use_state_variable": true,
+      "reset_month": "september",
+      "bound_rule": {
+        "reservoir": {{ sv.deficit.res_maule }},
+        "segments": [
+          {"volume": 0, "slope": 0, "constant": 0},
+          {"volume": {{ sv.deficit.trigger }}, "slope": 0, "constant": {{ sv.deficit.flag }}}
+        ]
+      }
+    }
+    {% endif %}
+    {% endif %}
+    {% if doh and doh.ledger %}
+    {# DOH-Enel ordinary generation volume from Laguna del Maule      #}
+    {# (DOS a): remaining-rights ledger provisioned at the season's  #}
+    {# start month, charged only in the window stages.               #}
+    {% if not first.v %},{% endif %}{
+      "name": "maule_doh_enel_gen_ordinaria",
+      "purpose": "generation",
+      "eini": {{ doh.eini }},
+      "emax": {{ doh.emax }},
+      "fmax": 1000.0,
+      "forfeit": true,
+      "use_state_variable": true,
+      "reset_month": {{ doh.reset_month }}
+    }
+    {% endif %}
+  ]
+}

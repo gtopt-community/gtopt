@@ -273,6 +273,20 @@ TEST_CASE("power_based - trajectory helpers")  // NOLINT
   CHECK(startup_trajectory_power({}, 1.0, 40.0, 0.5) == doctest::Approx(0.0));
 }
 
+TEST_CASE(  // NOLINT
+    "power_based - trajectory at a tiny delta with a multi-hour step")
+{
+  // step = 2 h and delta in (1e-9, 2e-9] h: delta / step rounds to the
+  // segment j = 0 unless clamped, which read traj[n + 1] / traj[n].
+  // The value is the first segment's start: the reference power.
+  const std::vector<double> su {0.0, 25.0};
+  CHECK(startup_trajectory_power(su, 2.0, 50.0, 1.5e-9)
+        == doctest::Approx(50.0));
+  const std::vector<double> sd {25.0, 0.0};
+  CHECK(shutdown_trajectory_power(sd, 2.0, 50.0, 1.5e-9)
+        == doctest::Approx(50.0));
+}
+
 TEST_CASE("power_based - energy_block default LP is unchanged")  // NOLINT
 {
   using namespace power_based_uc_test;

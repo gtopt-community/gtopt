@@ -99,8 +99,8 @@ def test_missing_or_bad_obj_value(value):
     [
         (None, None),
         ({}, 1000.0),
-        ({"method": "sddp"}, 1.0),
-        ({"method": "cascade"}, 1.0),
+        ({"method": "sddp"}, 1000.0),
+        ({"method": "cascade"}, 1000.0),
         ({"method": "sddp", "model_options": {"scale_objective": 10}}, 10.0),
         ({"scale_objective": 500}, 500.0),
     ],

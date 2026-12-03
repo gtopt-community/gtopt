@@ -467,8 +467,9 @@ short.  Gas that can be bought at a price $c^{\mathrm{sp}}$ through a
 priced inflow column $x \geq 0$ of the tank instead satisfies
 $\rho\,\vartheta \leq c^{\mathrm{sp}}$, with equality whenever
 $x > 0$: the replacement price caps the value of stored gas.  The
-\texttt{LngTerminal} element has no such column; the band tanks below
-do.  For gas bought as a priced \texttt{Fuel}, the duals
+optional spot cargoes of the \texttt{LngTerminal} element
+(Section~\ref{sec:lng}) are such a column, discrete when the cargoes
+are integer, and the band tanks below have one as well.  For gas bought as a priced \texttt{Fuel}, the duals
 $\nu^{\max}_f, \nu^{\min}_f \geq 0$ of the offtake
 rows~\eqref{eq:fuel_max}--\eqref{eq:fuel_min} shift the gas price seen
 by the dispatch,
@@ -532,15 +533,12 @@ tank values, not their sum.  These future costs serve the single-LP
 state variables and their value comes from the cuts.
 
 \paragraph{Not modelled.}
-Cargo arrivals are data in every representation above.  Choosing when a
-cargo arrives, whether to buy an additional spot cargo, or how to
-reschedule a delayed one is not an LP or MIP decision in \gtopt{}.  As
-a modelling extension, a candidate cargo $k$ of size $Q_k$ and price
-$c^{\mathrm{sp}}_k$ arriving in stage~$t$ could be represented by a
-binary $z_{k,t}$, with $D_{\tau,t} = \sum_k Q_k z_{k,t}$
-in~\eqref{eq:lng_delivery}, a cost $c^{\mathrm{sp}}_k Q_k z_{k,t}$, and
-contract rows such as $\sum_{t \in \mathcal{Y}} \sum_k z_{k,t} \geq
-N^{\min}$ for a yearly ToP volume; under SDDP the integer stage
-problems would need convexified cuts.  The regasification limits of the
-terminal, the link of its send-out to a gas node, and make-up or
-carry-forward banks between contract periods are not modelled either.
+Scheduled cargo arrivals are data.  Additional spot cargoes are a
+decision, one column (or integer slots of a given size) per stage
+arriving in its first block, with a price and an annual cap; choosing
+the arrival date of a contracted cargo or rescheduling a delayed one is
+not.  Under SDDP the integer spot slots of the stage problems would
+need convexified cuts.  The regasification limits of the terminal are
+enforced per block, but the link of its send-out to a gas node and
+make-up or carry-forward banks between contract periods are not
+modelled.

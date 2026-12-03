@@ -18,12 +18,31 @@ cmake_minimum_required(VERSION 3.14)
 #   * the case has no output_<solver>/ dir -> output/<csv>, non-strict
 #     (the case declares no solver-specific goldens).
 #
-# Without GTOPT_SOLVER the generic output/<csv> is used (non-strict).
+# Without GTOPT_SOLVER the solver the run actually used (gtopt's
+# auto-detection, recorded as "solver": "<name>/<version>" in
+# <output>/solver_status.json) selects output_<solver>/ the same way;
+# when that cannot be read the generic output/<csv> is used (non-strict).
 # Non-strict mode tolerates degenerate LP primal differences.  The chosen
 # golden and mode are always printed.
 
 if(NOT DEFINED TOLERANCE)
   set(TOLERANCE "1e-6")
+endif()
+
+if(NOT EXISTS "${ACTUAL_FILE}" AND DEFINED CSV_REL_PATH)
+  # The solve step skipped the case (MIP on an LP-only solver, see
+  # run_gtopt.cmake): skip the compare too (SKIP_RETURN_CODE 77).
+  string(LENGTH "${ACTUAL_FILE}" _alen)
+  string(LENGTH "${CSV_REL_PATH}" _rlen)
+  math(EXPR _olen "${_alen} - ${_rlen}")
+  if(_olen GREATER 0)
+    string(SUBSTRING "${ACTUAL_FILE}" 0 ${_olen} _skip_dir)
+    if(EXISTS "${_skip_dir}/e2e_skipped_lp_only.txt")
+      message(STATUS "SKIPPED: the solve step skipped this case "
+                     "(MIP on an LP-only solver)")
+      cmake_language(EXIT 77)
+    endif()
+  endif()
 endif()
 
 if(NOT EXISTS "${ACTUAL_FILE}")
@@ -35,8 +54,28 @@ set(_expected "${EXPECTED_FILE}")
 set(_strict "")
 set(_why "generic golden (GTOPT_SOLVER unset)")
 
-if(DEFINED ENV{GTOPT_SOLVER} AND DEFINED CASE_DIR AND DEFINED CSV_REL_PATH)
+set(_solver "")
+if(DEFINED ENV{GTOPT_SOLVER})
   set(_solver "$ENV{GTOPT_SOLVER}")
+elseif(DEFINED CSV_REL_PATH)
+  # The auto-detected solver of this run: <output>/solver_status.json
+  string(LENGTH "${ACTUAL_FILE}" _alen)
+  string(LENGTH "${CSV_REL_PATH}" _rlen)
+  math(EXPR _olen "${_alen} - ${_rlen}")
+  if(_olen GREATER 0)
+    string(SUBSTRING "${ACTUAL_FILE}" 0 ${_olen} _out_dir)
+    set(_status "${_out_dir}/solver_status.json")
+    if(EXISTS "${_status}")
+      file(READ "${_status}" _status_json)
+      string(JSON _used ERROR_VARIABLE _jerr GET "${_status_json}" solver)
+      if(NOT _jerr AND _used)
+        string(REGEX REPLACE "/.*$" "" _solver "${_used}")
+      endif()
+    endif()
+  endif()
+endif()
+
+if(_solver AND DEFINED CASE_DIR AND DEFINED CSV_REL_PATH)
   get_filename_component(_case "${CASE_DIR}" NAME)
   set(_solver_dir "${CASE_DIR}/output_${_solver}")
   set(_solver_expected "${_solver_dir}/${CSV_REL_PATH}")

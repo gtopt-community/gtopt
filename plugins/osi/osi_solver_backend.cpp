@@ -136,6 +136,17 @@ void apply_options_to_solver(OsiSolverInterface* solver,
         }
       }
     }
+    // Absolute MIP gap (`allowableGap`), already in raw (scaled)
+    // objective units — LinearInterface divides by `scale_objective`.
+    if (const auto gap_abs = opts.mip_gap_abs; gap_abs && *gap_abs > 0.0) {
+      if (auto* cbc = dynamic_cast<OsiCbcSolverInterface*>(solver);
+          cbc != nullptr)
+      {
+        if (auto* model = cbc->getModelPtr(); model != nullptr) {
+          model->setAllowableGap(*gap_abs);
+        }
+      }
+    }
     if (const auto sols = opts.mip_solution_limit; sols && *sols > 0) {
       if (auto* cbc = dynamic_cast<OsiCbcSolverInterface*>(solver);
           cbc != nullptr)
@@ -840,6 +851,17 @@ void OsiSolverBackend::resolve()
   // OsiCbcSolverInterface::resolve() only does an LP re-solve; the MIP
   // solver requires an explicit branchAndBound() call.
   if (m_type_ == OsiSolverType::cbc && m_solver_->getNumIntegers() > 0) {
+    // The persistent CbcModel keeps the cutoff / best solution of the
+    // previous branch-and-bound.  After the caller edits the problem that
+    // stale state prunes the new optimum (a re-solve returned the old
+    // plan), so start every B&B after the first from a clean model.
+    if (m_cbc_bnb_done_) {
+      if (auto* cbc = dynamic_cast<OsiCbcSolverInterface*>(m_solver_.get());
+          cbc != nullptr && cbc->getModelPtr() != nullptr)
+      {
+        cbc->getModelPtr()->resetModel();
+      }
+    }
     // Replay a buffered MIP start onto the CbcModel that branchAndBound() will
     // use (getModelPtr() is the same persistent model the gap/node options are
     // set on).  setBestSolution seeds the initial incumbent; check=true makes
@@ -862,11 +884,59 @@ void OsiSolverBackend::resolve()
         }
       }
     }
+    // CbcModel::branchAndBound leaves the column bounds of the shared
+    // continuous solver at the final node (an integer column committed at
+    // 1 comes back as [1, 1]).  The problem then no longer is the MIP the
+    // caller built: a later edit + resolve re-solves with the old plan
+    // frozen, and a fix pass snapshots the node bounds as "pre-fix".
+    // Every other MIP backend keeps the model's bounds, so restore them.
+    const int ncols = m_solver_->getNumCols();
+    const double* const lb_ptr = m_solver_->getColLower();
+    const double* const ub_ptr = m_solver_->getColUpper();
+    const std::vector<double> lb0(lb_ptr, lb_ptr + ncols);
+    const std::vector<double> ub0(ub_ptr, ub_ptr + ncols);
     m_solver_->branchAndBound();
+    m_cbc_bnb_done_ = true;
+    restore_bounds_after_bnb(lb0, ub0);
     return;
   }
 #endif
   m_solver_->resolve();
+}
+
+void OsiSolverBackend::restore_bounds_after_bnb(const std::vector<double>& lb0,
+                                                const std::vector<double>& ub0)
+{
+  const int ncols = m_solver_->getNumCols();
+  if (static_cast<std::size_t>(ncols) != lb0.size()) {
+    return;
+  }
+  const double* const lb = m_solver_->getColLower();
+  const double* const ub = m_solver_->getColUpper();
+  std::vector<int> idx;
+  std::vector<double> bnd;  // (lb, ub) pairs for setColSetBounds
+  for (int c = 0; c < ncols; ++c) {
+    const auto k = static_cast<std::size_t>(c);
+    if (lb[k] != lb0[k] || ub[k] != ub0[k]) {
+      idx.push_back(c);
+      bnd.push_back(lb0[k]);
+      bnd.push_back(ub0[k]);
+    }
+  }
+  if (idx.empty()) {
+    return;
+  }
+  // Restoring bounds must not drop the incumbent: keep a copy of the
+  // B&B primal and re-install it after the bound edits.
+  const double* const x_ptr = m_solver_->getColSolution();
+  std::vector<double> x;
+  if (x_ptr != nullptr) {
+    x.assign(x_ptr, x_ptr + ncols);
+  }
+  m_solver_->setColSetBounds(idx.data(), idx.data() + idx.size(), bnd.data());
+  if (!x.empty()) {
+    m_solver_->setColSolution(x.data());
+  }
 }
 
 void OsiSolverBackend::engage_robust_solve()
@@ -1002,6 +1072,22 @@ bool OsiSolverBackend::get_presolve() const
 int OsiSolverBackend::get_log_level() const
 {
   return m_log_level_;
+}
+
+std::optional<double> OsiSolverBackend::get_mip_gap_abs() const
+{
+#ifdef GTOPT_OSI_HAS_CBC
+  if (m_type_ == OsiSolverType::cbc) {
+    if (auto* cbc = dynamic_cast<OsiCbcSolverInterface*>(m_solver_.get());
+        cbc != nullptr)
+    {
+      if (auto* model = cbc->getModelPtr(); model != nullptr) {
+        return model->getAllowableGap();
+      }
+    }
+  }
+#endif
+  return std::nullopt;  // CLP is LP-only: no MIP gap
 }
 
 SolverOptions OsiSolverBackend::optimal_options() const

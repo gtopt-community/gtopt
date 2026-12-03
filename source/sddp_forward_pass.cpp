@@ -26,6 +26,7 @@
 #include <gtopt/future_cost_lp.hpp>
 #include <gtopt/iteration.hpp>
 #include <gtopt/lp_context.hpp>
+#include <gtopt/path_sandbox.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/pricing_mode.hpp>
 #include <gtopt/sddp_aperture.hpp>
@@ -364,7 +365,7 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
         && !m_options_.log_directory.empty())
     {
       std::error_code dir_ec;  // a solver log is best effort
-      std::filesystem::create_directories(m_options_.log_directory, dir_ec);
+      sandbox_create_directories(m_options_.log_directory, dir_ec);
       li.set_log_file(
           (std::filesystem::path(m_options_.log_directory)
            / as_label(
@@ -611,7 +612,7 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
                                m_options_.lp_debug_phase_max))
       {
         std::error_code mkdir_ec;
-        std::filesystem::create_directories(m_options_.log_directory, mkdir_ec);
+        sandbox_create_directories(m_options_.log_directory, mkdir_ec);
         const auto pre_stem = (std::filesystem::path(m_options_.log_directory)
                                / std::format("preelastic_s{}_p{}_i{}",
                                              uid_of(scene_index),
@@ -757,7 +758,8 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
                                                elastic_result->link_infos,
                                                elastic_result->clone,
                                                m_options_.cut_coeff_eps,
-                                               infeas_count)
+                                               infeas_count,
+                                               m_options_.feasibility_cut_links)
               : SparseRow {};
 
           if (use_aggregated_cut) {
@@ -949,12 +951,13 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
                   uid_of(phase_index),
                   uid_of(prev_phase_index));
 
-              feas_cut =
-                  build_feasibility_cut_physical(prev_state.outgoing_links,
-                                                 elastic_result->link_infos,
-                                                 elastic_result->clone,
-                                                 m_options_.cut_coeff_eps,
-                                                 infeas_count);
+              feas_cut = build_feasibility_cut_physical(
+                  prev_state.outgoing_links,
+                  elastic_result->link_infos,
+                  elastic_result->clone,
+                  m_options_.cut_coeff_eps,
+                  infeas_count,
+                  m_options_.feasibility_cut_links);
               sddp_fcut_tag.apply_to(feas_cut);
               // Same uid invariant as the non-multi-cut path (master #426)
               // — avoids `sddp_fcut_-1_…` rows that CoinLpIO rejects.
@@ -1109,8 +1112,7 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
             && !m_options_.log_directory.empty())
         {
           std::error_code mkdir_ec;
-          std::filesystem::create_directories(m_options_.log_directory,
-                                              mkdir_ec);
+          sandbox_create_directories(m_options_.log_directory, mkdir_ec);
           system.ensure_lp_built();
           const auto stem = (std::filesystem::path(m_options_.log_directory)
                              / std::format(sddp_file::error_lp_fmt,
@@ -1193,6 +1195,24 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
                           ? ""
                           : " + ",
                       saved_elastic_lp));
+        if (!phase_index) {
+          // Nothing upstream can be cut on: the first phase's own data
+          // are infeasible.  Name the tools that find the cause fast.
+          spdlog::warn(
+              "SDDP Forward [i{} s{} p{}]: the first phase is infeasible on "
+              "its own data.  Likely causes and remedies: (1) a bound "
+              "inversion (pmin > pmax, a must-run floor above capacity, "
+              "lmin > lmax, emin > emax, ...) — keep "
+              "sanity_options.bound_check = strict (the default) to reject "
+              "it at load time; (2) otherwise rerun with --set "
+              "lp_error=true (or --lp-error) and run the solver's conflict "
+              "refiner / IIS on the saved error LP (CPLEX: 'read <lp>', "
+              "'optimize', "
+              "'tools conflict', 'display conflict all'; HiGHS: IIS).",
+              gtopt::uid_of(iteration_index),
+              uid_of(scene_index),
+              uid_of(phase_index));
+        }
         return std::unexpected(Error {
             .code = ErrorCode::SolverError,
             .message = std::format("{}: elastic filter produced no "

@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <format>
@@ -23,17 +24,29 @@
 #include <vector>
 
 #include <gtopt/build_info.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/check_solvers.hpp>
 #include <gtopt/config_file.hpp>
 #include <gtopt/gtopt_cli.hpp>
 #include <gtopt/gtopt_main.hpp>
+#include <gtopt/install_manifest.hpp>
+#include <gtopt/json/json_strict.hpp>
 #include <gtopt/json_schema.hpp>
 #include <gtopt/kappa_mode.hpp>
+#include <gtopt/log_redact.hpp>
 #include <gtopt/main_options.hpp>
 #include <gtopt/names_registry.hpp>
+#include <gtopt/nlp_registry.hpp>
+#include <gtopt/path_sandbox.hpp>
 #include <gtopt/plugin_check_default.hpp>
 #include <gtopt/resolve_planning_args.hpp>
+#include <gtopt/run_manifest.hpp>
+#include <gtopt/sealed_loader.hpp>
+#include <gtopt/sealed_mode.hpp>
+#include <gtopt/security_checks.hpp>
+#include <gtopt/solver_cfg.hpp>
 #include <gtopt/solver_registry.hpp>
+#include <gtopt/sparse_lu.hpp>
 #include <gtopt/unit_registry.hpp>
 #include <spdlog/cfg/argv.h>
 #include <spdlog/cfg/env.h>
@@ -202,6 +215,12 @@ void print_plugin_details(std::ostream& out, const SolverRegistry& registry)
   out << "\nPlugin details:\n";
   for (const auto& rep : registry.plugin_reports()) {
     out << std::format("  {}: {}\n", rep.plugin_name, rep.path.string());
+    std::string sha_text = rep.sha256;
+    if (sha_text.empty()) {
+      sha_text = rep.sha256_skipped ? "not computed (security checks light)"
+                                    : "unreadable";
+    }
+    out << std::format("    sha256     {}\n", sha_text);
     out << std::format("    build-id   {} (manifest: {})\n",
                        rep.build_id.empty() ? std::string("none")
                                             : short_build_id(rep.build_id),
@@ -219,9 +238,37 @@ void print_plugin_details(std::ostream& out, const SolverRegistry& registry)
     }
   }
   print_refused_plugins(out, registry.load_errors());
+  // Solvers dropped by the validation probe, with the reason:
+  // otherwise a solver missing from the list above is unexplained.
+  bool header = false;
+  for (const auto& e : registry.load_errors()) {
+    if (e.contains(k_plugin_refused_marker)) {
+      continue;
+    }
+    if (!header) {
+      out << "\nPlugin load errors:\n";
+      header = true;
+    }
+    out << "  " << e << '\n';
+  }
 }
 
 }  // namespace
+
+int print_linear_solvers(std::ostream& out)
+{
+  out << "Sparse LU backends (ac_check_linear_solver):\n";
+  for (const auto& b : sparse_lu::available_backends()) {
+    out << std::format("  {:<8} {:<10} {:<9} {}\n",
+                       sparse_lu::backend_name(b.backend),
+                       b.available ? "available" : "missing",
+                       b.version,
+                       b.available ? b.location : b.note);
+    out << std::format("           license: {}\n", b.license);
+  }
+  out << "  auto: see docs/planning-options.md (ac_check_linear_solver)\n";
+  return 0;
+}
 
 int print_available_solvers(std::ostream& out)
 {
@@ -272,13 +319,30 @@ int print_available_solvers(std::ostream& out)
     }
     print_plugin_details(out, registry);
   }
+  print_nlp_solvers(out);  // AC-OPF NLP plugins (kind nlp)
   const auto [mode, source] = SolverRegistry::effective_plugin_check();
   out << '\n' << describe_plugin_check(mode, source) << '\n';
+  out << effective_security_checks().describe() << '\n';
   out << "Solver-library full hash (GTOPT_SOLVER_LIB_FULL_HASH): "
       << (k_solver_lib_full_hash
               ? "on (the SHA-256 of each loaded solver library is verified)"
               : "off (build-id only)")
       << '\n';
+  if (sealed::active()) {
+    const auto& trusted = sealed::running_trusted_files();
+    out << "Sealed gtopt: plugins load only after verification against "
+        << (trusted ? std::format("the install manifest {} (signature: {})",
+                                  trusted->manifest.string(),
+                                  trusted->signature)
+                    : std::format("a signed install manifest; none usable: {}",
+                                  trusted.error()))
+        << '\n';
+  }
+  // --plugin-trust strict: any failed plugin check is fatal.
+  if (const auto strict = registry.strict_trust_failure(); !strict.empty()) {
+    out << "\nERROR: " << strict << '\n';
+    return 2;
+  }
   return 0;
 }
 
@@ -287,13 +351,18 @@ int run_check_solvers_command(std::string_view solver,
                               std::ostream& out,
                               std::ostream& err)
 {
+  auto& registry = SolverRegistry::instance();
+  // --plugin-trust strict: any failed plugin check is fatal.
+  registry.load_all_plugins();
+  if (const auto strict = registry.strict_trust_failure(); !strict.empty()) {
+    err << "ERROR: " << strict << '\n';
+    return 2;
+  }
   if (solver.empty()) {
     // Run tests against every available solver.
     return check_all_solvers(verbose);
   }
   // Run tests against the specified solver only.
-  auto& registry = SolverRegistry::instance();
-  registry.load_all_plugins();
   if (!registry.has_solver(solver)) {
     const auto avail = registry.available_solvers();
     err << "ERROR: solver '" << solver << "' not available.\n";
@@ -415,8 +484,12 @@ void configure_cli_logging(const cli::variables_map& vm,
 {
   spdlog::cfg::load_env_levels();
 
+  // `--redact-paths`: every formatter built below (and the gtopt_N.log /
+  // trace sinks added later) rewrites absolute paths.
+  set_log_path_redaction(get_opt<bool>(vm, "redact-paths").value_or(false));
+
   // Use a clean pattern without source file/line information.
-  spdlog::set_pattern("[%H:%M:%S.%e] %v");
+  spdlog::set_formatter(make_log_formatter("[%H:%M:%S.%e] %v"));
 
   // Default: info.  --verbose: trace.  --quiet: off.
   if (quiet) {
@@ -435,6 +508,50 @@ void configure_cli_logging(const cli::variables_map& vm,
     argv.push_back(a.c_str());
   }
   spdlog::cfg::load_argv_levels(static_cast<int>(argv.size()), argv.data());
+}
+
+/// One line describing the defaults file (for `--version`).
+[[nodiscard]] std::string describe_defaults_file()
+{
+  const auto& d = try_builtin_defaults();
+  if (!d) {
+    return std::format("defaults file: ERROR: {}", d.error());
+  }
+  return std::format("defaults file: {} (schema {}, sha256 {}, {})",
+                     d->path().string(),
+                     d->schema_version(),
+                     d->sha256(),
+                     d->hash_verified() ? "verified" : "NOT verified");
+}
+
+/// `--show-defaults`: the loaded defaults file and every value.
+int print_builtin_defaults(std::ostream& out, std::ostream& err)
+{
+  const auto& d = try_builtin_defaults();
+  if (!d) {
+    err << "ERROR: " << d.error() << '\n';
+    return 2;
+  }
+  out << "# file:           " << d->path().string() << '\n'
+      << "# source:         " << defaults_source_name(d->source()) << '\n'
+      << "# sha256:         " << d->sha256() << '\n'
+      << "# hash verified:  " << (d->hash_verified() ? "yes" : "no") << '\n'
+      << "# schema version: " << d->schema_version() << '\n';
+  std::string_view section;
+  for (std::size_t i = 0; i < d->size(); ++i) {
+    const auto& spec = d->specs()[i];
+    if (spec.section != section) {
+      section = spec.section;
+      out << "\n[" << section << "]\n";
+    }
+    out << "# " << spec.doc;
+    if (!spec.unit.empty()) {
+      out << " [" << spec.unit << ']';
+    }
+    out << " (" << default_type_name(spec.type) << ")\n"
+        << spec.key << " = " << d->text(i) << '\n';
+  }
+  return 0;
 }
 
 /// Parse, merge config defaults, set up logging and run gtopt_main().
@@ -481,17 +598,83 @@ void configure_cli_logging(const cli::variables_map& vm,
     SolverRegistry::set_plugin_check_mode(mode);
   }
 
+  if (vm.contains("security-checks")) {
+    const auto text = get_opt<std::string>(vm, "security-checks").value_or("");
+    const auto mode = parse_security_checks_mode(text);
+    if (!mode) {
+      err << "ERROR: --security-checks must be 'auto', 'full' or 'light', got '"
+          << text << "'\n";
+      return 1;
+    }
+    set_security_checks_cli(mode);
+  }
+
+  // Plugin trust / allow-lists travel as environment variables: the
+  // registry and the solver plugins (which parse the parameter files) read
+  // them.  Set here, before any thread or plugin exists.
+  if (vm.contains("plugin-trust")) {
+    const auto text = get_opt<std::string>(vm, "plugin-trust").value_or("");
+    const auto mode = parse_plugin_trust_mode(text);
+    if (!mode) {
+      err << "ERROR: --plugin-trust must be 'standard' or 'strict', got '"
+          << text << "'\n";
+      return 1;
+    }
+    ::setenv(std::string {k_plugin_trust_env}.c_str(),
+             std::string {to_string(*mode)}.c_str(),
+             1);
+  }
+  // --verify-binary travels as GTOPT_VERIFY_BINARY (gtopt_main reads it).
+  if (vm.contains("verify-binary")) {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe)
+    ::setenv(std::string {install_manifest::verify_env}.c_str(), "1", 1);
+  }
+  // --json-lenient travels as GTOPT_JSON_LENIENT, read by every JSON
+  // parse site (planning files, --set overlays, user-constraint files).
+  if (get_opt<bool>(vm, "json-lenient").value_or(false)) {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe)
+    ::setenv(std::string {k_json_lenient_env}.c_str(), "1", 1);
+  }
+  for (const auto& [flag, env] :
+       {
+           std::pair {"plugin-allowlist", k_plugin_allowlist_env},
+           std::pair {"solver-param-allowlist", k_solver_param_allowlist_env},
+       })
+  {
+    if (const auto file = get_opt<std::string>(vm, flag)) {
+      std::error_code ec;
+      if (!std::filesystem::is_regular_file(*file, ec)) {
+        err << std::format(
+            "ERROR: --{} file '{}' does not exist\n", flag, *file);
+        return 1;
+      }
+      const auto abs = std::filesystem::absolute(*file, ec);
+      ::setenv(
+          std::string {env}.c_str(), (ec ? *file : abs.string()).c_str(), 1);
+    }
+  }
+
   if (vm.contains("version")) {
     // First line: the bare version (scripts read it with `head -1`).
     const auto [mode, source] = SolverRegistry::effective_plugin_check();
     out << build_info().version_string() << '\n'
         << describe_plugin_check(mode, source) << '\n'
-        << describe_kappa_mode() << '\n';
+        << effective_security_checks().describe() << '\n'
+        << describe_kappa_mode() << '\n'
+        << describe_defaults_file() << '\n';
     return 0;
+  }
+
+  if (vm.contains("show-defaults")) {
+    return print_builtin_defaults(out, err);
   }
 
   if (vm.contains("solvers")) {
     return print_available_solvers(out);
+  }
+
+  if (vm.contains("list-linear-solvers")) {
+    return print_linear_solvers(out);
   }
 
   if (vm.contains("check-solvers")) {
@@ -510,6 +693,15 @@ void configure_cli_logging(const cli::variables_map& vm,
   if (vm.contains("json-schema")) {
     return print_json_schema(
         get_opt<std::string>(vm, "json-schema").value_or(""), out);
+  }
+
+  // The built-in option defaults: load and validate the
+  // installed defaults file before any option is resolved, so a missing
+  // or invalid file ends the run here with a clear message (exit 2,
+  // input error) instead of at the first default used.
+  if (const auto& defaults = try_builtin_defaults(); !defaults) {
+    err << "ERROR: " << defaults.error() << '\n';
+    return 2;
   }
 
   // --solver validation is handled lazily: SolverRegistry::create()
@@ -549,6 +741,37 @@ void configure_cli_logging(const cli::variables_map& vm,
   // MainOptions::config_defaults); only runtime-only keys are merged here.
   split_config_defaults(main_opts, load_gtopt_config_from(config_path));
 
+  // Path sandbox: before any case file is opened, log files included.
+  auto sandbox_cfg = path_sandbox_config_from_env();
+  if (const auto root = get_opt<std::string>(vm, "sandbox-root")) {
+    if (!sandbox_cfg) {
+      sandbox_cfg = PathSandboxConfig {};
+    }
+    sandbox_cfg->root = *root;
+  }
+  if (sandbox_cfg) {
+    if (vm.contains("sandbox-read-root")) {
+      for (const auto& rr :
+           vm["sandbox-read-root"].as<std::vector<std::string>>())
+      {
+        sandbox_cfg->read_roots.emplace_back(rr);
+      }
+    }
+    if (vm.contains("sandbox-no-symlinks")) {
+      sandbox_cfg->no_symlinks = true;
+    }
+    if (auto ok = install_path_sandbox(*sandbox_cfg); !ok) {
+      err << "ERROR: " << ok.error() << '\n';
+      return 1;
+    }
+  } else if (vm.contains("sandbox-read-root")
+             || vm.contains("sandbox-no-symlinks"))
+  {
+    err << "ERROR: --sandbox-read-root / --sandbox-no-symlinks need "
+           "--sandbox-root (or $GTOPT_SANDBOX_ROOT)\n";
+    return 1;
+  }
+
   const auto quiet = get_opt<bool>(vm, "quiet").value_or(false);
   configure_cli_logging(vm, args, quiet);
 
@@ -577,12 +800,19 @@ void configure_cli_logging(const cli::variables_map& vm,
     const auto shown = std::filesystem::absolute(config_path, ec);
     spdlog::info("config file: {}", (ec ? config_path : shown).string());
   }
+  if (const auto sb = active_path_sandbox(); sb != nullptr) {
+    spdlog::info("{}", sb->describe());
+  }
   if (has_ignored_cwd_config(config_path)) {
     spdlog::warn(
         "ignoring ./.gtopt.conf in the current directory: it is no longer "
         "read implicitly; pass --config ./.gtopt.conf (or set "
         "$GTOPT_CONFIG) to use it");
   }
+
+  // The run manifest (when the planning turns it on) records argv and
+  // the config file of this invocation.
+  RunManifest::instance().stage_cli(args, config_path);
 
   auto result = gtopt_main(main_opts);
   if (result.has_value()) {

@@ -105,6 +105,9 @@ private:
   OptTBRealSched auction_price_;
   OptTBRealSched auction_cap_;
   STBIndexHolder<ColIndex> free_allocation_cols;
+  /// Folded free-allocation rates (`lp_reduction`), written as
+  /// `free_allocation_sol`.
+  STBIndexHolder<double> m_free_allocation_fixed_;
   STBIndexHolder<ColIndex> auction_cols;
 };
 

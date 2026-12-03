@@ -40,6 +40,30 @@ TEST_SUITE("PamplParser")
     CHECK_FALSE(ucs[0].description.has_value());
   }
 
+  TEST_CASE("Bare expressions after other statements parse in order")
+  {
+    using namespace gtopt;
+
+    // Regression (fuzz/fuzz_pampl): the bare-expression rewind re-read
+    // earlier input once any statement preceded it, looping forever or
+    // emitting wrong constraints.
+    const auto result = PamplParser::parse(
+        "param cap = 100;\n"
+        "generator('G1').generation <= cap;\n"
+        "constraint named: line('L1').flow <= 5;\n"
+        "generator('G2').generation <= 50;\n"
+        "line('L2').flow >= -7;\n",
+        Uid {1});
+    const auto& ucs = result.constraints;
+    REQUIRE(ucs.size() == 4);
+    CHECK(ucs[0].expression.find("G1") != std::string::npos);
+    CHECK(ucs[1].name == "named");
+    CHECK(ucs[2].expression.find("G2") != std::string::npos);
+    CHECK(ucs[2].expression.find("<= 50") != std::string::npos);
+    CHECK(ucs[3].expression.find("L2") != std::string::npos);
+    CHECK(ucs[3].expression.find("-7") != std::string::npos);
+  }
+
   // ── Header: constraint NAME : ─────────────────────────────────────────────
 
   TEST_CASE("constraint header sets name")

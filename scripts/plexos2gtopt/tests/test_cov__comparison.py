@@ -326,3 +326,29 @@ def test_compare_plexos_bundle(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
 def test_compare_plexos_bundle_requires_inputs() -> None:
     with pytest.raises(ValueError, match="requires"):
         cmp.compare_plexos_bundle({"input_bundle": "x"})
+
+
+def test_empty_uc_dropped_in_funnel_and_summary() -> None:
+    """Constraints dropped for having no element terms show in the
+    UC funnel and in the Conversion Results table."""
+    case = _make_case()
+    case = dataclasses.replace(
+        case,
+        uc_stats=UserConstraintStats(
+            raw_plexos_constraints=len(case.user_constraints),
+            base_emitted=len(case.user_constraints),
+            empty_uc_dropped=1,
+        ),
+    )
+    pc = cmp._plexos_element_counts(case)
+    uc = cmp._plexos_uc_classification(case)
+    assert uc["empty_uc_dropped"] == 1
+    by_family = dict(uc["by_family"])
+    fam = next(iter(by_family))
+    by_family[fam] -= 1
+    g = SystemCounts(user_constraints_total=uc["total"] - 1, uc_by_family=by_family)
+    cmp._log_comparison(pc, g, uc, None, None)
+    cmp.log_conversion_stats(
+        {"system": {"user_constraint_array": [{"uid": 1}]}, "simulation": {}},
+        empty_uc_dropped=1,
+    )

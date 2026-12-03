@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "scene_uid": 0,
+  "phase_uid": 0,
+  "structural": {
+    "columns": {
+      "template": [
+        {"class": "Bus", "variable": "theta", "context_type": "BlockContext"},
+        {"class": "Demand", "variable": "load", "context_type": "BlockContext"},
+        {"class": "Generator", "variable": "generation", "context_type": "BlockContext"},
+        {"class": "Line", "variable": "flowp", "context_type": "BlockContext"}
+      ],
+      "untracked_count": 0,
+      "hash": "6f4a437d87cbde3073d43fd8efb536a21f44701b3214c370475247cbb1dfecf7"
+    },
+    "rows": {
+      "template": [
+        {"class": "Bus", "constraint": "balance", "context_type": "BlockContext"},
+        {"class": "GeneratorProfile", "constraint": "spillover", "context_type": "BlockContext"},
+        {"class": "Line", "constraint": "theta", "context_type": "BlockContext"}
+      ],
+      "untracked_count": 0,
+      "hash": "50700dff2d9d24cc9edbb5dac196a395f8f455908c0e2ff4484c0da2465ea670"
+    },
+    "hash": "8e0e0d84c8b58bac28e208ba6577c2e3eaa8a22ba9c636c1fb90dd8d6dd68103"
+  },
+  "stats": {
+    "total_cols": 576,
+    "total_rows": 456,
+    "cols_by_class": {
+      "Bus": 216,
+      "Demand": 72,
+      "Generator": 72,
+      "Line": 216
+    },
+    "rows_by_class": {
+      "Bus": 216,
+      "GeneratorProfile": 24,
+      "Line": 216
+    }
+  }
+}

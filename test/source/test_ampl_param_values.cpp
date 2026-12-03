@@ -205,7 +205,7 @@ TEST_CASE("AMPL param accessors read the configured values")  // NOLINT
   {
     const auto fn = sc.find_ampl_param(cls, attr);
     REQUIRE_MESSAGE(fn != nullptr, cls << "." << attr << " not registered");
-    return fn(sc, Uid {1}, s1, b1);
+    return fn(sc, Uid {1}, make_uid<Scenario>(1), s1, b1);
   };
 
   SUBCASE("fuel offtake caps")

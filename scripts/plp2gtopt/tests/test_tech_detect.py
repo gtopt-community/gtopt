@@ -8,6 +8,8 @@ from plp2gtopt.tech_detect import (
     available_types,
     classify_generators,
     detect_technology,
+    fuel_token_technology,
+    has_fossil_fuel_token,
     load_overrides,
     suspect_technology,
 )
@@ -339,3 +341,47 @@ def test_detect_technology_overlapping_pattern_priority():
 
     # Sanity: a clean hydro name without overlaps still resolves to hydro_ror.
     assert detect_technology("pasada", "RioMaule") == "hydro_ror"
+
+
+# ---------------------------------------------------------------------------
+# Fuel tokens in CEN unit names
+# ---------------------------------------------------------------------------
+
+
+def test_fuel_token_cen_names():
+    assert fuel_token_technology("NEHUENCO_1-FA_GN_C") == "gas"
+    assert fuel_token_technology("NEHUENCO_1-TG+TV_GNL_A") == "gas"
+    assert fuel_token_technology("NEHUENCO_1-TG+TV_DIE") == "diesel"
+    assert fuel_token_technology("TERMO_FO6") == "diesel"
+    assert fuel_token_technology("PLANTA CARBON 2") == "coal"
+
+
+def test_fuel_token_needs_whole_token():
+    """``GN`` / ``DIE`` inside a word is no fuel token."""
+    assert fuel_token_technology("GNOMO_HIDRO") is None
+    assert fuel_token_technology("DIEGO_DE_ALMAGRO_FV") is None
+    assert fuel_token_technology("ALTO_HOSPICIO") is None
+
+
+def test_fuel_token_last_wins():
+    assert fuel_token_technology("X_DIE_GN") == "gas"
+
+
+def test_has_fossil_fuel_token():
+    assert has_fossil_fuel_token("NEHUENCO_1-FA_GN_D")
+    assert has_fossil_fuel_token("REFINERIA_PETCOKE")
+    assert has_fossil_fuel_token("U1_GLP")
+    assert not has_fossil_fuel_token("VALDIVIA_BL1_PINO")
+
+
+def test_detect_gn_tranche_is_gas():
+    assert detect_technology("termica", "NEHUENCO_1-FA_GN_C") == "gas"
+    assert (
+        detect_technology("termica", "NEHUENCO_1-FA_GN_C", auto_detect=False)
+        == "thermal"
+    )
+
+
+def test_fuel_token_only_for_termica():
+    """A ``pasada`` unit name with a fuel-like token keeps hydro."""
+    assert detect_technology("pasada", "RIO_GN") == "hydro_ror"

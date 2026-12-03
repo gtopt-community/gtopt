@@ -1,0 +1,1 @@
+abs(line('l1').flow - line('l2').flow) <= 50

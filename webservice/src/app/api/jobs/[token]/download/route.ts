@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getJob, getJobOutputDir, getJobDir } from "@/lib/jobs";
+import { getAuthorizedJob, getJobOutputDir, getJobDir } from "@/lib/jobs";
 import { createLogger } from "@/lib/logger";
+import { JOB_KEY_HEADER, publicJob } from "@/lib/jobaccess";
 import archiver from "archiver";
 import { promises as fs } from "fs";
 import { PassThrough } from "stream";
@@ -11,13 +12,13 @@ export const dynamic = "force-dynamic";
 
 // GET /api/jobs/[token]/download - Download job results as zip
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ token: string }> }
 ) {
   const startTime = Date.now();
   const { token } = await params;
   log.info(`GET /api/jobs/${token}/download: request received`);
-  const job = await getJob(token);
+  const job = await getAuthorizedJob(token, request.headers.get(JOB_KEY_HEADER));
 
   if (!job) {
     log.warn(`GET /api/jobs/${token}/download: job not found`);
@@ -72,7 +73,9 @@ export async function GET(
   }
 
   // Add log files
-  for (const logFile of ["stdout.log", "stderr.log", "job.json"]) {
+  // job.json without its key hash.
+  archive.append(JSON.stringify(publicJob(job), null, 2), { name: "job.json" });
+  for (const logFile of ["stdout.log", "stderr.log"]) {
     const logPath = `${jobDir}/${logFile}`;
     try {
       await fs.access(logPath);

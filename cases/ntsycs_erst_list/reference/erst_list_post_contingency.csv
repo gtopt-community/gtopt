@@ -1,0 +1,7 @@
+contingency,line,flow,limit,rating_used,loading,dual,violation,binding,unique
+ctg_t1_a_d,t2_a_d,450,450,ste,1,-44.375,0,1,1
+ctg_t1_a_d,tie66_a_e,70,70,ste,1,-140,0,1,1
+ctg_t1_a_d,tie66_d_e,13.75,70,ste,0.196429,0,0,0,1
+ctg_t2_a_d,t1_a_d,450,450,ste,1,0,0,1,1
+ctg_t2_a_d,tie66_a_e,70,70,ste,1,0,0,1,1
+ctg_t2_a_d,tie66_d_e,13.75,70,ste,0.196429,0,0,0,1

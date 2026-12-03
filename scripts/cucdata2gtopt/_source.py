@@ -20,8 +20,9 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
-import urllib.request
 from pathlib import Path
+
+from gtopt_shared.download import fetch_bytes, offline, user_cache_dir
 
 #: Upstream repository and the pinned commit every file is fetched from.
 UPSTREAM_REPO = "datejada/CUC-data"
@@ -60,18 +61,8 @@ class DataUnavailableError(RuntimeError):
 
 
 def cache_dir() -> Path:
-    """Directory holding the cached CUC-data files."""
-    env = os.environ.get("GTOPT_CUCDATA_DIR", "").strip()
-    if env:
-        return Path(env).expanduser()
-    xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
-    base = Path(xdg) if xdg else Path.home() / ".cache"
-    return base / "gtopt" / "cucdata"
-
-
-def offline() -> bool:
-    """True when ``GTOPT_OFFLINE`` forbids network access."""
-    return os.environ.get("GTOPT_OFFLINE", "").strip() not in ("", "0")
+    """Directory holding the cached CUC-data files (``$GTOPT_CUCDATA_DIR``)."""
+    return user_cache_dir("cucdata", "GTOPT_CUCDATA_DIR")
 
 
 def sha256_of(path: Path) -> str:
@@ -80,9 +71,7 @@ def sha256_of(path: Path) -> str:
 
 
 def _download(url: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=_DOWNLOAD_TIMEOUT_S) as resp:  # noqa: S310
-        data: bytes = resp.read()
-    return data
+    return fetch_bytes(url, timeout=_DOWNLOAD_TIMEOUT_S)
 
 
 def cached_path(name: str, directory: Path | None = None) -> Path:

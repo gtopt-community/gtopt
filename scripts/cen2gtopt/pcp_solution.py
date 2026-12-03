@@ -94,6 +94,7 @@ from cen2gtopt.pcp_archive import (
     download_one,
     fetch_index,
 )
+from gtopt_shared import safe_archive
 
 _LOG = logging.getLogger("cen2gtopt.pcp_solution")
 
@@ -136,7 +137,7 @@ class SubprocessMdbRunner:
         self, args: list[str], *, text: bool, timeout: int
     ) -> subprocess.CompletedProcess[Any]:
         """``subprocess.run`` with ``check=True`` and captured output."""
-        return subprocess.run(
+        return subprocess.run(  # noqa: S603 - argument list, no shell
             args,
             check=True,
             capture_output=True,
@@ -200,7 +201,7 @@ def list_tables(accdb_path: Path) -> list[str]:
     """Return every table name in the .accdb (via ``mdb-tables -1``)."""
     _require_mdbtools()
     out = _RUNNER.run(
-        ["mdb-tables", "-1", str(accdb_path)],
+        ["mdb-tables", "-1", "--", str(accdb_path)],
         text=True,
         timeout=120,
     )
@@ -216,7 +217,7 @@ def export_table(
     """Read one table to a DataFrame via ``mdb-export``."""
     _require_mdbtools()
     out = _RUNNER.run(
-        ["mdb-export", "-D", "%Y-%m-%d %H:%M:%S", str(accdb_path), table],
+        ["mdb-export", "-D", "%Y-%m-%d %H:%M:%S", "--", str(accdb_path), table],
         text=False,  # bytes — let pandas detect encoding
         timeout=timeout,
     )
@@ -329,7 +330,9 @@ def resolve_solution(
             wanted = f"PID_{ymd}_{period:02d}.zip"
             pid_candidates = [f for f in pid_candidates if f.nombre == wanted]
         if pid_candidates:
-            pid_zip = download_root / "PID" / pid_candidates[0].nombre
+            pid_zip = safe_archive.safe_child(
+                download_root / "PID", pid_candidates[0].nombre
+            )
             if not pid_zip.exists() and auto_download:
                 _LOG.info("downloading %s …", pid_candidates[0].nombre)
                 download_one(pid_candidates[0], output_dir=download_root)
@@ -339,7 +342,7 @@ def resolve_solution(
             ).exists():
                 extract_dir.mkdir(parents=True, exist_ok=True)
                 with zipfile.ZipFile(pid_zip) as z:
-                    z.extractall(extract_dir)
+                    safe_archive.extractall_zip(z, extract_dir)
             inner = extract_dir / pid_candidates[0].nombre.removesuffix(".zip")
             sol_dir = inner / "Modelos" / "Model PRGdia_Full_Definitivo_PID Solution"
             cand = list(sol_dir.glob("*.accdb"))
@@ -379,13 +382,13 @@ def resolve_solution(
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
             with zipfile.ZipFile(plexos_zip) as z:
-                z.extractall(tmp)
+                safe_archive.extractall_zip(z, tmp)
             res_zip = tmp / f"RES{ymd}.zip"
             if not res_zip.exists():
                 raise FileNotFoundError(f"no RES inside {plexos_zip}")
             extract_dir.mkdir(parents=True, exist_ok=True)
             with zipfile.ZipFile(res_zip) as z:
-                z.extractall(extract_dir)
+                safe_archive.extractall_zip(z, extract_dir)
 
     cand = list(sol_dir.glob("*.accdb"))
     if not cand:

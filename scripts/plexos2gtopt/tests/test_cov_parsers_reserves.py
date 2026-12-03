@@ -258,3 +258,12 @@ def test_bess_zone_eligibility_without_collections() -> None:
     kit = DbKit()
     kit.obj("Reserve", "CPF_RS_BESS")
     assert not P._bess_zone_eligibility(kit.db, frozenset({"B"}))
+
+
+def test_cf_maxresp_series_refuses_unsafe_generator_name(tmp_path: Path) -> None:
+    # "CPF_" + "/../../x" + "_MRU.csv" would resolve to CFdata/x_MRU.csv.
+    b = bundle(tmp_path, {"CFdata/CPF/CPF_/keep.txt": ""})
+    outside = tmp_path / "CFdata" / "x_MRU.csv"
+    outside.write_text("2026,1,1,1,1,5\n", encoding="utf-8")
+    assert (tmp_path / "CFdata" / "CPF" / "CPF_/../../x_MRU.csv").is_file()
+    assert not P._cf_maxresp_series(b, "/../../x", "CPF", "CPF", "MRU")

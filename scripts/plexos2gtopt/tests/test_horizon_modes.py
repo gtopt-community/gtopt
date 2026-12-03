@@ -18,6 +18,8 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from plexos2gtopt.entities import (
     BundleSpec,
     DemandSpec,
@@ -137,13 +139,16 @@ def test_aggregate_to_blocks_empty_layout_returns_input() -> None:
 
 
 def test_aggregate_to_blocks_handles_out_of_range_intervals() -> None:
-    """Intervals beyond the profile length contribute 0; missing
-    blocks fall back to 0 to keep the output length stable."""
+    """Intervals beyond the profile length: under the legacy pad they are
+    dropped (an all-out-of-range block becomes 0); the default ``fill``
+    pad reads them as the last value."""
     hourly = [1.0, 2.0]
     layout = ((1, 2, 99), (100,))  # last block has only out-of-range intervals
-    out = _aggregate_to_blocks(hourly, layout, reducer="mean")
+    out = _aggregate_to_blocks(hourly, layout, reducer="mean", pad="legacy")
     # Block 1: mean(1, 2) = 1.5 (99 is dropped); block 2: 0 (empty)
     assert out == [1.5, 0.0]
+    out = _aggregate_to_blocks(hourly, layout, reducer="mean")
+    assert out == [pytest.approx(5.0 / 3.0), 2.0]
 
 
 # ---------------------------------------------------------------------------
@@ -414,8 +419,6 @@ def test_parse_user_block_layout_csv(tmp_path: Path) -> None:
 
 def test_parse_user_block_layout_rejects_empty() -> None:
     """A spec with no positive durations raises ValueError."""
-    import pytest
-
     with pytest.raises(ValueError, match="no positive durations"):
         parse_user_block_layout("0,0")
 
@@ -451,3 +454,34 @@ def test_infer_horizon_days_missing_returns_none(tmp_path: Path) -> None:
     )
     assert infer_horizon_days_from_input(xml) is None
     assert infer_horizon_days_from_input(tmp_path / "ghost.xml") is None
+
+
+def test_auto_discover_res_zip_follows_symlinked_datos_dir(tmp_path: Path) -> None:
+    # DATOS symlinked into a scratch dir that also holds the RES: the RES
+    # beside the LINK is found, though the link target's dir has none.
+    src = tmp_path / "source"
+    src.mkdir()
+    (src / "DATOS20260422.zip.xz").write_bytes(b"")
+    work = tmp_path / "work"
+    work.mkdir()
+    link = work / "DATOS20260422.zip.xz"
+    link.symlink_to(src / "DATOS20260422.zip.xz")
+    res = work / "RES20260422.zip.xz"
+    res.write_bytes(b"")
+    assert auto_discover_res_zip(link) == res
+
+
+def test_auto_discover_res_zip_symlink_falls_back_to_target_dir(
+    tmp_path: Path,
+) -> None:
+    # Old behaviour kept: a RES next to the link TARGET is still found.
+    src = tmp_path / "source"
+    src.mkdir()
+    (src / "DATOS20260422.zip.xz").write_bytes(b"")
+    res = src / "RES20260422.zip.xz"
+    res.write_bytes(b"")
+    work = tmp_path / "work"
+    work.mkdir()
+    link = work / "DATOS20260422.zip.xz"
+    link.symlink_to(src / "DATOS20260422.zip.xz")
+    assert auto_discover_res_zip(link) == res.resolve()

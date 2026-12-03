@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, TypedDict
 import typing
 
 from gtopt_shared.cen_cogen import is_cen_cogen
+from gtopt_shared.system_builder import generator as build_generator
 
 from .base_writer import BaseWriter
 from .block_parser import BlockParser
@@ -16,8 +17,13 @@ from .cost_parser import CostParser
 from .cost_writer import CostWriter
 from .mance_parser import ManceParser
 from .mance_writer import ManceWriter
+from .pmin_policy import PminPolicy
 from .stage_parser import StageParser
-from .tech_detect import detect_technology, suspect_technology
+from .tech_detect import (
+    detect_technology,
+    has_fossil_fuel_token,
+    suspect_technology,
+)
 
 
 # Upper capacity (MW) below which a zero-cost, name-unmatched thermal is
@@ -65,6 +71,8 @@ class CentralWriter(BaseWriter):
         self.cost_parser = cost_parser
         self.bus_parser = bus_parser
         self.mance_parser = mance_parser
+        #: ``--thermal-pmin`` / ``--hydro-pmin`` (see plp2gtopt.pmin_policy)
+        self.pmin_policy = PminPolicy.from_options(self.options)
 
     @property
     def central_parser(self) -> CentralParser:
@@ -141,6 +149,12 @@ class CentralWriter(BaseWriter):
             gcost = "gcost" if pcol_name in parquet_cols["gcost"] else central["gcost"]
             pmin = "pmin" if pcol_name in parquet_cols["pmin"] else central["pmin"]
             pmax = "pmax" if pcol_name in parquet_cols["pmax"] else central["pmax"]
+            if pmin != "pmin":
+                # Scalar Pmin: thermal floor dropped / hydro floor clamped
+                # (the per-block plpmance ones were handled when written).
+                pmin = self.pmin_policy.scalar(
+                    str(central_name), str(central.get("type", "")), pmin, pmax
+                )
             # ``--mance-split``: maintenance derates moved to a schedule.
             has_outage = pcol_name in parquet_cols.get("outage_fraction", [])
 
@@ -195,24 +209,29 @@ class CentralWriter(BaseWriter):
             is_small = isinstance(cap, (int, float)) and 0.0 < float(cap) <= (
                 _MINI_HYDRO_MAX_MW
             )
+            # Fuel gate: a name that carries a fossil-fuel token
+            # (``…_GN_C``, ``…_DIE``, ``…_PETCOKE``) burns fuel even when
+            # its PLP ``CosVar`` is a zero placeholder — never a mini-hydro.
             if (
                 auto_detect_tech
                 and gen_type == "thermal"
                 and gcost_is_zero
                 and is_small
+                and not has_fossil_fuel_token(central_name)
             ):
                 gen_type = "renewable:hydro"
 
-            generator: Dict[str, Any] = {
-                "uid": central_number,
-                "name": central_name,
-                "bus": bus_number,
-                "gcost": gcost,
-                "capacity": central["pmax"],
-                "pmax": pmax,
-                "pmin": pmin,
-                "type": gen_type,
-            }
+            # Contract-checked item; ``None`` fields are dropped.
+            generator = build_generator(
+                central_number,
+                central_name,
+                bus_number,
+                gcost=gcost,
+                capacity=central["pmax"],
+                pmax=pmax,
+                pmin=pmin,
+                type=gen_type,
+            )
             if has_outage:
                 generator["outage_fraction"] = "outage_fraction"
             # Self-describing cogen flag — same lookup used by
@@ -235,6 +254,7 @@ class CentralWriter(BaseWriter):
                 if suspected:
                     generator["description"] = f"suspected {suspected}"
             json_centrals.append(generator)
+        self.pmin_policy.report()
 
         return json_centrals
 
@@ -258,7 +278,7 @@ class CentralWriter(BaseWriter):
         mance_writer = ManceWriter(
             self.mance_parser, self.central_parser, self.block_parser, self.options
         )
-        mance_cols = mance_writer.to_parquet(output_dir)
+        mance_cols = mance_writer.to_parquet(output_dir, pmin_policy=self.pmin_policy)
 
         #
         # collect the cols

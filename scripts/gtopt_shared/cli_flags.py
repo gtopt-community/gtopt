@@ -38,6 +38,7 @@ __all__ = [
     "DEFAULT_WRITE_OUT",
     "LEGACY_PROFILE_CHOICES",
     "LINE_LOSSES_MODE_CHOICES",
+    "LINE_LOSSES_PWL_CHOICES",
     "LegacyToggle",
     "add_legacy_profile_argument",
     "apply_legacy_profile",
@@ -49,6 +50,7 @@ __all__ = [
     "add_emissions_arguments",
     "add_lift_line_caps_argument",
     "add_line_losses_mode_argument",
+    "add_line_losses_pwl_argument",
     "add_operator_argument",
     "add_loss_cost_eps_argument",
     "add_loss_secant_segments_argument",
@@ -109,6 +111,17 @@ LINE_LOSSES_MODE_CHOICES: Final[tuple[str, ...]] = (
     "dynamic",
     "piecewise_direct",
     "tangent_signed_flow",
+)
+
+# Mirrors the C++ ``LineLossPwl`` enum (``include/gtopt/line_enums.hpp``,
+# ``line_loss_pwl_entries``): the PWL shape of the ``tangent_signed_flow``
+# loss rows, ``model_options.line_losses_pwl``.
+#
+#   0 tangent (gtopt default), 1 secant, 2 centered
+LINE_LOSSES_PWL_CHOICES: Final[tuple[str, ...]] = (
+    "tangent",
+    "secant",
+    "centered",
 )
 
 # Mirrors the C++ ``ApertureChunkMode`` enum
@@ -194,6 +207,22 @@ def add_emissions_arguments(
         ),
     )
     parser.add_argument(
+        "--ghg-weights",
+        dest="ghg_weights",
+        choices=("gwp100", "unit"),
+        default=d.get("ghg_weights", "gwp100"),
+        help=(
+            "Pollutant weights of the synthesised GHG EmissionZone "
+            "(global_ghg): gwp100 (default) = IPCC AR6 GWP-100 "
+            "(CO2 1, CH4 27.9, N2O 273), so the zone total, the "
+            "emissions objective and every carbon dual are tCO2-eq; "
+            "unit = every pollutant at weight 1 (mass sum, the "
+            "earlier behaviour).  Also re-weights "
+            "unit-weight entries of a global_ghg zone carried from "
+            "another conversion (plp2gtopt --plexos-overlay)."
+        ),
+    )
+    parser.add_argument(
         "--emissions-report",
         dest="emissions_report",
         type=Path,
@@ -232,10 +261,12 @@ def add_emissions_arguments(
         default=d.get("carbon_price", None),
         help=(
             "Override the default carbon price stamped on EmissionZone "
-            "when --only-emissions is set.  Default: 35.0 USD/tCO2eq "
-            "(Chile SCC).  Ignored without --only-emissions."
+            "when --only-emissions is set, and the price of "
+            "--carbon-price-schedule constant.  Default: 35.0 USD/tCO2eq "
+            "(Chile SCC)."
         ),
     )
+    add_social_cost_arguments(parser, d)
     parser.add_argument(
         "--emissions-discount-rate",
         dest="emissions_discount_rate",
@@ -243,12 +274,10 @@ def add_emissions_arguments(
         metavar="RATE",
         default=d.get("emissions_discount_rate", 0.05),
         help=(
-            "Annual discount rate used to build the synthetic emissions "
-            "ray (Benders cut equivalent) that replaces the cost-mode FCF "
-            "in --only-emissions mode.  Only consumed by plp2gtopt's "
-            "boundary-cut writer when --only-emissions is also set. "
-            "Default: 0.05 (5%% / yr, CNE reference for hydro least-cost "
-            "dispatch)."
+            "Annual discount rate of the NPV factor of the legacy "
+            "synthetic emissions ray (--emissions-ray-mode legacy) that "
+            "replaces the cost-mode FCF in --only-emissions mode.  "
+            "Default: 0.05 (5%% / yr)."
         ),
     )
     parser.add_argument(
@@ -258,10 +287,23 @@ def add_emissions_arguments(
         metavar="YEARS",
         default=d.get("emissions_horizon_years", None),
         help=(
-            "Horizon (in years) over which the emissions-ray NPV factor "
-            "is computed.  Unset = perpetuity (NPV = 1 / discount_rate). "
-            "Only consumed by plp2gtopt's boundary-cut writer when "
-            "--only-emissions is also set."
+            "Horizon (in years) of the NPV factor of the legacy "
+            "emissions ray (--emissions-ray-mode legacy).  Unset = "
+            "perpetuity (NPV = 1 / discount_rate)."
+        ),
+    )
+    parser.add_argument(
+        "--emissions-ray-mode",
+        dest="emissions_ray_mode",
+        choices=("volume", "legacy"),
+        default=d.get("emissions_ray_mode", "volume"),
+        help=(
+            "Terminal value of the synthetic emissions ray written in "
+            "--only-emissions mode.  'volume' (default): every hm3 kept "
+            "at the horizon end saves EPF * 0.5 * 0.95 * 277.78 tCO2eq "
+            "(the Reservoir.water_value of the overlay).  'legacy': the "
+            "first perpetual-flow form, EPF * 0.5 * 0.95 * 8760 * NPV "
+            "with rhs 0 (stored water raises the future cost)."
         ),
     )
 
@@ -269,6 +311,97 @@ def add_emissions_arguments(
 # ---------------------------------------------------------------------------
 # Individual flag registrars
 # ---------------------------------------------------------------------------
+
+
+def add_social_cost_arguments(
+    parser: argparse.ArgumentParser,
+    defaults: dict[str, Any] | None = None,
+) -> None:
+    """Register the social-price flags of :mod:`gtopt_shared.social_costs`.
+
+    ``--carbon-price-schedule``, ``--pollutant-prices``,
+    ``--local-pollutants``, ``--commune-map``, ``--price-start-year`` and
+    ``--social-costs-file``; all off by default.  Part
+    of :func:`add_emissions_arguments`; ``gtopt-daily build`` registers
+    them alone.
+    """
+    d = defaults or {}
+    parser.add_argument(
+        "--carbon-price-schedule",
+        dest="carbon_price_schedule",
+        choices=("off", "constant", "psc-cl"),
+        default=d.get("carbon_price_schedule", "off"),
+        help=(
+            "Carbon price of the global_ghg EmissionZone, in cost AND "
+            "emissions mode.  off (default): unchanged "
+            "(no price in cost mode, --carbon-price in --only-emissions "
+            "mode); constant: --carbon-price (default 35 USD/tCO2e) in "
+            "every stage; psc-cl: per stage, the official Chilean social "
+            "price of carbon of the stage's calendar year (MDSF/SNI, "
+            "71.1 USD/tCO2e in 2025, linear to 264.2 in 2050; needs "
+            "--price-start-year).  See docs/emissions.md, Social costs."
+        ),
+    )
+    parser.add_argument(
+        "--pollutant-prices",
+        dest="pollutant_prices",
+        choices=("gwp100", "epa2023-ratio"),
+        default=d.get("pollutant_prices", "gwp100"),
+        help=(
+            "How CH4 and N2O are priced under --carbon-price-schedule.  "
+            "gwp100 (default): one tCO2e price on the GWP-100 basket "
+            "(the SNI method); epa2023-ratio: one zone per gas, CH4 and "
+            "N2O at the carbon price times the US EPA 2023 SC-gas / "
+            "SC-CO2 ratio of the year (global_ghg kept unpriced for "
+            "reporting)."
+        ),
+    )
+    parser.add_argument(
+        "--local-pollutants",
+        dest="local_pollutants",
+        choices=("off", "green-tax"),
+        default=d.get("local_pollutants", "off"),
+        help=(
+            "Price MP, NOx and SO2 of every fuel unit at the green-tax "
+            "rate of its commune (Ley 20.780 art. 8 / Ley 21.210: "
+            "0.1 * CCA * CSCpc * population, USD/t; EMEP/EEA 2023 "
+            "Tier 1 factors).  off (default) or green-tax (needs "
+            "--commune-map and --price-start-year)."
+        ),
+    )
+    parser.add_argument(
+        "--commune-map",
+        dest="commune_map",
+        type=Path,
+        metavar="CSV",
+        default=d.get("commune_map", None),
+        help=(
+            "generator,commune CSV for --local-pollutants green-tax "
+            "(tools/build_commune_map.py builds it from CEN Infotécnica)."
+        ),
+    )
+    parser.add_argument(
+        "--price-start-year",
+        dest="price_start_year",
+        type=int,
+        metavar="YEAR",
+        default=d.get("price_start_year", None),
+        help=(
+            "Calendar year of the first stage, for the per-year prices "
+            "of --carbon-price-schedule psc-cl and --local-pollutants."
+        ),
+    )
+    parser.add_argument(
+        "--social-costs-file",
+        dest="social_costs_file",
+        type=Path,
+        metavar="PATH",
+        default=d.get("social_costs_file", None),
+        help=(
+            "Social-price tables (default: the bundled "
+            "gtopt_shared/data/social_costs/chile.json)."
+        ),
+    )
 
 
 def add_scale_objective_argument(
@@ -279,7 +412,7 @@ def add_scale_objective_argument(
     """Register ``--scale-objective`` (objective scaling factor).
 
     Emitted as ``options.model_options.scale_objective``.  The C++
-    default is 1000 in monolithic mode and 1.0 in cascade/sddp; pass
+    default is 1000 for every method (monolithic, sddp, cascade); pass
     ``default=`` to reflect the converter's preferred baseline.
     """
     parser.add_argument(
@@ -540,6 +673,43 @@ def add_line_losses_mode_argument(
     )
 
 
+def add_line_losses_pwl_argument(
+    parser: argparse.ArgumentParser,
+    *,
+    default: str | None = None,
+) -> None:
+    """Register ``--line-losses-pwl`` (PWL shape of the tsf loss rows).
+
+    Choice list mirrors the C++ ``LineLossPwl`` enum
+    (:data:`LINE_LOSSES_PWL_CHOICES`).  Emitted as
+    ``options.model_options.line_losses_pwl``; gtopt reads it only under
+    ``line_losses_mode = tangent_signed_flow``.  ``default=None`` leaves
+    the field unset so gtopt picks ``tangent``.
+    """
+    parser.add_argument(
+        "--line-losses-pwl",
+        dest="line_losses_pwl",
+        metavar="PWL",
+        default=default,
+        choices=list(LINE_LOSSES_PWL_CHOICES),
+        help=(
+            "PWL shape of the tangent_signed_flow loss rows, emitted as "
+            "model_options.line_losses_pwl: 'tangent' (outer "
+            "approximation, underestimates c*f^2 by up to c*(F/K)^2), "
+            "'secant' (inner approximation, m = ceil(K/2) secants per "
+            "direction, overestimates by up to c*F^2/(4m^2)) or "
+            "'centered' (the secants lowered by c*w^2/8: zero-mean error "
+            "+-c*F^2/(8m^2), exact at 0, same rows as secant).  Only "
+            "meaningful under --line-losses-mode tangent_signed_flow.  "
+            + (
+                "(default: not set — gtopt picks 'tangent')"
+                if default is None
+                else "(default: %(default)s)"
+            )
+        ),
+    )
+
+
 def add_loss_cost_eps_argument(
     parser: argparse.ArgumentParser,
     *,
@@ -604,7 +774,9 @@ def add_loss_secant_segments_argument(
         help=(
             "L-secant chord segments for the tangent_signed_flow loss "
             "upper bracket (the |f|-aux chord that caps the tangent "
-            "lower approximation from above). S>1 tightens the bracket "
+            "lower approximation from above). S counts chords on |f| over "
+            "[0, envelope], i.e. PER DIRECTION (unlike --loss-tangents, "
+            "which counts pieces in total). S>1 tightens the bracket "
             "but, without SOS2, relies on loss_cost_eps > 0 (the "
             "internal v-pin) to keep the segment fill-order honest in "
             "a pure LP. S also sets the SOS2 lambda-form resolution "

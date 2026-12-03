@@ -170,6 +170,9 @@ def test_list_and_export(mdb: FakeMdb) -> None:
     assert list(df["name"]) == ["Crucero220", "Polpaico220", "GEN"]
     assert ps.export_table(Path("x.accdb"), "missing").empty
     assert mdb.calls[1][:3] == ["mdb-export", "-D", "%Y-%m-%d %H:%M:%S"]
+    # Positional arguments follow "--": a path can never be read as an option.
+    assert mdb.calls[0] == ["mdb-tables", "-1", "--", "x.accdb"]
+    assert mdb.calls[1][3:] == ["--", "x.accdb", "t_object"]
 
 
 def test_cached_export_and_clear(mdb: FakeMdb) -> None:

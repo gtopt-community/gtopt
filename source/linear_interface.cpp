@@ -24,6 +24,7 @@
 #include <span>
 #include <utility>
 
+#include <gtopt/confidential_mode.hpp>
 #include <gtopt/error.hpp>
 #include <gtopt/kappa_mode.hpp>
 #include <gtopt/linear_interface.hpp>
@@ -31,6 +32,7 @@
 #include <gtopt/lp_equilibration.hpp>
 #include <gtopt/map_reserve.hpp>
 #include <gtopt/memory_compress.hpp>
+#include <gtopt/path_sandbox.hpp>
 #include <gtopt/solver_registry.hpp>
 #include <gtopt/utils.hpp>
 #include <spdlog/spdlog.h>
@@ -51,6 +53,14 @@ namespace
 [[nodiscard]] constexpr double bound_note_guard(double solver_infinity)
 {
   return std::min(solver_infinity, LinearProblem::DblMax) * 0.999;
+}
+
+/// True when bound @p v must go through the validation hooks: below the
+/// no-bound sentinel guard, OR NaN.  A plain `abs(v) < guard` is false for
+/// NaN, which let NaN bounds / RHS bypass validation entirely.
+[[nodiscard]] inline bool bound_needs_note(double v, double guard) noexcept
+{
+  return std::isnan(v) || std::abs(v) < guard;
 }
 
 /// True when @p v is a genuine finite bound that may be rescaled.
@@ -108,6 +118,7 @@ LinearInterface::LinearInterface(std::string_view solver_name,
     : LinearInterface(solver_name, plog_file)
 {
   load_flat(flat_lp);
+  note_flat_non_finite(flat_lp);
 }
 
 // ── Backend lifecycle ──
@@ -911,6 +922,7 @@ void LinearInterface::open_log_handler(const int log_level)
 
   if (!m_log_file_ptr_) {
     auto file = std::format("{}.log", m_log_file_);
+    sandbox_require_write(file, "solver log file");
     m_log_file_ptr_ = log_file_ptr_t(std::fopen(file.c_str(), "ae"));
 
     if (!m_log_file_ptr_) {
@@ -991,8 +1003,12 @@ LinearInterface LinearInterface::clone(CloneKind kind) const
   cloned.m_labels_.name_store = m_labels_.name_store;
   cloned.m_labels_.spill_key = m_labels_.spill_key;
   // Propagate validation thresholds; stats are intentionally fresh on
-  // the clone so each LP tracks only the writes that land on it.
+  // the clone so each LP tracks only the writes that land on it — except
+  // the non-finite tally: the clone copies the matrix, so it inherits any
+  // NaN / Inf entry and must refuse to solve as well.
   cloned.m_validation_options_ = m_validation_options_;
+  cloned.m_validation_stats_.nan_count = m_validation_stats_.nan_count;
+  cloned.m_validation_stats_.first_nans = m_validation_stats_.first_nans;
   // Carry the structural label metadata across so that
   // ``write_lp`` on the clone can synthesise column/row labels for
   // post-mortem diagnostics (e.g. SDDP elastic-clone dumps when the
@@ -1171,11 +1187,29 @@ LinearInterface LinearInterface::clone_from_flat(CloneKind kind) const
   // bypasses `note_*` entirely and the freshly-constructed clone's
   // counters start at zero by definition.
   cloned.m_validation_stats_ = {};
+  // ...but the non-finite tally describes the copied matrix itself, so it
+  // carries over (the clone must refuse to solve too).
+  cloned.m_validation_stats_.nan_count = m_validation_stats_.nan_count;
+  cloned.m_validation_stats_.first_nans = m_validation_stats_.first_nans;
 
   return cloned;
 }
 
 // ── Load ──
+
+void LinearInterface::note_flat_non_finite(const FlatLinearProblem& flat_lp)
+{
+  const auto& nf = flat_lp.non_finite;
+  if (nf.count == 0 || !m_validation_options_.effective_enable()) {
+    return;
+  }
+  for (const auto& e : nf.entries) {
+    m_validation_stats_.note_nan(
+        e.value, e.kind, e.location, m_validation_options_);
+  }
+  // Entries past the record cap: counted, not logged one by one.
+  m_validation_stats_.nan_count += nf.count - nf.entries.size();
+}
 
 void LinearInterface::load_flat(const FlatLinearProblem& flat_lp)
 {
@@ -1460,10 +1494,10 @@ ColIndex LinearInterface::add_col(const std::string& name,
   // returns at the threshold check before touching `col`.
   if (m_validation_options_.effective_enable()) {
     const double infy_guard = bound_note_guard(m_backend_->infinity());
-    if (std::abs(collb) < infy_guard) {
+    if (bound_needs_note(collb, infy_guard)) {
       m_validation_stats_.note_bound(collb, col, m_validation_options_);
     }
-    if (std::abs(colub) < infy_guard) {
+    if (bound_needs_note(colub, infy_guard)) {
       m_validation_stats_.note_bound(colub, col, m_validation_options_);
     }
   }
@@ -1510,10 +1544,10 @@ ColIndex LinearInterface::emit_col_to_backend(const SparseCol& col)
   if (m_validation_options_.effective_enable()) {
     const double infy_guard = bound_note_guard(m_backend_->infinity());
     const auto cidx = ColIndex {index};
-    if (std::abs(col.lowb) < infy_guard) {
+    if (bound_needs_note(col.lowb, infy_guard)) {
       m_validation_stats_.note_bound(col.lowb, cidx, m_validation_options_);
     }
-    if (std::abs(col.uppb) < infy_guard) {
+    if (bound_needs_note(col.uppb, infy_guard)) {
       m_validation_stats_.note_bound(col.uppb, cidx, m_validation_options_);
     }
     m_validation_stats_.note_obj(col.cost, cidx, m_validation_options_);
@@ -1873,11 +1907,11 @@ ColIndex LinearInterface::emit_cols_to_backend(std::span<const SparseCol> cols,
     // the bulk path so bulk callers see the same warnings as
     // singular `add_col(SparseCol)`.  Strong index → deferred format.
     if (validate) {
-      if (std::abs(col.lowb) < infy_guard) {
+      if (bound_needs_note(col.lowb, infy_guard)) {
         m_validation_stats_.note_bound(
             col.lowb, col_idx, m_validation_options_);
       }
-      if (std::abs(col.uppb) < infy_guard) {
+      if (bound_needs_note(col.uppb, infy_guard)) {
         m_validation_stats_.note_bound(
             col.uppb, col_idx, m_validation_options_);
       }
@@ -2049,10 +2083,10 @@ RowIndex LinearInterface::add_row(const SparseRow& row, const double eps)
         m_validation_stats_.note_coeff(val, ridx, m_validation_options_);
       }
     }
-    if (std::abs(row.lowb) < infy_guard) {
+    if (bound_needs_note(row.lowb, infy_guard)) {
       m_validation_stats_.note_rhs(row.lowb, ridx, m_validation_options_);
     }
-    if (std::abs(row.uppb) < infy_guard) {
+    if (bound_needs_note(row.uppb, infy_guard)) {
       m_validation_stats_.note_rhs(row.uppb, ridx, m_validation_options_);
     }
   }
@@ -2526,10 +2560,10 @@ void LinearInterface::add_rows_raw(const std::span<const SparseRow> rows,
     rowlb[r] = normalize_bound(lb);
     rowub[r] = normalize_bound(ub);
     if (validate) {
-      if (std::abs(lb) < infy_guard) {
+      if (bound_needs_note(lb, infy_guard)) {
         m_validation_stats_.note_rhs(lb, row_idx, m_validation_options_);
       }
-      if (std::abs(ub) < infy_guard) {
+      if (bound_needs_note(ub, infy_guard)) {
         m_validation_stats_.note_rhs(ub, row_idx, m_validation_options_);
       }
     }
@@ -3013,7 +3047,7 @@ void LinearInterface::set_col_bounds_raw(
     const double raw = values[i];
     const double normalised = normalize_bound(raw);
 
-    if (validate && std::abs(raw) < infy_guard) {
+    if (validate && bound_needs_note(raw, infy_guard)) {
       m_validation_stats_.note_bound(raw, c, m_validation_options_);
     }
 
@@ -3107,7 +3141,7 @@ void LinearInterface::set_row_low_raw(const RowIndex index, const double value)
   assert(m_backend_ != nullptr);
   if (m_validation_options_.effective_enable()) {
     const double infy_guard = bound_note_guard(m_backend_->infinity());
-    if (std::abs(value) < infy_guard) {
+    if (bound_needs_note(value, infy_guard)) {
       m_validation_stats_.note_rhs(value, index, m_validation_options_);
     }
   }
@@ -3121,7 +3155,7 @@ void LinearInterface::set_row_upp_raw(const RowIndex index, const double value)
   assert(m_backend_ != nullptr);
   if (m_validation_options_.effective_enable()) {
     const double infy_guard = bound_note_guard(m_backend_->infinity());
-    if (std::abs(value) < infy_guard) {
+    if (bound_needs_note(value, infy_guard)) {
       m_validation_stats_.note_rhs(value, index, m_validation_options_);
     }
   }
@@ -3141,10 +3175,10 @@ void LinearInterface::set_row_bounds_raw(const RowIndex row,
   assert(m_backend_ != nullptr);
   if (m_validation_options_.effective_enable()) {
     const double infy_guard = bound_note_guard(m_backend_->infinity());
-    if (std::abs(lowb) < infy_guard) {
+    if (bound_needs_note(lowb, infy_guard)) {
       m_validation_stats_.note_rhs(lowb, row, m_validation_options_);
     }
-    if (std::abs(uppb) < infy_guard && uppb != lowb) {
+    if (bound_needs_note(uppb, infy_guard) && uppb != lowb) {
       m_validation_stats_.note_rhs(uppb, row, m_validation_options_);
     }
   }
@@ -3301,6 +3335,18 @@ Index LinearInterface::restore_integers(const std::span<const int> integer_cols)
   return Index {m_backend_->restore_integers(integer_cols)};
 }
 
+Index LinearInterface::unfix_mip()
+{
+  ensure_backend();
+  return Index {m_backend_->unfix_mip()};
+}
+
+bool LinearInterface::mip_fixed()
+{
+  ensure_backend();
+  return m_backend_->mip_fixed();
+}
+
 bool LinearInterface::has_integer_cols() const
 {
   // `is_integer` reads the live backend flags; trigger a reconstruct
@@ -3424,6 +3470,7 @@ std::optional<double> LinearInterface::get_kappa() const
 
 namespace
 {
+// Process-wide diagnostic counter; atomic, updated from solver threads.
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 std::atomic<std::size_t> g_total_kappa_queries {0};
 }  // namespace
@@ -3664,6 +3711,11 @@ void LinearInterface::clear_basis()
 std::optional<std::vector<std::string>> LinearInterface::diagnose_infeasibility(
     const int max_items)
 {
+  // Confidential market mode: no conflict / IIS refinement (row bounds
+  // and coefficients of the offers must not reach a log).
+  if (confidential_mode_active()) {
+    return std::nullopt;
+  }
   ensure_backend();
   auto raw = m_backend_->diagnose_infeasibility(max_items);
   if (!raw) {

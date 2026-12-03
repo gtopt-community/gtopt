@@ -71,6 +71,15 @@ struct Bus
   /// `shunt_q · |V|²` (positive = capacitive, e.g. line charging or a
   /// fixed capacitor bank; negative = reactor).
   OptReal shunt_q {};
+  /// Radial zone membership for `model_options.ldf_radiality` (default
+  /// true).  A `false` bus belongs to a meshed sector: the radiality
+  /// rows skip the lines between two meshed buses and treat a meshed
+  /// bus as a root of the radial feeders hanging from it.
+  OptBool ldf_radial {};
+  /// Network model of this bus in the mixed per-zone model
+  /// (`model_options.ldf_voltage_max` set): `"dc"` or `"lindistflow"`;
+  /// unset: from the voltage threshold.
+  OptName network_model {};
   /// @}
 
   /**

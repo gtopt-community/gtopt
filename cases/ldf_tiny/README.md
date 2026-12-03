@@ -18,4 +18,6 @@ gtopt2opendss cases/ldf_tiny/ldf_tiny.json -r out --block 12 --solve
 ```
 
 `output/` holds the golden solution, `Bus/vsq_sol` (squared voltages)
-and `Line/qflow_sol` (reactive flows) checked by the e2e test.
+and `Line/qflow_sol` (reactive flows) checked by the e2e test.  The
+unrated source impedance and switch carry `loss_envelope` = the feeder
+head rating (6.48 MVA), so their losses stay modelled.

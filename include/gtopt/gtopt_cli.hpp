@@ -17,7 +17,8 @@
  * Exit codes (shared with `gtopt_main` / `classify_error_exit_code`):
  *   0 = success (optimal solution, or an informational command)
  *   1 = non-optimal solution, CLI parse error, or a failed info command
- *   2 = input error (missing file, invalid JSON, bad options)
+ *   2 = input error (missing file, invalid JSON, bad options, a solver
+ *       plugin refused under `--plugin-trust strict`)
  *   3 = internal error (unexpected exception, solver crash)
  */
 
@@ -39,13 +40,20 @@ void print_cli_help(std::ostream& out, const cli::options_description& desc);
 
 /// `--solvers`: list the loadable LP solver plugins (or the search
 /// directories, load errors and hints when none is found).
-/// @return 0 (the listing itself never fails).
+/// @return 0, or 2 when a plugin check failed under `--plugin-trust
+/// strict` (the listing is still printed, followed by the error).
 [[nodiscard]] int print_available_solvers(std::ostream& out);
+
+/// `--list-linear-solvers`: the sparse LU backends (available or not,
+/// with version, licence and location / why missing).
+/// @return 0.
+[[nodiscard]] int print_linear_solvers(std::ostream& out);
 
 /// `--check-solvers [NAME]`: run the solver self-test suite.  An empty
 /// @p solver runs every available solver; an unknown one is reported on
 /// @p err.
-/// @return 0 when every test passes, 1 otherwise.
+/// @return 0 when every test passes, 1 otherwise, 2 when a plugin check
+/// failed under `--plugin-trust strict`.
 [[nodiscard]] int run_check_solvers_command(std::string_view solver,
                                             bool verbose,
                                             std::ostream& out,

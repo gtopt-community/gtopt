@@ -109,9 +109,14 @@ Upload a case archive and submit a new optimization job.
 }
 ```
 
+In job-key mode (see [Security](#security)) the response also carries
+`"jobKey": "<secret>"`, returned only once; send it as
+`X-GTOpt-Job-Key: <secret>` with every request for that job.
+
 ### GET /api/jobs
 
-List all submitted jobs.
+List all submitted jobs (in job-key mode: only the jobs whose keys are
+sent, comma-separated, in `X-GTOpt-Job-Key`).
 
 **Response** (200):
 ```json
@@ -164,6 +169,14 @@ Download job results as a zip file.
 | `GTOPT_WEBSERVICE_HOST` | `127.0.0.1` | Bind address used by `gtopt_websrv` (legacy alias `GTOPT_HOSTNAME`) |
 | `GTOPT_WEBSERVICE_API_TOKEN` | *(unset)* | Shared API token; required to bind a non-loopback address |
 | `GTOPT_JOB_ENV_PASSTHROUGH` | *(unset)* | Extra environment variables (comma-separated names) passed to gtopt jobs, e.g. a solver licence variable |
+| `GTOPT_WEBSERVICE_JOB_KEYS` | `auto` | Per-job access keys: `auto` (on when bound to a non-loopback address), `on`, `off` |
+| `GTOPT_EXTRA_ARGS` | *(unset)* | Extra gtopt arguments for every job (whitespace separated), checked against an allow-list |
+| `GTOPT_EXTRA_ARGS_POLICY` | `allowlist` | `allowlist` or `any` (no check; trusted operators only) |
+| `GTOPT_JOB_MAX_MEMORY_BYTES` | *(unset)* | `RLIMIT_AS` of each job (via `prlimit`) |
+| `GTOPT_JOB_MAX_CPU_SECONDS` | *(unset)* | `RLIMIT_CPU` of each job: total CPU seconds over all threads |
+| `GTOPT_JOB_MAX_FILE_BYTES` | *(unset)* | `RLIMIT_FSIZE`: largest file a job may write |
+| `GTOPT_JOB_MAX_PROCESSES` | *(unset)* | `RLIMIT_NPROC` of the job user |
+| `GTOPT_PRLIMIT` | `/usr/bin/prlimit` | `prlimit` binary used when a limit is set |
 
 ## Security
 
@@ -207,6 +220,33 @@ reachable by untrusted clients.
   case config file) and only the locale / solver variables listed in
   `src/lib/jobsandbox.ts` plus `GTOPT_JOB_ENV_PASSTHROUGH`; the API token
   and other secrets of the webservice are not inherited.
+- **Per-job keys.** With one shared API token every client could list,
+  read and stop the jobs of every other client.  In job-key mode
+  (`GTOPT_WEBSERVICE_JOB_KEYS=on`, and by default whenever the service
+  binds a non-loopback address) `POST /api/jobs` returns a random
+  `jobKey` once; only its SHA-256 is stored.  Every
+  `/api/jobs/<token>/...` request must send it in `X-GTOpt-Job-Key`
+  (otherwise `404`, as for an unknown job) and `GET /api/jobs` lists only
+  the jobs whose keys are sent.  The GUI service keeps the keys of the
+  jobs it submits and sends them itself.  The loopback single-user setup
+  needs no keys (`auto`); set `off` to restore the shared view.
+- **Argument allow-list.** gtopt is started with an argument vector, never
+  a shell.  Operator-supplied `GTOPT_EXTRA_ARGS` may only use flags that
+  change neither paths nor commands (`--write-out`, `--solver`,
+  `--threads`, `--set key=value` without path / debug keys, ...; full list
+  in `EXTRA_ARGS_ALLOWED` in `src/lib/jobsandbox.ts`); a job with any
+  other argument is refused.  `GTOPT_EXTRA_ARGS_POLICY=any` disables the
+  check.
+- **Resource limits (opt-in).** `GTOPT_JOB_MAX_MEMORY_BYTES`,
+  `GTOPT_JOB_MAX_CPU_SECONDS`, `GTOPT_JOB_MAX_FILE_BYTES` and
+  `GTOPT_JOB_MAX_PROCESSES` run each job under `prlimit` (util-linux).
+  None is set by default so large studies are never cut short; the CPU
+  limit counts all solver threads.  For hard isolation (cgroups, one
+  container per job) run the webservice under systemd with
+  `MemoryMax=` / `CPUQuota=` or in a container.
+- **Private job directories.** `data/jobs/<token>` is created with mode
+  `0700` and `job.json` with `0600`; gtopt runs with the job input
+  directory as working directory.
 - **Errors and logs.** The job status reports only how gtopt ended (exit
   code / signal); the solver output is in the per-job logs.  `GET
   /api/logs` shortens job tokens so the global log does not hand them out.

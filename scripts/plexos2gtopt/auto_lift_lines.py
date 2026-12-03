@@ -268,7 +268,7 @@ def detect_overloaded_lines_via_gtopt(
     ]
     logger.info("auto-lift (gtopt-engine): running %s", " ".join(cmd))
     try:
-        proc = subprocess.run(
+        proc = subprocess.run(  # noqa: S603 - argument list, no shell
             cmd, capture_output=True, text=True, check=False, timeout=time_limit_s + 60
         )
     except subprocess.TimeoutExpired:

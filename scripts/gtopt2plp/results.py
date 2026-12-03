@@ -249,7 +249,7 @@ class PlpResultsWriter:
 
     def _write_centrals(self) -> None:
         w = self.writer
-        assert w is not None
+        assert w is not None  # noqa: S101 - invariant / type narrowing
         head = (
             "Hidro,Bloque,TipoEtapa,CenNum,CenNom,CenTip,CenBar,BarNom,"
             "CenQgen,CenPgen,CenEgen,CenInyP,CenInyE,CenRen,CenCVar,CenCostOp,CenPMax"
@@ -307,7 +307,7 @@ class PlpResultsWriter:
 
     def _demands_at(self, bus: int) -> list[dict[str, Any]]:
         w = self.writer
-        assert w is not None
+        assert w is not None  # noqa: S101 - invariant / type narrowing
         return [
             d
             for d in self.case.elements("demand_array")
@@ -316,7 +316,7 @@ class PlpResultsWriter:
 
     def _fail_by_bus(self) -> dict[int, np.ndarray]:
         w = self.writer
-        assert w is not None
+        assert w is not None  # noqa: S101 - invariant / type narrowing
         out: dict[int, np.ndarray] = {}
         for b in w.buses:
             u = int(b["uid"])
@@ -331,7 +331,7 @@ class PlpResultsWriter:
     # ── buses / lines ──────────────────────────────────────────────────
     def _line_data(self) -> list[dict[str, Any]]:
         w = self.writer
-        assert w is not None
+        assert w is not None  # noqa: S101 - invariant / type narrowing
         c = self.case
         lines_ = c.elements("line_array")
         out = []
@@ -367,7 +367,7 @@ class PlpResultsWriter:
 
     def _write_buses(self) -> None:
         w = self.writer
-        assert w is not None
+        assert w is not None  # noqa: S101 - invariant / type narrowing
         lines_ = self._line_data()
         self._lines = lines_
         zeros = np.zeros((len(self.labels), len(self.dur)))
@@ -452,7 +452,7 @@ class PlpResultsWriter:
     def _fact_rendim(self, ce: _Central) -> float:
         """Summed production factor of ``ce`` and its downstream turbines."""
         w = self.writer
-        assert w is not None
+        assert w is not None  # noqa: S101 - invariant / type narrowing
         total, seen = 0.0, set()
         cur: _Central | None = ce
         while cur is not None and id(cur) not in seen:
@@ -466,7 +466,7 @@ class PlpResultsWriter:
     def _junction_flows(self, ce: _Central) -> dict[str, np.ndarray]:
         c = self.case
         w = self.writer
-        assert w is not None
+        assert w is not None  # noqa: S101 - invariant / type narrowing
         zeros = np.zeros((len(self.labels), len(self.dur)))
         j = ce.junction or {}
         refs = {j.get("name"), j.get("uid")} - {None}
@@ -491,7 +491,7 @@ class PlpResultsWriter:
 
     def _write_reservoirs(self) -> None:
         w = self.writer
-        assert w is not None
+        assert w is not None  # noqa: S101 - invariant / type narrowing
         out = [
             "Hidro,Bloque,TipoEtapa,EmbNum,EmbNom,EmbFac,EmbVini,EmbVfin,"
             "EmbQgen,EmbQver,EmbQdef,EmbPsom,EmbPsom2,EmbAflu,EmbQFil,EmbQReb"
@@ -541,7 +541,7 @@ class PlpResultsWriter:
     # ── batteries ──────────────────────────────────────────────────────
     def _write_ess(self) -> None:
         w = self.writer
-        assert w is not None
+        assert w is not None  # noqa: S101 - invariant / type narrowing
         bats = [ce for ce in w.centrals if ce.kind == "bateria"]
         if not bats:
             return
@@ -598,7 +598,7 @@ class PlpResultsWriter:
     # ── operating cost / name tables ───────────────────────────────────
     def _write_costop(self) -> None:
         w = self.writer
-        assert w is not None
+        assert w is not None  # noqa: S101 - invariant / type narrowing
         total = np.zeros((len(self.labels), len(self.dur)))
         for ce in w.centrals:
             s = self._cen_series.get(id(ce))
@@ -617,7 +617,7 @@ class PlpResultsWriter:
 
     def _write_name_tables(self) -> None:
         w = self.writer
-        assert w is not None
+        assert w is not None  # noqa: S101 - invariant / type narrowing
         bars = ["#Numero, Nombre, Latitud"] + [
             f"{int(b['uid']):4d},{w.bus_names[int(b['uid'])].ljust(48)},  0.0000,"
             for b in w.buses

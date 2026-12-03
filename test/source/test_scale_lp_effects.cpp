@@ -520,10 +520,19 @@ TEST_CASE(  // NOLINT
   const PlanningOptions empty_opts {};
   const PlanningOptionsLP lp_opts {empty_opts};
 
-  // Default scale_objective is 1000 for the monolithic method (which
-  // is the default when no method is set in PlanningOptions).  SDDP /
-  // cascade methods default to 1.0 — see `scale_objective()` accessor.
+  // Default scale_objective is 1000 (PLP's ScaleObj) for every method.
   CHECK(lp_opts.scale_objective() == doctest::Approx(1'000.0));
+  for (const auto method :
+       {
+           MethodType::sddp,
+           MethodType::cascade,
+       })
+  {
+    PlanningOptions m_opts {};
+    m_opts.method = method;
+    const PlanningOptionsLP m_lp_opts {m_opts};
+    CHECK(m_lp_opts.scale_objective() == doctest::Approx(1'000.0));
+  }
   // Default scale_theta = 1.0 (neutral; auto_scale_theta overrides).
   CHECK(lp_opts.scale_theta() == doctest::Approx(1.0));
   // PLP ScalePhi: auto-scale when not explicitly set (returns 0.0)

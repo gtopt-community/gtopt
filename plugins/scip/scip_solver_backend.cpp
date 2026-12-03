@@ -986,6 +986,13 @@ int ScipSolverBackend::get_log_level() const
   return m_log_level_;
 }
 
+std::optional<double> ScipSolverBackend::get_mip_gap_abs() const
+{
+  // SCIP's `limits/absgap` is set on the per-solve SCIP instance from
+  // these options, so the stored value is what the next solve applies.
+  return m_options_.mip_gap_abs;
+}
+
 std::optional<double> ScipSolverBackend::get_kappa() const
 {
   return std::nullopt;

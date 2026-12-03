@@ -20,6 +20,7 @@
 #include <fcntl.h>  // O_RDONLY, O_WRONLY
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/lp_debug_writer.hpp>
+#include <gtopt/path_sandbox.hpp>
 #include <gtopt/process_util.hpp>
 #include <gtopt/work_pool.hpp>
 #include <spawn.h>  // posix_spawn
@@ -335,7 +336,7 @@ std::string zstd_lp_file_inline(const std::string& src_path)
     return {};
   }
 
-  std::ofstream out(zst_path, std::ios::binary);
+  auto out = sandbox_ofstream(zst_path, std::ios::binary);
   if (!out.is_open()) {
     spdlog::warn("LpDebugWriter: cannot create zstd file {}", zst_path);
     return {};
@@ -442,7 +443,7 @@ void LpDebugWriter::ensure_directory()
     // Never throw from a diagnostic dump: an unwritable directory only
     // makes the following write fail with a warning.
     std::error_code ec;
-    std::filesystem::create_directories(m_directory_, ec);
+    sandbox_create_directories(m_directory_, ec);
     if (ec) {
       spdlog::warn("LpDebugWriter: cannot create directory {}: {}",
                    m_directory_,

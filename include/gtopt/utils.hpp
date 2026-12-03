@@ -39,6 +39,20 @@
 namespace gtopt
 {
 
+/// True when @p v is finite and > 0 (NaN fails).  Input validation of
+/// values the model divides by (`validate_planning` and the use-site
+/// guards share it, so both reject the same values).
+[[nodiscard]] inline bool is_finite_positive(double v) noexcept
+{
+  return std::isfinite(v) && v > 0.0;
+}
+
+/// True when @p v is finite and >= @p lo (NaN fails).
+[[nodiscard]] inline bool is_finite_at_least(double v, double lo) noexcept
+{
+  return std::isfinite(v) && v >= lo;
+}
+
 /// Throw `std::logic_error` if @p opt has no value, otherwise return `*opt`.
 ///
 /// Used by element-LP wrappers to convert an optional foreign-key field
@@ -455,6 +469,43 @@ template<std::ranges::range Range, typename Pred>
 {
   return std::exp(-std::log1p(annual_discount_rate)
                   * (time_hours / hours_per_year));
+}
+
+/// Checked conversion of an untrusted number to the integral type `T`.
+///
+/// `static_cast` of a floating-point value that is non-finite or outside
+/// the range of `T` is undefined behaviour, and an integer narrowing
+/// silently wraps.  This returns `std::nullopt` instead when @p v is
+/// NaN / ±inf, has a fractional part (floating-point input), or is not
+/// representable in `T` (e.g. `-1` for an unsigned `T`, `2^31` for
+/// `int32_t`).  Use it wherever a number read from a file (JSON, Parquet,
+/// CSV, MATPOWER, ...) becomes an integer.
+template<std::integral T, typename U>
+  requires(!std::same_as<T, bool>
+           && (std::integral<U> || std::floating_point<U>))
+[[nodiscard]] constexpr auto checked_integral(U v) noexcept -> std::optional<T>
+{
+  if constexpr (std::integral<U>) {
+    if (!std::in_range<T>(v)) {
+      return std::nullopt;
+    }
+    return static_cast<T>(v);
+  } else {
+    // [lo, hi) with both bounds exact powers of two (or 0) in U, so the
+    // comparison never rounds: lo = min(T), hi = max(T) + 1.  NaN fails
+    // both comparisons, ±inf fails one of them.
+    constexpr auto lo = static_cast<U>(std::numeric_limits<T>::min());
+    constexpr auto hi =
+        static_cast<U>((std::numeric_limits<T>::max() / 2) + 1) * U {2};
+    if (!(v >= lo && v < hi)) {
+      return std::nullopt;
+    }
+    const auto t = static_cast<T>(v);
+    if (static_cast<U>(t) != v) {
+      return std::nullopt;  // fractional part
+    }
+    return t;
+  }
 }
 
 template<typename... Args>

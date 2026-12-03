@@ -5,7 +5,8 @@ import { spawn, execFile, ChildProcess } from "child_process";
 import { createLogger } from "./logger";
 import { listDirRecursive } from "./files";
 import { isValidJobToken, resolveInside, validateSystemFile } from "./security";
-import { jobEnvironment, jobForcedOptions, publicJobError } from "./jobsandbox";
+import { jobCommand, jobEnvironment, publicJobError } from "./jobsandbox";
+import { jobAccessAllowed } from "./jobaccess";
 
 const log = createLogger("jobs");
 
@@ -16,7 +17,12 @@ export interface JobInfo {
   completedAt?: string;
   systemFile: string;
   error?: string;
+  /** SHA-256 of the per-job key (job-key mode only; never returned). */
+  keyHash?: string;
 }
+
+/** Job directories are private to the service user. */
+const JOB_DIR_MODE = 0o700;
 
 // In-memory job store (for production, use a database)
 const jobs = new Map<string, JobInfo>();
@@ -66,10 +72,13 @@ export function getJobOutputDir(token: string): string {
 }
 
 export async function ensureDataDir(): Promise<void> {
-  await fs.mkdir(path.join(dataDir(), "jobs"), { recursive: true });
+  await fs.mkdir(path.join(dataDir(), "jobs"), { recursive: true, mode: JOB_DIR_MODE });
 }
 
-export async function createJob(systemFile: string): Promise<JobInfo> {
+export async function createJob(
+  systemFile: string,
+  keyHash?: string
+): Promise<JobInfo> {
   if (!systemFile || systemFile.trim() === "") {
     throw new Error("systemFile parameter must not be empty");
   }
@@ -84,15 +93,17 @@ export async function createJob(systemFile: string): Promise<JobInfo> {
     status: "pending",
     createdAt: new Date().toISOString(),
     systemFile,
+    ...(keyHash ? { keyHash } : {}),
   };
   jobs.set(token, job);
 
   // Persist job info to disk
   const jobDir = getJobDir(token);
-  await fs.mkdir(jobDir, { recursive: true });
+  await fs.mkdir(jobDir, { recursive: true, mode: JOB_DIR_MODE });
   await fs.writeFile(
     path.join(jobDir, "job.json"),
-    JSON.stringify(job, null, 2)
+    JSON.stringify(job, null, 2),
+    { mode: 0o600 }
   );
 
   log.info(`Job created: token=${token} systemFile=${systemFile}`);
@@ -123,6 +134,20 @@ export async function getJob(token: string): Promise<JobInfo | null> {
   }
 }
 
+/**
+ * The job, when it exists and the request presenting `keyHeader` (the
+ * `X-GTOpt-Job-Key` header) may access it; `null` otherwise, so a job
+ * of another user looks exactly like an unknown one.
+ */
+export async function getAuthorizedJob(
+  token: string,
+  keyHeader: string | null | undefined
+): Promise<JobInfo | null> {
+  const job = await getJob(token);
+  if (!job || !jobAccessAllowed(job.keyHash, keyHeader)) return null;
+  return job;
+}
+
 async function updateJob(job: JobInfo): Promise<void> {
   jobs.set(job.token, job);
   const jobDir = getJobDir(job.token);
@@ -142,11 +167,11 @@ export async function runGtopt(token: string): Promise<void> {
   const inputDir = getJobInputDir(token);
   const outputDir = getJobOutputDir(token);
 
-  await fs.mkdir(outputDir, { recursive: true });
+  await fs.mkdir(outputDir, { recursive: true, mode: JOB_DIR_MODE });
   const jobDir = getJobDir(token);
   const logDir = path.join(jobDir, "logs");
-  await fs.mkdir(logDir, { recursive: true });
-  await fs.mkdir(path.join(jobDir, "tmp"), { recursive: true });
+  await fs.mkdir(logDir, { recursive: true, mode: JOB_DIR_MODE });
+  await fs.mkdir(path.join(jobDir, "tmp"), { recursive: true, mode: JOB_DIR_MODE });
 
   // Re-validate the system file right before it reaches the command line
   // (job.json may have been loaded from disk) and confine it — following
@@ -183,14 +208,19 @@ export async function runGtopt(token: string): Promise<void> {
   }
 
   // Optional whitespace-separated extra args appended to every gtopt
-  // invocation.  Used by `webservice/test/e2e_test.sh` to force
-  // `--write-out all` (so the c0 golden fixtures under
-  // `cases/c0/output/Demand/*_cost.csv` keep matching the lean default
-  // emit set, which only writes reduced costs for Generator+Line).
-  // Empty / unset means production behaviour is unchanged.
-  const extraArgs = (process.env.GTOPT_EXTRA_ARGS ?? "")
-    .split(/\s+/)
-    .filter((s) => s.length > 0);
+  // invocation (GTOPT_EXTRA_ARGS).  Used by `webservice/test/e2e_test.sh`
+  // to force `--write-out all`.  They are checked against an allow-list
+  // (GTOPT_EXTRA_ARGS_POLICY=any skips it) and the run is wrapped in
+  // `prlimit` when GTOPT_JOB_MAX_* limits are configured.
+  const cmd = jobCommand(gtoptBin, systemFileArg, outputDir, logDir);
+  if (!cmd.ok) {
+    job.status = "failed";
+    job.error = "Job refused by the webservice configuration (see the webservice log)";
+    log.error(`Job ${token}: refusing to run gtopt: ${cmd.error}`);
+    await updateJob(job);
+    return;
+  }
+  const { program, args } = cmd.command;
 
   return new Promise<void>((resolve) => {
     // Arguments are passed as an array (no shell).  `systemFileArg` was
@@ -198,15 +228,11 @@ export async function runGtopt(token: string): Promise<void> {
     // The forced options come last so they win over the case options, and
     // the child gets a minimal environment (no webservice secrets, no
     // user / case config file).
-    const proc = spawn(
-      /*turbopackIgnore: true*/ gtoptBin,
-      [systemFileArg, ...extraArgs, ...jobForcedOptions(outputDir, logDir)],
-      {
-        cwd: inputDir,
-        env: jobEnvironment(jobDir) as NodeJS.ProcessEnv,
-        stdio: ["ignore", "pipe", "pipe"] as const,
-      }
-    );
+    const proc = spawn(/*turbopackIgnore: true*/ program, args, {
+      cwd: inputDir,
+      env: jobEnvironment(jobDir) as NodeJS.ProcessEnv,
+      stdio: ["ignore", "pipe", "pipe"] as const,
+    });
 
     // Register process so it can be stopped via stopJob()
     runningProcesses.set(token, proc);
@@ -460,14 +486,18 @@ export async function resolveGtoptBinary(): Promise<string> {
   return "gtopt";
 }
 
-export async function listJobs(): Promise<JobInfo[]> {
+/**
+ * Every stored job, newest first.  With `keyHeader` given (job-key mode)
+ * only the jobs the presented keys open are listed.
+ */
+export async function listJobs(keyHeader?: string | null): Promise<JobInfo[]> {
   const jobsDir = path.join(dataDir(), "jobs");
   try {
     const entries = await fs.readdir(jobsDir, { withFileTypes: true });
     const result: JobInfo[] = [];
     for (const entry of entries) {
       if (entry.isDirectory()) {
-        const job = await getJob(entry.name);
+        const job = await getAuthorizedJob(entry.name, keyHeader);
         if (job) result.push(job);
       }
     }

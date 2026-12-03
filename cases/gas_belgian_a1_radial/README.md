@@ -13,6 +13,15 @@ come from gtopt and match it to 1e-5 relative, with pressures within
 0.01 bar. `scripts/gasnet2gtopt/tests/test_gtopt_integration.py`
 re-checks this against the expected values.
 
+The nodes carry the tie-breaking `pressure_cost: -0.0001` $/unit.  At
+`scale_objective` 1000 that is a 1e-7 LP cost, below a simplex solver's
+default dual tolerance (1e-6).  gtopt therefore passes the scale-derived
+optimality tolerance 1e-6 / scale_objective = 1e-9.  Until 1.3.0 the
+MindOpt plugin set it on an env its model never reads, so MindOpt stopped
+at a non-complementary vertex (8849.897 instead of 8849.433).  This case
+now guards that path: HiGHS, CPLEX, CLP and MindOpt all reach the same
+optimum, pressures, flows and duals.
+
 ## Source and license
 
 The Belgian network of D. De Wolf and Y. Smeers, "The gas transmission

@@ -3,7 +3,7 @@
 
 CI invariant: the price recipe and emission-intensity recipe must
 share identical ``marginal_gen_uids`` for every (cell, bus) pair
-(Lin & Tang 2024 — both formulas share the generation-sensitivity
+(He, Tsang & Chen 2024 — both formulas share the generation-sensitivity
 term; only the per-unit datum differs).
 """
 
@@ -81,7 +81,7 @@ def test_three_unit_emission_attribution():
 
 
 def test_lin_tang_invariant_same_uids_in_both_recipes():
-    """The Lin & Tang 2024 result mandates that price and emission
+    """The He, Tsang & Chen 2024 result mandates that price and emission
     recipes share marginal_gen_uids for each (cell, bus). Verify
     on tied units (where the invariant is least obvious)."""
     topo = Topology(

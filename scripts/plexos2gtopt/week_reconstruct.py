@@ -31,7 +31,7 @@ the week window, and the week back to its month (× days / 7):
   ``lg4[_pos]``, ``lg6[_pos]``), interpolated linearly; levels outside
   the bounds are reported.
 
-PROVISIONAL with the Chebyshev sampler (see :mod:`week_sampler`).
+PROVISIONAL with the Chebyshev sampler (see :mod:`gtopt_shared.week_sampler`).
 """
 
 from __future__ import annotations
@@ -114,7 +114,7 @@ def rebuild_energy(
     energy is restored on the headroom (:func:`clip_rescale`), so the
     rebuilt series is in range and its energy stays exact."""
     if bounds is not None:
-        from .week_sampler import (  # pylint: disable=import-outside-toplevel
+        from gtopt_shared.week_sampler import (  # pylint: disable=C0415
             clip_rescale,
         )
 

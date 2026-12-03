@@ -61,10 +61,15 @@ from gtopt_shared.point_sampling import (
     stage_commitment_fields,
 )
 
+from gtopt_shared.system_builder import check_commitment_pmin, commitment
+
 from .tcheby_db import StepSchedule, TchebySimulation, TchebySystem
 from .timegrid import TimeGrid, _r
 
 logger = logging.getLogger(__name__)
+
+
+PMIN_MODES = ("hard", "hydro", "drop")
 
 
 @dataclass
@@ -75,7 +80,12 @@ class ConvertOptions:
     start_hour: float = 0.0
     #: drop ``pmin`` of hydro generators (water-short horizons)
     drop_hydro_pmin: bool = False
-    #: ``hard`` keeps generator ``pmin`` as a floor; ``drop`` removes it
+    #: ``Generator.pmin`` (gtopt's ALWAYS-ON floor) of units without a
+    #: commitment (a committed unit's pmin always goes on
+    #: ``Commitment.pmin``).  Without a commitment the source pmin is an
+    #: intentional always-on floor: ``hard`` (default) keeps it;
+    #: ``hydro`` (opt-in) keeps it only on hydro (turbine-linked)
+    #: generators; ``drop`` removes them all
     pmin_mode: str = "hard"
     #: emit ``resistance`` (gtopt then models losses, default mode
     #: ``adaptive``); off by default so objectives are hand-checkable
@@ -142,6 +152,8 @@ def convert(  # pylint: disable=too-many-locals,too-many-statements,too-many-bra
     system: dict[str, Any] = {"name": sysm.name}
     system["bus_array"] = [{"uid": bus_uid[b.id], "name": b.name} for b in sysm.buses]
 
+    if o.pmin_mode not in PMIN_MODES:
+        raise ValueError(f"pmin_mode must be one of {PMIN_MODES}")
     gen_array = []
     dropped_pmin: list[str] = []
     for g in gens:
@@ -157,6 +169,7 @@ def convert(  # pylint: disable=too-many-locals,too-many-statements,too-many-bra
             e["pmax"] = pmax
         drop = (
             o.pmin_mode == "drop"
+            or (o.pmin_mode == "hydro" and g.id not in hydro_gens)
             or (o.drop_hydro_pmin and g.id in hydro_gens)
             or g.id in committed
         )
@@ -241,6 +254,7 @@ def convert(  # pylint: disable=too-many-locals,too-many-statements,too-many-bra
     daily = bool(o.commitment_breaks or o.commitment_breaks_by_month)
     if sysm.commitments:
         system["commitment_array"] = _commitments(sysm, gen_uid, series)
+        check_commitment_pmin(system)
         if grid.mode == "point" and daily:
             # the daily grid (model_options / Stage) replaces the class
             # grids; an explicit --commitment-period NAME=H still wins
@@ -442,11 +456,7 @@ def _commitments(
     for k, c in enumerate(sysm.commitments):
         if c.gen_id not in gen_uid:
             continue
-        e: dict[str, Any] = {
-            "uid": k + 1,
-            "name": c.name,
-            "generator": gen_uid[c.gen_id],
-        }
+        e = commitment(k + 1, c.name, gen_uid[c.gen_id])
         pmin = series(gens[c.gen_id].pmin)
         if pmin != 0:
             e["pmin"] = pmin

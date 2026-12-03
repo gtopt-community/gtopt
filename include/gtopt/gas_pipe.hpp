@@ -80,8 +80,10 @@ struct GasPipe
 
   /// Flow capacity [km³/h] per stage (also the tangent range).  Required.
   OptTRealFieldSched fmax {};
-  /// Number of Weymouth tangents N (default 8).
+  /// Number of Weymouth tangents N (default 8, at most `max_segments`).
   OptInt segments {};
+  /// Upper bound of `segments` (rows per block; rejected above it).
+  static constexpr int max_segments = 1000;
   /// ``"uniform"`` (default) or ``"relative_pressure"``.
   OptName tangent_layout {};
 

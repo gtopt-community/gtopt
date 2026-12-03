@@ -122,12 +122,11 @@ namespace
     return nullptr;
   }
 #endif
-  std::shared_ptr<arrow::Table> table;
-  const auto read_status = arrow_reader->ReadTable(&table);
-  if (!read_status.ok()) {
+  auto table = arrow_reader->ReadTable();
+  if (!table.ok()) {
     return nullptr;
   }
-  return table;
+  return *table;
 }
 
 // Read an Arrow numeric array element as double (handles the int32 keys and

@@ -13,7 +13,6 @@ The conversion:
 For CLI usage run ``pp2gtopt --help``.
 """
 
-import json
 import logging
 import math
 from dataclasses import dataclass, field
@@ -26,7 +25,9 @@ import pandapower.networks as pn
 
 import pandas as pd
 
+from gtopt_shared.json_planning import write_planning
 from gtopt_shared.output_format import write_dataframe
+from gtopt_shared.system_builder import demand, generator
 from gtopt_shared.time_grid import (
     DEFAULT_START,
     BlockGrid,
@@ -201,15 +202,9 @@ def _build_ext_grid_gen(net: pp.pandapowerNet) -> dict[str, Any]:
     pmin = float(eg.get("min_p_mw", 0.0) or 0.0)
     if not math.isfinite(pmin):
         pmin = 0.0
-    return {
-        "uid": 1,
-        "name": "g1",
-        "bus": eg_bus + 1,
-        "pmin": pmin,
-        "pmax": pmax,
-        "gcost": gcost,
-        "capacity": pmax,
-    }
+    return generator(
+        1, "g1", eg_bus + 1, pmin=pmin, pmax=pmax, gcost=gcost, capacity=pmax
+    )
 
 
 GenKey = tuple[str, int]  # (pandapower table, index), e.g. ("sgen", 3)
@@ -247,15 +242,15 @@ def _build_generators_keyed(
         keyed.append(
             (
                 ("gen", int(idx)),
-                {
-                    "uid": gen_uid,
-                    "name": f"g{gen_uid}",
-                    "bus": int(row["bus"]) + 1,
-                    "pmin": pmin,
-                    "pmax": pmax,
-                    "gcost": gcost,
-                    "capacity": pmax,
-                },
+                generator(
+                    gen_uid,
+                    f"g{gen_uid}",
+                    int(row["bus"]) + 1,
+                    pmin=pmin,
+                    pmax=pmax,
+                    gcost=gcost,
+                    capacity=pmax,
+                ),
             )
         )
     sgen = getattr(net, "sgen", None)
@@ -279,15 +274,15 @@ def _build_generators_keyed(
             keyed.append(
                 (
                     ("sgen", int(idx)),
-                    {
-                        "uid": gen_uid,
-                        "name": f"g{gen_uid}",
-                        "bus": int(row["bus"]) + 1,
-                        "pmin": pmin,
-                        "pmax": pmax,
-                        "gcost": _get_poly_cost(net, "sgen", int(idx), default=0.0),
-                        "capacity": pmax,
-                    },
+                    generator(
+                        gen_uid,
+                        f"g{gen_uid}",
+                        int(row["bus"]) + 1,
+                        pmin=pmin,
+                        pmax=pmax,
+                        gcost=_get_poly_cost(net, "sgen", int(idx), default=0.0),
+                        capacity=pmax,
+                    ),
                 )
             )
     return keyed
@@ -322,12 +317,12 @@ def _build_demands_keyed(
         keyed.append(
             (
                 int(idx),
-                {
-                    "uid": uid,
-                    "name": f"d{uid}",
-                    "bus": int(row["bus"]) + 1,
-                    "lmax": p_mw if ts_mode else [[p_mw]],
-                },
+                demand(
+                    uid,
+                    f"d{uid}",
+                    int(row["bus"]) + 1,
+                    lmax=p_mw if ts_mode else [[p_mw]],
+                ),
             )
         )
         uid += 1
@@ -641,9 +636,13 @@ def _default_cascade_options() -> dict[str, Any]:
             {
                 "uid": 3,
                 "name": "full_network",
+                # levels inherit the previous level's options: re-enable
+                # the losses the transport level turned off (a no-op
+                # under line_losses_mode = none)
                 "model_options": {
                     "use_single_bus": False,
                     "use_kirchhoff": True,
+                    "use_line_losses": True,
                 },
                 "transition": transition,
             },
@@ -921,7 +920,7 @@ def convert(  # pylint: disable=too-many-arguments
     solver_type: str = DEFAULT_SOLVER,
     *,
     scale_objective: float = 1000.0,
-    demand_fail_cost: float = 1000.0,
+    demand_fail_cost: float | None = None,
     use_kirchhoff: bool = True,
     use_single_bus: bool = False,
     timeseries: TimeSeriesData | None = None,
@@ -993,6 +992,8 @@ def convert(  # pylint: disable=too-many-arguments
             "use_kirchhoff": use_kirchhoff,
         },
     }
+    if demand_fail_cost is None:  # gtopt's default (1000) applies
+        del options["model_options"]["demand_fail_cost"]
     if losses is None:
         losses = LineLossOptions()
     options["model_options"].update(losses.model_options())
@@ -1032,8 +1033,6 @@ def convert(  # pylint: disable=too-many-arguments
                 sddp_convergence_tol,
             )
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(output_path, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2)
+    write_planning(data, output_path)
     print(f"Written: {output_path}")
     return data

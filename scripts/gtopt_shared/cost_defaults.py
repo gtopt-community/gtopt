@@ -42,6 +42,7 @@ forking, no scattered hard-coded constants.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from gtopt_shared.country import load_country
@@ -71,6 +72,12 @@ class CostDefault:
     unit_cost: str
     unit_emissions: str
     help_text: str
+    #: Other cost-mode values a converter stamps by default (e.g.
+    #: plp2gtopt's ``state_violation_cost = 1000``).  They are converters'
+    #: choices, not the user's, so ``apply_emission_overrides`` converts
+    #: them as well (``value / scc``); any other explicit
+    #: value is still left untouched.
+    converter_defaults: tuple[float, ...] = ()
 
 
 def _div_by_scc(x: float, scc: float = DEFAULT_SCC) -> float:
@@ -89,8 +96,8 @@ COST_DEFAULTS: dict[str, CostDefault] = {
     "demand_fail_cost": CostDefault(
         cost_mode=1000.0,
         emissions_mode=150.0 / DEFAULT_SCC,  # ≈ 4.286 tCO2/MWh
-        unit_cost="$/MWh",
-        unit_emissions="tCO2eq/MWh",
+        unit_cost="USD/MWh",
+        unit_emissions="tCO2e/MWh",
         help_text=(
             "Penalty for unserved demand.  cost-mode: Chile VoLL "
             "($1000/MWh default); emissions-mode: $150 EU social cost / "
@@ -103,43 +110,70 @@ COST_DEFAULTS: dict[str, CostDefault] = {
     "reserve_shortage_cost": CostDefault(
         cost_mode=500.0,
         emissions_mode=_div_by_scc(500.0),  # ≈ 14.286 tCO2/MWh
-        unit_cost="$/MWh",
-        unit_emissions="tCO2eq/MWh",
+        unit_cost="USD/MWh",
+        unit_emissions="tCO2e/MWh",
         help_text="Penalty for unmet reserve requirement.",
     ),
     "state_violation_cost": CostDefault(
         cost_mode=500.0,
         emissions_mode=_div_by_scc(500.0),  # ≈ 14.286 tCO2/MWh
-        unit_cost="$/MWh",
-        unit_emissions="tCO2eq/MWh",
+        unit_cost="USD/MWh",
+        unit_emissions="tCO2e/MWh",
         help_text=(
             "Penalty for state-constraint violation (commitment / "
             "user-constraint slack)."
         ),
+        # plp2gtopt --state-fail-cost default.
+        converter_defaults=(1000.0,),
     ),
     "water_fail_cost": CostDefault(
         cost_mode=100.0,
         emissions_mode=_div_by_scc(100.0),  # ≈ 2.857 tCO2/MWh
-        unit_cost="$/MWh",
-        unit_emissions="tCO2eq/MWh",
+        unit_cost="USD/MWh",
+        unit_emissions="tCO2e/MWh",
         help_text="Penalty for failing a forced hydro pmin / irrigation right.",
     ),
     "hydro_spill_cost": CostDefault(
         cost_mode=0.1,
         emissions_mode=_div_by_scc(0.1),  # ≈ 0.00286 tCO2/MWh
-        unit_cost="$/MWh",
-        unit_emissions="tCO2eq/MWh",
+        unit_cost="USD/MWh",
+        unit_emissions="tCO2e/MWh",
         help_text=(
             "Tiny per-MWh discouragement of spilling water — picks the "
             "thermodynamic-equivalent corner of the LP polytope when "
             "spill is otherwise free."
         ),
     ),
+    "loss_cost_eps": CostDefault(
+        cost_mode=0.1,  # PlanningOptionsLP::default_loss_cost_eps
+        emissions_mode=_div_by_scc(0.1),  # ≈ 0.00286 tCO2/MWh
+        unit_cost="USD/MWh",
+        unit_emissions="tCO2e/MWh",
+        help_text=(
+            "Per-MWh tie-breaker on line losses that blocks phantom "
+            "(loss-burning) flows.  gtopt applies its 0.1 default in the "
+            "objective unit, so without this entry an emissions-mode LP "
+            "charged 0.1 tCO2eq per MWh of losses — a quarter of a gas "
+            "unit's rate — and traded emissions for losses."
+        ),
+    ),
+    "battery_cost_eps": CostDefault(
+        cost_mode=0.0,  # PlanningOptionsLP::default_battery_cost_eps (off)
+        emissions_mode=0.0,
+        unit_cost="USD/MWh",
+        unit_emissions="tCO2e/MWh",
+        help_text=(
+            "Per-MWh throughput cost on battery charge and discharge; 0 "
+            "(off) by default, 0.1 $/MWh recommended to suppress "
+            "simultaneous charge/discharge under negative prices.  "
+            "Scaled like loss_cost_eps in emissions mode."
+        ),
+    ),
     "soft_penalty_cost": CostDefault(
         cost_mode=None,  # auto = min(max(gcost)+1, min(VoLL)-1)
         emissions_mode=_div_by_scc(300.0),  # ≈ 8.571 tCO2/MWh
-        unit_cost="$/MWh",
-        unit_emissions="tCO2eq/MWh",
+        unit_cost="USD/MWh",
+        unit_emissions="tCO2e/MWh",
         help_text=(
             "System-wide soft penalty for forced-pmin slacks + line "
             "overload + EL=1 slacks.  cost-mode: auto-derived; "
@@ -150,8 +184,8 @@ COST_DEFAULTS: dict[str, CostDefault] = {
     "default_uc_penalty": CostDefault(
         cost_mode=10000.0,  # _SOFT_UC_DEFAULT_PENALTY (plexos2gtopt)
         emissions_mode=_div_by_scc(10000.0),  # ≈ 285.7 tCO2/MWh
-        unit_cost="$/MWh",
-        unit_emissions="tCO2eq/MWh",
+        unit_cost="USD/MWh",
+        unit_emissions="tCO2e/MWh",
         help_text=(
             "Default per-row penalty stamped on every UC under "
             "``--pampl-uc-mode soft`` when the PLEXOS UC carries no "
@@ -163,7 +197,7 @@ COST_DEFAULTS: dict[str, CostDefault] = {
     "hydro_use_value": CostDefault(
         cost_mode=20.0,
         emissions_mode=None,  # DROPPED — replaced by Reservoir.water_emission_value
-        unit_cost="$/MWh",
+        unit_cost="USD/MWh",
         unit_emissions="(dropped)",
         help_text=(
             "cost-mode terminal water value default.  Emissions mode "
@@ -173,6 +207,14 @@ COST_DEFAULTS: dict[str, CostDefault] = {
         ),
     ),
 }
+
+
+@lru_cache(maxsize=1)
+def _gtopt_model_option_keys() -> frozenset[str]:
+    """``model_options`` keys gtopt's JSON parser accepts (contract snapshot)."""
+    from gtopt_shared.json_contracts import contract_fields  # noqa: PLC0415
+
+    return frozenset(contract_fields("ModelOptions"))
 
 
 def get_default(name: str, *, only_emissions: bool = False) -> float | None:
@@ -200,7 +242,9 @@ def apply_emission_overrides(
     overlay; default 35 USD/tCO2eq Chile CNE).
 
     Conservative: only replaces a value when it equals the cost-mode
-    default (i.e., the user took the default).  Special-cases:
+    default (i.e., the user took the default) or one of the entry's
+    ``converter_defaults`` (a converter's own default, converted as
+    ``value / scc``).  Special-cases:
 
     * ``Demand.fcost`` — unconditional override to ``uns_price_dollar
       / scc`` (PLEXOS CEN ships $467 per demand which we deliberately
@@ -245,6 +289,12 @@ def apply_emission_overrides(
             continue
         cur = mo.get(name)
         if cur is None:
+            # Only stamp knobs gtopt itself reads: converter-side knobs
+            # (water_fail_cost, soft_penalty_cost, default_uc_penalty)
+            # are not ModelOptions fields and would make gtopt reject
+            # the planning JSON.
+            if name not in _gtopt_model_option_keys():
+                continue
             mo[name] = entry.emissions_mode
             applied[f"model_options.{name}"] = entry.emissions_mode
             continue
@@ -254,6 +304,10 @@ def apply_emission_overrides(
         elif entry.cost_mode is not None and abs(float(cur) - entry.cost_mode) < 1e-9:
             mo[name] = entry.emissions_mode
             applied[f"model_options.{name}"] = entry.emissions_mode
+        elif any(abs(float(cur) - v) < 1e-9 for v in entry.converter_defaults):
+            # A converter's own default in $: same $ → tCO2 bridge.
+            mo[name] = float(cur) / scc
+            applied[f"model_options.{name}"] = mo[name]
 
     # 3. Commitment startup/shutdown via fuel-chain → tCO2.
     #
@@ -481,6 +535,11 @@ def apply_emission_overrides(
         if "efin_cost" in r and isinstance(r["efin_cost"], (int, float)):
             r["efin_cost"] = new_terminal
             n_efc += 1
+    # ``water_emission_value`` is converter metadata, not a gtopt
+    # Reservoir field: gtopt's strict JSON parser rejects the planning
+    # while it is present.  It is consumed above, so drop it.
+    for r in sys_.get("reservoir_array", []) or []:
+        r.pop("water_emission_value", None)
     if n_wv:
         applied["reservoir_array.water_value"] = (
             f"{n_wv} replaced with EPF·gas·loss×{_HM3_PER_CUMEC_HOUR} tCO2eq/hm³"

@@ -127,7 +127,7 @@ class LineGraph:
     @property
     def dc_line_uids(self) -> list[int]:
         mask = self.line_is_dc
-        assert mask is not None
+        assert mask is not None  # noqa: S101 - invariant / type narrowing
         return [u for u, dc in zip(self.line_uids, mask) if dc]
 
 

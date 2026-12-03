@@ -17,21 +17,37 @@ and operating energy systems.  The main conclusions are:
     limits), so that the results of the different horizons are
     consistent by construction.
 
-  \item \textbf{A broad formulation.}  The model covers the network
-    with Kirchhoff constraints, switching, line losses and dynamic line
-    rating, storage and hydro cascades with water rights, energy-block
-    and power-based unit commitment, reserves and inertia, typical
+  \item \textbf{A broad formulation.}  The model covers the
+    transmission network with Kirchhoff constraints, candidate circuits,
+    switching and power shutoffs, line losses and dynamic line rating,
+    distribution networks with LinDistFlow voltages, reconductoring,
+    regulators, capacitors, reconfiguration and distributed resources,
+    storage and hydro cascades with water rights, energy-block
+    and power-based unit commitment, reserves, a day-ahead reserve
+    auction with pay-as-bid settlement, and inertia, typical
     periods sampled at Chebyshev nodes, multi-carrier chains, a natural-gas network with pressures,
-    compressors, line pack and nodal gas prices, emissions with caps and
-    banking, and expansion of generation, transmission, storage and
-    demand.  Operating
+    compressors, line pack and nodal gas prices, LNG terminals with
+    send-out limits and spot cargoes, emissions with multi-stage caps,
+    banking and social prices, and expansion of generation,
+    transmission, storage and demand with an optional risk-averse
+    objective.  Operating
     rules beyond the element library are added through PAMPL.
 
   \item \textbf{Methods for large systems.}  The monolithic LP/MIP, SDDP
-    with apertures, multi-cut and feasibility cuts, the multi-level
-    cascade and the investment master, together with parallel
-    subproblems, compressed snapshots and solver-neutral warm starts,
-    make national-scale studies tractable on a single server.
+    with apertures, multi-cut and feasibility cuts (including cuts for
+    infeasible backward apertures, which keep hard targets enforceable
+    without rescaling the distribution), the multi-level cascade with
+    a reported, state-mapped cut transfer, and the investment master,
+    together with parallel subproblems, compressed snapshots and
+    solver-neutral warm starts, make national-scale studies tractable on
+    a single server.
+
+  \item \textbf{Linear plans checked in AC.}  An AC power flow of every
+    block, run in parallel on the dispatch of the DC or LinDistFlow
+    model, reports voltages, reactive limits, overloads and losses, and
+    feeds them back as line derates, loss corrections and reactive
+    investments until the plan is AC-feasible; an AC optimal power flow
+    on the LP plugins or on Ipopt serves as the reference.
 
   \item \textbf{Validated and auditable.}  GTOpt reproduces IEEE
     benchmarks and pandapower DC OPF to solver tolerance, produces
@@ -40,12 +56,18 @@ and operating energy systems.  The main conclusions are:
     clustered unit-commitment study on their test systems.  Its gas network matches
     the exact Weymouth optimum of the open gas and gas--electric test
     systems within the tangent error, or reaches it with the sequential
-    LP on meshed networks.  On the Chilean daily
-    schedule, the comparison with the CEN's PLEXOS solutions shows that
-    the line-loss model drives the largest differences, and that a
-    tangent loss model with a small loss price removes fictitious
-    losses.  Exportable LP files, structural fingerprints and a
-    published formulation make each result traceable.
+    LP on meshed networks.  The disjunctive candidate-line law avoids
+    spurious corridors on the IEEE 24-bus expansion case; the loss
+    models book losses and prices close to the AC optimum on the IEEE
+    118- and 300-bus systems; the LinDistFlow model reaches the
+    loss-minimum reconfiguration of the 33-bus feeder, and the mixed
+    DC/LinDistFlow model reproduces the published optimum of an
+    integrated transmission and distribution expansion study.  Exportable LP files, structural fingerprints, run
+    manifests, signed run policies, certified cut files and a published
+    formulation make each result traceable, and the input, plugin and
+    release chain is hardened for cases exchanged between
+    organizations, with an optional sealed installation for production
+    hosts and encrypted inputs for confidential market offers.
 \end{enumerate}
 
 \subsection{Future Work}
@@ -54,15 +76,15 @@ GTOpt is the core of a larger set of modules being developed with the
 user community under the GTOpt Community organization:
 
 \begin{itemize}
-  \item \textbf{Bid-based markets} (\texttt{gtopt-bidmark}): clearing
+  \item \textbf{Bid-based markets}: a bidding and market module, clearing
     offers instead of audited costs, in line with the transition of the
     Chilean power system.  The goal is one dispatch chain from
     medium-term water values to day-ahead and intraday scheduling, with
     co-optimized energy and ancillary services, nodal prices, capacity
     and long-term energy products, financial transmission rights, and a
     market simulator to test designs and bidding behaviour.
-  \item \textbf{An observatory of the Chilean market}
-    (\texttt{gtopt-obs-cl}): tools to observe, reproduce and analyse
+  \item \textbf{An observatory of the Chilean system's operation}:
+    tools to observe, reproduce and analyse
     the daily dispatch of the national system, building on the
     comparison of Section~\ref{sec:cases}.
   \item \textbf{More reference cases} (\texttt{gtopt-cases}): the
@@ -76,10 +98,19 @@ user community under the GTOpt Community organization:
     effects, and recommendations on loss modeling under surplus.
   \item \textbf{Exact-expectation SDDP}: a backward pass that evaluates
     the exact expectation over the uncertainty tree, alongside the
-    aperture approximation, feasibility cuts for infeasible backward
-    apertures, and stronger cuts for integer decisions.
-  \item \textbf{AC power flow}: second-order cone and linear
-    approximations of reactive power and voltage for operation studies.
+    aperture approximation, stronger cuts for integer decisions, a
+    stopping rule for stalled bounds, and a trust option for hot-start
+    cuts from a different system that forgets them, and every cut
+    derived from them, after a number of iterations.
+  \item \textbf{AC formulations}: the systematic validation of the
+    AC-OPF against published optima, second-order cone relaxations as
+    lower bounds, linearised AC models with voltage and reactive prices
+    inside the planning LP, and parallel-circuit candidates whose
+    admittance grows with the modules built.
+  \item \textbf{Distribution networks}: unbalanced three-phase feeders,
+    reliability indices beyond the unserved-energy proxy, and the
+    decomposition of metropolitan distribution studies across
+    stochastic and multi-year horizons.
   \item \textbf{GPU and machine learning}: wider use of GPU solvers,
     and learned warm starts, scenario reduction and cut selection for
     SDDP.

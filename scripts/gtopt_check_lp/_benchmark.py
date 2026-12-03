@@ -15,6 +15,7 @@ from pathlib import Path
 from . import _colors as col
 from ._compress import as_plain_lp
 from ._solvers import find_cplex_binary
+from ._timeout import DEFAULT_SOLVER_TIMEOUT, clamp_solver_timeout
 
 log = logging.getLogger(__name__)
 
@@ -148,7 +149,7 @@ def _run_cplex(
             script_path = tf.name
 
         t0 = time.monotonic()
-        result = subprocess.run(
+        result = subprocess.run(  # noqa: S603 - argument list, no shell
             [cplex_bin, "-f", script_path],
             capture_output=True,
             text=True,
@@ -213,7 +214,7 @@ def _run_highs(
 
     try:
         t0 = time.monotonic()
-        result = subprocess.run(
+        result = subprocess.run(  # noqa: S603 - argument list, no shell
             cmd,
             capture_output=True,
             text=True,
@@ -275,7 +276,7 @@ def _run_clp(
 
     try:
         t0 = time.monotonic()
-        result = subprocess.run(
+        result = subprocess.run(  # noqa: S603 - argument list, no shell
             cmd,
             capture_output=True,
             text=True,
@@ -337,7 +338,7 @@ def _run_cbc(
 
     try:
         t0 = time.monotonic()
-        result = subprocess.run(
+        result = subprocess.run(  # noqa: S603 - argument list, no shell
             cmd,
             capture_output=True,
             text=True,
@@ -393,7 +394,7 @@ def run_benchmark(
     *,
     algos: list[str] | None = None,
     thread_counts: list[int] | None = None,
-    timeout: int = 300,
+    timeout: int = DEFAULT_SOLVER_TIMEOUT,
 ) -> BenchmarkReport:
     """Benchmark all available solvers on the given LP file.
 
@@ -406,12 +407,14 @@ def run_benchmark(
     thread_counts:
         List of thread counts to test (default: 0, 2, 4).
     timeout:
-        Maximum seconds per individual solve.
+        Maximum seconds per individual solve (clamped to
+        :data:`~._timeout.MAX_SOLVER_TIMEOUT`).
 
     Returns
     -------
     BenchmarkReport with all results.
     """
+    timeout = clamp_solver_timeout(timeout)
     if algos is None:
         algos = list(_DEFAULT_ALGOS)
     if thread_counts is None:

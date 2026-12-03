@@ -754,3 +754,57 @@ TEST_CASE(  // NOLINT
 
   fs::remove_all(dir);
 }
+
+TEST_CASE(  // NOLINT
+    "CPLEX unreadable .prm still resets the env to the defaults")
+{
+  // A reused env keeps every parameter until something resets it.  The
+  // CPXsetdefaults reset ran only when the .prm parsed: with a missing
+  // file, the Gomory setting of the PREVIOUS bundle's .prm leaked into
+  // this solve.  CPLEX logs the non-default parameters of each solve.
+  auto backend = make_cplex_or_skip();
+  if (!backend) {
+    return;
+  }
+  namespace fs = std::filesystem;
+  const auto dir = fs::temp_directory_path()
+      / std::format("gtopt_cplex_prm_reset_{}", ::getpid());
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  {
+    std::ofstream f {dir / "cplex.prm"};
+    f << "CPLEX Parameter File Version 22.1.1.0\n";
+    f << "CPXPARAM_MIP_Cuts_Gomory                        2\n";
+  }
+  CplexTrivialLP2 lp {backend->infinity()};
+  lp.load_into(*backend);
+
+  SolverOptions with_prm;
+  with_prm.param_file = (dir / "cplex.prm").string();
+  with_prm.log_level = 1;
+  backend->apply_options(with_prm);
+  backend->initial_solve();
+  REQUIRE(backend->is_proven_optimal());
+
+  SolverOptions missing = with_prm;
+  missing.param_file = (dir / "missing" / "cplex.prm").string();
+  const auto base = dir / "after_missing";
+  backend->set_log_filename(base.string(), 1);
+  backend->apply_options(missing);
+  backend->initial_solve();
+  REQUIRE(backend->is_proven_optimal());
+  CHECK(backend->obj_value() == doctest::Approx(2.0));
+  backend->clear_log_filename();
+
+  std::string log;
+  {
+    std::ifstream in {fs::path {base.string() + ".log"}};
+    log.assign(std::istreambuf_iterator<char> {in},
+               std::istreambuf_iterator<char> {});
+  }
+  INFO(log);
+  CHECK_FALSE(log.empty());
+  CHECK_FALSE(log.contains("CPXPARAM_MIP_Cuts_Gomory"));
+
+  fs::remove_all(dir);
+}

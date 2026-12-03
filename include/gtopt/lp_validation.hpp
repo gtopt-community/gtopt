@@ -29,6 +29,7 @@
 #include <concepts>
 #include <format>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 
@@ -49,9 +50,10 @@ namespace gtopt
  * @brief Thresholds + on/off flag for incremental LP validation.
  *
  * Mirrors LpMatrixOptions in shape: optional fields with merge semantics
- * (first-value-wins). Defaults are chosen so that a "well-conditioned"
- * IEEE benchmark stays silent and a coefficient like 1e15 on a balance
- * row triggers a single line per kind.
+ * (a field set in the merged-in options overrides this one; an unset
+ * field keeps the current value, see merge_opt). Defaults are chosen so that a
+ * "well-conditioned" IEEE benchmark stays silent and a coefficient like 1e15 on
+ * a balance row triggers a single line per kind.
  */
 struct LpValidationOptions
 {
@@ -92,8 +94,21 @@ struct LpValidationOptions
   /// but no more lines are printed.
   OptInt max_warnings_per_kind {};
 
-  /// Merge optional fields from another LpValidationOptions.
-  /// First-value-wins (mirrors LpMatrixOptions::merge).
+  /// Refuse to solve an LP that holds a non-finite entry.
+  /// A non-finite entry is a NaN anywhere (coefficient, bound, RHS,
+  /// objective) or a ±infinity in a matrix coefficient or objective
+  /// cost (±infinity bounds / RHS are the legitimate "no bound"
+  /// sentinel and never count).  Default `true`: the solve entry points
+  /// (`LinearInterface::initial_solve` / `resolve`) throw
+  /// `LpNonFiniteError` naming the first offenders, instead of handing
+  /// the solver an LP it may iterate on forever or answer with garbage.
+  /// `false` restores the old behaviour: log at ERROR and solve anyway.
+  /// Inert when `enable` is false (nothing is checked then).
+  OptBool non_finite_fatal {};
+
+  /// Merge optional fields from another LpValidationOptions: every field
+  /// set in `other` overrides this one, unset fields are kept (merge_opt;
+  /// mirrors LpMatrixOptions::merge).
   constexpr void merge(const LpValidationOptions& other) noexcept
   {
     merge_opt(enable, other.enable);
@@ -103,6 +118,7 @@ struct LpValidationOptions
     merge_opt(rhs_warn_max, other.rhs_warn_max);
     merge_opt(obj_warn_max, other.obj_warn_max);
     merge_opt(max_warnings_per_kind, other.max_warnings_per_kind);
+    merge_opt(non_finite_fatal, other.non_finite_fatal);
   }
 
   // ── Effective-value accessors ──
@@ -143,6 +159,27 @@ struct LpValidationOptions
   {
     return max_warnings_per_kind.value_or(50);
   }
+
+  [[nodiscard]] constexpr bool effective_non_finite_fatal() const noexcept
+  {
+    return non_finite_fatal.value_or(true);
+  }
+};
+
+/**
+ * @class LpNonFiniteError
+ * @brief Thrown by the LP solve entry points when the LP holds a NaN /
+ *        ±infinity entry and `LpValidationOptions::non_finite_fatal` is on.
+ *
+ * A dedicated type (not a solver `Error` status) so that no retry /
+ * elastic-recovery path can mistake the fault for an infeasible cell:
+ * it unwinds to the top-level handler, which reports it and fails the
+ * run.
+ */
+class LpNonFiniteError : public std::runtime_error
+{
+public:
+  using std::runtime_error::runtime_error;
 };
 
 /**
@@ -223,9 +260,11 @@ struct LpValidationStats
                 std::string_view location,
                 const LpValidationOptions& cfg);
 
-  /// Record a NaN seen by any hook (`kind` names the hook for the log).
-  /// Always logged at ERROR (up to the per-kind cap) — NaN is a hard
-  /// modelling/numerics fault, unlike the threshold WARNs above.
+  /// Record a non-finite entry seen by any hook (`kind` names the hook
+  /// for the log): a NaN anywhere, or ±infinity in a coefficient /
+  /// objective cost.  Always logged at ERROR (up to the per-kind cap) —
+  /// a hard modelling/numerics fault, unlike the threshold WARNs above.
+  /// Counted in `nan_count`; see `LpValidationOptions::non_finite_fatal`.
   void note_nan(double v,
                 std::string_view kind,
                 std::string_view location,
@@ -298,7 +337,7 @@ struct LpValidationStats
     if (!cfg.effective_enable()) {
       return;
     }
-    if (std::isnan(v)) {  // never legitimate — count + ERROR
+    if (!std::isfinite(v)) {  // NaN / ±inf cost: never legitimate
       note_nan(v, "obj", std::format("{}", loc), cfg);
       return;
     }
@@ -318,7 +357,7 @@ struct LpValidationStats
     if (!cfg.effective_enable()) {
       return;
     }
-    if (std::isnan(v)) {  // never legitimate — count + ERROR
+    if (!std::isfinite(v)) {  // NaN / ±inf coefficient: never legitimate
       note_nan(v, "coeff", std::format("{}", loc), cfg);
       return;
     }
@@ -368,7 +407,7 @@ struct LpValidationStats
     if (!cfg.effective_enable()) {
       return;
     }
-    if (std::isnan(v)) {  // never legitimate — count + ERROR
+    if (!std::isfinite(v)) {  // NaN / ±inf coefficient: never legitimate
       note_nan(v, "coeff", std::format("row {} col {}", row, col), cfg);
       return;
     }
@@ -384,6 +423,23 @@ struct LpValidationStats
     }
     note_coeff(v, std::format("row {} col {}", row, col), cfg);
   }
+
+  /// True when a solve must be refused: validation on, `non_finite_fatal`
+  /// on (the default) and at least one non-finite entry recorded.
+  [[nodiscard]] constexpr bool blocks_solve(
+      const LpValidationOptions& cfg) const noexcept
+  {
+    return nan_count > 0 && cfg.effective_enable()
+        && cfg.effective_non_finite_fatal();
+  }
+
+  /// Human-readable description of the recorded non-finite entries
+  /// (count + the first offenders), for the `LpNonFiniteError` message.
+  [[nodiscard]] std::string non_finite_message(std::string_view lp_name) const;
+
+  /// Throw `LpNonFiniteError` when `blocks_solve(cfg)`; no-op otherwise.
+  void throw_if_blocks_solve(const LpValidationOptions& cfg,
+                             std::string_view lp_name) const;
 
   /// Emit one spdlog::info summary line covering all six counters.
   /// Stays silent when every count is zero (clean LP).

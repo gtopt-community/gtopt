@@ -412,6 +412,24 @@ def _validate_piecewise_segments(planning: Dict[str, Any]) -> list[str]:
     return warnings
 
 
+def _with_losses(
+    level_opts: dict[str, Any], model_opts: dict[str, Any]
+) -> dict[str, Any]:
+    """Set ``use_line_losses = true`` on a level that must carry losses.
+
+    Cascade levels inherit the previous level's effective options, and an
+    explicit ``use_line_losses = false`` (the transport levels) wins over a
+    ``line_losses_mode``: a full-network level must re-enable losses
+    explicitly whenever the model has them.
+    """
+    lossy = model_opts.get("use_line_losses", True) is not False and (
+        model_opts.get("line_losses_mode") != "none"
+    )
+    if lossy:
+        level_opts["use_line_losses"] = True
+    return level_opts
+
+
 class GTOptWriter(
     TimeMixin,
     GenerationMixin,
@@ -756,28 +774,31 @@ class GTOptWriter(
             {
                 "uid": 4,
                 "name": "full_network",
-                "model_options": {
-                    k: v
-                    for k, v in model_opts.items()
-                    if k
-                    in (
-                        "use_single_bus",
-                        "use_kirchhoff",
-                        "kirchhoff_mode",
-                        "use_line_losses",
-                        "kirchhoff_threshold",
-                        "loss_segments",
-                        # PLP-faithful per-stage emin (PLP's `ve<u>` is Free
-                        # mid-stage; only future-volume `vf<u>` carries the
-                        # `vmin` lower bound).  Without this in the cascade
-                        # filter, the C++ default (true since 3581a80e —
-                        # strict-floor on `reservoir_sini` and last-block
-                        # `efin`) kicks in and breaks SDDP convergence on
-                        # cases with hard `efin >= eini` rows like
-                        # plp_case_2y / the full CEN PLP case (uninodal).
-                        "strict_storage_emin",
-                    )
-                },
+                "model_options": _with_losses(
+                    {
+                        k: v
+                        for k, v in model_opts.items()
+                        if k
+                        in (
+                            "use_single_bus",
+                            "use_kirchhoff",
+                            "kirchhoff_mode",
+                            "use_line_losses",
+                            "kirchhoff_threshold",
+                            "loss_segments",
+                            # PLP-faithful per-stage emin (PLP's `ve<u>` is Free
+                            # mid-stage; only future-volume `vf<u>` carries the
+                            # `vmin` lower bound).  Without this in the cascade
+                            # filter, the C++ default (true since 3581a80e —
+                            # strict-floor on `reservoir_sini` and last-block
+                            # `efin`) kicks in and breaks SDDP convergence on
+                            # cases with hard `efin >= eini` rows like
+                            # full PLP cases (uninodal).
+                            "strict_storage_emin",
+                        )
+                    },
+                    model_opts,
+                ),
                 "sddp_options": l3_sddp_options,
                 "transition": transition,
             },
@@ -873,6 +894,7 @@ class GTOptWriter(
                 "strict_storage_emin",
             )
         }
+        _with_losses(l3_model_options, model_opts)
 
         l0_sddp_options: dict[str, Any] = {
             "max_iterations": total_iter,
@@ -1211,24 +1233,12 @@ class GTOptWriter(
             "strict_storage_emin": src_model.get("strict_storage_emin", False),
             "auto_scale": src_model.get("auto_scale", True),
         }
-        # scale_objective is method-aware on the C++ side since the SDDP
-        # basis-condition tuning (commit ab041592f): the default is 1.0 for
-        # sddp / cascade and 1000 for monolithic.  scale_objective is the
-        # dominant LP basis-condition contributor once Benders cuts
-        # accumulate — forwarding the monolithic 1000 into a cascade case
-        # inflates kappa (measured 3.0e9 -> 7.6e9 on a 2-year cascade,
-        # 118 vs 20 "high kappa" warnings) without changing the optimum.
-        # plp2gtopt's CLI/conf default is the monolithic 1000, so for
-        # sddp/cascade methods we emit 1.0 instead.  An explicit non-1000
-        # value from the conf/CLI is treated as a deliberate override and
-        # forwarded verbatim for every method.
+        # scale_objective is written as given for every method (default
+        # 1000, the C++ default for monolithic, sddp and cascade alike).
+        # Until 2026-11-29 an explicit 1000 was remapped to 1.0 for
+        # sddp/cascade; that remap is gone.
         _src_scale = src_model.get("scale_objective")
-        _sddp_like = method in ("sddp", "cascade", "cascade-reduced")
-        if _src_scale is not None and float(_src_scale) != 1000.0:
-            model_opts["scale_objective"] = _src_scale
-        elif _sddp_like:
-            model_opts["scale_objective"] = 1.0
-        elif _src_scale is not None:
+        if _src_scale is not None:
             model_opts["scale_objective"] = _src_scale
         # Only emit scale_theta if explicitly set (C++ auto_scale_theta
         # computes the optimal value from median line reactance).
@@ -1254,8 +1264,12 @@ class GTOptWriter(
             model_opts["loss_cost_eps"] = src_model["loss_cost_eps"]
         if "loss_secant_segments" in src_model:
             model_opts["loss_secant_segments"] = src_model["loss_secant_segments"]
+        if "line_losses_pwl" in src_model:
+            model_opts["line_losses_pwl"] = src_model["line_losses_pwl"]
         if "kirchhoff_mode" in src_model:
             model_opts["kirchhoff_mode"] = src_model["kirchhoff_mode"]
+        if "seepage_mode" in src_model:
+            model_opts["seepage_mode"] = src_model["seepage_mode"]
 
         # ── Iterative fast-path defaults (sddp + cascade) ──────────────────
         # Benchmarked plp2gtopt -> gtopt pipeline (~PLP parity on CEN65 2-year):
@@ -1484,7 +1498,14 @@ class GTOptWriter(
                 emissions_fallback_path=(
                     Path(emissions_fallback) if emissions_fallback else None
                 ),
+                mode=options.get("plexos_overlay_mode") or "full",
             )
+            # The carried global_ghg zone keeps the source's weights;
+            # bring it to --ghg-weights even when the emission-defaults
+            # pass below does not run (cost mode).
+            from gtopt_shared.emissions import apply_ghg_weights  # noqa: PLC0415
+
+            apply_ghg_weights(self.planning, options.get("ghg_weights") or "gwp100")
 
         # IPCC emission-factor fill-in.  Runs AFTER the PLEXOS overlay so
         # any CO2 factor PLEXOS shipped wins; this step only fills
@@ -1515,13 +1536,16 @@ class GTOptWriter(
                 ),
                 only_emissions=only_emissions,
                 carbon_price=options.get("carbon_price"),
+                ghg_weights=options.get("ghg_weights") or "gwp100",
             )
 
             # Synthetic emissions ray (#520) — only in --only-emissions
             # mode.  Computes EPF per reservoir from the cascade graph
             # then writes a single-row boundary_cuts.csv that replaces
-            # the dollar-FCF the emissions overlay just dropped.  Each
-            # reservoir slope = EPF · gas_em · loss · 8760 · NPV(r,N).
+            # the dollar-FCF the emissions overlay just dropped:
+            # α ≥ Σ value_r (V_r − v_r), value_r = EPF · gas_em · loss ·
+            # 277.78 tCO2eq/hm³ (``--emissions-ray-mode legacy``: the
+            # first EPF · gas_em · loss · 8760 · NPV(r,N) form).
             if only_emissions:
                 out_dir = options.get("output_dir")
                 if out_dir is not None:
@@ -1529,20 +1553,45 @@ class GTOptWriter(
                         epf_per_reservoir,
                     )
                     from plp2gtopt._emissions_ray import (  # noqa: PLC0415
+                        reference_volumes,
                         stamp_boundary_cuts_file_ref,
                         write_emissions_ray_csv,
                     )
 
-                    epfs = epf_per_reservoir(self.planning.get("system", {}))
+                    system = self.planning.get("system", {})
+                    epfs = epf_per_reservoir(system)
                     if epfs:
                         cuts_path = Path(out_dir) / "boundary_cuts.csv"
                         write_emissions_ray_csv(
                             cuts_path,
                             epfs,
+                            reference_volume=reference_volumes(system),
+                            mode=options.get("emissions_ray_mode") or "volume",
                             discount_rate=options.get("emissions_discount_rate", 0.05),
                             horizon_years=options.get("emissions_horizon_years"),
                         )
                         stamp_boundary_cuts_file_ref(self.planning, "boundary_cuts.csv")
+
+        # Social prices of emissions: per-stage carbon
+        # price, per-gas social costs, green-tax local pollutants.  Off
+        # by default -- the planning is unchanged without the flags.
+        if options and (
+            (options.get("carbon_price_schedule") or "off") != "off"
+            or (options.get("local_pollutants") or "off") != "off"
+        ):
+            from gtopt_shared.social_costs import (  # noqa: PLC0415
+                apply_social_costs_from_options,
+            )
+
+            out_dir = options.get("output_dir")
+            apply_social_costs_from_options(
+                self.planning,
+                options,
+                emissions_file=options.get("emissions_file"),
+                report_path=(
+                    Path(out_dir) / "social_costs_report.json" if out_dir else None
+                ),
+            )
 
         # Topology-driven reservoir extraction-flow estimate (shared with
         # plexos2gtopt).  Runs LAST so the reservoir_array is fully

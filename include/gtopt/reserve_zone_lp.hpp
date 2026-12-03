@@ -25,7 +25,9 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <cstdint>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -42,6 +44,23 @@
 
 namespace gtopt
 {
+
+class LinearInterface;
+
+/// The non-active quantities a ReserveZone can require (reactive /
+/// fault-level reserve, see ReserveZone::reactive_req).
+enum class AcQuantity : std::uint8_t
+{
+  reactive = 0,  ///< reactive injection reserve [MVAr]
+  reactive_absorb = 1,  ///< reactive absorption reserve [MVAr]
+  fault_level = 2,  ///< fault level (short-circuit MVA) [MVA]
+};
+inline constexpr std::size_t num_ac_quantities = 3;
+inline constexpr std::array<AcQuantity, num_ac_quantities> ac_quantities {
+    AcQuantity::reactive,
+    AcQuantity::reactive_absorb,
+    AcQuantity::fault_level,
+};
 
 class ReserveZoneLP : public ObjectLP<ReserveZone>
 {
@@ -162,6 +181,26 @@ public:
                                LinearProblem& lp);
 
   [[nodiscard]] bool add_to_output(OutputContext& out) const;
+
+  /// Fixed requirement `max(req, min)` of one direction at (stage, block)
+  /// [MW], or nullopt when the direction has no requirement there.  A
+  /// plane-based (dynamic) direction returns nullopt: its requirement is
+  /// an LP column, not data.
+  [[nodiscard]] std::optional<double> fixed_requirement(bool up,
+                                                        StageUid suid,
+                                                        BlockUid buid) const
+  {
+    const auto& rr = up ? ur : dr;
+    if (!rr.planes.empty()) {
+      return std::nullopt;
+    }
+    const auto req = rr.req.optval(suid, buid);
+    const auto rmin = rr.min.optval(suid, buid);
+    if (!req && !rmin) {
+      return std::nullopt;
+    }
+    return std::max(req.value_or(0.0), rmin.value_or(0.0));
+  }
 
   [[nodiscard]] auto&& urequirement_rows() const { return ur.requirement_rows; }
   [[nodiscard]] auto&& urequirement_cols() const { return ur.requirement_cols; }
@@ -305,7 +344,99 @@ public:
     return inertia_zone_index_;
   }
 
+  /// @name Reactive / fault-level requirements
+  /// @{
+  static constexpr std::string_view QrequirementName {"qrequirement"};
+  static constexpr std::string_view QarequirementName {"qarequirement"};
+  static constexpr std::string_view FlrequirementName {"flrequirement"};
+  static constexpr std::array<std::string_view, num_ac_quantities>
+      AcRequirementNames {
+          QrequirementName,
+          QarequirementName,
+          FlrequirementName,
+      };
+
+  /// True when the zone builds rows of quantity `q`.
+  [[nodiscard]] bool has_ac_requirement(AcQuantity q) const noexcept
+  {
+    return ac_[static_cast<std::size_t>(q)].req.has_value();
+  }
+  /// `reactive_kind = "dynamic"`: capacitor banks do not count.
+  [[nodiscard]] constexpr bool dynamic_reactive() const noexcept
+  {
+    return dynamic_reactive_;
+  }
+  [[nodiscard]] constexpr bool auto_calibrate() const noexcept
+  {
+    return auto_calibrate_;
+  }
+  /// Requirement row of quantity `q` at (scenario, stage, block).
+  [[nodiscard]] std::optional<RowIndex> lookup_ac_row(
+      AcQuantity q,
+      const ScenarioLP& scenario,
+      const StageLP& stage,
+      BlockUid buid) const noexcept
+  {
+    return lookup_inner(
+        ac_[static_cast<std::size_t>(q)].rows, scenario, stage, buid);
+  }
+  /// Effective requirement of quantity `q` currently in the LP (after
+  /// the SCR / fault-level base terms and any calibration).
+  [[nodiscard]] std::optional<double> ac_requirement(AcQuantity q,
+                                                     ScenarioUid su,
+                                                     StageUid tu,
+                                                     BlockUid bu) const;
+  /// Raise / set the effective requirement of quantity `q` on a loaded
+  /// LP (`served` column bound or row RHS, and the objective constant of
+  /// a priced requirement).  The AC-check calibration entry point.
+  void set_ac_requirement(LinearInterface& li,
+                          AcQuantity q,
+                          ScenarioUid su,
+                          StageUid tu,
+                          BlockUid bu,
+                          double value) const;
+  /// Fault level S0 [MVA] subtracted from the fault-level requirement
+  /// at (scenario, stage, block); `user` tells whether it was given.
+  [[nodiscard]] std::pair<double, bool> fault_level_base(ScenarioUid su,
+                                                         StageUid tu,
+                                                         BlockUid bu) const;
+  /// Replace S0 on a loaded LP (calibration; only when not user-given).
+  void set_fault_level_base(LinearInterface& li,
+                            ScenarioUid su,
+                            StageUid tu,
+                            BlockUid bu,
+                            double s0) const;
+  /// @}
+
 private:
+  void init_ac(const InputContext& ic);
+  [[nodiscard]] bool add_ac_requirements(const SystemContext& sc,
+                                         const ScenarioLP& scenario,
+                                         const StageLP& stage,
+                                         LinearProblem& lp);
+  void add_ac_output(OutputContext& out) const;
+
+  struct AcRequirement
+  {
+    OptTBRealSched req;
+    OptTBRealSched cost;
+    STBIndexHolder<ColIndex> served_cols;
+    STBIndexHolder<RowIndex> rows;
+    /// Applied effective requirement / block objective cost (mutable:
+    /// the calibration of a loaded LP keeps them in step).
+    mutable STBIndexHolder<double> value;
+    STBIndexHolder<double> ecost;
+  };
+  std::array<AcRequirement, num_ac_quantities> ac_ {};
+  OptTBRealSched scr_min_;
+  OptTBRealSched fault_level_base_sched_;
+  /// fault-level requirement without S0 (`fault_level_req` + SCR term)
+  STBIndexHolder<double> fl_fixed_;
+  mutable STBIndexHolder<double> fl_base_;
+  std::vector<ElementIndex<GeneratorLP>> ibr_indexes_;
+  bool dynamic_reactive_ {false};
+  bool auto_calibrate_ {false};
+
   /// Planes-mode build (both directions) for one (scenario, stage).
   [[nodiscard]] bool add_dynamic_requirements(const SystemContext& sc,
                                               const ScenarioLP& scenario,

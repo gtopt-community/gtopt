@@ -22,6 +22,7 @@
 #include <gtopt/ammonia_storage_lp.hpp>
 #include <gtopt/battery_lp.hpp>
 #include <gtopt/bus_lp.hpp>
+#include <gtopt/capacitor_lp.hpp>
 #include <gtopt/capacity_profile_lp.hpp>
 #include <gtopt/carrier_converter_lp.hpp>
 #include <gtopt/collection.hpp>
@@ -57,11 +58,13 @@
 #include <gtopt/lng_terminal_lp.hpp>
 #include <gtopt/lp_fingerprint.hpp>
 #include <gtopt/lp_matrix_options.hpp>
+#include <gtopt/mip_start.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/phase_lp.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/plant_lp.hpp>
 #include <gtopt/pump_lp.hpp>
+#include <gtopt/reserve_market_lp.hpp>
 #include <gtopt/reserve_provision_lp.hpp>
 #include <gtopt/reserve_zone_lp.hpp>
 #include <gtopt/reservoir_discharge_limit_lp.hpp>
@@ -196,6 +199,7 @@ static_assert(AddToLP<GeneratorProfileLP>);
 static_assert(AddToLP<DemandProfileLP>);
 static_assert(AddToLP<CapacityProfileLP>);
 static_assert(AddToLP<BatteryLP>);
+static_assert(AddToLP<CapacitorLP>);
 static_assert(AddToLP<ThermalNodeLP>);
 static_assert(AddToLP<ThermalStorageLP>);
 static_assert(AddToLP<HydrogenNodeLP>);
@@ -253,6 +257,7 @@ static_assert(AddToLP<DecisionVariableLP>);
 static_assert(HasAddCellCols<DecisionVariableLP>);
 static_assert(!HasAddToPlanning<DecisionVariableLP>);
 static_assert(AddToLP<PlantLP>);
+static_assert(AddToLP<ReserveMarketLP>);
 static_assert(AddToLP<UserConstraintLP>);
 
 // UserModelLP is the generic AMPL-capture element (piece 3): it bundles user
@@ -427,6 +432,7 @@ public:
                                    Collection<DemandProfileLP>,
                                    Collection<CapacityProfileLP>,
                                    Collection<BatteryLP>,
+                                   Collection<CapacitorLP>,
                                    Collection<ThermalNodeLP>,
                                    Collection<ThermalStorageLP>,
                                    Collection<HydrogenNodeLP>,
@@ -467,6 +473,7 @@ public:
                                    Collection<GasTurbineLP>,
                                    Collection<DecisionVariableLP>,
                                    Collection<PlantLP>,
+                                   Collection<ReserveMarketLP>,
                                    Collection<UserConstraintLP>,
                                    Collection<UserModelLP>,
                                    Collection<FutureCostLP>>;
@@ -705,6 +712,23 @@ public:
   [[nodiscard]] std::expected<int, Error> resolve(
       const SolverOptions& solver_options = {});
 
+  /// Report of the MIP-start pipeline run by the last `resolve()` (unset
+  /// when the pipeline did not run: feature off, or no resolve yet).
+  [[nodiscard]] const std::optional<MipStartReport>& last_mip_start_report()
+      const noexcept
+  {
+    return m_last_mip_start_report_;
+  }
+
+  /// Report of the post-MIP unserved-energy check run by the last
+  /// `resolve()` (unset when it did not run: off, pure LP, no penalised
+  /// demand, or a MIP that stopped non-optimal).
+  [[nodiscard]] const std::optional<UnservedCheckReport>&
+  last_unserved_check_report() const noexcept
+  {
+    return m_last_unserved_check_report_;
+  }
+
   /**
    * @brief Write output for all linear interfaces
    */
@@ -786,6 +810,10 @@ public:
     return m_fingerprint_;
   }
 
+  /// Hand this cell's fingerprint hashes to the run manifest (no-op when
+  /// the manifest is off).
+  void record_fingerprint_in_manifest() const;
+
   [[nodiscard]] constexpr const auto& phase() const noexcept
   {
     return m_phase_;
@@ -826,6 +854,10 @@ private:
   /// is still resident (read by `PlanningLP::write_out`).
   std::optional<CvarSolution> m_cvar_solution_ {};
   std::optional<ObjectSingleId<BusLP>> m_single_bus_id_ {};
+  /// Report of the last MIP-start pipeline run (`last_mip_start_report`).
+  std::optional<MipStartReport> m_last_mip_start_report_ {};
+  /// Report of the last post-MIP unserved check.
+  std::optional<UnservedCheckReport> m_last_unserved_check_report_ {};
 
   /// Flat-assembly options captured at construction.  Retained for
   /// the lifetime of the SystemLP so write-out / accessor paths can
@@ -959,6 +991,15 @@ public:
     m_flat_opts_.memory_codec = codec;
   }
 
+  /// Store an XXH3-64 integrity checksum in this cell's compressed
+  /// snapshot (`sddp_options.memory_checksum`).  Affects the next first
+  /// compression only.
+  void set_memory_checksum(bool enable) noexcept
+  {
+    m_linear_interface_.set_memory_checksum(enable);
+    m_flat_opts_.memory_checksum = enable;
+  }
+
   /// Opt into dropping the disposable XLP collection wrappers on every
   /// `release_backend()` (see `m_drop_collections_on_release_`).  Enabled
   /// by the solve method when a process memory limit is configured, so the
@@ -968,6 +1009,10 @@ public:
   void set_drop_collections_on_release(bool enable) noexcept
   {
     m_drop_collections_on_release_ = enable;
+  }
+  [[nodiscard]] constexpr bool drop_collections_on_release() const noexcept
+  {
+    return m_drop_collections_on_release_;
   }
 
   /// Release the solver backend and (under any non-`off` low-memory

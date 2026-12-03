@@ -9,8 +9,9 @@ CPLEX Interactive Optimizer command reference
 After an infeasible LP solve the correct command sequence to identify the
 minimal infeasible subsystem is:
 
-1. ``set preprocessing presolve n``    – disable presolve so that infeasibility
-   is detected by the simplex method rather than presolve; without this step
+1. ``set preprocessing presolve n``    – only with ``--no-presolve``: disable
+   presolve so that infeasibility is detected by the simplex method rather
+   than presolve (the default keeps presolve on); without this step
    the conflict refiner has no LP basis to work from.
 2. ``optimize``                        – re-solve; simplex will confirm
    infeasibility and produce a dual infeasibility certificate.
@@ -28,6 +29,7 @@ from pathlib import Path
 from typing import Optional
 
 from ._compress import read_lp_text
+from ._timeout import timeout_message
 
 _NEOS_DEFAULT_URL = "https://neos-server.org:3333"
 
@@ -110,11 +112,11 @@ def _diagnose_network_error(
 
 # NEOS CPLEX LP XML template.
 #
-# The <post> section is executed *after* the initial LP read+solve.  Because
-# NEOS typically runs with presolve on, the initial solve may terminate via
-# presolve before the conflict refiner state is available.  We therefore:
-#   1. Disable presolve.
-#   2. Re-solve (simplex now confirms infeasibility).
+# The <post> section is executed *after* the initial LP read+solve:
+#   1. Only with ``--no-presolve``: disable presolve ({presolve_cmd}).
+#      By default presolve stays on, so CPLEX detects the infeasibility
+#      fast; the conflict refiner still reports rows of the original model.
+#   2. Re-solve.
 #   3. Run the conflict refiner with `tools conflict`.
 #   4. Display the conflict members.
 _NEOS_LP_CPLEX_XML = """\
@@ -127,8 +129,7 @@ _NEOS_LP_CPLEX_XML = """\
 {lp_content}
 ]]></LP>
 <post><![CDATA[
-set preprocessing presolve n
-optimize
+{presolve_cmd}optimize
 tools conflict
 display conflict all
 ]]></post>
@@ -154,6 +155,18 @@ class _TimeoutTransport(xmlrpc.client.SafeTransport):
         return conn
 
 
+def _cplex_presolve_cmd(presolve: bool) -> str:
+    """CPLEX command disabling presolve (``--no-presolve``), else empty."""
+    return "" if presolve else "set preprocessing presolve n\n"
+
+
+NEOS_REQUEST_TIMEOUT = 120
+"""Socket timeout (s) of one NEOS XML-RPC request.
+
+Administrative network timeout, independent of the solver budget
+(``--timeout``), which bounds the wait for the NEOS job instead."""
+
+
 class NeosClient:
     """
     Client for the NEOS optimization server XML-RPC API.
@@ -162,14 +175,26 @@ class NeosClient:
     See https://neos-server.org/neos/xml-rpc.html for the API reference.
     """
 
-    def __init__(self, url: str = _NEOS_DEFAULT_URL, timeout: int = 10) -> None:
+    def __init__(
+        self,
+        url: str = _NEOS_DEFAULT_URL,
+        timeout: int = 10,
+        request_timeout: Optional[int] = None,
+    ) -> None:
+        """Create a client.
+
+        *timeout* bounds the wait for a submitted job (the solve);
+        *request_timeout* is the socket timeout of each XML-RPC request
+        (defaults to *timeout* when not given).
+        """
         self.url = url
         self.timeout = timeout
+        self.request_timeout = timeout if request_timeout is None else request_timeout
         self._proxy: Optional[xmlrpc.client.ServerProxy] = None
 
     def _get_proxy(self) -> xmlrpc.client.ServerProxy:
         if self._proxy is None:
-            transport = _TimeoutTransport(timeout=self.timeout)
+            transport = _TimeoutTransport(timeout=self.request_timeout)
             self._proxy = xmlrpc.client.ServerProxy(self.url, transport=transport)
         return self._proxy
 
@@ -187,7 +212,7 @@ class NeosClient:
             return False
 
     def submit_lp(
-        self, lp_path: Path, email: str, version: str = ""
+        self, lp_path: Path, email: str, version: str = "", presolve: bool = True
     ) -> tuple[Optional[int], Optional[str]]:
         """
         Submit an LP file to NEOS for CPLEX conflict analysis.
@@ -201,6 +226,7 @@ class NeosClient:
             email=email,
             lp_content=lp_content,
             version=version,
+            presolve_cmd=_cplex_presolve_cmd(presolve),
         )
         try:
             proxy = self._get_proxy()
@@ -256,11 +282,16 @@ class NeosClient:
 
         return (
             False,
-            f"Timed out waiting for NEOS job {job_number} after {self.timeout}s.",
+            timeout_message("NEOS (CPLEX)", self.timeout) + f" (NEOS job {job_number})",
         )
 
     def submit_and_wait(
-        self, lp_path: Path, email: str, poll_interval: float = 5.0, version: str = ""
+        self,
+        lp_path: Path,
+        email: str,
+        poll_interval: float = 5.0,
+        version: str = "",
+        presolve: bool = True,
     ) -> tuple[bool, str]:
         """Submit an LP to NEOS and wait for the conflict-analysis result."""
         if not self.ping():
@@ -294,7 +325,9 @@ class NeosClient:
             return False, "\n".join(diag_parts)
 
         print(f"  Submitting to NEOS ({self.url}) …")
-        job_number, password_or_err = self.submit_lp(lp_path, email, version=version)
+        job_number, password_or_err = self.submit_lp(
+            lp_path, email, version=version, presolve=presolve
+        )
         if job_number is None:
             return False, str(password_or_err)
 

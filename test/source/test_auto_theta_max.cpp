@@ -76,12 +76,16 @@ struct ThetaResult
 };
 
 [[nodiscard]] auto solve_two_bus(std::optional<double> scale_theta,
-                                 std::optional<double> theta_max) -> ThetaResult
+                                 std::optional<double> theta_max,
+                                 bool auto_scale = true) -> ThetaResult
 {
   auto planning =
       daw::json::from_json<Planning>(two_bus_json, StrictParsePolicy);
   planning.options.model_options.scale_theta = scale_theta;
   planning.options.model_options.theta_max = theta_max;
+  if (!auto_scale) {
+    planning.options.model_options.auto_scale = false;
+  }
 
   PlanningLP planning_lp(std::move(planning));
   const double resolved_theta_max = planning_lp.options().theta_max();
@@ -138,5 +142,23 @@ TEST_CASE("auto theta_max is computed even with scale_theta pinned")  // NOLINT
     CHECK(r.theta_max == doctest::Approx(3.0));
     CHECK(r.obj
           == doctest::Approx((30.0 * 10.0) + (70.0 * 1000.0)).epsilon(1e-6));
+  }
+}
+
+TEST_CASE("auto theta_max is derived under auto_scale = false")  // NOLINT
+{
+  // `--no-scale` keeps the coefficients in physical units (no
+  // scale_theta) but the angle bound is still Σ tmax·x, so node_angle
+  // does not cap the line at 2π / 0.1 = 62.8 MW.
+  const auto r =
+      solve_two_bus(std::nullopt, std::nullopt, /*auto_scale=*/false);
+  CHECK(r.scale_theta == doctest::Approx(1.0));
+  CHECK(r.theta_max == doctest::Approx(10.0));
+  CHECK(r.obj == doctest::Approx(100.0 * 10.0).epsilon(1e-6));
+
+  SUBCASE("an explicit theta_max still wins")
+  {
+    const auto e = solve_two_bus(std::nullopt, 3.0, /*auto_scale=*/false);
+    CHECK(e.theta_max == doctest::Approx(3.0));
   }
 }

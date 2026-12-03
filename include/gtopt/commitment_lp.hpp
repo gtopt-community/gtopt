@@ -26,6 +26,7 @@
 #include <vector>
 
 #include <gtopt/commitment.hpp>
+#include <gtopt/demand_lp.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/schedule.hpp>
 
@@ -83,9 +84,25 @@ public:
     return self.object();
   }
 
+  /// FK of the gated Generator.  Only meaningful when
+  /// `targets_generator()`; consumers that pair commitments with
+  /// generators must skip the other targets first.
   [[nodiscard]] constexpr auto generator_sid() const noexcept
   {
     return GeneratorLPSId {commitment().generator};
+  }
+
+  /// True when this commitment gates a Generator (false: a Demand, e.g.
+  /// a battery charge mode).
+  [[nodiscard]] constexpr bool targets_generator() const noexcept
+  {
+    return !targets_demand_;
+  }
+
+  /// Index of the gated Demand (only with `!targets_generator()`).
+  [[nodiscard]] constexpr auto demand_index() const noexcept
+  {
+    return demand_index_;
   }
 
   /// Tolerant lookup of the per-block status (u) columns for a given
@@ -192,6 +209,11 @@ public:
 private:
   /// `options.output_usage_metrics` streams (see `add_to_output`).
   void add_usage_to_output(OutputContext& out) const;
+  /// Gated dispatch column (generation or served load) of a block.
+  [[nodiscard]] std::optional<ColIndex> gated_col(const SystemContext& sc,
+                                                  const ScenarioLP& scenario,
+                                                  const StageLP& stage,
+                                                  BlockUid buid) const;
   void add_wear_to_output(OutputContext& out) const;
   /// Endpoints of one block's operation wear terms.
   struct WearBlock
@@ -217,7 +239,9 @@ private:
                           BIndexHolder<double>& wear_b,
                           BIndexHolder<double>& wear_pmin) const;
 
-  ElementIndex<GeneratorLP> generator_index_;
+  bool targets_demand_ {false};
+  ElementIndex<GeneratorLP> generator_index_;  ///< unset for a Demand target
+  ElementIndex<DemandLP> demand_index_;  ///< unset for a Generator target
   /// Per-(stage, block) startup / shutdown costs applied to the v / w
   /// columns in the objective.  Back-compat: a scalar or per-stage JSON
   /// value broadcasts to every block, reproducing the legacy per-stage

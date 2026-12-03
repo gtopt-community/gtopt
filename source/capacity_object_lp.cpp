@@ -11,6 +11,9 @@
  * and output generation.
  */
 
+#include <algorithm>
+#include <limits>
+
 #include <gtopt/capacity_object_lp.hpp>
 #include <gtopt/capital_recovery.hpp>
 #include <gtopt/output_context.hpp>
@@ -73,7 +76,23 @@ bool CapacityObjectBase::add_to_lp(SystemContext& sc,
   const auto stage_expcap = m_expcap_.at(stage_uid).value_or(0.0);
   const auto stage_expmod = m_expmod_.at(stage_uid).value_or(0.0);
   const auto stage_maxexpcap = stage_expcap * stage_expmod;
-  const auto stage_capacity = capacity_at(stage);
+  // An unset `capacity` means "unbounded" for a fixed element.  On an
+  // element MARKED for expansion (expcap·expmod > 0 in any stage) it
+  // means no fixed capacity: what the element has is only what its
+  // expansion builds (capainst = expcap·expmod, ≤ capmax), so the base
+  // is 0 in every stage — before the first expansion stage too, where
+  // the element has nothing yet (`capacity_and_col` reports 0 there).
+  // An unbounded base would put the capainst lower bound at +inf.
+  m_expansion_marked_ =
+      std::ranges::any_of(sc.simulation().stages(),
+                          [&](const auto& s)
+                          {
+                            return m_expcap_.at(s.uid()).value_or(0.0)
+                                * m_expmod_.at(s.uid()).value_or(0.0)
+                                > 0.0;
+                          });
+  const auto stage_capacity = capacity_at(
+      stage, m_expansion_marked_ ? 0.0 : std::numeric_limits<double>::max());
   const auto stage_capmax =
       m_capmax_.at(stage_uid).value_or(stage_maxexpcap + stage_capacity);
 
@@ -233,8 +252,8 @@ bool CapacityObjectBase::add_to_lp(SystemContext& sc,
     // add_ampl_variable call below).  Domain is Integer when the user
     // asked for integer expansion AND the phase is not continuous-
     // relaxed; otherwise Relaxed.
-    const auto expmod_is_integer = m_integer_expmod_
-        && !sc.simulation().phases()[stage.phase_index()].is_continuous();
+    const auto expmod_is_integer =
+        m_integer_expmod_ && !sc.simulation().phase_is_continuous(stage);
     const auto expmod_domain =
         expmod_is_integer ? IntegerDomain::Integer : IntegerDomain::Relaxed;
     const auto expmod_col = expmod_cols[stage.uid()] =

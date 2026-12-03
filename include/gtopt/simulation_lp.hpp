@@ -572,6 +572,28 @@ public:
         : std::nullopt;
   }
 
+  /// Whether the phase that owns @p stage is continuous (integers relaxed).
+  ///
+  /// Resolves the phase from the stage's own `phase_index()` (set on the
+  /// per-phase StageLP copies) and falls back to the uid lookup for a
+  /// flat-array StageLP (whose `phase_index()` is `unknown_index`); never
+  /// indexes `phases()` with an unknown / out-of-range index.  A stage
+  /// that no phase owns is treated as NOT continuous (integers stay
+  /// integer), the conservative reading.
+  template<typename StageT>
+  [[nodiscard]] constexpr bool phase_is_continuous(
+      const StageT& stage) const noexcept
+  {
+    auto pidx = stage.phase_index();
+    if (pidx == PhaseIndex {unknown_index}) {
+      pidx = phase_of(stage.uid()).value_or(PhaseIndex {unknown_index});
+    }
+    if (pidx.value_of() < 0 || to_size(pidx) >= m_phase_array_.size()) {
+      return false;
+    }
+    return m_phase_array_[pidx].is_continuous();
+  }
+
   /// Look up the unique LP that owns the `(scenario, stage)` tuple.
   /// Returns `nullopt` if either uid is unknown.
   [[nodiscard]] std::optional<std::pair<SceneIndex, PhaseIndex>> owning_lp_of(
@@ -1129,6 +1151,14 @@ public:
       }
     }
     return {};
+  }
+
+  /// The whole (snake_case class, name) → uid registry, for callers that
+  /// need many reverse lookups at once (cut fingerprints): one pass over
+  /// it instead of one `lookup_ampl_element_name` scan per element.
+  [[nodiscard]] const auto& ampl_element_names() const noexcept
+  {
+    return m_ampl_element_names_;
   }
 
   /// Collect up to @p max_names registered element names for @p class_name,

@@ -46,6 +46,56 @@ DEFAULTS: dict[str, Any] = {
         "default_life": 25,
         # straight-line depreciation life (null = economic life)
         "depreciation_life": None,
+        # after-tax view (off by default: the headline stays pre-tax).
+        # Chile: impuesto de primera categoría 27 % [sii_27]; tax
+        # depreciation straight line over the SII normal life (``life``,
+        # else the technology's tax_life, else the economic life) or
+        # "accelerated" = life // 3 (LIR art. 31 N°5) [sii_vidas_utiles,
+        # lir]; tax losses carried forward without time limit (LIR art.
+        # 31 N°3) [lir]; loss_offset_limit caps the yearly use (1 = none);
+        # losses "lost" / "group_relief" are the alternatives;
+        # wacc_after_tax null = pre-tax WACC x (1 - rate) [assumption]
+        "tax": {
+            "enabled": False,
+            "rate": 0.27,
+            "depreciation": "straight_line",
+            "life": None,
+            "losses": "carry_forward",
+            "loss_offset_limit": 1.0,
+            "wacc_after_tax": None,
+        },
+        # project-finance debt (off by default): share of the overnight
+        # capex, tenor [y], rate, repayment annuity / linear / sculpted
+        # (target_dscr sizes a sculpted loan); cost_of_equity discounts
+        # the equity flows (null = equity IRR only) [assumption: every
+        # value is a placeholder to be set per project]
+        "debt": {
+            "enabled": False,
+            "share": 0.6,
+            "tenor": 15,
+            "rate": 0.06,
+            "repayment": "annuity",
+            "target_dscr": None,
+            "cost_of_equity": None,
+        },
+        # lifecycle (off / zero by default).  degradation: capacity fade
+        # %/yr with augmentation none / top_up (back to top_up_to when
+        # below top_up_threshold) / schedule {year: fraction}; cost =
+        # fraction x energy capex x cost_factor [assumption: placeholder
+        # values, set from the supplier warranty curve]; overhauls {year:
+        # fraction of capex}; decommissioning_pct_capex paid in the last
+        # year
+        "degradation": {
+            "enabled": False,
+            "fade_pct_year": 0.02,
+            "augmentation": "none",
+            "top_up_threshold": 0.8,
+            "top_up_to": 1.0,
+            "schedule": {},
+            "cost_factor": 1.0,
+        },
+        "overhauls": {},
+        "decommissioning_pct_capex": 0.0,
         # capex trajectory: case capex is the base-year price; a project
         # commissioned in cod_year pays capex x I(cod)/I(base) (NREL ATB
         # 2024 index; capex_trajectory.py) [nrel_atb_2024]
@@ -90,6 +140,9 @@ DEFAULTS: dict[str, Any] = {
             # replacement cost of an existing unit (--existing) [cne_ictga]
             "capex_usd_kw": 732,
             "insurance_pct_capex": 0.0025,
+            # SII normal tax life: generation equipment 10 y
+            # [sii_vidas_utiles]
+            "tax_life": 10,
         },
         "wind": {
             "emission_rate": 0.0,
@@ -97,6 +150,7 @@ DEFAULTS: dict[str, Any] = {
             "capex_range": [1380, 2326],
             "capex_usd_kw": 1433,
             "insurance_pct_capex": 0.0025,
+            "tax_life": 10,
         },
         "bess": {
             "emission_rate": 0.0,
@@ -108,27 +162,49 @@ DEFAULTS: dict[str, Any] = {
             # extended performance warranty / augmentation reserve [assumption;
             # cf. nrel_atb_bess 2.5 % all-in FOM, pnnl_storage_2022]
             "warranty_pct_capex": 0.005,
+            "tax_life": 10,
         },
         "ccgt": {
             "emission_rate": 0.39,
             "life": 30,
             "capex_range": [1144, 1213],
             "capex_usd_kw": 1144,
+            "tax_life": 10,
         },
         "ocgt": {
             "emission_rate": 0.56,
             "life": 25,
             "capex_range": [545, 1084],
             "capex_usd_kw": 860,
+            "tax_life": 10,
         },
-        "diesel": {"emission_rate": 0.78, "life": 25, "capex_range": [576, 860]},
-        "coal": {"emission_rate": 0.95, "life": 30},
-        "nuclear": {"emission_rate": 0.0, "life": 40},
-        "hydro": {"emission_rate": 0.0, "life": 50, "insurance_pct_capex": 0.0025},
-        "geothermal": {"emission_rate": 0.0, "life": 30},
-        "csp": {"emission_rate": 0.0, "life": 30},
-        "thermal": {"emission_rate": 0.0},
-        "line": {"emission_rate": 0.0, "life": 40, "insurance_pct_capex": 0.001},
+        "diesel": {
+            "emission_rate": 0.78,
+            "life": 25,
+            "capex_range": [576, 860],
+            "tax_life": 10,
+        },
+        "coal": {"emission_rate": 0.95, "life": 30, "tax_life": 10},
+        "nuclear": {"emission_rate": 0.0, "life": 40, "tax_life": 10},
+        # civil works 18-50 y (dams 50, tunnels / penstocks 20, canals 18)
+        # + generation equipment 10 y: a 20-y blend [sii_vidas_utiles;
+        # blend is an assumption]
+        "hydro": {
+            "emission_rate": 0.0,
+            "life": 50,
+            "insurance_pct_capex": 0.0025,
+            "tax_life": 20,
+        },
+        "geothermal": {"emission_rate": 0.0, "life": 30, "tax_life": 10},
+        "csp": {"emission_rate": 0.0, "life": 30, "tax_life": 10},
+        "thermal": {"emission_rate": 0.0, "tax_life": 10},
+        # transmission lines and cables 20 y [sii_vidas_utiles]
+        "line": {
+            "emission_rate": 0.0,
+            "life": 40,
+            "insurance_pct_capex": 0.001,
+            "tax_life": 20,
+        },
     },
     # element ``type`` field (plp2gtopt and other converters set it) ->
     # technology; unlisted types fall back to the name hints
@@ -296,6 +372,26 @@ DEFAULTS: dict[str, Any] = {
             # charged on the PPA share of the output (0 = merchant)
             "withdrawal_charges_usd_mwh": 3.70,
             "ppa_withdrawal_share": 0.0,
+            # supply contract cash flow (off by default).  Licitación
+            # 2025/01 awarded 64.499 US$/MWh (70 % Henry Hub, 30 % US CPI
+            # indexation; 2027-2030) [cne_lic_2025_01]; the regulated
+            # contract bills the distributor's actual consumption
+            # (profile "load") and capacity at the node capacity price
+            # indexed by US CPI ("node") [cne_bases_2025_01 §3.7, Anexo 9].
+            # indexation_pct: yearly escalator of the contract prices; in
+            # this real-terms model US-CPI indexation is 0
+            "supply_contract": {
+                "enabled": False,
+                "energy_price_usd_mwh": 64.499,
+                "capacity_price_usd_kw_month": None,
+                "profile": "load",
+                "share": None,
+                "volume_mwh_year": None,
+                "contract_mw": None,
+                "contract_peak_mw": None,
+                "years": None,
+                "indexation_pct": 0.0,
+            },
             # CEN payment guarantee, DS 125 art. 156-157 (DS 32/2025) and
             # NT Coordinación y Operación art. 3-64..3-69 [cen_guarantee]:
             # 3 months of energy + capacity balance deficit; fee of the
@@ -476,8 +572,30 @@ DEFAULTS: dict[str, Any] = {
             "url": "https://www.sii.cl/preguntas_frecuentes/declaracion_renta/"
             "001_140_8809.htm",
             "date": "2026-03-25",
-            "note": "corporate income tax 27 % (only used to gross up the "
-            "after-tax regulated transmission rate)",
+            "note": "corporate income tax 27 % (gross-up of the after-tax"
+            " regulated transmission rate; finance.tax when enabled)",
+        },
+        "sii_vidas_utiles": {
+            "url": "https://www.sii.cl/documentos/resoluciones/2002/reso43.htm",
+            "date": "2002-12-26 (in force 2003-01-01)",
+            "note": "SII Res. Ex. 43/2002 tax-life table: generation equipment"
+            " 10 y (accelerated 3); transmission lines 20 (6); dams 50 (16);"
+            " tunnels / penstocks 20 (6); accelerated = 1/3 of the normal life",
+        },
+        "lir": {
+            "url": "https://www.bcn.cl/leychile/navegar?idNorma=6368",
+            "date": "2026 (consolidated text)",
+            "note": "DL 824 Ley sobre Impuesto a la Renta: art. 31 N°3 tax"
+            " losses deducted in later years; art. 31 N°5 accelerated"
+            " depreciation = 1/3 of the normal life, decimals dropped",
+        },
+        "cne_lic_2025_01": {
+            "url": "https://www.cne.cl/prensa/prensa-2025/12-diciembre-2025/"
+            "cne-adjudica-licitacion-de-suministro-2025-01-con-alta-"
+            "participacion-y-oferta-economicamente-mas-conveniente/",
+            "date": "2025-12-11",
+            "note": "Licitación 2025/01 awarded 64.499 US$/MWh, indexed 70 %"
+            " Henry Hub / 30 % CPI, 3,360 GWh/yr from 2027 for 4 years",
         },
         "seia_sample": {
             "url": "https://seia.sea.gob.cl",

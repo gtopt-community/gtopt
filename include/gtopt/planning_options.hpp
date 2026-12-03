@@ -38,10 +38,13 @@
 
 #include <gtopt/cascade_options.hpp>
 #include <gtopt/gas_options.hpp>
+#include <gtopt/integrity_options.hpp>
 #include <gtopt/lp_matrix_options.hpp>
 #include <gtopt/model_options.hpp>
 #include <gtopt/monolithic_options.hpp>
 #include <gtopt/planning_enums.hpp>
+#include <gtopt/reserve_market_options.hpp>
+#include <gtopt/resource_limits.hpp>
 #include <gtopt/sanity_options.hpp>
 #include <gtopt/sddp_options.hpp>
 #include <gtopt/solver_options.hpp>
@@ -256,11 +259,13 @@ struct PlanningOptions
   // ── LP build options (grouped sub-object) ──────────────────────────────
   /** @brief LP matrix assembly configuration (epsilon, naming, stats, etc.)
    *
-   * Exposes the full @c LpMatrixOptions struct as a JSON sub-object so that
-   * users can set LP assembly parameters directly in the planning JSON:
+   * Exposes the user-facing @c LpMatrixOptions fields as a JSON
+   * sub-object (`json_lp_matrix_options.hpp`; docs/planning-options.md
+   * lists them).  The coefficient epsilons (`eps`, `stats_eps`) and the
+   * name flags are internal and have no JSON key:
    *
    * ```json
-   * { "options": { "lp_matrix_options": { "eps": 1e-10,
+   * { "options": { "lp_matrix_options": { "equilibration_method": "ruiz",
    *                                      "compute_stats": true } } }
    * ```
    */
@@ -269,6 +274,10 @@ struct PlanningOptions
   /// Network-level gas properties of the gas-network elements
   /// (``options.gas_options``).
   GasOptions gas_options {};
+
+  /// Market-wide engine options of the reserve auctions
+  /// (``options.reserve_market_options``).
+  ReserveMarketOptions reserve_market_options {};
 
   // ── Data-quality (sanity) warnings ─────────────────────────────────────────
   /** @brief Thresholds of the model-sanity warnings emitted by
@@ -281,6 +290,28 @@ struct PlanningOptions
    * ```
    */
   SanityOptions sanity_options {};
+
+  // ── Resource limits ─────────────────────────────────────────────────────
+  /** @brief Opt-in size limits for services running untrusted cases
+   * (simulation size, per-LP rows / columns / non-zeros, input file
+   * size).  All unset by default = unlimited.  See resource_limits.hpp.
+   *
+   * ```json
+   * { "options": { "resource_limits": { "max_lp_rows": 5000000 } } }
+   * ```
+   */
+  ResourceLimits resource_limits {};
+
+  // ── Run integrity (manifest, fingerprint level, deterministic) ─────────────
+  /** @brief Opt-in integrity records: the per-run input manifest
+   * (`gtopt_manifest.json`), the LP fingerprint level and the
+   * deterministic re-run mode.  See docs/design/integrity.md.
+   *
+   * @code{.json}
+   * { "options": { "integrity_options": { "manifest": true } } }
+   * @endcode
+   */
+  IntegrityOptions integrity_options {};
 
   // ── Variable scaling ──────────────────────────────────────────────────────
   /** @brief Per-class/variable LP scale overrides.
@@ -386,9 +417,12 @@ struct PlanningOptions
     // Merge LP build options
     lp_matrix_options.merge(opts.lp_matrix_options);
     gas_options.merge(opts.gas_options);
+    reserve_market_options.merge(opts.reserve_market_options);
 
     // Merge sanity-check thresholds
     sanity_options.merge(opts.sanity_options);
+    resource_limits.merge(opts.resource_limits);
+    integrity_options.merge(opts.integrity_options);
 
     // Merge constraint mode
     merge_opt(constraint_mode, opts.constraint_mode);

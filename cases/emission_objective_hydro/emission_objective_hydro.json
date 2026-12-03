@@ -1,0 +1,155 @@
+{
+  "options": {
+    "output_format": "csv",
+    "model_options": {
+      "use_single_bus": true,
+      "scale_objective": 1,
+      "demand_fail_cost": 1000,
+      "objective_mode": "emissions"
+    },
+    "output_compression": "uncompressed"
+  },
+  "simulation": {
+    "annual_discount_rate": 0.0,
+    "block_array": [
+      {
+        "uid": 1,
+        "duration": 1
+      },
+      {
+        "uid": 2,
+        "duration": 1
+      }
+    ],
+    "stage_array": [
+      {
+        "uid": 1,
+        "first_block": 0,
+        "count_block": 2
+      }
+    ],
+    "scenario_array": [
+      {
+        "uid": 1,
+        "probability_factor": 1
+      }
+    ]
+  },
+  "system": {
+    "name": "emission_objective_hydro",
+    "bus_array": [
+      {
+        "uid": 1,
+        "name": "b1"
+      }
+    ],
+    "junction_array": [
+      {
+        "uid": 1,
+        "name": "j_top"
+      },
+      {
+        "uid": 2,
+        "name": "j_bot",
+        "drain": true
+      }
+    ],
+    "waterway_array": [
+      {
+        "uid": 1,
+        "name": "ww_turb",
+        "junction_a": 1,
+        "junction_b": 2,
+        "fmin": 0,
+        "fmax": 100
+      },
+      {
+        "uid": 2,
+        "name": "ww_spill",
+        "junction_a": 1,
+        "junction_b": 2,
+        "fmin": 0,
+        "fmax": 10000
+      }
+    ],
+    "reservoir_array": [
+      {
+        "uid": 1,
+        "name": "rsv",
+        "junction": 1,
+        "capacity": 8,
+        "emin": 0,
+        "emax": 8,
+        "eini": 0,
+        "flow_conversion_rate": 3.6
+      }
+    ],
+    "flow_array": [
+      {
+        "uid": 1,
+        "name": "rain",
+        "direction": 1,
+        "junction": 1,
+        "discharge": 4
+      }
+    ],
+    "generator_array": [
+      {
+        "uid": 1,
+        "name": "g_hydro",
+        "bus": 1,
+        "gcost": 0,
+        "capacity": 100
+      },
+      {
+        "uid": 2,
+        "name": "g_thermal",
+        "bus": 1,
+        "gcost": 5,
+        "capacity": 100
+      }
+    ],
+    "turbine_array": [
+      {
+        "uid": 1,
+        "name": "t",
+        "waterway": 1,
+        "generator": 1,
+        "production_factor": 1
+      }
+    ],
+    "demand_array": [
+      {
+        "uid": 1,
+        "name": "d",
+        "bus": 1,
+        "capacity": 6,
+        "fcost": 4.286
+      }
+    ],
+    "emission_array": [
+      {
+        "uid": 1,
+        "name": "co2"
+      }
+    ],
+    "emission_zone_array": [
+      {
+        "uid": 1,
+        "name": "z",
+        "emission": "co2",
+        "price": 35
+      }
+    ],
+    "emission_source_array": [
+      {
+        "uid": 1,
+        "name": "thermal_co2",
+        "generator": "g_thermal",
+        "zone": "z",
+        "emission": "co2",
+        "rate": 0.5
+      }
+    ]
+  }
+}

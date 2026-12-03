@@ -131,6 +131,17 @@ public:
   [[nodiscard]] bool is_continuous(int index) const override;
   [[nodiscard]] bool is_integer(int index) const override;
   int relax_all_integers() override;
+  /// Re-imposes integrality AND re-adds the SOS2 sets that
+  /// `relax_all_integers` dropped (Gurobi treats any model with an SOS
+  /// constraint as a MIP, so the fixed-LP dual-recovery re-solve must run
+  /// without them — mirrors CPLEX's CPXchgprobtype(LP) SOS drop/restore).
+  int restore_integers(std::span<const int> integer_cols) override;
+
+  // ---- SOS constraints ----
+  /// Native `GRBaddsos` with `GRB_SOS_TYPE2` and weights `1, 2, …, N`
+  /// (geometric breakpoint order).  See `SolverBackend::add_sos2`.
+  void add_sos2(std::span<const int> columns) override;
+  [[nodiscard]] bool supports_sos2() const noexcept override { return true; }
 
   // ---- solution access ----
   [[nodiscard]] const double* col_lower() const override;
@@ -196,6 +207,7 @@ public:
   [[nodiscard]] int get_threads() const override;
   [[nodiscard]] bool get_presolve() const override;
   [[nodiscard]] int get_log_level() const override;
+  [[nodiscard]] std::optional<double> get_mip_gap_abs() const override;
 
   // ---- diagnostics ----
   [[nodiscard]] std::optional<double> get_kappa() const override;
@@ -294,6 +306,16 @@ private:
   /// `set_obj_offset` → `GRB_DBL_ATTR_OBJCON`; re-applied in load_problem and
   /// carried by `GRBcopymodeltoenv` in clone().
   double m_obj_offset_ {0.0};
+
+  /// Every SOS2 set declared via `add_sos2`, in declaration order (the
+  /// native SOS index of set `k` is `k`).  Cleared by `load_problem`;
+  /// copied by `clone()` (GRBcopymodeltoenv copies the native sets).
+  std::vector<std::vector<int>> m_sos2_sets_;
+  /// True while `relax_all_integers` has deleted the native SOS sets;
+  /// `restore_integers` re-adds them from `m_sos2_sets_`.
+  bool m_sos_relaxed_ {false};
+  /// Push `m_sos2_sets_[first..]` to the native model (one GRBaddsos).
+  void add_native_sos2_(std::size_t first);
 
   /// Snapshot of Gurobi numerical parameters captured by
   /// engage_robust_solve().

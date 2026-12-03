@@ -47,6 +47,18 @@ _PLP_BASE_TYPE: dict[str, str] = {
     "falla": "curtailment",
 }
 
+
+def is_hydro_plp_type(plp_type: str) -> bool:
+    """True for the PLP hydro central types (``embalse``/``serie``/``pasada``).
+
+    Classification by the SOURCE type only (no name heuristics): it
+    decides whether a central's ``Pmin`` is a hydro downstream /
+    ecological minimum flow (kept) or a thermal floor (see
+    :mod:`plp2gtopt.pmin_policy`).
+    """
+    return _PLP_BASE_TYPE.get(str(plp_type).lower(), "").startswith("hydro")
+
+
 # ---------------------------------------------------------------------------
 # Name-based keyword patterns (case-insensitive)
 #
@@ -100,6 +112,62 @@ _NAME_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# Fuel tokens in CEN/PLP unit names
+#
+# CEN names a thermal unit ``<PLANT>-<CONFIG>_<FUEL>[_<TRANCHE>]``:
+# ``NEHUENCO_1-FA_GN_C`` (natural gas, tranche C), ``…-TG+TV_GNL_A`` (LNG),
+# ``…-TG+TV_DIE`` (diesel).  The fuel is a whole ``_`` / ``-`` / space
+# separated token, which the substring patterns above cannot see (``GN``
+# is too short to match as a substring).  A token match is authoritative
+# for a ``termica`` unit: it names the fuel it burns.
+# ---------------------------------------------------------------------------
+
+_FUEL_TOKEN_TECH: dict[str, str] = {
+    "GN": "gas",
+    "GNL": "gas",
+    "DIE": "diesel",
+    "DIESEL": "diesel",
+    "FO": "diesel",  # fuel oil: liquid fossil, grouped with diesel (TFO)
+    "FO6": "diesel",
+    "IFO": "diesel",
+    "HFO": "diesel",
+    "CARBON": "coal",
+}
+
+#: Fossil tokens with no dedicated technology (they stay ``thermal``) but
+#: that still prove the unit burns fuel.
+_FOSSIL_ONLY_TOKENS: frozenset[str] = frozenset({"GLP", "PETCOKE"})
+
+_TOKEN_SPLIT = re.compile(r"[_\-\s+]+")
+
+
+def _name_tokens(central_name: str) -> list[str]:
+    """Upper-case tokens of ``central_name`` split on ``_``, ``-``, ``+``, space."""
+    return [t for t in _TOKEN_SPLIT.split(central_name.upper()) if t]
+
+
+def fuel_token_technology(central_name: str) -> str | None:
+    """Technology named by a fuel token of ``central_name`` (last one wins).
+
+    Returns ``"gas"`` / ``"diesel"`` / ``"coal"`` for a recognised fuel
+    token, ``None`` when the name carries none.
+    """
+    for tok in reversed(_name_tokens(central_name)):
+        tech = _FUEL_TOKEN_TECH.get(tok)
+        if tech is not None:
+            return tech
+    return None
+
+
+def has_fossil_fuel_token(central_name: str) -> bool:
+    """True when ``central_name`` carries a fossil-fuel token (GN, DIE, ...)."""
+    return any(
+        tok in _FUEL_TOKEN_TECH or tok in _FOSSIL_ONLY_TOKENS
+        for tok in _name_tokens(central_name)
+    )
+
+
 _SUSPECT_TYPES = frozenset({"solar", "wind"})
 
 
@@ -132,8 +200,10 @@ def detect_technology(
     Resolution order:
     1. Explicit override (if ``central_name`` is in *overrides*).
     2. ``centipo.csv`` overrides (loaded into *overrides* by the caller).
-    3. Name-based keyword detection (if *auto_detect* is True).
-    4. PLP base-type mapping.
+    3. Fuel token of a ``termica`` name (``_GN_``, ``_GNL_``, ``_DIE``, …)
+       if *auto_detect* is True.
+    4. Name-based keyword detection (if *auto_detect* is True).
+    5. PLP base-type mapping.
 
     Args:
         plp_type: PLP type string (e.g. "termica", "pasada").
@@ -150,13 +220,19 @@ def detect_technology(
     if overrides and central_name in overrides:
         return overrides[central_name]
 
-    # 2. Name-based detection (only for ambiguous PLP types)
+    # 2. Fuel token of a thermal unit name (``…_GN_C``, ``…_DIE``)
+    if auto_detect and plp_type == "termica":
+        fuel_tech = fuel_token_technology(central_name)
+        if fuel_tech is not None:
+            return fuel_tech
+
+    # 3. Name-based detection (only for ambiguous PLP types)
     if auto_detect and plp_type in ("termica", "pasada"):
         for pattern, tech in _NAME_PATTERNS:
             if pattern.search(central_name):
                 return tech
 
-    # 3. PLP base type
+    # 4. PLP base type
     return _PLP_BASE_TYPE.get(plp_type, plp_type)
 
 

@@ -22,6 +22,12 @@ inputs:
   c-compiler:
     description: C compiler used to build HiGHS
     default: 'gcc-14'
+  commit:
+    description: >
+      Commit the release tag must point to (supply-chain pin: a moved tag
+      fails the build).  Empty = the built-in table below; a version that
+      is not in the table needs it.
+    default: ''
 
 outputs:
   prefix:
@@ -51,14 +57,31 @@ runs:
       shell: bash
       env:
         HIGHS_TAG: v${{ inputs.version }}
+        HIGHS_COMMIT: ${{ inputs.commit }}
         PREFIX: ${{ steps.vars.outputs.prefix }}
         CC: ${{ inputs.c-compiler }}
         CXX: ${{ inputs.compiler }}
       run: |
         set -euo pipefail
+        # Tags can move: every release used here is pinned to its commit.
+        if [ -z "$HIGHS_COMMIT" ]; then
+          case "$HIGHS_TAG" in
+            v1.16.0) HIGHS_COMMIT=f3f113d230429a8c0014b12ab0dd1a3847e58c55 ;;
+            v1.15.1) HIGHS_COMMIT=04024d701f79feb8e2f18bc3df0dffc04ef05088 ;;
+            v1.15.0) HIGHS_COMMIT=83960019015b0d5152df73110ff142f328edcfd2 ;;
+            v1.12.0) HIGHS_COMMIT=755a8e027a99a8d4ecf153a8dde4b2a767cdf384 ;;
+            *) echo "::error::no pinned commit for HiGHS $HIGHS_TAG; pass the 'commit' input"
+               exit 1 ;;
+          esac
+        fi
         src=$(mktemp -d)
         git clone -q --depth 1 --branch "$HIGHS_TAG" \
           https://github.com/ERGO-Code/HiGHS.git "$src/HiGHS"
+        got=$(git -C "$src/HiGHS" rev-parse HEAD)
+        if [ "$got" != "$HIGHS_COMMIT" ]; then
+          echo "::error::HiGHS $HIGHS_TAG is $got, pinned $HIGHS_COMMIT (tag moved?)"
+          exit 1
+        fi
         cmake -S "$src/HiGHS" -B "$src/build" -DCMAKE_BUILD_TYPE=Release \
           -DBUILD_SHARED_LIBS=ON -DFAST_BUILD=ON -DBUILD_TESTING=OFF \
           -DHIPO=ON -DBUILD_OPENBLAS=ON \

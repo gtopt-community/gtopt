@@ -12,6 +12,7 @@ A self-contained synthetic XML carries:
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,7 @@ from plexos2gtopt.entities import (
     generator_is_zero_pmax,
 )
 from plexos2gtopt.gtopt_writer import (
+    _file_penalty_param_names,
     build_user_constraint_array,
     filter_user_constraints,
     write_user_constraint_pampl,
@@ -1769,6 +1771,50 @@ def test_pampl_uc_mode_soft_forces_penalty_on_every_row(tmp_path: Path) -> None:
     assert "penalty" in text
 
 
+def _pampl_param_defs(text: str) -> list[tuple[str, str]]:
+    """Every ``param NAME = VALUE;`` definition of a ``.pampl`` text."""
+    return re.findall(r"^param\s+(\w+)\s*=\s*([^;]+);", text, flags=re.MULTILINE)
+
+
+def test_pampl_penalty_params_defined_once_across_files(tmp_path: Path) -> None:
+    """The same penalty tier in two family files must not define one
+    param twice (gtopt rejects a param an earlier PAMPL file defined, and
+    resolves ``penalty <ident>`` file-locally, so each file declares its own
+    family-prefixed name)."""
+    ucs: list[dict[str, object]] = [
+        {"name": "FORCE_ON_A", "expression": 'generator("G1").commitment == 1'},
+        {"name": "discharge_X", "expression": 'generator("G1").generation >= 1'},
+        {"name": "CPF_MinProvision", "expression": 'generator("G2").generation >= 5'},
+        {"name": "CSF_X", "expression": 'generator("G2").generation >= 2'},
+    ]
+    files, _ = write_user_constraint_pampl(
+        ucs, tmp_path, mode="soft", force_penalty=1000.0
+    )
+    assert sorted(files) == ["uc_operational.pampl", "uc_reserve.pampl"]
+    defs: list[tuple[str, str]] = []
+    for fname in files:
+        text = (tmp_path / fname).read_text()
+        file_defs = _pampl_param_defs(text)
+        defs.extend(file_defs)
+        names = {n for n, _v in file_defs}
+        # every penalty a constraint references is declared in ITS file
+        refs = set(re.findall(r"\bpenalty\s+(\w+)", text))
+        assert refs
+        assert refs <= names
+    all_names = [n for n, _v in defs]
+    assert len(all_names) == len(set(all_names))
+    assert ("operational_penalty_1000", "1000") in defs
+    assert ("reserve_penalty_1000", "1000") in defs
+
+
+def test_file_penalty_param_names_disambiguates_collisions() -> None:
+    """Two distinct values formatting to one ``{:g}`` name never share it."""
+    names = _file_penalty_param_names("reserve", [10.0, 1234567.0, 1234568.0])
+    assert len(set(names.values())) == 3
+    assert names[10.0] == "reserve_soft_floor_penalty"
+    assert names[1234568.0] == names[1234567.0] + "_2"
+
+
 def test_pampl_uc_mode_hard_keeps_rows_unpenalised(tmp_path: Path) -> None:
     ucs = _sample_ucs()
     files, remaining = write_user_constraint_pampl(ucs, tmp_path, mode="hard")
@@ -2650,8 +2696,6 @@ class TestPamplVisibleSlackAnnotations:
         text = (tmp_path / files[0]).read_text()
         # Find the constraint line — the sanitised ident is between
         # "constraint " and " penalty".
-        import re
-
         m = re.search(r"^constraint\s+(\w+)", text, re.MULTILINE)
         assert m is not None, f"no constraint header in: {text!r}"
         ident = m.group(1)

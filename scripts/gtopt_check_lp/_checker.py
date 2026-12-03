@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import _colors as _col
+from ._timeout import find_solver_timeouts
 
 # ---------------------------------------------------------------------------
 # ANSI helpers
@@ -98,6 +99,7 @@ _SOLVER_RELEVANT_PATTERNS = [
     re.compile(r"^---\s"),  # section headers
     re.compile(r"^\u250c"),  # section headers
     re.compile(r"Key infeasibility"),
+    re.compile(r"stopped by timeout"),
     re.compile(r"objective\s+value", re.IGNORECASE),
     re.compile(r"rows?\s+\d|columns?\s+\d", re.IGNORECASE),
 ]
@@ -155,8 +157,12 @@ def _format_iis_report(
     header = _header(f"IIS Analysis ({solver_name})")
 
     if not success:
-        err = f"\n{_c(_RED, 'Solver error:')} {output}"
-        return f"{header}{err}", f"{header}{err}"
+        # A timeout is not a solver failure: label it as such.
+        if find_solver_timeouts(output):
+            msg = f"\n{_c(_YELLOW, 'Solver timeout:')} {output}"
+        else:
+            msg = f"\n{_c(_RED, 'Solver error:')} {output}"
+        return f"{header}{msg}", f"{header}{msg}"
 
     # Split combined output into per-solver blocks (delimited by \u250c\u2500\u2500)
     blocks = re.split(r"(?=\n?\u250c\u2500\u2500)", output)
@@ -180,6 +186,33 @@ def _format_iis_report(
     ai_blocks = [_truncate_solver_block(b, max_lines=50) for b in blocks]
     ai_text = "\n".join([header] + ai_blocks)
     return screen_text, ai_text
+
+
+def _format_timeout_summary(timeouts: list[tuple[str, int]]) -> str:
+    """Return the final "solver timeout" summary for *timeouts*.
+
+    *timeouts* is :func:`~._timeout.find_solver_timeouts` output; the
+    summary states that the missing conflict/IIS is due to the time
+    budget, not a solver failure nor an infeasibility verdict.
+    """
+    lines = [
+        _header("Solver timeout"),
+        _c(
+            _YELLOW,
+            "  The analysis is INCOMPLETE: a solver hit the --timeout budget.",
+        ),
+    ]
+    for solver, secs in timeouts:
+        lines.append(
+            f"  \u2022 {solver} stopped by timeout after {secs} s (--timeout); "
+            "no conflict/IIS obtained."
+        )
+    longest = max(secs for _, secs in timeouts)
+    lines.append(
+        "  This is neither a solver failure nor a feasibility verdict.\n"
+        f"  Re-run with a larger --timeout (e.g. --timeout {longest * 2})."
+    )
+    return "\n".join(lines)
 
 
 def _write_report(output_file: Path, parts: list[str]) -> None:

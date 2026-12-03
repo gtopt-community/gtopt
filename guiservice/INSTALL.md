@@ -137,7 +137,11 @@ The GUI service is configured through environment variables:
 | `GTOPT_GUI_AUTH_TOKEN` | *(unset)* | The access token; when authentication is required and it is unset, a random token is generated and a login link is printed at start-up |
 | `GTOPT_GUI_SECRET_KEY` | *(random per process)* | Session-cookie signing key; set it when several worker processes serve the GUI |
 | `GTOPT_GUI_COOKIE_SECURE` | `0` | `1` marks the session cookie `Secure` (GUI served over HTTPS) |
-| `GTOPT_GUI_SERVER` | `auto` | `waitress` (production WSGI server; used by `auto` when installed) or `werkzeug` (development server) |
+| `GTOPT_GUI_SERVER` | `auto` | `waitress` (production WSGI server; used by `auto` when installed), `gunicorn` (pre-fork workers) or `werkzeug` (development server) |
+| `GTOPT_GUI_WORKERS` / `GTOPT_GUI_THREADS` | `2` / `4` | gunicorn worker processes / threads per worker |
+| `GTOPT_GUI_CSRF` | `on` | `X-GTOpt-GUI` header required on state-changing requests; `off` only on loopback |
+| `GTOPT_GUI_ALLOW_INSECURE` | `0` | `1` lets a non-loopback bind start with `GTOPT_GUI_AUTH=off` or `GTOPT_GUI_CSRF=off` (trusted authenticating proxy only) |
+| `GTOPT_GUI_JOB_KEYS_FILE` | `$XDG_STATE_HOME/gtopt/gui_job_keys.json` | Where the per-job webservice keys are kept (mode `0600`); `none` = memory only |
 | `GTOPT_GUI_LOG_FILE` | `$XDG_STATE_HOME/gtopt/guiservice.log` | Server log file (default `~/.local/state/gtopt/guiservice.log`) |
 | `GTOPT_GUI_MAX_UNCOMPRESSED_BYTES` | `2147483648` | Largest total size an uploaded ZIP (incl. `.gz`/`.zst` members) may expand to |
 | `GTOPT_GUI_MAX_ZIP_MEMBERS` | `20000` | Largest number of members of an uploaded ZIP |
@@ -182,8 +186,15 @@ The GUI will be available at `http://localhost:5001`.
 `python app.py` / `gtopt_guisrv` serve the GUI with **waitress** (a
 production WSGI server, listed in `requirements.txt`) whenever it is
 installed and debug mode is off; otherwise they fall back to the Werkzeug
-development server with a warning.  `GTOPT_GUI_SERVER=werkzeug` forces the
-development server.
+development server with a warning.  `GTOPT_GUI_SERVER=werkzeug` (or
+`gtopt_guisrv --server werkzeug`) forces the development server, which
+stays available for local work.
+
+`GTOPT_GUI_SERVER=gunicorn` (`gtopt_guisrv --server gunicorn`, after
+`pip install gunicorn`) serves with gunicorn pre-fork workers
+(`GTOPT_GUI_WORKERS`, default 2, `GTOPT_GUI_THREADS` threads each, default
+4).  The access token and the session key are resolved before the
+workers fork, so a generated login link works in every worker.
 
 Another WSGI server works too; keep it on `127.0.0.1`, set
 `GTOPT_GUI_AUTH_TOKEN` (and `GTOPT_GUI_SECRET_KEY` for several worker
@@ -472,7 +483,8 @@ The GUI service has a single shared **access token** (no user accounts).
   `Referrer-Policy: no-referrer`; API responses are `no-store`.
 - **Uploads.** Case and result ZIPs are limited in member count and in the
   total size they expand to (`GTOPT_GUI_MAX_ZIP_MEMBERS`,
-  `GTOPT_GUI_MAX_UNCOMPRESSED_BYTES`); larger uploads get `413`.
+  `GTOPT_GUI_MAX_UNCOMPRESSED_BYTES`), with the shared
+  `gtopt_shared.safe_archive` checks; larger uploads get `413`.
 - **Logs.** The server log lives in `$XDG_STATE_HOME/gtopt/guiservice.log`
   (never a shared `/tmp` file); `GET /api/logs` serves recent lines with
   tokens and keys redacted.
@@ -502,7 +514,17 @@ The GUI service has a single shared **access token** (no user accounts).
   another name (reverse proxy, LAN hostname) list it there.
 - **CSRF header.** Every non-GET/HEAD/OPTIONS request must carry
   `X-GTOpt-GUI` (the bundled UIs send it); scripted clients add
-  `-H "X-GTOpt-GUI: 1"`.
+  `-H "X-GTOpt-GUI: 1"`.  `GTOPT_GUI_CSRF=off` drops the check for a
+  loopback-only service.
+- **Non-loopback binds need authentication and CSRF.** The service refuses
+  to start on a non-loopback address with `GTOPT_GUI_AUTH=off` or
+  `GTOPT_GUI_CSRF=off`; `GTOPT_GUI_ALLOW_INSECURE=1` overrides this for a
+  trusted reverse proxy on another host that authenticates every request.
+- **Per-job webservice keys.** When the webservice issues per-job keys
+  (job-key mode, on by default for a non-loopback webservice) the GUI keeps
+  them server side in `GTOPT_GUI_JOB_KEYS_FILE` (mode `0600`) and sends
+  them in `X-GTOpt-Job-Key`; the browser never sees them, and the job list
+  shows only the jobs this GUI submitted.
 - **Webservice API token.** When `GTOPT_WEBSERVICE_API_TOKEN` is set, the GUI
   forwards it to the webservice as `Authorization: Bearer <token>`.
 - **`POST /api/shutdown`** is accepted either with the secret configured in

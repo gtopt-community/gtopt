@@ -1,12 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
-"""Integration test against the prebuilt IEEE 14b benchmark — a
+"""Integration test on the IEEE 14b benchmark (solved by
+the ``solved_case`` fixture) — a
 deliberately-congested case (line saturations confirmed by the
 master plan §3.2 grep on flowp_cost)."""
 
 from __future__ import annotations
-
-import os
-from pathlib import Path
 
 import pytest
 
@@ -15,26 +13,13 @@ from gtopt_marginal_units.consumer import MarginalUnitDataset
 from gtopt_marginal_units.main import cli
 
 
-# Prebuilt e2e outputs from the gtopt integration suite; override the
-# location with GTOPT_TEST_OUTPUT_DIR=<build>/integration_test/test_output.
-_OUTPUT_ROOT = Path(
-    os.environ.get(
-        "GTOPT_TEST_OUTPUT_DIR",
-        Path(__file__).resolve().parents[4]
-        / "build"
-        / "integration_test"
-        / "test_output",
-    )
-)
-_OUTPUT_DIR = _OUTPUT_ROOT / "ieee_14b"
-_PLANNING = _OUTPUT_DIR / "planning.json"
+pytestmark = pytest.mark.integration
+
+_CASE = "ieee_14b"
 
 
-@pytest.mark.skipif(
-    not (_OUTPUT_DIR / "Bus/balance_dual.csv").exists() or not _PLANNING.exists(),
-    reason="ieee_14b prebuilt output not available",
-)
-def test_ieee_14b_runs_to_completion(tmp_path):
+def test_ieee_14b_runs_to_completion(tmp_path, solved_case):
+    output_dir = solved_case(_CASE)
     out = tmp_path / "ieee_14b_marginals.parquet"
     code = cli(
         [
@@ -43,9 +28,9 @@ def test_ieee_14b_runs_to_completion(tmp_path):
             "--mode",
             "simulated",
             "--planning",
-            str(_PLANNING),
+            str(output_dir / "planning.json"),
             "--output",
-            str(_OUTPUT_DIR),
+            str(output_dir),
             "--out",
             str(out),
             # IEEE 14b is a deliberately-stressed congestion benchmark;

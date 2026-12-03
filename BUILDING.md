@@ -13,7 +13,9 @@ including dependency installation, build configuration, and verification steps.
   - [Other Linux Distributions](#other-linux-distributions)
 - [Building Everything (Unified)](#building-everything-unified)
 - [Building the Standalone Binary](#building-the-standalone-binary)
+  - [Sealed build](#sealed-build)
 - [Installing](#installing)
+  - [Release assets](#release-assets)
 - [Building and Running Tests](#building-and-running-tests)
 - [Formatting and Linting](#formatting-and-linting)
 - [Troubleshooting](#troubleshooting)
@@ -80,6 +82,29 @@ How each solver is obtained:
   `curl -fsSL .../install.sh |
   CPLEX_ROOT_DIR=/opt/ibm/ILOG/CPLEX_Studio2211/cplex bash`.
 
+### Optional NLP plugin: Ipopt (AC-OPF)
+
+`model_options.ac_opf_solver = ipopt` (docs/methods/ac-opf.md) uses the
+NLP plugin `libgtopt_nlp_ipopt.so`, built when CMake finds Ipopt >= 3.14
+through pkg-config (`coinor-libipopt-dev` on Debian/Ubuntu, or a source
+build pointed to by `-DIPOPT_ROOT_DIR=<prefix>`); `-DGTOPT_DISABLE_IPOPT=ON`
+skips it.  Ipopt is EPL-2.0: it is linked only into the plugin and loaded
+at run time like the LP plugins (same search path, listed by `--solvers`
+under "NLP solvers").  Without it, `ac_opf_solver = ipopt` warns and runs
+the SLP route.
+
+The distribution package builds Ipopt with MUMPS.  Ipopt serialises the
+MUMPS calls of a process behind one mutex, so concurrent AC-OPF solves
+are correct but their factorisations run one at a time.  For many
+concurrent solves build Ipopt with SPRAL (thread-safe; METIS 4 or 5)
+from the COIN-OR ThirdParty-Metis / ThirdParty-Mumps and SPRAL sources:
+
+```bash
+# ThirdParty-Metis, ThirdParty-Mumps, SPRAL (meson -Dlibmetis_version=4),
+# then Ipopt --with-spral --prefix=$HOME/.local/opt/ipopt-3.14.19
+cmake -S all -B build -DIPOPT_ROOT_DIR=$HOME/.local/opt/ipopt-3.14.19 ...
+```
+
 The installer's selection logic is covered by `tools/test_install_sh.sh`
 (fake directory trees and a fake `nvidia-smi`); `.github/workflows/install.yml`
 runs it and the full installer in clean containers.
@@ -93,13 +118,14 @@ runs it and the full installer in clean containers.
 | CMake | 3.31+ | Build system | `cmake` (or [cmake.org](https://cmake.org/download/)) |
 | Ninja | 1.10+ | Fast build system (recommended) | `ninja-build` |
 | Boost | 1.70+ | Container library | `libboost-container-dev` |
-| Apache Arrow | 10.0+ | Parquet I/O | `libarrow-dev libparquet-dev` or conda |
+| Apache Arrow / Parquet | **26.x, pinned** (audited 26.0.1, `tools/dep_audit.lock`) | Parquet I/O | `libarrow-dev=26.0.1-*` `libparquet-dev=26.0.1-*` or conda `libarrow=26.*` |
 | COIN-OR CBC/CLP | 2.10+ | LP/MIP solver | `coinor-libcbc-dev` |
 | HiGHS | 1.5+ | LP/MIP solver (optional) | build from source (see below) |
-| spdlog | 1.12+ | Logging | `libspdlog-dev` |
+| spdlog | **1.17.0, CPM-pinned** (built from source as `libspdlog.so.1.17`, `SPDLOG_USE_STD_FORMAT`) | Logging | fetched by CPM at configure time (`libspdlog-dev` is not used for the build) |
 | jemalloc | 5.0+ | Multi-thread malloc (eliminates glibc arena fragmentation; ~60% peak-RSS reduction on SDDP runs) | `libjemalloc-dev` |
 | lld | 14+ | Fast linker (auto-detected) | `lld` |
 | zstd / lz4 / snappy | — | Compression (LP snapshots, Parquet) + `zstd`/`lz4` CLIs used by scripts | `libzstd-dev zstd liblz4-dev lz4 libsnappy-dev` |
+| libsodium | 1.0.18+ | Ed25519 verification of signed run policies (`--policy`, docs/security.md) | `libsodium-dev` |
 | lcov | — | C++ coverage reports | `lcov` |
 | Graphviz | 2.40+ | `gtopt_diagram` rendering (`dot`, `neato`); its tests skip without it | `graphviz` (+ `libgvplugin-neato-layout8` on Ubuntu 26.04+) |
 | cairo | — | SVG→PNG via `cairosvg` (scripts) | `libcairo2-dev` |
@@ -110,6 +136,7 @@ runs it and the full installer in clean containers.
 | Python test/lint env | see `scripts/pyproject.toml` | pylint, mypy, pytest(-cov,-xdist) + scripts deps | `uv pip install -e "./scripts[dev]"` |
 | Doxygen + TeX Live | — | API docs; white paper via `latexmk` (optional, alt. to tectonic) | `bash tools/setup_sandbox.sh --with-docs` |
 | Julia | 1.10+ | `tools/*.jl` golden generators (optional) | `bash tools/setup_sandbox.sh --with-julia` |
+| KLU / SuperLU / Eigen | SuiteSparse 7, SuperLU 5+, Eigen 3.3+ | Optional sparse LU backends of the AC power flow (`ac_check_linear_solver`); the builtin LU is always there and is the `auto` choice | `bash tools/setup_sandbox.sh --with-sparse-lu` (`libsuitesparse-dev libsuperlu-dev libeigen3-dev`) |
 
 `bash tools/setup_sandbox.sh --check` lists what is missing on the current
 host (and the exact install commands) without installing anything.
@@ -123,6 +150,32 @@ Use `--lp-solvers` to list available backends, or
 `--lp-solver highs` to select a specific one. Set `GTOPT_PLUGIN_DIR` to point to
 a custom
 plugin directory.
+
+**Sparse LU backends** (AC power flow): `include/gtopt/sparse_lu.hpp` is a
+backend-independent layer (analyze → shareable `Symbolic`, per-thread
+`Numeric` factor / refactor / solve).  The builtin LU is compiled in and is
+what `ac_check_linear_solver = auto` picks; it matched or beat the external
+backends in the bake-off (docs/planning-options.md), so those are
+**opt-in** and none is built by default.  Ask for them at configure time:
+
+| CMake option (default `OFF`) | Backend | Package |
+|------------------------------|---------|---------|
+| `-DGTOPT_SPARSE_LU_KLU=ON` | plugin `libgtopt_sparse_lu_klu.so` (SuiteSparse KLU, LGPL-2.1+, dynamically linked) | `libsuitesparse-dev` |
+| `-DGTOPT_SPARSE_LU_SUPERLU=ON` | plugin `libgtopt_sparse_lu_superlu.so` (SuperLU, BSD) | `libsuperlu-dev` |
+| `-DGTOPT_SPARSE_LU_EIGEN=ON` | Eigen SparseLU compiled in (MPL-2.0, header-only; a plugin would only wrap headers) | `libeigen3-dev` |
+
+`tools/setup_sandbox.sh --with-sparse-lu` installs the three packages and,
+with `--configure` / `--build`, passes the three options.  An option set
+`ON` whose library is not found stops the configure with the package to
+install.  A build dir configured before the default became `OFF` keeps
+`ON` in its cache: pass `=OFF` (or use a fresh dir) to drop a backend.
+The plugins are found on the LP solver plugins' path (`$GTOPT_PLUGIN_DIR`, `<exe>/../lib/gtopt/plugins`, ...);
+`gtopt --list-linear-solvers` shows what a binary can use.
+
+**xxHash dispatch**: `-DGTOPT_XXHASH_DISPATCH=ON` (default; x86-64 only,
+ignored elsewhere) compiles xxHash's `xxh_x86dispatch.c` so the XXH3
+memory checksum picks AVX512 / AVX2 / SSE2 by CPUID at run time; the
+binary still runs on baseline x86-64.  `OFF` = compile-time SSE2 path.
 
 ## Installing Dependencies
 
@@ -214,8 +267,32 @@ sudo apt-get install -y pkg-config zlib1g-dev libzstd-dev liblz4-dev libsnappy-d
 
 #### Apache Arrow / Parquet
 
-Apache Arrow provides high-performance Parquet I/O. **Two installation routes
-are available** — use whichever fits your environment.
+Apache Arrow provides high-performance Parquet I/O.  gtopt reads external
+Parquet/CSV files through it, so the version is **pinned to the audited
+release**: the `pkg-config:arrow` / `pkg-config:parquet` rows of
+`tools/dep_audit.lock` (currently **26.0.1**) are the single source of
+truth.  `cmake_local/ArrowPin.cmake` reads them, asks
+`find_package(Arrow 26)` / `find_package(Parquet 26)` (other majors on
+the search path are skipped) and runs `tools/check_dep_audit.py` on the
+version it found, so **the configure fails on any other Arrow/Parquet**:
+
+```text
+CMake Error at cmake_local/ArrowPin.cmake:...:
+  gtopt pins Arrow 26.x (audited 26.0.1, tools/dep_audit.lock), but no
+  Arrow 26 was found.  Found:
+    Arrow 23.0.1 at /usr/local/lib/cmake/Arrow/ArrowConfig.cmake
+```
+
+`-DGTOPT_ALLOW_UNPINNED_ARROW=ON` builds against it anyway with a loud
+warning (unsupported: the binary links an unaudited parser).  Moving the
+pin means running the `input-parser-auditor` on the new release and
+updating the lock rows and the internal audit notes in the
+same change.  pyarrow is pinned to the same major (`pyarrow>=26,<27` in
+`scripts/pyproject.toml`).  `tools/setup_sandbox.sh --check` lists every
+Arrow it finds and flags the ones on another version.
+
+**Two installation routes are available** — use whichever fits your
+environment.
 
 ##### Route A: APT (official Apache Arrow repo — recommended when network allows)
 
@@ -227,25 +304,30 @@ wget "https://packages.apache.org/artifactory/arrow/$(lsb_release --id --short \
 sudo apt-get install -y -V "./apache-arrow-apt-source-latest-$(lsb_release \
   --codename --short).deb"
 sudo apt-get update
-sudo apt-get install -y -V libarrow-dev libparquet-dev
+# Exactly the pinned release (the repo also carries newer majors):
+pin=$(awk '$1 == "pkg-config:arrow" {print $2}' tools/dep_audit.lock)
+sudo apt-get install -y -V --allow-downgrades \
+  "libarrow-dev=${pin}-*" "libparquet-dev=${pin}-*"
+# Keep `apt upgrade` from moving it to the next major:
+sudo apt-mark hold libarrow-dev libparquet-dev
 ```
 
 Verify:
 
 ```bash
-pkg-config --modversion arrow
-pkg-config --modversion parquet
+pkg-config --modversion arrow     # 26.0.1
+pkg-config --modversion parquet   # 26.0.1
 ```
 
 ##### Route B: Conda (verified fallback — no extra APT repo needed)
 
 If the APT route fails (e.g., network-restricted CI runners or non-Ubuntu
-distros), install via conda. This was verified on Ubuntu 24.04 with
-`conda 26.1.0` and produces Arrow 12.0.0:
+distros), install via conda (this is what `tools/setup_sandbox.sh`
+does):
 
 ```bash
 # Install into the active/base conda environment
-conda install -y -c conda-forge arrow-cpp parquet-cpp
+conda install -y -c conda-forge "libarrow=26.*" "libparquet=26.*"
 
 # Find the conda prefix (works even outside an activated environment)
 CONDA_BASE=$(conda info --base)   # e.g. /usr/share/miniconda
@@ -265,6 +347,51 @@ cmake -S test -B build \
 
 > **Important**: Use `conda info --base` (not `$CONDA_PREFIX`) because
 > `$CONDA_PREFIX` is only set inside an activated conda environment.
+
+##### Route C: from source into a user prefix
+
+Build the `apache-arrow-26.0.1` tag with `-DARROW_PARQUET=ON
+-DARROW_WITH_SNAPPY=ON -DARROW_WITH_ZSTD=ON -DARROW_WITH_LZ4=ON
+-DARROW_WITH_ZLIB=ON` and install it under one prefix (e.g.
+`~/.local`); pass that prefix in `CMAKE_PREFIX_PATH`.  Do not leave a
+second, other-version copy in `/usr/local`: the configure skips it, but
+anything else linking `libarrow.so` may pick it up.
+
+##### Route D: the APT .debs unpacked into a user prefix (no root)
+
+When the system Arrow must stay untouched (a shared build host still on
+the previous pin), unpack the pinned packages into a prefix and pass it
+in `CMAKE_PREFIX_PATH`.  Arrow 26's CMake config also needs the
+uriparser and opentelemetry-cpp development files (APT pulls them in on
+a normal install; here they are unpacked too):
+
+```bash
+pin=$(awk '$1 == "pkg-config:arrow" {print $2}' tools/dep_audit.lock)
+so=$(( ${pin%%.*} * 100 ))                       # 26.0.1 -> 2600
+d=$(mktemp -d) && cd "$d"
+apt-get download "libarrow${so}=${pin}-1" "libarrow-compute${so}=${pin}-1" \
+  "libarrow-dev=${pin}-1" "libparquet${so}=${pin}-1" "libparquet-dev=${pin}-1" \
+  liburiparser1 liburiparser-dev opentelemetry-cpp opentelemetry-cpp-dev
+for f in *.deb; do dpkg-deb -x "$f" "$HOME/opt/arrow-${pin}"; done
+# configure: -DCMAKE_PREFIX_PATH=$HOME/opt/arrow-${pin}/usr
+# run:       LD_LIBRARY_PATH=$HOME/opt/arrow-${pin}/usr/lib/x86_64-linux-gnu
+```
+
+#### Binaries are not portable between hosts
+
+A locally built `gtopt` (and its plugins, and `gtoptTests`) links the
+shared libraries of the host it was built on by their versioned sonames
+(`libarrow.so.2600`, `libparquet.so.2600`, Boost, spdlog, the solver
+libraries).  **Do not copy a build tree's binary to another host** that
+has different shared libraries: at best it fails to start
+(`libparquet.so.2300: cannot open shared object file`), at worst it
+resolves a different, unaudited library.  Build on each host.  The only
+binaries meant to move between machines are the **release artifacts**
+(`gtopt-<tag>-linux-x86_64.tar.gz`, `.github/workflows/release.yml`):
+they ship the non-system libraries next to the binary (`$ORIGIN`:
+spdlog, the pinned HiGHS) and need on the target only the distro
+libraries plus Arrow/Parquet at the pinned major from the Apache APT
+repository (Route A).
 
 #### CBC Solver
 
@@ -479,6 +606,7 @@ Build-behaviour options:
 | CMake option | Default | Effect |
 |---|---|---|
 | `GTOPT_PLUGIN_CHECK_DEFAULT` | `error` | What a failed solver-plugin integrity check does when neither `--plugin-check` nor `$GTOPT_PLUGIN_CHECK` is set: `error` refuses a plugin from another build, a stale install or a shadowed solver library; `warning` logs it and loads the plugin.  Any other value fails the configure step.  See [docs/solvers.md](docs/solvers.md), "Plugin integrity". |
+| `GTOPT_POLICY_PUBKEY_FILE` | *(empty)* | minisign public key file of the approver, compiled in as the trusted key for signed run policies (`--policy`); several keys = rotation.  `GTOPT_POLICY_PUBKEY` takes the base64 key line(s) directly (`;`-separated).  Without either, `--policy` needs a root-owned `/etc/gtopt/policy.pub`.  See [docs/security.md](docs/security.md). |
 | `GTOPT_KAPPA_MODE_DEFAULT` | `auto` | The basis condition number (`kappa_mode`) used when neither the options (`solver_options.kappa_mode`, `--set`) nor `$GTOPT_KAPPA_MODE` set it: `auto` = `off` when `NDEBUG` is defined (Release, RelWithDebInfo, MinSizeRel), `estimate` otherwise (Debug, CIFast); or `off`, `estimate`, `exact`.  `off` means kappa is neither queried nor printed.  Any other value fails the configure step.  `gtopt --version` prints the effective mode and its source.  The integration tests run with `GTOPT_KAPPA_MODE=exact`.  See [docs/planning-options.md](docs/planning-options.md). |
 
 Example – build only the solver binary and Python scripts:
@@ -578,7 +706,9 @@ is not relaxed by `-DGTOPT_HIGHS_ALLOW_UNPINNED=ON` (only by
 with `-DGTOPT_SOLVER_LIB_FULL_HASH=ON` (default `OFF`) to also record the
 SHA-256 of every linked solver library and verify the content of the
 loaded file at each start (refuses a modified copy that kept the
-build-id; costs one hash of each solver library per process start).  Configure
+build-id; costs one hash of each solver library per process start, done
+only under `security_checks = full`, the default of an installed gtopt;
+see docs/security.md).  Configure
 with an empty
 `-DGTOPT_HIGHS_PIN_VERSION=` to build an unpinned plugin.
 
@@ -603,13 +733,90 @@ binary, the solver plugins and the tests, whatever the toolchain defaults:
 |--------|---------|--------|
 | `GTOPT_HARDENING` | `ON` | `-fstack-protector-strong`, `-fstack-clash-protection`, `-fcf-protection=full` (x86), `_FORTIFY_SOURCE=3` in optimised builds (`Release`, `RelWithDebInfo`, `MinSizeRel`; not under ASan/MSan), PIE, `-z relro -z now -z noexecstack` |
 | `GTOPT_GLIBCXX_ASSERTIONS` | `AUTO` | libstdc++ bounds checks (`_GLIBCXX_ASSERTIONS`): `AUTO` = every configuration except `Release`; `ON` / `OFF` force it |
+| `GTOPT_TEST_HOOKS` | `AUTO` | Compile the `GTOPT_TEST_*` environment hooks (`GTOPT_TEST_FORCE_SOS_BAIL`, `GTOPT_TEST_FORCE_PRICING_FAIL`, `GTOPT_TEST_FAIL_SOLVER_PROBE`, the test-only policy key `GTOPT_TEST_POLICY_PUBKEY_FILE`) that force failure branches for the test suite: `AUTO` = every configuration except `Release` and `MinSizeRel`; `ON` / `OFF` force it.  When compiled out the variables are inert (a set one is logged as ignored) and the tests that need them skip |
 
 `Release` leaves the libstdc++ assertions off to keep the LP-assembly inner
 loops branch-free; CI and developer builds (`CIFast`, `Debug`) and
 `RelWithDebInfo` keep them on.  The `gtopt_elf_security` ctest checks the
 built binary and plugins with `readelf`.
 
+### Sealed build
+
+For hardened production hosts (EMS/SCADA, critical infrastructure),
+`-DGTOPT_SEALED=ON` makes a **sealed gtopt**: it loads a solver, NLP or
+sparse-LU plugin only after verifying the file against its signed install
+manifest, and loads it from the verified file descriptor. It is a
+link-time switch: turning it on in a built directory relinks `gtopt`
+only. The option is **off by default**; a normal build is not affected.
+The design, the threat model and the licence rules are in
+[docs/security/sealed-install.md](docs/security/sealed-install.md).
+
+```bash
+# Normal build, then relink sealed (refuses if anything would compile)
+tools/relink_sealed.sh -B build --prefix /opt/gtopt \
+  --extra-lib /path/to/highs/lib/libhighs.so.1
+minisign -S -s <key> -m /opt/gtopt/share/gtopt/install-manifest.json
+```
+
+The optional **static site variant** links the dependencies statically
+and builds the open-source solvers in:
+
+```bash
+# Static PIC dependencies: minimal Arrow/Parquet (pinned) + HiGHS (pinned)
+tools/build_sealed_deps.sh --prefix "$HOME/opt/gtopt-sealed-deps" -j 8
+# COIN-OR static archives come from coinor-libcbc-dev; LAPACK needs
+# libgfortran.a (Ubuntu: libgfortran-<gcc version>-dev)
+cmake -S all -B build-sealed -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DGTOPT_STATIC_BUILD=ON -DCMAKE_PREFIX_PATH="$HOME/opt/gtopt-sealed-deps"
+cmake --build build-sealed
+ctest --test-dir build-sealed -R 'gtopt_sealed|licence_gate'
+cmake --install build-sealed --prefix /opt/gtopt   # manifest + SBOM
+```
+
+| Option | Default | Effect |
+|--------|---------|--------|
+| `GTOPT_SEALED` | `OFF` | Verified plugin loading, self-check before a run; link-time only |
+| `GTOPT_SEALED_EXTRA_LIBS` | empty | Libraries a plugin needs (by soname), installed next to the plugins and hashed into the manifest |
+| `GTOPT_STATIC_BUILD` | `OFF` | Static site variant (implies `GTOPT_SEALED`): static dependencies, built-in open-source solvers, SBOM in the install |
+| `GTOPT_STATIC_LIBC` | `OFF` | Static variant only: `-static-pie` (glibc linked in, no plugins at all); site-only |
+| `GTOPT_SEALED_SOLVERS` | `highs;osi` | Built-in backends of the static variant (never proprietary) |
+| `GTOPT_SEALED_PUBLISH` | `OFF` | Artefact meant for publication: refuses proprietary backends and SCIP |
+| `GTOPT_REPRODUCIBLE` | = `GTOPT_STATIC_BUILD` | `-ffile-prefix-map`, deterministic archives, `SOURCE_DATE_EPOCH` |
+
+Proprietary solvers are never linked in: a site installs the vendor
+library and builds the plugin, both hashed into its site-signed manifest
+(sealed-install.md, "Building at the site"). The matching sealed install
+of the Python tools is `tools/sealed_python_install.sh` (same document).
+
 ## Installing
+
+### Release assets
+
+Each release (`.github/workflows/release.yml`) attaches:
+
+| Asset | What it is |
+|-------|------------|
+| `gtopt-<tag>-linux-x86_64.tar.gz` | `gtopt` + the HiGHS plugin, flat layout (unpack anywhere) |
+| `gtopt-<tag>-linux-x86_64-sealed.tar.zst` | The sealed install tree (`GTOPT_SEALED=ON`, relinked from the same objects): every plugin the release build produced (HiGHS today) with the libraries it loads, verified against the signed install manifest; a proprietary plugin or SCIP fails the release. Other solvers: site builds |
+| `gtopt.cdx.json` | CycloneDX SBOM |
+| `SHA256SUMS`, `*.minisig` | Checksums and minisign signatures (when the release key is configured) |
+
+GitHub attestations (build provenance, SBOM) cover both tarballs. Verify
+with `tools/verify_release.sh [-p minisign.pub] --attestation <dir>`; the
+sealed tree is described in
+[docs/security/sealed-install.md](docs/security/sealed-install.md#36-published-variants).
+
+**Building at the site.** A site makes the same sealed package from its
+own normal build, with every solver it has (CPLEX, Gurobi, ... included):
+`tools/package_sealed_release.sh --site --build-dir build --name NAME
+--out dist --sign-key site.key`. It relinks only (exit 3 if anything
+would compile), packages every built plugin with its libraries, signs the
+manifest with the site key and smoke-solves IEEE 9-bus with each solver
+from the installed tree. Every package holds at least one LP solver
+(the pinned HiGHS is built when the build has none) and the built-in
+sparse LU. A `--site` package is for that site only and is
+never redistributed
+([sealed-install.md §5](docs/security/sealed-install.md#5-building-at-the-site)).
 
 ### Non-root user install (default)
 
@@ -635,6 +842,15 @@ Verify the installation:
 gtopt --version
 which gtopt
 ```
+
+The install also places the built-in option defaults file at
+`<prefix>/share/gtopt/gtopt-defaults.conf` (mode 0644).  The binary reads
+its defaults only from that path relative to its own location
+(`<prefix>/bin/../share/gtopt/`), checks the SHA-256 compiled into it and
+refuses to start without it, so copy the binary together with that file
+(same relative layout) when relocating an install.  `gtopt
+--show-defaults` shows the file in use; see
+[Built-in Defaults File](docs/planning-options.md#built-in-defaults-file).
 
 ### System-wide install (root)
 
@@ -813,17 +1029,21 @@ CC=gcc-14 CXX=g++-14 cmake -S standalone -B build
 
 ### "Could not find Arrow" or "Could not find Parquet"
 
-**Error**: `Could NOT find Arrow` or `Could NOT find Parquet`
+**Error**: `Could NOT find Arrow`, `Could NOT find Parquet`, or
+`gtopt pins Arrow 26.x ..., but no Arrow 26 was found`
 
-**Solution A** — APT packages missing:
+The configure accepts only the pinned Arrow/Parquet (see "Apache Arrow /
+Parquet" above).  The error lists every Arrow package CMake considered
+and its version.
+
+**Solution A** — install the pinned release from the Apache APT repo
+(Route A above):
 
 ```bash
-# Ubuntu/Debian
-sudo apt-get install -y libarrow-dev libparquet-dev
-
-# Verify
-pkg-config --modversion arrow
-pkg-config --modversion parquet
+pin=$(awk '$1 == "pkg-config:arrow" {print $2}' tools/dep_audit.lock)
+sudo apt-get install -y --allow-downgrades \
+  "libarrow-dev=${pin}-*" "libparquet-dev=${pin}-*"
+pkg-config --modversion arrow parquet
 ```
 
 **Solution B** — Arrow installed via conda (prefix not on default path):
@@ -842,6 +1062,9 @@ cmake -S test -B build \
 export PKG_CONFIG_PATH=/path/to/arrow/lib/pkgconfig:$PKG_CONFIG_PATH
 cmake -S test -B build -DCMAKE_PREFIX_PATH=/path/to/arrow
 ```
+
+**Solution D** — build against the other version anyway (unsupported,
+unaudited; a loud warning is printed): `-DGTOPT_ALLOW_UNPINNED_ARROW=ON`.
 
 ### "Could not find CBC"
 

@@ -1,0 +1,11 @@
+element,name,field,value,unique
+Generator,g_n,generation,1125,1
+Generator,g_s,generation,75,1
+Demand,d_s,fail,0,1
+Line,c1_n_s,flow,500,1
+Line,c2_n_s,flow,500,1
+Line,w_n_m,flow,125,1
+Line,w_m_s,flow,125,1
+Bus,n,lmp,20,1
+Bus,m,lmp,55,1
+Bus,s,lmp,90,1

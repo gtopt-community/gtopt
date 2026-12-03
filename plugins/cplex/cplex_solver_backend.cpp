@@ -24,6 +24,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -279,7 +280,7 @@ void apply_cplex_warmstart(cpxenv* env, const SolverOptions& opts)
 
   // Optional user override: the case's `cplex_warmstart.prm` sibling (next
   // to its main `cplex.prm`) — the single shared warm-start param file
-  // (`Advance 1`, plus `LPMethod 1` in plexos2gtopt's copy), shipped by
+  // (`Advance 1`; neither converter's copy pins `LPMethod`), shipped by
   // plp2gtopt / plexos2gtopt
   // and used by BOTH the fixed-MILP dual pass and the aperture warm-start.
   // Loaded last so it wins over the in-code defaults above.  Applies ONLY
@@ -293,7 +294,10 @@ void apply_cplex_warmstart(cpxenv* env, const SolverOptions& opts)
          / "cplex_warmstart.prm")
             .string();
     // The existence check is cached too: no stat per warm solve.
-    if (cached_solver_param_file(warm_path) != nullptr) {
+    if (const auto* pairs = cached_solver_param_file(warm_path)) {
+      // A pinned LPMethod overrides the typed algorithm: say so.
+      warn_warm_start_method_conflict_once(
+          "cplex", *pairs, opts.algorithm, warm_path);
       if (const auto* params = cached_cplex_params(env, warm_path)) {
         apply_cplex_params(env, *params);
       }
@@ -321,13 +325,18 @@ void apply_options_to_env(cpxenv* env, const SolverOptions& opts)
   // tuned LPMethod / Gomory cuts in the bundled cplex.prm) survive, provided
   // gtopt does not also set them — see the ``default_algo`` case below,
   // which deliberately leaves LPMethod to the .prm.
+  //
+  // The reset runs whenever a param_file is set, whether or not it parses:
+  // an unreadable file must not leave a reused env with the residual
+  // settings of an earlier bundle (warm-start LPMethod / ADVIND, a
+  // previous .prm's cuts, ...) that the typed path below does not touch.
   if (opts.param_file.has_value() && !opts.param_file->empty()) {
+    int scrind = CPX_OFF;
+    CPXgetintparam(env, CPX_PARAM_SCRIND, &scrind);
+    CPXsetdefaults(env);
+    CPXsetintparam(env, CPX_PARAM_SCRIND, scrind);
+    CPXsetintparam(env, CPX_PARAM_CLONELOG, -1);
     if (const auto* params = cached_cplex_params(env, *opts.param_file)) {
-      int scrind = CPX_OFF;
-      CPXgetintparam(env, CPX_PARAM_SCRIND, &scrind);
-      CPXsetdefaults(env);
-      CPXsetintparam(env, CPX_PARAM_SCRIND, scrind);
-      CPXsetintparam(env, CPX_PARAM_CLONELOG, -1);
       apply_cplex_params(env, *params);
     }
   }
@@ -393,7 +402,9 @@ void apply_options_to_env(cpxenv* env, const SolverOptions& opts)
   // objective offset (e.g. an FCF cost-to-go folded in via
   // `add_obj_constant`), so it stays meaningful when the objective carries
   // a large baseline.  Value is in the solver's (scale_objective-scaled)
-  // objective units.  The bundled `cplex.prm` may also set
+  // objective units: LinearInterface divides the user's physical value
+  // by `scale_objective` before `apply_options`.  The bundled
+  // `cplex.prm` may also set
   // `CPXPARAM_MIP_Tolerances_AbsMIPGap`, which overrides this.
   if (const auto gap_abs = opts.mip_gap_abs; gap_abs && *gap_abs > 0.0) {
     CPXsetdblparam(env, CPX_PARAM_EPAGAP, *gap_abs);
@@ -700,6 +711,8 @@ void CplexSolverBackend::load_problem(int ncols,
                                       const double* rowlb,
                                       const double* rowub)
 {
+  clear_fixed_mip();
+  m_fixed_sos_cols_.clear();
   invalidate_problem_data();
   m_solve_status_ = 0;
 
@@ -862,6 +875,7 @@ int CplexSolverBackend::get_num_rows() const
 
 void CplexSolverBackend::add_col(double lb, double ub, double obj)
 {
+  leave_fixed_view();
   invalidate_problem_data();
   const int matbeg = 0;
   CPXaddcols(m_env_lp_.env(),
@@ -885,6 +899,7 @@ void CplexSolverBackend::add_cols(int num_cols,
                                   const double* colub,
                                   const double* colobj)
 {
+  leave_fixed_view();
   invalidate_problem_data();
 
   if (num_cols == 0) {
@@ -916,6 +931,7 @@ void CplexSolverBackend::add_cols(int num_cols,
 
 void CplexSolverBackend::set_col_lower(int index, double value)
 {
+  leave_fixed_view();
   invalidate_problem_data();
   const char bound_type = 'L';
   CPXchgbds(m_env_lp_.env(), m_env_lp_.lp(), 1, &index, &bound_type, &value);
@@ -923,6 +939,7 @@ void CplexSolverBackend::set_col_lower(int index, double value)
 
 void CplexSolverBackend::set_col_upper(int index, double value)
 {
+  leave_fixed_view();
   invalidate_problem_data();
   const char bound_type = 'U';
   CPXchgbds(m_env_lp_.env(), m_env_lp_.lp(), 1, &index, &bound_type, &value);
@@ -930,6 +947,7 @@ void CplexSolverBackend::set_col_upper(int index, double value)
 
 void CplexSolverBackend::set_obj_coeff(int index, double value)
 {
+  leave_fixed_view();
   invalidate_problem_data();
   CPXchgobj(m_env_lp_.env(), m_env_lp_.lp(), 1, &index, &value);
 }
@@ -941,6 +959,7 @@ void CplexSolverBackend::set_obj_coeffs(const double* values, int num_cols)
   // single bulk call.  Use `std::iota` for clarity; the allocation is
   // amortised across `num_cols` per-element bookkeeping events that the
   // loop variant would have triggered.
+  leave_fixed_view();
   invalidate_problem_data();
   if (num_cols <= 0) {
     return;
@@ -958,6 +977,17 @@ void CplexSolverBackend::set_obj_offset(double raw_offset) noexcept
   // computed against the true objective rather than a near-zero residual.
   m_obj_offset_ = raw_offset;
   if (m_env_lp_.lp() != nullptr) {
+    try {
+      leave_fixed_view();
+    } catch (const std::exception& e) {
+      // noexcept: spdlog may throw while formatting, plain stdio does not.
+      std::ignore = std::fputs("CplexSolverBackend::set_obj_offset: ", stderr);
+      std::ignore = std::fputs(e.what(), stderr);
+      std::ignore = std::fputs("\n", stderr);
+    } catch (...) {
+      std::ignore = std::fputs(
+          "CplexSolverBackend::set_obj_offset: unknown error\n", stderr);
+    }
     invalidate_problem_data();
     CPXchgobjoffset(m_env_lp_.env(), m_env_lp_.lp(), raw_offset);
   }
@@ -975,6 +1005,7 @@ void CplexSolverBackend::set_col_bounds_bulk(int num,
   // (the typical aperture pending-bound replay path) the values arrays
   // are forwarded verbatim, costing one CPXchgbds dispatch instead of
   // N virtual calls.
+  leave_fixed_view();
   invalidate_problem_data();
   if (num <= 0) {
     return;
@@ -1029,6 +1060,7 @@ void CplexSolverBackend::add_row(int num_elements,
                                  double rowlb,
                                  double rowub)
 {
+  leave_fixed_view();
   invalidate_problem_data();
 
   char sense {};
@@ -1068,6 +1100,7 @@ void CplexSolverBackend::add_rows(int num_rows,
                                   const double* rowlb,
                                   const double* rowub)
 {
+  leave_fixed_view();
   invalidate_problem_data();
 
   // Convert lb/ub bounds to CPLEX sense/rhs/range vectors
@@ -1110,6 +1143,7 @@ void CplexSolverBackend::add_rows(int num_rows,
 
 void CplexSolverBackend::set_row_lower(int index, double value)
 {
+  leave_fixed_view();
   invalidate_problem_data();
 
   // Get current row upper bound to recompute sense/rhs/range
@@ -1141,6 +1175,7 @@ void CplexSolverBackend::set_row_lower(int index, double value)
 
 void CplexSolverBackend::set_row_upper(int index, double value)
 {
+  leave_fixed_view();
   invalidate_problem_data();
 
   char old_sense {};
@@ -1165,6 +1200,7 @@ void CplexSolverBackend::set_row_upper(int index, double value)
 
 void CplexSolverBackend::set_row_bounds(int index, double lb, double ub)
 {
+  leave_fixed_view();
   invalidate_problem_data();
 
   char new_sense {};
@@ -1179,6 +1215,7 @@ void CplexSolverBackend::set_row_bounds(int index, double lb, double ub)
 
 void CplexSolverBackend::delete_rows(int num, const int* indices)
 {
+  leave_fixed_view();
   invalidate_problem_data();
 
   // CPXdelrows expects a sorted range [begin, end].
@@ -1204,6 +1241,7 @@ double CplexSolverBackend::get_coeff(int row, int col) const
 
 void CplexSolverBackend::set_coeff(int row, int col, double value)
 {
+  leave_fixed_view();
   invalidate_problem_data();
   CPXchgcoef(m_env_lp_.env(), m_env_lp_.lp(), row, col, value);
 }
@@ -1215,6 +1253,7 @@ bool CplexSolverBackend::supports_set_coeff() const noexcept
 
 void CplexSolverBackend::set_continuous(int index)
 {
+  leave_fixed_view();
   // If problem is MIP, change column type to continuous
   const int cplex_type = CPXgetprobtype(m_env_lp_.env(), m_env_lp_.lp());
   if (cplex_type == CPXPROB_MILP || cplex_type == CPXPROB_MIQP) {
@@ -1225,6 +1264,7 @@ void CplexSolverBackend::set_continuous(int index)
 
 void CplexSolverBackend::set_integer(int index)
 {
+  leave_fixed_view();
   // Promote to MIP if needed
   const int cplex_type = CPXgetprobtype(m_env_lp_.env(), m_env_lp_.lp());
   if (cplex_type != CPXPROB_MILP && cplex_type != CPXPROB_MIQP) {
@@ -1260,6 +1300,7 @@ void CplexSolverBackend::add_sos2(std::span<const int> columns)
   if (columns.size() < 2) {
     return;
   }
+  leave_fixed_view();
   invalidate_problem_data();
 
   // CPLEX expects one (sostype, beg, ind, wt) record per call.  We
@@ -1313,6 +1354,7 @@ void CplexSolverBackend::add_sos2(std::span<const int> columns)
 
 int CplexSolverBackend::relax_all_integers()
 {
+  leave_fixed_view();
   // Single-call bulk relaxation: switch the problem type from
   // MILP/MIQP to LP/QP — CPLEX internally flips every integer
   // column to continuous as part of `CPXchgprobtype`, far cheaper
@@ -1496,6 +1538,7 @@ int CplexSolverBackend::fix_mip_and_resolve_duals(
   //    crossover.  If the conversion fails, no state changed: bail out and
   //    let the caller keep the MIP result.
   const int saved_solve_status = m_solve_status_;
+  m_fixed_from_type_ = cplex_type;
   if (CPXchgprobtype(env, lp, CPXPROB_FIXEDMILP) != 0) {
     return -1;
   }
@@ -1707,7 +1750,144 @@ int CplexSolverBackend::fix_mip_and_resolve_duals(
   // Include the SOS-member columns in the reported count: an SOS-only
   // MIP (no integer columns) must still report > 0 so the caller
   // refreshes its solution/dual cache from the fixed-LP solve.
-  return fixed + static_cast<int>(sos_member_cols.size());
+  m_fixed_sos_cols_.assign(sos_member_cols.begin(), sos_member_cols.end());
+  m_fixed_count_ = fixed + static_cast<int>(sos_member_cols.size());
+  return m_fixed_count_;
+}
+
+void CplexSolverBackend::leave_fixed_view()
+{
+  // A successful `fix_mip_and_resolve_duals` leaves the live problem in
+  // the `CPXPROB_FIXEDMILP` view.  While that view is active every CPLEX
+  // modification routine fails with CPXERR_NOT_ONE_PROBLEM (status 1023).
+  // Before the first edit, turn the view into the SAME state the portable
+  // `SolverBackend::fix_mip_and_resolve_duals` leaves (the post-fix
+  // contract on `SolverBackend::unfix_mip`): the frozen-plan LP with every
+  // integer column pinned to its rounded incumbent value and every SOS
+  // member to its incumbent value, integrality relaxed.  Results after an
+  // edit are therefore identical on every backend.
+  auto* const env = m_env_lp_.env();
+  auto* const lp = m_env_lp_.lp();
+  if (lp == nullptr) {
+    return;
+  }
+  const int type = CPXgetprobtype(env, lp);
+  if (type != CPXPROB_FIXEDMILP && type != CPXPROB_FIXEDMIQP) {
+    return;
+  }
+  const int mip_type = fixed_view_mip_type(type);
+  // FIXEDMILP -> MILP restores integrality and the original bounds and
+  // re-exposes the retained MIP incumbent (`CPXgetx`).
+  if (const int rc = CPXchgprobtype(env, lp, mip_type); rc != 0) {
+    gtopt::log_and_throw(std::format(
+        "CplexSolverBackend::leave_fixed_view: CPXchgprobtype({}) from the "
+        "fixed view failed (rc={})",
+        mip_type,
+        rc));
+  }
+  invalidate_problem_data();
+
+  const int ncols = CPXgetnumcols(env, lp);
+  if (ncols <= 0) {
+    return;
+  }
+  std::vector<double> x(static_cast<std::size_t>(ncols));
+  std::vector<char> ctype(static_cast<std::size_t>(ncols));
+  std::vector<double> lb(static_cast<std::size_t>(ncols));
+  std::vector<double> ub(static_cast<std::size_t>(ncols));
+  if (CPXgetx(env, lp, x.data(), 0, ncols - 1) != 0
+      || CPXgetctype(env, lp, ctype.data(), 0, ncols - 1) != 0
+      || CPXgetlb(env, lp, lb.data(), 0, ncols - 1) != 0
+      || CPXgetub(env, lp, ub.data(), 0, ncols - 1) != 0)
+  {
+    gtopt::log_and_throw(
+        "CplexSolverBackend::leave_fixed_view: cannot read the MIP incumbent "
+        "to pin the frozen plan");
+  }
+
+  std::vector<int> pinned;
+  std::vector<int> integer_cols;
+  std::vector<char> sides;
+  std::vector<double> vals;
+  const auto pin = [&](int c, double v)
+  {
+    pinned.push_back(c);
+    sides.push_back('B');
+    vals.push_back(v);
+  };
+  for (int c = 0; c < ncols; ++c) {
+    const char t = ctype[static_cast<std::size_t>(c)];
+    if (t == CPX_INTEGER || t == CPX_BINARY) {
+      integer_cols.push_back(c);
+      pin(c, std::round(x[static_cast<std::size_t>(c)]));
+    }
+  }
+  for (const int c : m_fixed_sos_cols_) {
+    if (c < 0 || c >= ncols) {
+      continue;
+    }
+    const char t = ctype[static_cast<std::size_t>(c)];
+    if (t == CPX_INTEGER || t == CPX_BINARY) {
+      continue;  // already pinned as an integer
+    }
+    pin(c, x[static_cast<std::size_t>(c)]);
+  }
+  if (!pinned.empty()) {
+    CPXchgbds(env,
+              lp,
+              static_cast<int>(pinned.size()),
+              pinned.data(),
+              sides.data(),
+              vals.data());
+  }
+  record_fixed_mip(pinned, lb, ub, std::move(integer_cols));
+  // Relax integrality (saves the SOS sets for `restore_integers`).
+  relax_all_integers();
+  invalidate_problem_data();
+}
+
+int CplexSolverBackend::fixed_view_mip_type(int fixed_type) const noexcept
+{
+  if (fixed_type == CPXPROB_FIXEDMIQP || m_fixed_from_type_ == CPXPROB_MIQP) {
+    return CPXPROB_MIQP;
+  }
+  return CPXPROB_MILP;
+}
+
+int CplexSolverBackend::unfix_mip()
+{
+  auto* const env = m_env_lp_.env();
+  auto* const lp = m_env_lp_.lp();
+  if (lp != nullptr) {
+    const int type = CPXgetprobtype(env, lp);
+    if (type == CPXPROB_FIXEDMILP || type == CPXPROB_FIXEDMIQP) {
+      // Never edited since the pass: the native flip restores bounds,
+      // integrality and SOS sets in one call.
+      if (const int rc = CPXchgprobtype(env, lp, fixed_view_mip_type(type));
+          rc != 0)
+      {
+        gtopt::log_and_throw(
+            std::format("CplexSolverBackend::unfix_mip: CPXchgprobtype from "
+                        "the fixed view failed (rc={})",
+                        rc));
+      }
+      invalidate_problem_data();
+      clear_fixed_mip();
+      return m_fixed_count_;
+    }
+  }
+  return SolverBackend::unfix_mip();
+}
+
+bool CplexSolverBackend::mip_fixed()
+{
+  if (m_env_lp_.lp() != nullptr) {
+    const int type = CPXgetprobtype(m_env_lp_.env(), m_env_lp_.lp());
+    if (type == CPXPROB_FIXEDMILP || type == CPXPROB_FIXEDMIQP) {
+      return true;
+    }
+  }
+  return SolverBackend::mip_fixed();
 }
 
 void CplexSolverBackend::release_scratch() const noexcept
@@ -2571,6 +2751,15 @@ bool CplexSolverBackend::get_presolve() const
 int CplexSolverBackend::get_log_level() const
 {
   return m_log_level_;
+}
+
+std::optional<double> CplexSolverBackend::get_mip_gap_abs() const
+{
+  double value = 0.0;
+  if (CPXgetdblparam(m_env_lp_.env(), CPX_PARAM_EPAGAP, &value) != 0) {
+    return std::nullopt;
+  }
+  return value;
 }
 
 SolverOptions CplexSolverBackend::optimal_options() const

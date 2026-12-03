@@ -1,0 +1,1 @@
+sum{b in stage} dur[b] * flow_right('q').flow <= 100

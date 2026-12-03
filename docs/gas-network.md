@@ -25,6 +25,20 @@ prices.
 
 ## User constraints (PAMPL)
 
+**Warning: user constraints can break the LP.**  A user row can bring
+numerical problems (coefficients of very different size, mixed units),
+singularity or degeneracy (rows that repeat or depend on the built-in
+balances) and infeasibility.  Before adding one:
+
+1. write it in physical units and let gtopt scale the columns;
+2. prefer an inequality, and never restate a balance the model has;
+3. make it soft with a `penalty` in the range of the other costs;
+4. test on a small case and check the `LP_QUALITY` lines and kappa.
+
+See
+[User constraints in LP numerics](methods/lp-numerics.md#68-user-constraints)
+for the reasons and a real incident.
+
 Every gas element is addressable from user constraints and PAMPL
 files — LP attributes (`gas_node.pi`, `gas_supply.flow`,
 `gas_demand.fail` / `served`, `gas_pipe.flow` / `flow_in` / `flow_out`
@@ -65,11 +79,15 @@ gas_turbine('G_T_gas').fuel <= 100
 - Line pack is closed per stage (`linepack_cyclic`, default true) and is
   not an SDDP state variable; for multi-day outage studies use one
   chronological stage and `linepack_cyclic: false`.
-- An LNG tank is an `LngTerminal` (formulation §5.14); its send-out is
-  not yet linked to a `GasNode`.  Model regasification as a `GasSupply`
-  with `type: lng_regas` and a stage `volume`.  The value of stored gas,
-  take-or-pay floors (`Fuel.min_offtake`) and what is not modelled
-  (spot-cargo decisions, send-out limits) are in formulation §5.14.
+- An LNG tank is an `LngTerminal` (formulation §5.14).  It models
+  regasification limits (`sendout_min` / `sendout_max`, enforced by
+  default via `enforce_sendout`) and optional spot cargoes
+  (`spot_cargo_volume`, `spot_cargo_max`, `spot_cost`, `spot_integer`,
+  `spot_annual_max`).  Its send-out is not yet linked to a `GasNode`:
+  model regasification into the network as a `GasSupply` with
+  `type: lng_regas` and a stage `volume`.  The value of stored gas,
+  take-or-pay floors (`Fuel.min_offtake`) and what is still not
+  modelled are in formulation §5.14.
 
 ## Benchmark cases
 

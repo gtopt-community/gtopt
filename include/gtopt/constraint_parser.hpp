@@ -32,11 +32,16 @@
 
 #pragma once
 
+#include <cstddef>
+#include <expected>
+#include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 
 #include <gtopt/constraint_expr.hpp>
+#include <gtopt/pampl_limits.hpp>
 
 namespace gtopt
 {
@@ -77,6 +82,58 @@ private:
 };
 
 /**
+ * @brief Scan a floating-point literal starting at @p pos in @p src.
+ *
+ * Shared number tokenizer of the constraint lexer and the PAMPL scanner,
+ * so every numeric literal in a `.pampl` file follows one grammar:
+ *
+ * ```
+ *   number   := mantissa exponent?
+ *   mantissa := digits ('.' digits?)?  |  '.' digits
+ *   exponent := ('e' | 'E') ('+' | '-')? digits
+ * ```
+ *
+ * A `.` followed by another `.` ends the mantissa, so the range `1..5`
+ * scans as `1`, `..`, `5`.  A sign is NOT part of the literal (the
+ * parsers treat it as a unary operator).
+ *
+ * @return One past the last character of the literal, or a diagnostic
+ *         when the text at @p pos is not a well-formed number (no
+ *         digits, a dangling exponent such as `1e` / `2e+`, or a second
+ *         decimal point such as `1.2.3`).  Never truncates silently.
+ */
+[[nodiscard]] std::expected<std::size_t, std::string> scan_numeric_literal(
+    std::string_view src, std::size_t pos);
+
+/**
+ * @brief Convert a complete numeric literal (as accepted by
+ *        scan_numeric_literal()) to a double.
+ *
+ * Locale-independent (`std::from_chars`).  Fails when @p text is not
+ * consumed in full or when the value over/underflows a double.
+ */
+[[nodiscard]] std::expected<double, std::string> parse_numeric_literal(
+    std::string_view text);
+
+/**
+ * @brief Byte offset of the first invalid UTF-8 sequence in @p text, or
+ *        `std::nullopt` when @p text is valid UTF-8.
+ *
+ * Rejects overlong encodings, surrogates (U+D800..U+DFFF), code points
+ * above U+10FFFF and truncated sequences.
+ */
+[[nodiscard]] std::optional<std::size_t> find_invalid_utf8(
+    std::string_view text) noexcept;
+
+/**
+ * @brief @p text with every control byte (< 0x20, 0x7F) replaced by `?`
+ *        and newlines / tabs by a space, so an untrusted string can be
+ *        echoed in a diagnostic without terminal escape injection.  The
+ *        byte length is unchanged (a caret column stays aligned).
+ */
+[[nodiscard]] std::string printable_for_diagnostic(std::string_view text);
+
+/**
  * @brief Parser for AMPL-inspired user constraint expressions
  *
  * Provides static parse() methods that tokenize and parse a constraint
@@ -98,6 +155,15 @@ public:
                                             std::string_view expression);
 
   /**
+   * @brief Parse a constraint expression under explicit input limits
+   *        (size, depth, value magnitude; see PamplLimits).
+   * @throws ConstraintParseError on syntax errors and limit violations
+   */
+  [[nodiscard]] static ConstraintExpr parse(std::string_view name,
+                                            std::string_view expression,
+                                            const PamplLimits& limits);
+
+  /**
    * @brief Parse a constraint expression (unnamed)
    * @param expression Constraint expression string
    * @return Parsed ConstraintExpr AST
@@ -105,14 +171,22 @@ public:
    */
   [[nodiscard]] static ConstraintExpr parse(std::string_view expression);
 
-  /// Maximum nesting depth of an expression (parentheses, unary signs,
-  /// `abs(`/`min(`/`max(`/`if`/`sum` bodies).  Deeper input is rejected
-  /// with a parse error instead of exhausting the stack.
-  static constexpr int max_nesting_depth = 256;
+  /// True when @p name has a meaning inside an expression (a keyword
+  /// such as `sum` / `for` / `if`, an element type such as `generator`,
+  /// or a singleton class such as `stage`), so it cannot name a param.
+  [[nodiscard]] static bool is_reserved_name(std::string_view name) noexcept;
 
-  /// Maximum number of indices an index set (`{a..b, ...}` or `a..b`) may
-  /// expand to.  Larger ranges are rejected with a parse error.
-  static constexpr std::size_t max_index_set_size = 1'000'000;
+  /// Default maximum nesting depth of an expression (parentheses, unary
+  /// signs, `abs(`/`min(`/`max(`/`if`/`sum` bodies).  Deeper input is
+  /// rejected with a parse error instead of exhausting the stack
+  /// (configurable: PamplLimits::max_nesting_depth).
+  static constexpr int max_nesting_depth =
+      PamplLimits::default_max_nesting_depth;
+
+  /// Default maximum number of indices an index set (`{a..b, ...}` or
+  /// `a..b`) may expand to (PamplLimits::max_expansion_size).
+  static constexpr std::size_t max_index_set_size =
+      PamplLimits::default_max_expansion_size;
 
 private:
   // ── Token types and lexer ─────────────────────────────────────────────
@@ -155,7 +229,11 @@ private:
   class Lexer
   {
   public:
-    explicit Lexer(std::string_view input) noexcept;
+    explicit Lexer(std::string_view input,
+                   std::size_t max_identifier_length =
+                       std::numeric_limits<std::size_t>::max(),
+                   std::size_t max_string_length =
+                       std::numeric_limits<std::size_t>::max()) noexcept;
     [[nodiscard]] Token next();
     [[nodiscard]] Token peek();
     [[nodiscard]] std::string_view source() const noexcept { return m_input_; }
@@ -169,6 +247,8 @@ private:
 
     std::string_view m_input_;
     std::size_t m_pos_ {0};
+    std::size_t m_max_identifier_length_;
+    std::size_t m_max_string_length_;
   };
 
   // ── Recursive-descent parser ──────────────────────────────────────────
@@ -176,7 +256,9 @@ private:
   class Parser
   {
   public:
-    Parser(Lexer lexer, std::string_view raw_source);
+    Parser(Lexer lexer,
+           std::string_view raw_source,
+           const PamplLimits& limits = {});
     [[nodiscard]] ConstraintExpr parse_constraint();
 
   private:
@@ -243,6 +325,16 @@ private:
     /// Parse an integer literal from a NUMBER token into a `uid_t`
     /// (the signed 32-bit backing type of all strong uids).
     [[nodiscard]] uid_t parse_if_cond_integer(const std::string& s);
+    /// Reject a non-finite value, or one above the magnitude limit, with
+    /// a parse error at @p column (@p what names the value).
+    void check_value(double value,
+                     std::size_t column,
+                     std::string_view what) const;
+    /// check_value() over every number of a parsed expression (term
+    /// coefficients, profiles, nested bodies, RHS and range bounds).
+    void check_values(const ConstraintExpr& expr) const;
+    void check_term_values(const std::vector<ConstraintTerm>& terms,
+                           std::size_t fallback_column) const;
     /// Parse a conjunction of predicates inside `sum(...: pred and pred)`.
     /// Fills `sum_ref.filters` and advances past the predicate list.
     void parse_sum_predicates(SumElementRef& sum_ref);
@@ -279,6 +371,12 @@ private:
     Token m_current_;
     std::string_view m_raw_source_;  // original expression for diagnostics
     int m_depth_ {0};  // current recursion depth (see DepthGuard)
+    int m_max_depth_ {max_nesting_depth};
+    std::size_t m_max_expansion_ {max_index_set_size};
+    std::size_t m_max_tokens_ {std::numeric_limits<std::size_t>::max()};
+    std::size_t m_token_count_ {0};
+    double m_max_abs_value_ {std::numeric_limits<double>::infinity()};
+    bool m_reject_trivial_ {false};
   };
 
   /// @brief Strip comments from expression before parsing

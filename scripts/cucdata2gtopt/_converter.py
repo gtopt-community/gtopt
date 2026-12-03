@@ -34,10 +34,18 @@ a different model from the paper's hourly energy-block IUC.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from gtopt_shared.json_planning import write_planning
+from gtopt_shared.time_grid import TimeGrid
+from gtopt_shared.system_builder import (
+    check_commitment_pmin,
+    commitment,
+    reserve_provision,
+    reserve_zone,
+)
 
 from cucdata2gtopt._model import UnitParams, derive_unit
 from cucdata2gtopt._reader import CucData
@@ -268,23 +276,23 @@ def unit_constraints(u: UnitParams, nblocks: int) -> list[tuple[str, str]]:
 def _commitment(
     u: UnitParams, uid: int, nblocks: int, formulation: str
 ) -> dict[str, Any]:
-    entry: dict[str, Any] = {
-        "uid": uid,
-        "name": f"{u.name}_uc",
-        "generator": u.name,
-        "pmin": u.pmin,
-        "noload_cost": u.fix_cost,
-        "startup_cost": u.startup_cost,
-        "shutdown_cost": u.shutdown_cost,
-        "min_up_time": u.min_up_periods,
-        "min_down_time": u.min_dn_periods,
-        "initial_status": u.ini_uc,
+    entry = commitment(
+        uid,
+        f"{u.name}_uc",
+        u.name,
+        pmin=u.pmin,
+        noload_cost=u.fix_cost,
+        startup_cost=u.startup_cost,
+        shutdown_cost=u.shutdown_cost,
+        min_up_time=u.min_up_periods,
+        min_down_time=u.min_dn_periods,
+        initial_status=u.ini_uc,
         # gtopt does not carry the remaining min-up/down time across t=0:
         # the GAMS fixing (vCommit.fx for ord(p) <= pIniUp + pIniDw) goes to
         # fixed_status below.
-        "initial_hours": max(abs(u.ini_state), u.min_up, u.min_dn),
-        "initial_power": u.ini_out if u.ini_uc else 0.0,
-    }
+        initial_hours=max(abs(u.ini_state), u.min_up, u.min_dn),
+        initial_power=u.ini_out if u.ini_uc else 0.0,
+    )
     pinned = min(u.pinned_periods, nblocks)
     if pinned:
         entry["fixed_status"] = [
@@ -386,18 +394,18 @@ def build_case(data: CucData, opts: CaseOptions) -> dict[str, Any]:
         )
         commitment_array.append(_commitment(u, uid, nblocks, opts.formulation))
         provision_array.append(
-            {
-                "uid": uid,
-                "name": f"{u.name}_res",
-                "generator": u.name,
-                "reserve_zones": [RESERVE_ZONE],
-                "ur_provision_factor": 1.0,
-                "dr_provision_factor": 1.0,
-                "urmax": u.reserve_max,
-                "drmax": u.reserve_max,
-                "urcost": u.reserve_up_cost,
-                "drcost": u.reserve_dn_cost,
-            }
+            reserve_provision(
+                uid,
+                f"{u.name}_res",
+                u.name,
+                [RESERVE_ZONE],
+                ur_provision_factor=1.0,
+                dr_provision_factor=1.0,
+                urmax=u.reserve_max,
+                drmax=u.reserve_max,
+                urcost=u.reserve_up_cost,
+                drcost=u.reserve_dn_cost,
+            )
         )
         # The user rows are intertemporal (lags, startup / shutdown):
         # the block formulation has no chronology to attach them to.
@@ -445,7 +453,7 @@ def build_case(data: CucData, opts: CaseOptions) -> dict[str, Any]:
         "generator_array": generator_array,
         "commitment_array": commitment_array,
         "reserve_zone_array": [
-            {"uid": 1, "name": RESERVE_ZONE, "urreq": [res_up], "drreq": [res_dn]}
+            reserve_zone(1, RESERVE_ZONE, urreq=[res_up], drreq=[res_dn])
         ],
         "reserve_provision_array": provision_array,
     }
@@ -453,21 +461,10 @@ def build_case(data: CucData, opts: CaseOptions) -> dict[str, Any]:
         system["capacity_profile_array"] = profile_array
     if user_constraints:
         system["user_constraint_array"] = user_constraints
+    check_commitment_pmin(system)
 
-    simulation = {
-        "annual_discount_rate": 0.0,
-        "block_array": [{"uid": b + 1, "duration": 1} for b in range(nblocks)],
-        "stage_array": [
-            {
-                "uid": 1,
-                "first_block": 0,
-                "count_block": nblocks,
-                "active": 1,
-                "chronological": opts.mode == "chronological",
-            }
-        ],
-        "scenario_array": [{"uid": 1, "probability_factor": 1}],
-    }
+    simulation = {"annual_discount_rate": 0.0, **TimeGrid(nblocks).simulation()}
+    simulation["stage_array"][0]["chronological"] = opts.mode == "chronological"
     options: dict[str, Any] = {
         "output_format": "csv",
         "output_compression": "uncompressed",
@@ -485,9 +482,4 @@ def build_case(data: CucData, opts: CaseOptions) -> dict[str, Any]:
 
 def write_case(case: dict[str, Any], out_dir: Path) -> Path:
     """Write ``<out_dir>/<name>.json``; return its path."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"{case['system']['name']}.json"
-    with path.open("w", encoding="utf-8") as fh:
-        json.dump(case, fh, indent=1)
-        fh.write("\n")
-    return path
+    return write_planning(case, out_dir / f"{case['system']['name']}.json")

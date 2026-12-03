@@ -1,0 +1,48 @@
+name: ClusterFuzzLite PR fuzzing
+
+# Code-change fuzzing of pull requests with the libFuzzer targets in fuzz/
+# (fuzz/README.md, "ClusterFuzzLite").  Light: one AddressSanitizer job,
+# 5 minutes of fuzzing, only when C++ sources, the fuzz harnesses or the
+# build changed.  The action checks the repository out itself.
+
+on:
+  pull_request:
+    paths:
+      - ".clusterfuzzlite/**"
+      - ".github/workflows/cflite_pr.yml"
+      - "CMakeLists.txt"
+      - "all/**"
+      - "cmake/**"
+      - "cmake_local/**"
+      - "fuzz/**"
+      - "include/**"
+      - "source/**"
+      - "tools/dep_audit.lock"
+
+permissions: read-all
+
+jobs:
+  PR:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - name: Build fuzzers (address)
+        id: build
+        uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        with:
+          language: c++
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          sanitizer: address
+
+      - name: Run fuzzers (address)
+        id: run
+        uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          fuzz-seconds: 300
+          mode: code-change
+          sanitizer: address

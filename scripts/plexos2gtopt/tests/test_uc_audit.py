@@ -7,11 +7,13 @@ loader, the minimal PLEXOS solution loader and an end-to-end
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 
 from plexos2gtopt.uc_audit import (
     AuditInputs,
+    _resolve_gtopt_json,
     build_plexos_solution,
     categorise,
     discover_gtopt_lp,
@@ -876,3 +878,11 @@ def test_primary_reserve_zone_for_bess() -> None:
     assert primary_reserve_zone_for_bess("CPF_LW_BESS") == "CPF_LW"
     assert primary_reserve_zone_for_bess("CTF_LW") is None
     assert primary_reserve_zone_for_bess("CPF_BESS_ANGAMOS") is None
+
+
+def test_resolve_gtopt_json_skips_case_credential(tmp_path: Path) -> None:
+    """The case credential is never taken as the planning JSON."""
+    (tmp_path / "gtopt_case.cred.json").write_text("{}")
+    (tmp_path / "plexos.json").write_text("{}")
+    args = argparse.Namespace(gtopt_json=None, gtopt_dir=tmp_path)
+    assert _resolve_gtopt_json(args) == tmp_path / "plexos.json"

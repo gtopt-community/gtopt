@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "scene_uid": 0,
+  "phase_uid": 3,
+  "structural": {
+    "columns": {
+      "template": [
+        {"class": "Demand", "variable": "load", "context_type": "BlockContext"},
+        {"class": "Flow", "variable": "flow", "context_type": "BlockContext"},
+        {"class": "Generator", "variable": "generation", "context_type": "BlockContext"},
+        {"class": "Junction", "variable": "drain", "context_type": "BlockContext"},
+        {"class": "Reservoir", "variable": "energy", "context_type": "BlockContext"},
+        {"class": "Reservoir", "variable": "extraction", "context_type": "BlockContext"},
+        {"class": "Reservoir", "variable": "sini", "context_type": "StageContext"},
+        {"class": "Waterway", "variable": "flow", "context_type": "BlockContext"}
+      ],
+      "untracked_count": 0,
+      "hash": "2f599fb8e9e2966cf8ca9719e41001e835c50705ff9c5d019cd2f208ea4d6bf6"
+    },
+    "rows": {
+      "template": [
+        {"class": "Bus", "constraint": "balance", "context_type": "BlockContext"},
+        {"class": "Junction", "constraint": "balance", "context_type": "BlockContext"},
+        {"class": "Reservoir", "constraint": "energy_balance", "context_type": "BlockContext"},
+        {"class": "Turbine", "constraint": "conversion", "context_type": "BlockContext"}
+      ],
+      "untracked_count": 0,
+      "hash": "61d0f20f9ebb02ce02ce99bde1cce24f62a7cde1887bcacd1600e7a20e060cc4"
+    },
+    "hash": "bdcdd9d3338c708c6f3dc929fb2bef953fd6a7852070a4f9a2d37b5c510eff2b"
+  },
+  "stats": {
+    "total_cols": 193,
+    "total_rows": 120,
+    "cols_by_class": {
+      "Demand": 24,
+      "Flow": 24,
+      "Generator": 48,
+      "Junction": 24,
+      "Reservoir": 49,
+      "Waterway": 24
+    },
+    "rows_by_class": {
+      "Bus": 24,
+      "Junction": 48,
+      "Reservoir": 24,
+      "Turbine": 24
+    }
+  }
+}

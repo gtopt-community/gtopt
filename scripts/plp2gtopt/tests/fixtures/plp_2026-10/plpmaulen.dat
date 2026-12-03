@@ -1,0 +1,126 @@
+# Archivo de convenio del Maule (plpmaule.dat)
+# Nombre Central Embalse Maule    
+'LMAULE'                      
+# Nombre Central Laguna Invernada 
+'CIPRESES'                    
+# Nombre Central Embalse Melado   
+'PEHUENCHE'                   
+# Nombre Central Embalse Colbun   
+'COLBUN'                      
+# Numero Caudales Hoya Intermedia 
+6              
+# Nombre Caudales Hoya Intermedia 
+'B_LaMina'          
+'B_M_Isla'          
+'B_Maule'           
+'Rio_Melado'        
+'CMNTronco'         
+'COLBUN'            
+# VEmbalseUtilMin (en 10^3 m3)    
+0              
+# VReservaExtraord (en 10^3 m3)   
+170000         
+# VReservaOrdinaria (en 10^3 m3)  
+460000         
+# VDerRiegoTempMax (en 10^3 m3)   
+800000         
+# VDerElectAnuMax (en 10^3 m3), VDerElectAnuMin (en 10^3 m3)                    
+120000         90000   
+# VCompElecMax (en 10^3 m3)       
+120000         
+# VGastoElecMenIni (en 10^3 m3)   
+0              
+# VGastoElecAnuIni (en 10^3 m3)   
+89876          
+# VGastoRiegoIni (en 10^3 m3)     
+133447         
+# VGastoRExtElecIni (en 10^3 m3)  
+0              
+# VGastoRExtRiegoIni (en 10^3 m3) 
+0              
+# VDerRExtElecIni (en 10^3 m3)    
+0.0            
+# VDerRExtRiegoIni (en 10^3 m3)   
+0.0            
+# VCompElecIni (en 10^3 m3)       
+0.0            
+# VEconInverIni (en 10^3 m3)      
+0.0            
+# GastoElecMenMax (en m3/seg)     
+25             
+# GastoElecDiaMax (en m3/seg)     
+30             
+# Modulacion porcentual de GastoElecDiaMax mensual en reserva (%)               
+100 100 100 100 100 0 0 0 0 0 0 0 
+# Descuenta derechos electricos del balance en Armerillo, descuenta rebalses del balance, limite derechos elec
+T   T   T   
+# Gasto Riego Maximo [m3/seg]           
+200 
+# Q Maule Minimo para embalsar en Invernada, relaja regla no embalsamiento, limita desembalsamiento 
+250 T   F   
+# Valor Riego servido Conv Maule & Res 105                                      
+500  500     
+# Costo Riego no servido Conv Maule & Res 105                                   
+600  400     
+# Porcentaje de riego mensuales Maule (segun mes en plpeta.dat)                 
+30 10 0 0 0 20 50 90 100 100 80 30 
+# Agnos iniciales de porcentajes de riego mensuales Maule manuales              
+1              
+# Porcentajes de riego mensuales Maule manuales (segun mes en plpeta.dat)       
+30 10 0 0 0 20 50 90 100 100 80 30 
+# Ano desde donde se aplica modulacion automatica de caudal riego de Maule en reserva (0 -> desactiv
+0              
+# Factor de caudales futuros en disponibilidad de riego                                             
+1.0            
+# Modulacion automatica afecta tambien a la Res 105                             
+F        
+# Volumen acumulado de derechos de riego para terminar la temporada [10^3 m3]   
+209088  53568 0 0 0 2666304 2562624 2294784 1828224 1292544 756864 369792 
+# Dias acumulados para terminar la temporada de riego                           
+61 31 0 0 0 273 243 212 182 151 120 92 
+# Porcentaje Caudal de derechos entrantes electricos en Reserva Maule           
+20             
+# Porcentaje Caudal de derechos entrantes riego en Reserva Maule                
+80             
+# Caudales de riego mensuales Res 105 (segun mes en plpeta.dat)                 
+80 40 40 40 40 60 140 180 200 200 180 120 
+# Agnos iniciales de porcentajes de riego mensuales Caud Res 105 manuales       
+1              
+# Caud Res 105 de riego mensuales manuales (segun mes en plpeta.dat)            
+80 40 40 40 40 60 140 180 200 200 180 120 
+# Numero de retiros de riego      
+7              
+# Nombres de centrales de retiro                                                
+'RieCMNA'                     
+'RieCMNB'                     
+'RieMaitenes'                 
+'RieMauleSur'                 
+'RieMelado'                   
+'RieSur123SCDZ'               
+'RieMolinosOtros'             
+# Porcentajes de retiro                                                         
+12.66 14.7 10.49 11.97 12.65 34.27 3.26      
+# Holgura en retiro de riego                                                    
+F F F F T F F 
+# Bocatoma Canelon                
+'BCanelon'     
+# Costo Obra Civil Canelon, por m3/seg  
+10             
+# Indice de la Extraccion de Colbun con cota disp. 425 
+2              
+# Volumen Cota Disponibildad 425 (423) (10^3
+979460         
+# Economías Invernada: uso en Reserva Ordinaria, son acumulables, Costo Almacenamiento, Activas     
+F F 0.1 F 
+# Costo regla no embalsar Invernada, Costo regla mantener cota                                      
+1500  1000 
+# Porcentajes de perdida respecto a los retiros de riego                        
+0.00  6.8 0.48 0 0 6.65 100 
+# Acuerdo Optimizacion Distribucion Aguas: activo, volumen umbral septiembre [10
+T     800000 
+# Porcentajes de riego mensuales bajo volumen umbral para Maule y Res 105       
+30 20 20 20 20 30 50 65 85 85 75 50 
+# Volumen inicial ahorrado en Colbun [10^3 m3], Valor riego servido con ahorros, Factor devolución máximo r/mo
+0   550    1.2    
+# Modulacion porcentual mensual de devolución del ahorro en Colbún (%)          
+0  0 0 0 0 0 0 0 100 100 100 100 

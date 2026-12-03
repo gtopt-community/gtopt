@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -143,6 +144,22 @@ struct LpMatrixOptions
   /// enables the scaling) overrides the median.
   OptReal kvl_x_ref {};
 
+  /// Effective symmetric clamp `k` of `water_dual_clamp` /
+  /// `kvl_row_clamp`: @p def when unset.  `validate_planning` rejects a
+  /// value that is not finite or < 1 (`std::clamp(x, 1/k, k)` needs
+  /// `1/k <= k`, and `k = 0` would scale a row by inf); a planning built
+  /// without validation (library API) falls back to `1` here, i.e. the
+  /// conditioning factor is the identity.
+  [[nodiscard]] static constexpr double effective_row_clamp(
+      const OptReal& clamp, double def) noexcept
+  {
+    if (!clamp.has_value()) {
+      return def;
+    }
+    const double k = *clamp;
+    return (k >= 1.0 && k <= std::numeric_limits<double>::max()) ? k : 1.0;
+  }
+
   double scale_objective {1.0};  ///< Global divisor for all objective
                                  ///< coefficients (numerical conditioning).
                                  ///< Applied uniformly during flatten().
@@ -161,9 +178,20 @@ struct LpMatrixOptions
   /// `auto_select` defers to `select_codec()` which resolves to zstd (level 1).
   CompressionCodec memory_codec {CompressionCodec::auto_select};
 
+  /// Store an XXH3-64 integrity checksum of the original bytes in every
+  /// compressed snapshot and verify it on decompression
+  /// (`sddp_options.memory_checksum`).  false = legacy buffers, no check.
+  bool memory_checksum {true};
+
   /// Compute LP fingerprint (structural hash) during flatten.
   /// Default false — only enabled when `--lp-fingerprint` is set.
   bool compute_fingerprint {false};
+
+  /// Fingerprint depth when `compute_fingerprint` is set (see
+  /// `IntegrityOptions::fingerprint_level`): 1 = structural template,
+  /// 2 = + per-element value Merkle digests, 3 = + exact hash of the flat
+  /// LP.
+  int fingerprint_level {1};
 
   /// Skip the entire `LinearProblem::flatten()` matrix-build body and
   /// return an empty `FlatLinearProblem`.  Used by the write-out

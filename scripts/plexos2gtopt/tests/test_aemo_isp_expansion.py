@@ -708,7 +708,7 @@ def test_ramp_refine_weeks(
     nested 2N nodes (still a point stage with cc), "off" is a no-op.
     The fixture's flat net load has no ramps: the events are stubbed
     (detection is tested in test_week_sampler)."""
-    import plexos2gtopt.week_sampler as ws  # pylint: disable=import-outside-toplevel
+    import gtopt_shared.week_sampler as ws  # pylint: disable=import-outside-toplevel
 
     monkeypatch.setattr(
         ws, "ramp_events", lambda ref, step, day_hours=24.0: np.array([30.0, 90.0])

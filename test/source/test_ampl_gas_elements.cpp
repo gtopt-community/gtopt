@@ -257,7 +257,7 @@ TEST_CASE("AMPL gas elements - parameters resolve to input values")  // NOLINT
     CAPTURE(attr);
     const auto fn = sc.find_ampl_param(cls, attr);
     REQUIRE(fn != nullptr);
-    return fn(sc, Uid {uid}, s1, b1).value_or(-12345.0);
+    return fn(sc, Uid {uid}, make_uid<Scenario>(1), s1, b1).value_or(-12345.0);
   };
 
   CHECK(param("gas_node", "pmin", 3) == doctest::Approx(40.0));
@@ -279,7 +279,7 @@ TEST_CASE("AMPL gas elements - parameters resolve to input values")  // NOLINT
   // Unset optional fields resolve to "no value", not to a fake zero.
   const auto fn = sc.find_ampl_param("gas_supply", "volume");
   REQUIRE(fn != nullptr);
-  CHECK_FALSE(fn(sc, Uid {2}, s1, b1).has_value());
+  CHECK_FALSE(fn(sc, Uid {2}, make_uid<Scenario>(1), s1, b1).has_value());
 
   // Every gas class is iterable for `sum(<class>(all).<attr>)`.
   for (const auto* cls : {"gas_node",
@@ -638,7 +638,7 @@ TEST_CASE("AMPL LNG terminal - attributes and parameters")  // NOLINT
       CAPTURE(attr);
       const auto fn = sc.find_ampl_param("lng_terminal", attr);
       REQUIRE(fn != nullptr);
-      CHECK(fn(sc, Uid {1}, s1, b1).value_or(-1.0)
+      CHECK(fn(sc, Uid {1}, make_uid<Scenario>(1), s1, b1).value_or(-1.0)
             == doctest::Approx(expected));
     }
   }

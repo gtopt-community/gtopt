@@ -161,7 +161,7 @@ function(configure_install_rpath _target)
   # Layout-relative entries: `$ORIGIN` (sibling libraries, e.g. the CI
   # artifact that ships libspdlog / libhighs next to the binary and plugins)
   # plus the path from the install location to <prefix>/lib, where the
-  # shared libspdlog.so.1.15 is installed.
+  # shared libspdlog.so.1.17 is installed.
   get_target_property(_type ${_target} TYPE)
   if(_type STREQUAL "EXECUTABLE")
     set(_relative "$ORIGIN" "$ORIGIN/../lib")  # <prefix>/bin
@@ -205,7 +205,15 @@ endfunction()
 # set its RUNPATH to the INSTALL_RPATH computed by configure_install_rpath().
 # See the module documentation for why install(TARGETS) is not used.
 function(gtopt_install_with_rpath _target _destination)
-  install(PROGRAMS "$<TARGET_FILE:${_target}>" DESTINATION "${_destination}")
+  # A sealed build packages the plugins the build produced, whatever was
+  # configured (tools/package_sealed_release.sh): a plugin that was not
+  # built is skipped instead of failing the install.
+  set(_optional "")
+  if(GTOPT_SEALED AND _destination STREQUAL "lib/gtopt/plugins")
+    set(_optional OPTIONAL)
+  endif()
+  install(PROGRAMS "$<TARGET_FILE:${_target}>" DESTINATION "${_destination}"
+          ${_optional})
 
   get_target_property(_rpath ${_target} INSTALL_RPATH)
   if(NOT _rpath)
@@ -214,10 +222,12 @@ function(gtopt_install_with_rpath _target _destination)
   list(JOIN _rpath ":" _rpath_str)
   string(REPLACE "$" "\\$" _rpath_esc "${_rpath_str}")
   set(_file "\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${_destination}/$<TARGET_FILE_NAME:${_target}>")
-  install(CODE "file(RPATH_SET FILE \"${_file}\" NEW_RPATH \"${_rpath_esc}\")")
+  install(CODE "if(EXISTS \"${_file}\")
+    file(RPATH_SET FILE \"${_file}\" NEW_RPATH \"${_rpath_esc}\")
+  endif()")
   if(CMAKE_STRIP)
     install(CODE "
-      if(CMAKE_INSTALL_DO_STRIP)
+      if(CMAKE_INSTALL_DO_STRIP AND EXISTS \"${_file}\")
         execute_process(COMMAND \"${CMAKE_STRIP}\" \"${_file}\")
       endif()")
   endif()

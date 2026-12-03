@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "scene_uid": 0,
+  "phase_uid": 0,
+  "structural": {
+    "columns": {
+      "template": [
+        {"class": "Commitment", "variable": "shutdown", "context_type": "BlockContext"},
+        {"class": "Commitment", "variable": "startup", "context_type": "BlockContext"},
+        {"class": "Commitment", "variable": "status", "context_type": "BlockContext"},
+        {"class": "Demand", "variable": "load", "context_type": "BlockContext"},
+        {"class": "Generator", "variable": "generation", "context_type": "BlockContext"}
+      ],
+      "untracked_count": 0,
+      "hash": "d17a0a2b29a7a02865194d39d3f5c27bd079f2298eefb9bc90de19db22d525bb"
+    },
+    "rows": {
+      "template": [
+        {"class": "Bus", "constraint": "balance", "context_type": "BlockContext"},
+        {"class": "Commitment", "constraint": "exclusion", "context_type": "BlockContext"},
+        {"class": "Commitment", "constraint": "gen_lower", "context_type": "BlockContext"},
+        {"class": "Commitment", "constraint": "gen_upper", "context_type": "BlockContext"},
+        {"class": "Commitment", "constraint": "logic", "context_type": "BlockContext"},
+        {"class": "Commitment", "constraint": "min_down_time", "context_type": "BlockContext"},
+        {"class": "Commitment", "constraint": "min_up_time", "context_type": "BlockContext"}
+      ],
+      "untracked_count": 0,
+      "hash": "22c90c819730e389bf6622a117c12eb15c02baee25ef8306aacf3980c47f4049"
+    },
+    "hash": "c205ed8035ed5aff52cb221eee9c82febda7b50e5c57c5cfa56f1e5238cae5a3"
+  },
+  "stats": {
+    "total_cols": 78,
+    "total_rows": 88,
+    "cols_by_class": {
+      "Commitment": 54,
+      "Demand": 6,
+      "Generator": 18
+    },
+    "rows_by_class": {
+      "Bus": 6,
+      "Commitment": 82
+    }
+  }
+}

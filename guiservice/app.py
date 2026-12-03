@@ -71,6 +71,7 @@ except ImportError:
 #      resolve in that mode.
 # pylint: disable=unused-import,wrong-import-position
 try:
+    from guiservice import _job_keys as job_keys
     from guiservice import _security as security
     from guiservice._schemas import (  # noqa: F401
         ELEMENT_SCHEMAS,
@@ -89,6 +90,7 @@ try:
     )
 except ImportError:
     # Script-mode import (cwd inside guiservice/ — gtopt_gui launcher).
+    import _job_keys as job_keys  # type: ignore[no-redef]
     import _security as security  # type: ignore[no-redef]
     from _schemas import (  # type: ignore[no-redef]  # noqa: F401
         ELEMENT_SCHEMAS,
@@ -398,10 +400,44 @@ def validate_webservice_url(raw: Any) -> tuple[str | None, str | None]:  # pylin
     return f"{parts.scheme}://{parts.netloc}{parts.path}".rstrip("/"), None
 
 
-def _ws_headers() -> dict[str, str]:
-    """Headers for requests to the webservice (API token when configured)."""
+_job_key_stores: dict[str | None, Any] = {}
+
+
+def job_key_store():
+    """The :class:`_job_keys.JobKeyStore` for ``$GTOPT_GUI_JOB_KEYS_FILE``."""
+    path = job_keys.default_keys_file()
+    if path not in _job_key_stores:
+        _job_key_stores[path] = job_keys.JobKeyStore(path)
+    return _job_key_stores[path]
+
+
+def _ws_headers(job_token: str | None = None, all_jobs: bool = False) -> dict[str, str]:
+    """Headers for requests to the webservice.
+
+    The API token when configured, plus the per-job key(s) the GUI holds:
+    the key of *job_token*, or (``all_jobs``) the newest keys for the job
+    list.  No key header when the webservice issued no keys.
+    """
     token = os.environ.get(WEBSERVICE_API_TOKEN_ENV, "")
-    return {"Authorization": f"Bearer {token}"} if token else {}
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    keys: list[str] = []
+    if job_token is not None:
+        key = job_key_store().get(job_token)
+        keys = [key] if key else []
+    elif all_jobs:
+        keys = job_key_store().recent()
+    if keys:
+        headers[job_keys.JOB_KEY_HEADER] = ",".join(keys)
+    return headers
+
+
+def _remember_job_key(payload: Any) -> Any:
+    """Keep the ``jobKey`` of a submit response server side; drop it from *payload*."""
+    if isinstance(payload, dict) and "jobKey" in payload:
+        key = payload.pop("jobKey")
+        if not job_key_store().put(str(payload.get("token", "")), key):
+            app.logger.warning("Webservice returned a malformed job key; not stored")
+    return payload
 
 
 def _bad_job_token(token: str):
@@ -557,6 +593,14 @@ def _auth_guard():
     )
 
 
+def _csrf_required() -> bool:
+    """``GTOPT_GUI_CSRF`` (an invalid value keeps the protection on)."""
+    try:
+        return security.csrf_required()
+    except ValueError:
+        return True
+
+
 @app.before_request
 def _request_guards():
     """Reject foreign ``Host`` headers and state changes without the GUI header.
@@ -579,7 +623,7 @@ def _request_guards():
     denied = _auth_guard()
     if denied is not None:
         return denied
-    if request.method in _SAFE_METHODS:
+    if request.method in _SAFE_METHODS or not _csrf_required():
         return None
     if request.headers.get(GUI_REQUEST_HEADER):
         return None
@@ -763,7 +807,7 @@ def submit_solve():
             timeout=60,
         )
         resp.raise_for_status()
-        return jsonify(resp.json())
+        return jsonify(_remember_job_key(resp.json()))
     except http_requests.ConnectionError:
         app.logger.warning("Webservice connection error on submit: %s", _webservice_url)
         return (
@@ -809,7 +853,7 @@ def get_solve_status(token):
     try:
         resp = http_requests.get(
             f"{_webservice_url}/api/jobs/{token}",
-            headers=_ws_headers(),
+            headers=_ws_headers(token),
             timeout=30,
         )
         resp.raise_for_status()
@@ -849,7 +893,7 @@ def get_solve_results(token):
     try:
         resp = http_requests.get(
             f"{_webservice_url}/api/jobs/{token}/download",
-            headers=_ws_headers(),
+            headers=_ws_headers(token),
             timeout=120,
         )
         resp.raise_for_status()
@@ -887,7 +931,7 @@ def list_solve_jobs():
     try:
         resp = http_requests.get(
             f"{_webservice_url}/api/jobs",
-            headers=_ws_headers(),
+            headers=_ws_headers(all_jobs=True),
             timeout=30,
         )
         resp.raise_for_status()
@@ -997,7 +1041,7 @@ def get_job_logs(token):
     try:
         resp = http_requests.get(
             f"{_webservice_url}/api/jobs/{token}/logs",
-            headers=_ws_headers(),
+            headers=_ws_headers(token),
             timeout=30,
         )
         resp.raise_for_status()
@@ -1038,7 +1082,7 @@ def get_solve_monitor(token):
     try:
         resp = http_requests.get(
             f"{_webservice_url}/api/jobs/{token}/monitor",
-            headers=_ws_headers(),
+            headers=_ws_headers(token),
             timeout=10,
         )
         resp.raise_for_status()
@@ -1083,7 +1127,7 @@ def stop_solve(token):
     try:
         resp = http_requests.post(
             f"{_webservice_url}/api/jobs/{token}/stop",
-            headers=_ws_headers(),
+            headers=_ws_headers(token),
             params={"mode": mode},
             timeout=10,
         )
@@ -1165,7 +1209,9 @@ def check_server():
 
     # --- Jobs ---
     try:
-        resp = http_requests.get(f"{_webservice_url}/api/jobs", headers=_ws_headers(), timeout=10)
+        resp = http_requests.get(
+            f"{_webservice_url}/api/jobs", headers=_ws_headers(all_jobs=True), timeout=10
+        )
         resp.raise_for_status()
         results["jobs"] = {"status": "ok", "data": resp.json()}
     except Exception:
@@ -1785,16 +1831,66 @@ def check_debug_host(host: str, debug: bool) -> str | None:
 
 
 #: ``GTOPT_GUI_SERVER``: ``auto`` (waitress when installed, else the
-#: Werkzeug development server), ``waitress`` or ``werkzeug``.
+#: Werkzeug development server), ``waitress``, ``gunicorn`` or ``werkzeug``.
 SERVER_ENV = "GTOPT_GUI_SERVER"
+#: ``gunicorn`` worker processes / threads per worker.
+WORKERS_ENV = "GTOPT_GUI_WORKERS"
+THREADS_ENV = "GTOPT_GUI_THREADS"
+_SERVERS = ("auto", "waitress", "gunicorn", "werkzeug")
+
+
+def _positive_env(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    return int(raw) if raw.isdigit() and int(raw) > 0 else default
+
+
+def _serve_gunicorn(host: str, port: int) -> None:
+    """Serve with gunicorn (pre-fork workers sharing the resolved token).
+
+    The access token and the session key are resolved before the fork,
+    so every worker accepts the same login; the job keys live in the
+    shared ``$GTOPT_GUI_JOB_KEYS_FILE``.
+    """
+    try:
+        # pylint: disable-next=import-outside-toplevel
+        from gunicorn.app.base import BaseApplication
+    except ImportError:
+        print("Error: gunicorn is not installed (pip install gunicorn)", file=sys.stderr)
+        sys.exit(2)
+
+    bind = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+    options = {
+        "bind": bind,
+        "workers": _positive_env(WORKERS_ENV, 2),
+        "threads": _positive_env(THREADS_ENV, 4),
+        "worker_class": "gthread",
+        "proc_name": "gtopt-gui",
+        # Large uploads / result downloads are proxied synchronously.
+        "timeout": 0,
+    }
+
+    class _GuiApplication(BaseApplication):  # pylint: disable=abstract-method
+        def load_config(self):
+            cfg = cast(Any, self.cfg)  # set up by BaseApplication.__init__
+            for key, value in options.items():
+                cfg.set(key, value)
+
+        def load(self):
+            return app
+
+    app.logger.info("serving with gunicorn on %s", bind)
+    _GuiApplication().run()
 
 
 def _serve(host: str, port: int, debug: bool) -> None:
-    """Run the WSGI app: waitress (production) or the Werkzeug dev server."""
+    """Run the WSGI app: waitress or gunicorn (production) or the Werkzeug dev server."""
     choice = os.environ.get(SERVER_ENV, "auto").strip().lower() or "auto"
-    if choice not in ("auto", "waitress", "werkzeug"):
-        print(f"Error: {SERVER_ENV}={choice!r} is invalid", file=sys.stderr)
+    if choice not in _SERVERS:
+        print(f"Error: {SERVER_ENV}={choice!r} is invalid; use one of {_SERVERS}", file=sys.stderr)
         sys.exit(2)
+    if not debug and choice == "gunicorn":
+        _serve_gunicorn(host, port)
+        return
     if not debug and choice in ("auto", "waitress"):
         try:
             # pylint: disable-next=import-outside-toplevel
@@ -1810,7 +1906,7 @@ def _serve(host: str, port: int, debug: bool) -> None:
     if not is_loopback_host(host):
         app.logger.warning(
             "serving a non-loopback address with the Werkzeug development "
-            "server; install waitress (pip install waitress) for production"
+            "server; install waitress or gunicorn for production"
         )
     app.run(host=host, port=port, debug=debug)
 
@@ -1822,9 +1918,14 @@ def run_server(host: str, port: int, debug: bool = False) -> None:
         print(f"Error: {error}", file=sys.stderr)
         sys.exit(2)
     try:
+        security.csrf_required()  # validates GTOPT_GUI_CSRF
+        policy_error = security.bind_policy_error(host)
         token, generated = security.resolve_auth_token(host)
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(2)
+    if policy_error:
+        print(f"Error: {policy_error}", file=sys.stderr)
         sys.exit(2)
     app.config[GUI_PORT_ENV] = port
     app.config[AUTH_TOKEN_CONFIG] = token

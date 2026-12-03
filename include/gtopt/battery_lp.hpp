@@ -12,7 +12,14 @@
 
 #pragma once
 
+#include <cstdint>
+#include <optional>
+#include <vector>
+
 #include <gtopt/battery.hpp>
+#include <gtopt/battery_charge_source.hpp>
+#include <gtopt/battery_flow_mode.hpp>
+#include <gtopt/battery_simultaneity.hpp>
 #include <gtopt/capacity_object_lp.hpp>
 #include <gtopt/storage_lp.hpp>
 
@@ -44,6 +51,14 @@ public:
   /// predicate matching.  Battery `bus` is optional, so only `type`
   /// is registered (see `add_to_lp` for the rationale).
   static constexpr std::string_view TypeKey {"type"};
+  /// Output streams of the simultaneity check: overlap
+  /// `min(p_c, p_d)` [MW] and burned energy [MWh], flagged blocks only.
+  static constexpr std::string_view SimultaneousName {"simultaneous"};
+  static constexpr std::string_view SimultaneousLossName {"simultaneous_loss"};
+  /// Signed flow column of a `single`-flow battery (+ = discharge) and
+  /// its spill-check output stream [MWh] (battery_flow_mode.hpp).
+  static constexpr std::string_view FlowName {"flow"};
+  static constexpr std::string_view SpillName {"spill"};
 
   using CapacityBase = CapacityObjectLP<Battery>;
   using StorageBase = StorageLP<CapacityObjectLP<Battery>>;
@@ -84,6 +99,19 @@ public:
    */
   bool add_to_output(OutputContext& out) const;
 
+private:
+  /// `flow_mode = single` build path (battery_flow_mode.hpp).
+  bool add_single_flow_to_lp(SystemContext& sc,
+                             const ScenarioLP& scenario,
+                             const StageLP& stage,
+                             LinearProblem& lp,
+                             double stage_capacity,
+                             std::optional<ColIndex> capacity_col,
+                             double energy_scale);
+  /// `flow_mode = single` outputs + spill check.
+  void add_single_flow_output(OutputContext& out) const;
+
+public:
   /**
    * @brief Gets the flow variables for a specific scenario and stage
    * @return Reference to the flow variables
@@ -100,6 +128,117 @@ public:
     return find_or_empty_inner(fout_cols, scenario, stage);
   }
 
+  /// Signed flow columns `p` of a `single`-flow battery (empty under
+  /// `split`).
+  [[nodiscard]] const auto& flow_cols_at(const ScenarioLP& scenario,
+                                         const StageLP& stage) const
+  {
+    return find_or_empty_inner(flow_cols, scenario, stage);
+  }
+
+  /// True when this battery was built with `flow_mode = single`.
+  [[nodiscard]] constexpr bool single_flow() const noexcept
+  {
+    return m_single_flow_;
+  }
+
+  /// Post-solve energy-spill check of a `single`-flow battery
+  /// (battery_flow_mode.hpp): one O(1) pass per recorded block over the
+  /// solution.  `primal(col)` returns the physical value of a column,
+  /// `lmp(scenario, stage, block)` the bus price (or 0).  `tol` is
+  /// relative to the block energy capacity.  When given, `spill_out`
+  /// receives the flagged blocks [MWh].
+  template<typename Primal, typename Lmp>
+  [[nodiscard]] SpillReport spill_report(
+      Primal&& primal,
+      Lmp&& lmp,
+      double tol,
+      STBIndexHolder<double>* spill_out = nullptr) const
+  {
+    SpillReport rep;
+    for (const auto& [st_key, balances] : StorageBase::single_flow_balances()) {
+      for (const auto& [buid, bal] : balances) {
+        const double p = primal(bal.flow);
+        const double spill =
+            single_flow_spill(bal, primal(bal.prev), primal(bal.cur), p);
+        if (spill <= single_flow_spill_tol(tol, bal.emax)) {
+          continue;
+        }
+        const auto suid = std::get<0>(st_key);
+        const auto tuid = std::get<1>(st_key);
+        rep.add(SpillBlock {
+            .scenario = suid,
+            .stage = tuid,
+            .block = buid,
+            .flow = p,
+            .spill = spill,
+            .lmp = lmp(suid, tuid, buid),
+        });
+        if (spill_out != nullptr) {
+          (*spill_out)[st_key][buid] = spill;
+        }
+      }
+    }
+    return rep;
+  }
+
+  /// Post-solve simultaneity check (report-only): one pass
+  /// over the recorded blocks, O(1) each.  `primal(col)` returns the
+  /// physical value of a column.  When given, `overlap_out` /
+  /// `loss_out` receive the flagged blocks (MW / MWh).  Empty report
+  /// when the check was off at build time.
+  template<typename Primal>
+  [[nodiscard]] SimultaneityReport simultaneity_report(
+      Primal&& primal,
+      double tol,
+      STBIndexHolder<double>* overlap_out = nullptr,
+      STBIndexHolder<double>* loss_out = nullptr) const
+  {
+    SimultaneityReport rep;
+    for (const auto& [st_key, durations] : m_sim_duration_) {
+      const auto fin_it = finp_cols.find(st_key);
+      const auto fout_it = fout_cols.find(st_key);
+      const auto coef_it = m_sim_loss_coef_.find(st_key);
+      if (fin_it == finp_cols.end() || fout_it == fout_cols.end()
+          || coef_it == m_sim_loss_coef_.end())
+      {
+        continue;
+      }
+      for (const auto& [buid, duration] : durations) {
+        const auto c_it = fin_it->second.find(buid);
+        const auto d_it = fout_it->second.find(buid);
+        if (c_it == fin_it->second.end() || d_it == fout_it->second.end()) {
+          continue;
+        }
+        const double c = primal(c_it->second);
+        const double d = primal(d_it->second);
+        const double ov = simultaneous_overlap(c, d, tol);
+        if (ov <= 0.0) {
+          continue;
+        }
+        const double loss = ov * coef_it->second.at(buid) * duration;
+        rep.add(
+            SimultaneousBlock {
+                .scenario = std::get<0>(st_key),
+                .stage = std::get<1>(st_key),
+                .block = buid,
+                .charge = c,
+                .discharge = d,
+                .overlap = ov,
+                .loss = loss,
+            },
+            duration);
+        if (overlap_out != nullptr) {
+          (*overlap_out)[st_key][buid] = ov;
+        }
+        if (loss_out != nullptr) {
+          (*loss_out)[st_key][buid] = loss;
+        }
+      }
+    }
+    return rep;
+  }
+
   /// @name Parameter accessors for user constraint resolution
   /// @{
   [[nodiscard]] auto param_input_efficiency(StageUid s, BlockUid b) const
@@ -113,11 +252,45 @@ public:
   /// @}
 
 private:
+  bool m_single_flow_ {false};  ///< `flow_mode = single` (first member)
   OptTBRealSched input_efficiency;
   OptTBRealSched output_efficiency;
+  /// `pmax_charge`, resolved only under
+  /// `model_options.auto_relax_unchargeable_close` (the LP bound itself
+  /// lives on the synthetic charge Demand).
+  OptTBRealSched pmax_charge;
+  /// `pmax_discharge`, resolved only under `flow_mode = single` (the
+  /// upper bound of the signed flow; under `split` it lives on the
+  /// synthetic discharge Generator).
+  OptTBRealSched pmax_discharge;
+  /// Co-located charge sources (battery_charge_source.hpp), found on the
+  /// first `add_to_lp` under `auto_relax_unchargeable_close`.
+  std::optional<std::vector<ChargeSource>> m_charge_sources_ {};
+
+  /// Per block of @p stage: 1 when the battery cannot charge there
+  /// (`min(pmax_charge, pmax of a co-located source) <= 0`).
+  [[nodiscard]] std::vector<std::uint8_t> no_charge_blocks(
+      SystemContext& sc, const StageLP& stage);
+  OptTBRealSched offtake;  ///< `Battery.offtake` [MW]
 
   STBIndexHolder<ColIndex> finp_cols;
   STBIndexHolder<ColIndex> fout_cols;
+
+  /// `single` flow mode: the signed flow columns, the bus-balance row
+  /// they enter (LMP of the spill report) and its inverse cost factor
+  /// `scale_objective / (probability·discount·duration)`.
+  STBIndexHolder<ColIndex> flow_cols;
+  STBIndexHolder<RowIndex> m_bus_rows_;
+  STBIndexHolder<double> m_bus_icost_;
+  double m_spill_tol_ {0.0};
+  BatterySpillCheck m_spill_check_ {BatterySpillCheck::off};
+
+  /// Simultaneity check data, recorded at build time when
+  /// `battery_simultaneity_check` is on: block duration [h] and
+  /// `1/η_out − η_in` per (scenario, stage, block).
+  STBIndexHolder<double> m_sim_duration_;
+  STBIndexHolder<double> m_sim_loss_coef_;
+  double m_sim_tol_ {0.0};
 };
 
 // Pin the data-struct constant value so an accidental rename of the

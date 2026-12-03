@@ -127,6 +127,17 @@ For interactive kiosk mode, use 'gtopt_gui' instead.
         ),
     )
 
+    parser.add_argument(
+        "--server",
+        choices=("auto", "waitress", "gunicorn", "werkzeug"),
+        default=None,
+        help=(
+            "WSGI server (default: $GTOPT_GUI_SERVER or auto = waitress when "
+            "installed, else the Werkzeug development server).  gunicorn runs "
+            "$GTOPT_GUI_WORKERS pre-fork workers."
+        ),
+    )
+
     args = parser.parse_args()
 
     if args.debug and not is_loopback_host(args.host):
@@ -162,6 +173,8 @@ For interactive kiosk mode, use 'gtopt_gui' instead.
     os.environ["GTOPT_GUI_HOST"] = args.host
     if args.debug:
         os.environ["FLASK_DEBUG"] = "1"
+    if args.server:
+        os.environ["GTOPT_GUI_SERVER"] = args.server
 
     print(f"Starting GTOpt GUI service on {args.host}:{args.port}...")
     print("")

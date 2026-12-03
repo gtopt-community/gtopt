@@ -98,6 +98,31 @@ def test_path3_derive_from_fuel_and_zone_single_pollutant():
     assert rate == pytest.approx(EXPECTED_RATE, rel=1e-9)
 
 
+def test_path3_includes_upstream_leg():
+    """LNG-style factor with an upstream chain: the LP's EmissionSource
+    α counts ``rate + upstream``, so the recipe rate must too."""
+    sys_ = _base_system_factored()
+    sys_["fuel_array"][0]["emission_factors"] = [
+        {"emission": "co2", "combustion": COMBUSTION_CO2, "upstream": 0.01},
+    ]
+    rate = _gen_emission_rate({"system": sys_})
+    assert rate == pytest.approx(
+        (COMBUSTION_CO2 + 0.01) * HEAT_CONTENT * HEAT_RATE, rel=1e-9
+    )
+
+
+def test_flat_plp_types_are_not_thermal():
+    """plp2gtopt flat tags: solar / run-of-river units are not counted
+    as thermals without an emission rate."""
+    sys_ = _base_system_factored()
+    sys_["generator_array"] += [
+        {"uid": 11, "name": "pv", "bus": "b1", "pmax": 50, "type": "solar"},
+        {"uid": 12, "name": "ror", "bus": "b1", "pmax": 50, "type": "hydro_ror"},
+    ]
+    kinds = {g.uid: g.kind for g in topology_from_planning({"system": sys_}).generators}
+    assert kinds == {10: "thermal", 11: "profile", 12: "hydro"}
+
+
 def test_path3_multi_pollutant_co2eq_aggregation():
     """Add CH4 + N2O alongside CO2 with GWP weights; rate must sum
     per-pollutant contributions weighted by ``zone.emissions[].weight``.
@@ -155,7 +180,7 @@ def test_path2_per_gen_override_wins_over_path3():
 def test_path2_override_with_no_factored_data():
     """Even without fuel data, the per-gen override is honoured.
     Legacy converters that don't carry Fuel.emission_factors can still
-    advertise a per-gen aggregate (e.g. nrel118_to_gtopt)."""
+    advertise a per-gen aggregate (e.g. nrel2gtopt)."""
     sys_ = {
         "bus_array": [{"uid": 1, "name": "b1"}],
         "generator_array": [

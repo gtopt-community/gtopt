@@ -105,26 +105,47 @@ def parse_fuels(loader: PsrClassesLoader) -> list[FuelSpec]:
     return out
 
 
+def _cost_segments(ent: dict[str, Any], fuel_price: float) -> list[tuple[float, float]]:
+    """Non-zero ``(G(i), CEsp(i,1) * fuel_price + O&MCost)`` segments of *ent*."""
+    o_and_m = _scalar(ent.get("O&MCost"))
+    segs: list[tuple[float, float]] = []
+    for idx in (1, 2, 3):
+        cap = _scalar(ent.get(f"G({idx})"))
+        cesp = _scalar(ent.get(f"CEsp({idx},1)"))
+        if cap > 0 and cesp > 0:
+            segs.append((cap, cesp * fuel_price + o_and_m))
+    return segs
+
+
 def parse_thermal_plants(loader: PsrClassesLoader) -> list[ThermalSpec]:
     """One :class:`ThermalSpec` per ``PSRThermalPlant`` entity.
 
     The fuel cost is resolved via the entity's ``fuels`` reference
     list (an array of PSRFuel ``reference_id``) so the writer can
     produce a piecewise gcost when needed. PSR encodes up to three
-    cost segments per plant (``G(i)`` + ``CEsp(i,1)``); we collect
-    only the non-zero ones.
+    cost segments per plant (``G(i)`` + ``CEsp(i,1)``, plus the
+    variable ``O&MCost``); we collect only the non-zero ones.  Older
+    snapshots carry them on the plant itself, newer ones on the plant's
+    ``PSRFuelConsumption`` entity (priced at that entity's ``fuel``).
     """
     fuel_cost = {f.reference_id: f.cost for f in parse_fuels(loader)}
+    consumption: dict[int, dict[str, Any]] = {}
+    for entity in loader.entities("PSRFuelConsumption"):
+        plant_ref = entity.get("plant")
+        if isinstance(plant_ref, int):
+            consumption.setdefault(plant_ref, entity)
     out: list[ThermalSpec] = []
     for ent in loader.entities("PSRThermalPlant"):
         fuel_refs = [int(r) for r in ent.get("fuels", []) if isinstance(r, int)]
         primary = fuel_cost.get(fuel_refs[0], 0.0) if fuel_refs else 0.0
-        segs: list[tuple[float, float]] = []
-        for idx in (1, 2, 3):
-            cap = _scalar(ent.get(f"G({idx})"))
-            cesp = _scalar(ent.get(f"CEsp({idx},1)"))
-            if cap > 0 and cesp > 0:
-                segs.append((cap, cesp * primary))
+        segs = _cost_segments(ent, primary)
+        fc = consumption.get(_int(ent.get("reference_id")))
+        if not segs and fc is not None:
+            # Newer PSR schema: the G / CEsp segments and the O&M cost
+            # live on the plant's PSRFuelConsumption, priced at its fuel.
+            fuel = fc.get("fuel")
+            price = fuel_cost.get(fuel, primary) if isinstance(fuel, int) else primary
+            segs = _cost_segments(fc, price)
         out.append(
             ThermalSpec(
                 code=_int(ent.get("code")),

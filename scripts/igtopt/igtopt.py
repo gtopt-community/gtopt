@@ -21,11 +21,15 @@ from gtopt_shared.future_cost import (
     set_future_cost_fields,
 )
 from gtopt_shared.json_contracts import array_types, load_snapshot
+from gtopt_shared.safe_archive import require_plain_name
 from gtopt_shared.options_meta import (
     CASCADE_OPTION_KEYS,
     FUTURE_COST_OPTION_PREFIX,
     GAS_OPTION_KEYS,
+    INTEGRITY_OPTION_KEYS,
     LP_MATRIX_OPTION_KEYS,
+    RESERVE_MARKET_OPTION_KEYS,
+    RESOURCE_LIMIT_OPTION_KEYS,
     SANITY_OPTION_KEYS,
 )
 
@@ -314,6 +318,9 @@ def _wide_to_long(df):
 def df_to_file(
     df, input_path, cname, fname, input_format, compression, compression_level=None
 ):
+    # Sheet-derived names become a directory and a file name.
+    cname = require_plain_name(cname, what="class name")
+    fname = require_plain_name(fname, what="field name")
     input_dir = pathlib.Path(input_path) / cname
     input_dir.mkdir(parents=True, exist_ok=True)
     input_file = input_dir / (fname + "." + input_format)
@@ -610,7 +617,8 @@ def _nest_sub_options(
       :data:`LP_MATRIX_OPTION_KEYS` and :data:`GAS_OPTION_KEYS` go to
       ``sddp_options`` / ``model_options`` / ``lp_matrix_options`` /
       ``gas_options`` by name;
-    * ``solver_`` / ``monolithic_`` / ``sanity_`` / ``cascade_`` prefixed
+    * ``solver_`` / ``monolithic_`` / ``sanity_`` / ``cascade_`` /
+      ``resource_limits_`` prefixed
       keys go to their section with the prefix stripped (``solver_`` only
       for :data:`SOLVER_OPTION_KEYS`; a bare :data:`MONOLITHIC_OPTION_KEYS`
       name is accepted too);
@@ -628,7 +636,10 @@ def _nest_sub_options(
         _SOLVER_PREFIX: ("solver_options", SOLVER_OPTION_KEYS),
         _MONOLITHIC_PREFIX: ("monolithic_options", MONOLITHIC_OPTION_KEYS),
         "sanity_": ("sanity_options", SANITY_OPTION_KEYS),
+        "integrity_": ("integrity_options", INTEGRITY_OPTION_KEYS),
+        "reserve_market_": ("reserve_market_options", RESERVE_MARKET_OPTION_KEYS),
         "cascade_": ("cascade_options", CASCADE_OPTION_KEYS),
+        "resource_limits_": ("resource_limits", RESOURCE_LIMIT_OPTION_KEYS),
     }
     nested_names = {sec for sec, _keys in by_prefix.values()} | {
         sec for _keys, sec in by_name
@@ -665,7 +676,10 @@ def _nest_sub_options(
         "lp_matrix_options",
         "gas_options",
         "sanity_options",
+        "integrity_options",
+        "reserve_market_options",
         "cascade_options",
+        "resource_limits",
     ):
         if section in sections:
             top[section] = sections[section]

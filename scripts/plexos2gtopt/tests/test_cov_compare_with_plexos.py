@@ -250,7 +250,7 @@ class FakeMdb:
     def check_output(self, cmd: list[str], **_kw: Any) -> str:
         self.calls.append(cmd)
         assert cmd[0] == "mdb-export"
-        return _csv(self.tables.get(cmd[2], []))
+        return _csv(self.tables.get(cmd[-1], []))
 
     def run(self, cmd: list[str], **kw: Any) -> Any:
         self.calls.append(cmd)
@@ -825,6 +825,16 @@ def test_find_case_bundle_edges(tmp_path: Path) -> None:
     assert not cwp.compute_uc_block_drilldown(tmp_path, tmp_path, {"x": {}})
 
 
+def test_find_case_bundle_skips_case_credential(tmp_path: Path) -> None:
+    """The case credential sorts before ``plexos.json``; never the
+    bundle."""
+    (tmp_path / "gtopt_case.cred.json").write_text("{}")
+    (tmp_path / "plexos.provenance.json").write_text("{}")
+    assert cwp._find_case_bundle(tmp_path) is None
+    (tmp_path / "plexos.json").write_text('{"system": {}}')
+    assert cwp._find_case_bundle(tmp_path) == tmp_path / "plexos.json"
+
+
 def test_block_durations_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     def _missing(cmd: list[str], **_kw: Any) -> Any:
         raise FileNotFoundError(cmd[0])
@@ -1125,3 +1135,19 @@ def test_find_bundle_json_and_stitch(tmp_path: Path) -> None:
     assert (stitched / "output" / "solution.csv").is_file()
     with pytest.raises(FileNotFoundError, match="--gtopt-bundle"):
         cwp._stitch_gtopt_case_dir(out, tmp_path / "nope")
+
+
+def test_res_bundle_xz_bomb_is_capped(tmp_path, monkeypatch):
+    """A .zip.xz bomb hits the extraction cap instead of filling memory."""
+    import lzma  # pylint: disable=import-outside-toplevel
+
+    from gtopt_shared import safe_archive  # pylint: disable=import-outside-toplevel
+
+    bomb = tmp_path / "RES.zip.xz"
+    with lzma.open(bomb, "wb") as fh:
+        fh.write(b"\0" * (4 * 1024 * 1024))
+    monkeypatch.setenv(safe_archive.ENV_MAX_BYTES, str(1024 * 1024))
+    with pytest.raises(safe_archive.ArchiveLimitError):
+        cwp.find_plexos_log_in_res_bundle(bomb)
+    with pytest.raises(safe_archive.ArchiveLimitError):
+        cwp._extract_accdb_from_res_zip(bomb, tmp_path)

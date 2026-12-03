@@ -1,0 +1,88 @@
+{
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [
+    {
+      "name": "bin/gtopt",
+      "digest": {
+        "sha256": "e907d43ad7d54e9cb70bb51e3bc948ffb908c41e878a29f740a03b559a20e50e"
+      }
+    },
+    {
+      "name": "lib/gtopt/plugins/libgtopt_solver_highs.so",
+      "digest": {
+        "sha256": "6f71c34f536733af90e51885d00423eb8e3934f6243a3a9896750ef75490b546"
+      }
+    }
+  ],
+  "predicateType": "https://slsa.dev/provenance/v1",
+  "predicate": {
+    "buildDefinition": {
+      "buildType": "https://github.com/gtopt-community/gtopt/blob/master/docs/design/certification-spec.md#install-v1",
+      "externalParameters": {
+        "version": "1.3.0-test"
+      },
+      "internalParameters": {
+        "format": "gtopt-install-manifest",
+        "format_version": 1,
+        "prefix_relpath": "../..",
+        "binary": "bin/gtopt",
+        "sums_file": "install-SHA256SUMS",
+        "build_ids": {},
+        "build": {
+          "compiler": "GNU 15.1.0",
+          "build_type": "Release",
+          "cxx_flags": "-O2",
+          "system": "Linux-x86_64",
+          "needed": {
+            "bin/gtopt": [
+              "libc.so.6"
+            ]
+          }
+        }
+      },
+      "resolvedDependencies": [
+        {
+          "name": "gtopt-source",
+          "uri": "git+https://github.com/gtopt-community/gtopt",
+          "digest": {
+            "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+            "gitCommit": "2222222222222222222222222222222222222222",
+            "gitTree": "3333333333333333333333333333333333333333"
+          },
+          "annotations": {
+            "source_digest": "gtopt-source-tree-v1",
+            "source_roots": [
+              "CMakeLists.txt",
+              "include",
+              "source"
+            ],
+            "git_describe": "v1.3.0-test",
+            "git_dirty": false,
+            "git_diff_sha256": ""
+          }
+        },
+        {
+          "name": "spdlog",
+          "uri": "pkg:generic/spdlog@1.15.0",
+          "digest": {
+            "gitCommit": "4444444444444444444444444444444444444444"
+          },
+          "annotations": {
+            "version": "1.15.0"
+          }
+        }
+      ]
+    },
+    "runDetails": {
+      "builder": {
+        "id": "https://github.com/gtopt-community/gtopt/blob/master/docs/design/certification-spec.md#cmake-install",
+        "version": {
+          "cmake": "3.31.6"
+        }
+      },
+      "metadata": {
+        "finishedOn": "2026-11-30T12:00:00Z"
+      }
+    }
+  }
+}

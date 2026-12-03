@@ -1,0 +1,26 @@
+Irrigation-agreement input files of a CEN monthly PLP run
+==========================================================
+
+Run       Programación Mensual (PLP), October 2026 (IPLP20261006_casomensual)
+Publisher Coordinador Eléctrico Nacional (CEN), https://www.coordinador.cl
+Index     https://www.coordinador.cl/operacion/documentos/
+          estudios-de-la-programacion-de-la-operacion/programacion-mensual/
+Archive   https://www.coordinador.cl/wp-content/uploads/2026/11/
+          PLP202610_mensual.zip  (612,176,377 bytes, Last-Modified
+          2026-11-11; sha256
+          9adf8f7f02db48550c091a8a3d3786c07f06bfb6c5633939b42ca320b91a6ebe)
+Retrieved 2026-11-29
+
+Files (unchanged, from IPLP.zip inside the archive; latin-1, CRLF):
+  plpmaulen.dat   Maule agreement (1947 Convenio, Res. DGA 105/1983,
+                  2025-2035 savings fields)
+  plplajam.dat    Laja agreement (2017 Acuerdo, permanent regime)
+  plpralco.dat    Ralco volume-dependent discharge limit
+  plpfilemb.dat   Reservoir seepage (CIPRESES, ELTORO, COLBUN)
+
+Not included: plpmance.dat (54 MB, generic unit maintenance) and the rest
+of the base.  Fetch the whole run with ../get_cen_plp_run.sh 2026-10.
+
+Terms: public CEN data; the CEN keeps the rights on the original data.
+Attribution: "Source: Coordinador Eléctrico Nacional (CEN), Programación
+Mensual PLP, October 2026."

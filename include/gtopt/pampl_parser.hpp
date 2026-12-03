@@ -19,7 +19,21 @@
  * **Formal grammar (pseudo-BNF):**
  *
  * ```text
- * pampl_file      := (constraint_stmt | param_stmt | var_stmt)*
+ * pampl_file      := (constraint_stmt | param_stmt | set_stmt | var_stmt)*
+ *
+ * set_stmt        := 'set' IDENT 'within' 'stage' ':=' (UID [','])* ';'
+ *                    # AMPL-style set of stage uids (UID := non-negative
+ *                    # integer); `within stage` is mandatory.
+ *
+ * param_stmt      := 'param' IDENT '=' VALUE_EXPR ';'
+ *                  | 'param' IDENT '[' 'month' ']' '=' '[' VALUE_EXPR
+ *                    (',' VALUE_EXPR)* ']' ';'
+ *                  | 'param' IDENT '{' SET_IDENT '}' ['default' VALUE_EXPR]
+ *                    ':=' (UID NUMBER [','])* ';'
+ *                    # stage-indexed param (AMPL data syntax): every UID
+ *                    # must be a member of SET_IDENT and appear once;
+ *                    # stages without an entry take the default (none →
+ *                    # error when a constraint reads that stage).
  *
  * constraint_stmt := constraint_hdr? constraint_expr ';'
  *
@@ -74,6 +88,19 @@
  *   generator('RALCO').generation <= 0;
  * ```
  *
+ * ### Untrusted input
+ *
+ * PAMPL files may come from third parties.  Every resource a file can
+ * make the parser consume is bounded by PamplLimits
+ * (`options.sanity_options.pampl_limits`, defaults ON): file size,
+ * statements, expression tokens, nesting depth, identifier / string
+ * length, expansion of sets and lists, value magnitude.  With the limits
+ * enabled the expression of every active constraint is also parsed
+ * here, so its errors carry the file location.  Every error is a
+ * PamplParseError with `origin:line:column`.  A `;` ends a statement only
+ * outside comments and quoted strings; `[...]` value lists need their
+ * commas; a UTF-8 byte-order mark is skipped.
+ *
  * ### UID assignment
  *
  * If the file is merged into a system that already has constraints with UIDs
@@ -83,10 +110,13 @@
 
 #pragma once
 
+#include <cstddef>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include <gtopt/pampl_limits.hpp>
 #include <gtopt/user_constraint.hpp>
 #include <gtopt/user_param.hpp>
 
@@ -106,11 +136,62 @@ namespace gtopt
  * declaration travels through to the LP-side slack column label
  * without the caller needing a separate slack-name CLI.
  */
+/**
+ * @brief A PAMPL `set NAME within stage := uid ... ;` declaration.
+ *
+ * Sets index stage-indexed params (`param p{NAME} := uid value ...;`);
+ * the param itself carries its keys, so the set is kept for audit /
+ * dump consumers only.
+ */
+struct PamplSet
+{
+  std::string name {};
+  std::string within {};  ///< Index axis of the elements (only "stage")
+  std::vector<Uid> elements {};  ///< Stage uids, declaration order
+};
+
 struct PamplParseResult
 {
   std::vector<UserConstraint> constraints {};
   std::vector<UserParam> params {};
   std::vector<std::string> declared_vars {};
+  std::vector<PamplSet> sets {};
+};
+
+/**
+ * @brief A PAMPL syntax, limit or validation error with its source
+ *        location.
+ *
+ * `what()` reads `PAMPL error at <origin>:<line>:<column>: <message>`
+ * (1-based line and column, column counted in bytes); the parts are
+ * exposed for programmatic use.  Derives from `std::invalid_argument`,
+ * like every other parse error of the PAMPL front end.
+ */
+class PamplParseError : public std::invalid_argument
+{
+public:
+  PamplParseError(const std::string& formatted,
+                  std::string message,
+                  std::size_t line,
+                  std::size_t column)
+      : std::invalid_argument(formatted)
+      , m_message_(std::move(message))
+      , m_line_(line)
+      , m_column_(column)
+  {
+  }
+
+  [[nodiscard]] const std::string& message() const noexcept
+  {
+    return m_message_;
+  }
+  [[nodiscard]] std::size_t line() const noexcept { return m_line_; }
+  [[nodiscard]] std::size_t column() const noexcept { return m_column_; }
+
+private:
+  std::string m_message_;
+  std::size_t m_line_ {0};
+  std::size_t m_column_ {0};
 };
 
 /**
@@ -129,6 +210,10 @@ struct PamplParseResult
  * # Monthly-indexed parameter (12 values, jan..dec)
  * param irr_seasonal[month] = [0, 0, 0, 100, 100, 100, 100, 100, 100, 100,
  *                               0, 0];
+ *
+ * # Stage-indexed parameter over a set of stage uids
+ * set FORCED within stage := 2 5;
+ * param forced_flow{FORCED} default 0 := 2 40.0 5 35.5;
  * ```
  *
  * Parameters can then be referenced by name in constraint expressions:
@@ -147,23 +232,32 @@ public:
    * @param filepath   Path to the `.pampl` file.
    * @param start_uid  First UID to assign (default 1); increment by 1 for
    *                   each constraint so UIDs are unique.
+   * @param limits    Input limits and validation switches (PamplLimits).
    * @return Parsed constraints and parameters.
    * @throws std::runtime_error  if the file cannot be opened.
-   * @throws std::invalid_argument  on syntax errors.
+   * @throws PamplParseError  on syntax errors and limit violations, with
+   *         `<file>:<line>:<column>`.
    */
-  [[nodiscard]] static PamplParseResult parse_file(std::string_view filepath,
-                                                   Uid start_uid = Uid {1});
+  [[nodiscard]] static PamplParseResult parse_file(
+      std::string_view filepath,
+      Uid start_uid = Uid {1},
+      const PamplLimits& limits = {});
 
   /**
    * @brief Parse a `.pampl` string into constraints and parameters.
    *
    * @param source    The PAMPL source text.
    * @param start_uid First UID to assign (default 1).
+   * @param limits    Input limits and validation switches (PamplLimits).
+   * @param origin    Name of the source in diagnostics (a file path).
    * @return Parsed constraints and parameters.
-   * @throws std::invalid_argument  on syntax errors.
+   * @throws PamplParseError  on syntax errors and limit violations.
    */
-  [[nodiscard]] static PamplParseResult parse(std::string_view source,
-                                              Uid start_uid = Uid {1});
+  [[nodiscard]] static PamplParseResult parse(
+      std::string_view source,
+      Uid start_uid = Uid {1},
+      const PamplLimits& limits = {},
+      std::string_view origin = "<pampl>");
 };
 
 }  // namespace gtopt

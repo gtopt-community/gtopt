@@ -180,6 +180,7 @@ public:
   /// Buffered into `m_model_.sos2_sets`; lowered to a native SCIP SOS2
   /// constraint (`SCIPcreateConsBasicSOS2`) on every solve.
   void add_sos2(std::span<const int> columns) override;
+  [[nodiscard]] bool supports_sos2() const noexcept override { return true; }
 
   // ---- variable types ----
   void set_continuous(int index) override;
@@ -231,6 +232,7 @@ public:
   [[nodiscard]] int get_threads() const override;
   [[nodiscard]] bool get_presolve() const override;
   [[nodiscard]] int get_log_level() const override;
+  [[nodiscard]] std::optional<double> get_mip_gap_abs() const override;
 
   // ---- diagnostics ----
   [[nodiscard]] std::optional<double> get_kappa() const override;

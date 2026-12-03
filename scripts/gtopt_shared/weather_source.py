@@ -92,8 +92,9 @@ OPEN_METEO_LICENCE = (
     "only (commercial: API key or own server)"
 )
 EXPLORADOR_LICENCE = (
-    "Explorador Eolico, Ministerio de Energia / DGF Universidad de Chile; "
-    "no licence stated: cite, fetch by script, do not redistribute"
+    "Explorador Eolico, Ministerio de Energia / DGF Universidad de Chile, "
+    "https://eolico.minenergia.cl: public open-access, open-use tool (no "
+    "licence text); cite it; removed on the owner's request"
 )
 _OM_HOURLY = (
     "temperature_2m",

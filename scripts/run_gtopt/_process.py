@@ -13,6 +13,7 @@ failure message can always show *why* gtopt stopped.
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 import signal
 import subprocess
@@ -151,6 +152,25 @@ class ErrorCollector:
             return list(self._lines)
 
 
+def child_group(pid: int) -> int | None:
+    """Process group of child *pid* when it is safe to signal as a whole.
+
+    Safe means: *pid* leads its own group (``start_new_session`` /
+    ``setsid``), the group is not the caller's own group, and it is
+    neither 0 nor 1 (``killpg(0)`` would hit the caller's group).
+    Returns ``None`` otherwise, or when ``killpg`` is unavailable.
+    """
+    if not hasattr(os, "killpg") or pid <= 1:
+        return None
+    try:
+        pgid = os.getpgid(pid)
+    except OSError:
+        return None
+    if pgid != pid or pgid == os.getpgrp():
+        return None
+    return pgid
+
+
 def _set_parent_death_signal() -> None:
     """Child-side: ask Linux to SIGTERM gtopt if run_gtopt dies."""
     with contextlib.suppress(Exception):
@@ -180,9 +200,12 @@ class SolverProcess:
         echo: IO[str] | None = None,
         on_line: Callable[[str], None] | None = None,
         errors: ErrorCollector | None = None,
+        cwd: Path | None = None,
     ) -> None:
         self.cmd = cmd
         self.env = env
+        #: working directory of gtopt (``None``: the caller's)
+        self.cwd = cwd
         self.capture_dir = capture_dir
         self.capture_path: Path | None = None
         self.echo = echo
@@ -210,6 +233,8 @@ class SolverProcess:
             "bufsize": 1,
             "start_new_session": True,
         }
+        if self.cwd is not None:
+            kwargs["cwd"] = self.cwd
         if sys.platform.startswith("linux"):
             kwargs["preexec_fn"] = _set_parent_death_signal
         self.started_at = time.monotonic()
@@ -236,7 +261,7 @@ class SolverProcess:
 
     def _read_loop(self) -> None:
         proc = self.proc
-        assert proc is not None and proc.stdout is not None
+        assert proc is not None and proc.stdout is not None  # noqa: S101 - invariant / type narrowing
         for raw in proc.stdout:
             self._consume(raw)
         if self._capture_fh is not None:
@@ -258,22 +283,38 @@ class SolverProcess:
             self.on_line(line)
 
     def poll(self) -> int | None:
-        assert self.proc is not None
+        assert self.proc is not None  # noqa: S101 - invariant / type narrowing
         return self.proc.poll()
 
     def wait(self) -> int:
         """Wait for gtopt and for the capture thread to drain the pipe."""
-        assert self.proc is not None
+        assert self.proc is not None  # noqa: S101 - invariant / type narrowing
         rc = self.proc.wait()
-        assert self._reader is not None
+        assert self._reader is not None  # noqa: S101 - invariant / type narrowing
         self._reader.join(timeout=5.0)
         return rc
 
     def send_signal(self, sig: int) -> None:
-        """Signal gtopt; a no-op once it has exited."""
-        if self.proc is not None and self.proc.poll() is None:
-            with contextlib.suppress(ProcessLookupError):
-                self.proc.send_signal(sig)
+        """Signal gtopt's own process group; a no-op once it has exited.
+
+        gtopt leads its own session (``start_new_session``), so its
+        process group holds gtopt and whatever it forked (the solver
+        plugin probe, ...) and never run_gtopt or run_gtopt's caller.
+        The group is signalled only while gtopt is unreaped: its pid,
+        hence the group id, cannot have been recycled.  When the child
+        does not lead its own group (it changed it, or no ``killpg``),
+        only the child pid is signalled -- never pid 0 and never
+        run_gtopt's own group.
+        """
+        proc = self.proc
+        if proc is None or proc.poll() is not None:
+            return
+        with contextlib.suppress(ProcessLookupError):
+            pgid = child_group(proc.pid)
+            if pgid is not None:
+                os.killpg(pgid, sig)
+            else:
+                proc.send_signal(sig)
 
     @property
     def returncode(self) -> int | None:

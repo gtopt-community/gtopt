@@ -177,6 +177,8 @@ def _isolated_server_env(monkeypatch):
         "FLASK_DEBUG",
         "GTOPT_GUI_AUTH",
         "GTOPT_GUI_AUTH_TOKEN",
+        "GTOPT_GUI_CSRF",
+        "GTOPT_GUI_ALLOW_INSECURE",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("GTOPT_GUI_SERVER", "werkzeug")

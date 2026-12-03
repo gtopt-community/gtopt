@@ -245,6 +245,9 @@ TEST_CASE("write_solver_status produces valid JSON")  // NOLINT
       .aperture_infeasible = 5,
       .aperture_failed = 1,
       .aperture_dropped_last_iteration = 2,
+      .aperture_fcuts = 4,
+      .aperture_fcut_fallbacks = 1,
+      .aperture_fcut_switched = 2,
   };
 
   std::vector<SDDPIterationResult> results;
@@ -334,7 +337,8 @@ TEST_CASE("write_solver_status produces valid JSON")  // NOLINT
   CHECK(content.find("\"apertures_dropped\": 3") != std::string::npos);
   CHECK(content.find("\"aperture_summary\": {\"solves\": 72, "
                      "\"infeasible\": 5, \"failed\": 1, "
-                     "\"dropped_last_iteration\": 2}")
+                     "\"dropped_last_iteration\": 2, \"fcuts\": 4, "
+                     "\"fcut_fallbacks\": 1, \"fcut_switched\": 2}")
         != std::string::npos);
 
   // Verify realtime monitoring block is present

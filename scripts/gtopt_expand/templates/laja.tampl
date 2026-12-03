@@ -429,14 +429,16 @@ param filtracion_laja = {{ filtracion_laja }};
 # ---------------------------------------------------------------------------
 #
 # These override schedules are exposed verbatim from the parsed convention
-# file.  No agreement constraint currently references them; downstream
-# AMPL models can read them to implement custom dispatch rules.
+# file as stage-indexed params (PAMPL `set S within stage := ...;` +
+# `param p{S} := <stage uid> <value> ...;`, keyed by PLP etapa = gtopt
+# stage uid).  No agreement constraint currently references them; a
+# downstream constraint can read them by bare name (resolved per stage).
 
 # Forced El Toro flows per stage [m3/s]
 {% set _forced_flows = forced_flows | default([]) %}
 param n_forced_flows = {{ _forced_flows | length }};
 {% if _forced_flows %}
-set FORCED_FLOW_STAGES := {% for ff in _forced_flows %}{{ ff.stage }} {% endfor %};
+set FORCED_FLOW_STAGES within stage := {% for ff in _forced_flows %}{{ ff.stage }} {% endfor %};
 param forced_flow{FORCED_FLOW_STAGES} :=
 {%- for ff in _forced_flows %}
   {{ ff.stage }}  {{ ff.flow }}
@@ -447,7 +449,7 @@ param forced_flow{FORCED_FLOW_STAGES} :=
 {% set _manual_withdrawals = manual_withdrawals | default([]) %}
 param n_manual_withdrawals = {{ _manual_withdrawals | length }};
 {% if _manual_withdrawals %}
-set MANUAL_WITHDRAWAL_STAGES := {% for mw in _manual_withdrawals %}{{ mw.stage }} {% endfor %};
+set MANUAL_WITHDRAWAL_STAGES within stage := {% for mw in _manual_withdrawals %}{{ mw.stage }} {% endfor %};
 param manual_q_1o_reg{MANUAL_WITHDRAWAL_STAGES} :=
 {%- for mw in _manual_withdrawals %}
   {{ mw.stage }}  {{ mw.q_1o_reg }}

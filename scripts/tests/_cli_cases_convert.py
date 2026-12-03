@@ -138,7 +138,7 @@ def case_roundtrip_c0_workbook(ctx: CliRun) -> None:
 
 
 # ---------------------------------------------------------------------------
-# nrel118_to_gtopt -- offline on a synthetic 3-bus dataset in NREL format
+# nrel2gtopt -- offline on a synthetic 3-bus dataset in NREL format
 # ---------------------------------------------------------------------------
 
 _NREL_HOURS = 24
@@ -214,6 +214,8 @@ def _nrel118_mini(ctx: CliRun) -> Path:
     case_json = ctx.tmp_path / "run" / "nrel.json"
     ctx.run(
         [
+            "--case",
+            "nrel118",
             "--cache-dir",
             cache,
             "--no-download",
@@ -231,23 +233,38 @@ def _nrel118_mini(ctx: CliRun) -> Path:
     return case_json
 
 
-@e2e("nrel118_to_gtopt")
+@e2e("nrel2gtopt")
 def case_convert_offline_mini(ctx: CliRun) -> None:
     """Synthetic NREL-format cache (--no-download) -> gtopt JSON."""
     _nrel118_mini(ctx)
 
 
-@e2e("nrel118_to_gtopt")
+@e2e("nrel2gtopt")
 def case_missing_cache_offline(ctx: CliRun) -> None:
     """Empty cache + --no-download: clean exit 2, no network access."""
     res = ctx.run(["--cache-dir", ctx.tmp_path / "empty", "--no-download"], expect_rc=2)
     assert "Traceback" not in res.output
 
 
-@e2e("nrel118_to_gtopt", needs_gtopt=True)
+@e2e("nrel2gtopt", needs_gtopt=True)
 def case_roundtrip_offline_mini(ctx: CliRun) -> None:
     """Synthetic NREL-format cache -> gtopt JSON -> optimal gtopt solve."""
     assert_solved(ctx.run_gtopt(_nrel118_mini(ctx)))
+
+
+@e2e("nrel2gtopt")
+def case_unknown_case_rejected(ctx: CliRun) -> None:
+    """--case only accepts the registered datasets (argparse exit 2)."""
+    res = ctx.run(["--case", "nrel999", "--no-download"], expect_rc=2)
+    assert "invalid choice" in res.output
+
+
+@e2e("nrel118_to_gtopt")
+def case_nrel_legacy_alias_offline(ctx: CliRun) -> None:
+    """Deprecated alias: same converter, plus a deprecation note."""
+    res = ctx.run(["--cache-dir", ctx.tmp_path / "empty", "--no-download"], expect_rc=2)
+    assert "Traceback" not in res.output
+    assert "nrel118_to_gtopt is deprecated" in res.output
 
 
 # ---------------------------------------------------------------------------
@@ -780,7 +797,7 @@ def case_tcheby_convert_reszone(ctx: CliRun) -> None:
 
 
 # ---------------------------------------------------------------------------
-# rts_gmlc_to_gtopt
+# rtsgmlc2gtopt
 # ---------------------------------------------------------------------------
 
 _RTS_GEN_HEADER = [
@@ -802,7 +819,7 @@ _RTS_GEN_ROWS = [
 ]  # fmt: skip
 
 
-@e2e("rts_gmlc_to_gtopt")
+@e2e("rtsgmlc2gtopt")
 def case_rts_gmlc_offline_cache(ctx: CliRun) -> None:
     """Primed RTS-GMLC CSV cache (no download) -> gtopt JSON."""
     cache = ctx.tmp_path / "rts"
@@ -822,6 +839,14 @@ def case_rts_gmlc_offline_cache(ctx: CliRun) -> None:
     data = assert_planning_json(out)
     assert len(data["system"]["generator_array"]) == 2
     assert "Written:" in res.stdout
+
+
+@e2e("rts_gmlc_to_gtopt")
+def case_rts_legacy_alias_offline(ctx: CliRun) -> None:
+    """Deprecated alias: same converter, plus a deprecation note."""
+    res = ctx.run(["--help"])
+    assert "rtsgmlc2gtopt" in res.stdout
+    assert "rts_gmlc_to_gtopt is deprecated" in res.output
 
 
 # ---------------------------------------------------------------------------
@@ -874,3 +899,78 @@ def case_re_wind_model_synthetic(ctx: CliRun) -> None:
         ]
     )
     assert (tmp / "run" / "cf_model.parquet").stat().st_size > 0
+
+
+# ---------------------------------------------------------------------------
+# mpdist2gtopt: MATPOWER reconfiguration benchmarks (LinDistFlow MIP)
+# ---------------------------------------------------------------------------
+
+
+def _mpdist_cache(ctx: CliRun) -> Path:
+    """An offline MATPOWER cache: the 5-bus ring stands in for case33bw.
+
+    The CLI only knows the published benchmarks and downloads their
+    MATPOWER files on first use; a file already in the cache is read as
+    is, so the synthetic ring (one loop, normally open tie = branch 5)
+    exercises build / ac / run without network access.
+    """
+    from mpdist2gtopt.matpower import (  # pylint: disable=import-outside-toplevel
+        MATPOWER_TAG,
+    )
+    from mpdist2gtopt.tests.conftest import (  # pylint: disable=import-outside-toplevel
+        ring_text,
+    )
+
+    cache = ctx.tmp_path / "mp_cache"
+    cache.mkdir()
+    (cache / f"case33bw-{MATPOWER_TAG}.m").write_text(ring_text(), encoding="utf-8")
+    return cache
+
+
+@e2e("mpdist2gtopt")
+def case_build_and_ac_on_an_offline_ring(ctx: CliRun) -> None:
+    """``build`` writes a switchable LinDistFlow MIP; ``ac`` scores a tree."""
+    cache = _mpdist_cache(ctx)
+    out = ctx.tmp_path / "recon.json"
+    ctx.run(["--cache", cache, "build", "case33bw", "-o", out, "--loss-segments", "8"])
+    data = assert_planning_json(out)
+    mo = data["options"]["model_options"]
+    assert mo["network_model"] == "lindistflow" and mo["ldf_radiality"] is True
+    lines = data["system"]["line_array"]
+    assert len(lines) == 5 and all(ln.get("switchable") for ln in lines)
+    res = ctx.run(["--cache", cache, "ac", "case33bw"])
+    assert "open [5]" in res.stdout  # the normally open tie
+    res = ctx.run(["--cache", cache, "ac", "case33bw", "--open", "2"])
+    assert "open [2]" in res.stdout and "kW" in res.stdout
+
+
+@e2e("mpdist2gtopt", needs_gtopt=True)
+def case_built_mip_solves_to_a_tree(ctx: CliRun) -> None:
+    """gtopt solves the built MIP: exactly one loop branch opens.
+
+    (``run`` also scores the published configuration, which the ring
+    stand-in does not have; ``test_solve.py`` covers ``run`` itself.)
+    """
+    cache = _mpdist_cache(ctx)
+    case = ctx.tmp_path / "recon" / "recon.json"
+    case.parent.mkdir()
+    ctx.run(
+        [
+            "--cache", cache, "build", "case33bw", "-o", case, "--ac-check", "off",
+            "--loss-segments", "8", "--q-loss-segments", "8", "--threads", "1",
+        ]
+    )  # fmt: skip
+    out = ctx.run_gtopt(case, "--solver", "highs")
+    assert_solved(out)
+    shards = sorted((out / "Line").glob("switch_sol*.csv"))
+    assert shards, f"no Line/switch_sol output in {out}"
+    with shards[0].open(encoding="utf-8", newline="") as fh:
+        closed = {int(r["uid"]) for r in csv.DictReader(fh) if float(r["value"]) > 0.5}
+    assert len(closed) == 4 and closed <= set(range(1, 6)), closed
+
+
+@e2e("infotec2gtopt")
+def case_infotec2gtopt_help(ctx: CliRun) -> None:
+    """``--help`` lists the options and exits 0 (no network, no data)."""
+    res = ctx.run(["--help"])
+    assert "usage" in res.stdout.lower()

@@ -66,8 +66,22 @@ namespace gtopt
 [[nodiscard]] std::vector<std::pair<std::string, std::string>>
 gtopt_environment(char* const* envp);
 
+/// True when the `GTOPT_TEST_*` test hooks are compiled into this build
+/// (CMake `GTOPT_TEST_HOOKS`: on by default except in Release /
+/// MinSizeRel).  When false the hooks are inert: setting the variables
+/// changes nothing.
+[[nodiscard]] constexpr bool test_hooks_enabled() noexcept
+{
+#ifdef GTOPT_TEST_HOOKS
+  return true;
+#else
+  return false;
+#endif
+}
+
 /// Log every `GTOPT_*` variable of the process environment (info level);
-/// `GTOPT_TEST_*` test hooks are logged as warnings.
+/// `GTOPT_TEST_*` test hooks are logged as warnings (and as ignored when
+/// the hooks are compiled out, see test_hooks_enabled()).
 void log_gtopt_environment();
 
 }  // namespace gtopt

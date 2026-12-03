@@ -158,6 +158,8 @@ from gtopt_operators.auth import (
     redact,
 )
 from gtopt_operators.registry import endpoint_url
+from gtopt_operators.tls import raise_if_tls_failure, tls_verify
+from gtopt_shared import safe_archive
 
 _LOG = logging.getLogger("cen2gtopt.pcp_archive")
 install_http_log_redaction()
@@ -184,6 +186,16 @@ DEFAULT_DOWNLOAD_ROOT = Path.home() / ".cache" / "gtopt" / "cen2gtopt" / "pcp_ar
 
 #: How long the cached index is considered fresh.
 INDEX_FRESH_S = 6 * 3600
+
+
+def portal_local_path(root: Path, categoria: str, nombre: str) -> Path:
+    """``root / categoria / nombre`` with both reduced to one path component.
+
+    Portal-supplied names never escape ``root`` (no separators, ``..`` or
+    control characters survive).
+    """
+    cat = safe_archive.safe_member_name(categoria) if categoria else ""
+    return safe_archive.safe_child(root / cat, nombre)
 
 
 @dataclass(slots=True)
@@ -215,6 +227,10 @@ class PcpFile:
             vencimiento=str(d.get("vencimiento", "")),
             estado=str(d.get("estado", "")),
         )
+
+    def local_path(self, root: Path) -> Path:
+        """Local download path of this file under ``root``."""
+        return portal_local_path(root, self.categoria, self.nombre)
 
     def date_iso(self) -> str | None:
         """Extract YYYY-MM-DD from a ``…YYYYMMDD…`` filename."""
@@ -265,11 +281,12 @@ def fetch_index(
             params={"user_key": user_key},
             headers={"Origin": PORTAL_ORIGIN},
             timeout=timeout,
-            verify=tls_verify_default(),
+            verify=tls_verify(),
         )
         resp.raise_for_status()
     except requests.RequestException as exc:
         # The request URL carries the key: never let it reach a log.
+        raise_if_tls_failure(exc, LIST_URL)
         raise requests.RequestException(redact(str(exc))) from None
     rows = resp.json()
     cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -344,6 +361,7 @@ def fresh_download_url(
             },
             headers={"Origin": PORTAL_ORIGIN},
             timeout=timeout,
+            verify=tls_verify(),
         )
         resp.raise_for_status()
         data = resp.json()
@@ -351,6 +369,9 @@ def fresh_download_url(
         if url:
             return str(url)
     except (requests.RequestException, ValueError, MissingCredentialError) as exc:
+        # A certificate failure is a configuration problem: say so, do
+        # not fall back to the (equally unverifiable) index URL.
+        raise_if_tls_failure(exc, DOWNLOAD_URL)
         _LOG.warning(
             "fresh URL for %s failed (%s); using index URL", key, redact(str(exc))
         )
@@ -366,18 +387,19 @@ def download_one(
 ) -> Path:
     """Download ``f`` into ``output_dir / f.categoria / f.nombre``.
     Returns the local path."""
-    out = output_dir / f.categoria / f.nombre
+    out = f.local_path(output_dir)
     out.parent.mkdir(parents=True, exist_ok=True)
     if skip_existing and out.exists() and out.stat().st_size > 0:
         _LOG.debug("skip existing: %s", out)
         return out
     _LOG.info("download %s (%s) …", f.nombre, f.descripcion[:60])
+    url = fresh_download_url(f)
     try:
         with requests.get(
-            fresh_download_url(f),
+            url,
             stream=True,
             timeout=timeout,
-            verify=tls_verify_default(),
+            verify=tls_verify(),
         ) as r:
             r.raise_for_status()
             tmp = out.with_suffix(out.suffix + ".part")
@@ -388,6 +410,7 @@ def download_one(
             tmp.rename(out)
     except requests.RequestException as exc:
         # Pre-signed URLs carry S3 signatures: redact before logging.
+        raise_if_tls_failure(exc, url)
         raise requests.RequestException(redact(str(exc))) from None
     _LOG.info("  → %s (%.1f MB)", out, out.stat().st_size / 1e6)
     return out
@@ -450,10 +473,10 @@ def extract_plp_inputs(bundle: Path, dest: Path) -> list[Path]:
         if not bundle.is_dir():
             root = Path(tmp)
             with zipfile.ZipFile(bundle) as zf:
-                zf.extractall(root)
+                safe_archive.extractall_zip(zf, root)
             for inner in list(root.rglob("*.zip")):
                 with zipfile.ZipFile(inner) as zf:
-                    zf.extractall(inner.with_suffix(""))
+                    safe_archive.extractall_zip(zf, inner.with_suffix(""))
         hits = sorted(
             {
                 p.parent
@@ -484,7 +507,7 @@ def _extract_member(zip_path: Path, name: str, dest: Path) -> Path | None:
             if Path(m).name.lower() == name.lower():
                 out = dest / Path(m).name
                 with zf.open(m) as fi, out.open("wb") as fo:
-                    shutil.copyfileobj(fi, fo, 1 << 20)
+                    safe_archive.copy_limited(fi, fo)
                 return out
     return None
 

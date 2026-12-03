@@ -804,19 +804,18 @@ class TestProcessOptionsModelOpts:
         assert mo["use_line_losses"] is True
 
 
-class TestScaleObjectiveMethodAware:
-    """``scale_objective`` is method-aware (commit ab041592f).
+class TestScaleObjectiveVerbatim:
+    """``scale_objective`` is written as given for every method.
 
-    The C++ default is 1.0 for sddp/cascade (it is the dominant LP
-    basis-condition contributor once Benders cuts accumulate) and 1000
-    for monolithic.  plp2gtopt's CLI/conf default is the monolithic
-    1000, so the writer must emit 1.0 for sddp/cascade while honoring a
-    deliberate non-1000 override verbatim for any method.
+    The C++ default is 1000 for monolithic, sddp and cascade alike,
+    so the writer no longer remaps an explicit 1000 to 1.0
+    for sddp/cascade; ``scale_objective = 1`` stays reachable as an
+    explicit value.
     """
 
     @pytest.mark.parametrize("method", ["sddp", "cascade", "cascade-reduced"])
-    def test_sddp_cascade_default_becomes_one(self, tmp_path, method):
-        """The monolithic 1000 default is rewritten to 1.0 for sddp/cascade."""
+    def test_sddp_cascade_keep_1000(self, tmp_path, method):
+        """The 1000 default reaches sddp/cascade cases unchanged."""
         parser = PLPParser({"input_dir": _PLPMin1Bus})
         parser.parse_all()
         writer = GTOptWriter(parser)
@@ -825,10 +824,24 @@ class TestScaleObjectiveMethodAware:
         # The conf/CLI default arrives in model_options as 1000.
         opts["model_options"] = {"scale_objective": 1000.0}
         writer.process_options(opts)
-        assert writer.planning["options"]["model_options"]["scale_objective"] == 1.0
+        mo = writer.planning["options"]["model_options"]
+        assert mo["scale_objective"] == 1000.0
+
+    @pytest.mark.parametrize("method", ["monolithic", "sddp", "cascade"])
+    def test_explicit_one_forwarded(self, tmp_path, method):
+        """An explicit ``scale_objective = 1`` is written verbatim."""
+        parser = PLPParser({"input_dir": _PLPMin1Bus})
+        parser.parse_all()
+        writer = GTOptWriter(parser)
+        opts = _make_opts(tmp_path, f"so_one_{method}")
+        opts["method"] = method
+        opts["model_options"] = {"scale_objective": 1.0}
+        writer.process_options(opts)
+        mo = writer.planning["options"]["model_options"]
+        assert mo["scale_objective"] == 1.0
 
     def test_cascade_propagates_into_cascade_options(self, tmp_path):
-        """The 1.0 value also lands in the cascade-level model_options base."""
+        """The 1000 value also lands in the cascade-level model_options base."""
         parser = PLPParser({"input_dir": _PLPMin1Bus})
         parser.parse_all()
         writer = GTOptWriter(parser)
@@ -837,7 +850,19 @@ class TestScaleObjectiveMethodAware:
         opts["model_options"] = {"scale_objective": 1000.0}
         writer.process_options(opts)
         casc = writer.planning["options"]["cascade_options"]
-        assert casc["model_options"]["scale_objective"] == 1.0
+        assert casc["model_options"]["scale_objective"] == 1000.0
+
+    def test_unset_is_not_emitted(self, tmp_path):
+        """Without a value nothing is written (the C++ default applies)."""
+        parser = PLPParser({"input_dir": _PLPMin1Bus})
+        parser.parse_all()
+        writer = GTOptWriter(parser)
+        opts = _make_opts(tmp_path, "so_unset")
+        opts["method"] = "cascade"
+        opts["model_options"] = {}
+        writer.process_options(opts)
+        mo = writer.planning["options"]["model_options"]
+        assert "scale_objective" not in mo
 
     def test_monolithic_keeps_1000(self, tmp_path):
         """Monolithic retains the 1000 value (matches its C++ default)."""

@@ -1,0 +1,42 @@
+# Audited versions of third-party dependencies that get a dedicated
+# security / correctness audit (tools/check_dep_audit.py compares the CPM
+# pins in the CMake files with this table).
+#
+# Procedure when a pin below moves (CPMAddPackage VERSION / GIT_TAG):
+#   1. bump the pin in CMakeLists.txt;
+#   2. run the auditor agent named in the `agent` column on the new
+#      version and append its run to the audit log;
+#   3. update the row here (version, git_tag, audited date) in the SAME
+#      PR as the bump.
+# Rows with a source prefix (pkg-config:, pypi:, cmd:) are compared with
+# the version installed on the host that runs the check (skipped, with a
+# note, when the dependency is not installed there); the git_tag column
+# is "-".
+# A pin that moved without a matching row is reported by the pre-commit
+# hook (warning) and fails the nightly run.
+#
+# The pkg-config:arrow / pkg-config:parquet rows are ALSO the C++ build
+# pin (single source of truth): cmake_local/ArrowPin.cmake reads them,
+# find_package()s that major and runs check_dep_audit.py on the versions
+# it found, so every configure fails on another Arrow/Parquet unless
+# -DGTOPT_ALLOW_UNPINNED_ARROW=ON.  pypi:pyarrow must stay on the same
+# major (scripts/pyproject.toml pins it; test_check_dep_audit.py checks).
+#
+# Columns (whitespace separated, one dependency per line):
+#   repository  version  git_tag  audited  audit_log  agent
+beached/daw_json_link   3.31.0   507bdd08853b1ebbcc3ea90a4a871cfcd163a80a  2026-11-29  docs/analysis/daw_json_audit.md  daw-json-auditor
+beached/header_libraries  2.136.0  57cb8d16a9ec60f0b119482859196a92213d3273  2026-11-29  docs/analysis/daw_json_audit.md  daw-json-auditor
+beached/utf_range       2.2.6    b0b9cd05ea00f73d51cda5e3a2fd8fb004f5881d  2026-11-29  docs/analysis/daw_json_audit.md  daw-json-auditor
+pkg-config:arrow        26.0.1   -  2026-12-01  docs/analysis/input_parser_audit.md  input-parser-auditor
+pkg-config:parquet      26.0.1   -  2026-12-01  docs/analysis/input_parser_audit.md  input-parser-auditor
+pkg-config:libzstd      1.5.7    -  2026-11-29  docs/analysis/input_parser_audit.md  input-parser-auditor
+pkg-config:liblz4       1.10.0   -  2026-11-29  docs/analysis/input_parser_audit.md  input-parser-auditor
+pkg-config:snappy       1.2.2    -  2026-11-29  docs/analysis/input_parser_audit.md  input-parser-auditor
+pkg-config:zlib         1.3.1    -  2026-11-29  docs/analysis/input_parser_audit.md  input-parser-auditor
+pypi:pyarrow            26.0.1   -  2026-12-01  docs/analysis/input_parser_audit.md  input-parser-auditor
+pypi:openpyxl           3.1.5    -  2026-11-29  docs/analysis/input_parser_audit.md  input-parser-auditor
+pypi:lxml               6.0.2    -  2026-11-29  docs/analysis/input_parser_audit.md  input-parser-auditor
+pypi:defusedxml         0.7.1    -  2026-11-29  docs/analysis/input_parser_audit.md  input-parser-auditor
+cmd:mdb-ver             1.0.1    -  2026-11-29  docs/analysis/input_parser_audit.md  input-parser-auditor
+LLNL/units              0.13.1   491c6e5a9f8d8725b82f32f3d5498a58c9544a13  2026-11-29  docs/analysis/units_library_evaluation.md  input-parser-auditor
+pypi:pint               0.26.2   -  2026-11-29  docs/analysis/units_library_evaluation.md  input-parser-auditor

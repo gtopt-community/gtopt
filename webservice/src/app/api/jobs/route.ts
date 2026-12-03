@@ -14,6 +14,12 @@ import { listDirRecursive } from "@/lib/files";
 import { resolveInside, validateSystemFile } from "@/lib/security";
 import { safeExtractZip } from "@/lib/unzip";
 import { checkCaseDir } from "@/lib/jobsandbox";
+import {
+  JOB_KEY_HEADER,
+  jobKeysEnabled,
+  newJobKey,
+  publicJob,
+} from "@/lib/jobaccess";
 
 const log = createLogger("api/jobs");
 
@@ -76,8 +82,9 @@ export async function POST(request: NextRequest) {
 
     log.info(`POST /api/jobs: received file=${file.name} (${file.size} bytes) systemFile=${check.value}`);
 
-    // Create job
-    const job = await createJob(check.value);
+    // Create job (with its own access key in job-key mode)
+    const jobKey = jobKeysEnabled() ? newJobKey() : null;
+    const job = await createJob(check.value, jobKey?.hash);
     const inputDir = getJobInputDir(job.token);
     await fs.mkdir(inputDir, { recursive: true });
     log.info(`Job ${job.token}: created dedicated job directory inputDir=${inputDir}`);
@@ -150,6 +157,7 @@ export async function POST(request: NextRequest) {
       {
         token: job.token,
         status: job.status,
+        ...(jobKey ? { jobKey: jobKey.key } : {}),
         message:
           "Job submitted successfully. Use the token to check status and download results.",
       },
@@ -165,11 +173,11 @@ export async function POST(request: NextRequest) {
 }
 
 // GET /api/jobs - List all jobs
-export async function GET() {
+export async function GET(request: NextRequest) {
   const startTime = Date.now();
   try {
     log.info("GET /api/jobs: listing jobs");
-    const allJobs = await listJobs();
+    const allJobs = (await listJobs(request.headers.get(JOB_KEY_HEADER))).map(publicJob);
     log.info(`GET /api/jobs: returning ${allJobs.length} job(s) in ${Date.now() - startTime}ms`);
     return NextResponse.json({ jobs: allJobs });
   } catch (err) {

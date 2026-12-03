@@ -660,3 +660,30 @@ def test_main_input_dir_buckets_not_strict(tmp_path: Path) -> None:
         "B16_turbine_pf_mismatch",
     ):
         assert buckets[key]["count"] >= 1
+
+
+def test_b12_msl_checked_on_commitment_pmin(tmp_path: Path) -> None:
+    """The Min Stable Level is audited on Commitment.pmin (capped at the
+    smallest positive rating); Generator.pmin must stay 0."""
+    inp = tmp_path / "in"
+    _long_csv(inp / "Gen_Rating.csv", {"OK": [100.0], "LOW": [100.0], "CAP": [30.0]})
+    _long_csv(
+        inp / "Gen_MinStableLevel.csv", {"OK": [40.0], "LOW": [40.0], "CAP": [40.0]}
+    )
+    plan = _plan(
+        tmp_path / "p.json",
+        {
+            "generator_array": [
+                {"name": "OK", "pmax": 100.0},
+                {"name": "LOW", "pmax": 100.0},
+                {"name": "CAP", "pmax": 30.0},
+            ],
+            "commitment_array": [
+                {"generator": "OK", "pmin": [[40.0, 20.0]]},
+                {"generator": "LOW", "pmin": 10.0},
+                {"generator": "CAP", "pmin": 30.0},
+            ],
+        },
+    )
+    items = ua.build_b12_bounds(plan, inp)
+    assert {(i["name"], i["field"]) for i in items} == {("LOW", "commitment.pmin")}

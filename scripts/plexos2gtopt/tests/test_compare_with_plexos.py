@@ -239,15 +239,15 @@ def mock_mdb_export(monkeypatch, mock_accdb_tables):
     instead of shelling out to the real binary."""
 
     def fake_check_output(cmd, **kwargs):
-        # cmd is ["mdb-export", "<accdb>", "<table>"]
+        # cmd is ["mdb-export", "--", "<accdb>", "<table>"]
         assert cmd[0] == "mdb-export"
-        table = cmd[2]
+        table = cmd[-1]
         rows = mock_accdb_tables.get(table, [])
         return _mock_table(rows)
 
     def fake_run(cmd, **kwargs):
         if cmd and cmd[0] == "mdb-export":
-            table = cmd[2]
+            table = cmd[-1]
             rows = mock_accdb_tables.get(table, [])
             return mock.Mock(stdout=_mock_table(rows), returncode=0)
         raise NotImplementedError(f"unmocked subprocess: {cmd!r}")
@@ -934,12 +934,12 @@ def mock_mdb_export_battery(monkeypatch) -> None:
 
     def fake_check_output(cmd, **kwargs):
         assert cmd[0] == "mdb-export"
-        return _mock_table(tables.get(cmd[2], []))
+        return _mock_table(tables.get(cmd[-1], []))
 
     def fake_run(cmd, **kwargs):
         if cmd and cmd[0] == "mdb-export":
             return mock.Mock(
-                stdout=_mock_table(tables.get(cmd[2], [])),
+                stdout=_mock_table(tables.get(cmd[-1], [])),
                 returncode=0,
             )
         raise NotImplementedError(f"unmocked subprocess: {cmd!r}")

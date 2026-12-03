@@ -12,6 +12,7 @@ dict keys / set members when building topology indexes.
 
 from __future__ import annotations
 
+import fnmatch
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -20,6 +21,79 @@ from typing import Any
 #: Turlough Hill).  ``extract_batteries`` keys on it to tag the battery as
 #: pumped hydro and pin ``annual_standing_loss = 0`` (no lithium self-discharge).
 PUMPED_STORAGE_BATTERY_SUFFIX = " pumped storage"
+
+
+#: MasterDataSet XML name of a CEN PCP bundle (the historical default of
+#: every ``(File: ...)`` provenance string).
+CEN_XML_NAME = "DBSEN_PRGDIARIO.xml"
+
+
+@dataclass(frozen=True)
+class SourceNames:
+    """The real input file names, for descriptions and provenance.
+
+    Attributes:
+        xml: Basename of the PLEXOS XML that was converted.
+        materialised: ``True`` when a PLEXOS Model of a general database
+            was materialised (``--plexos-model``): the per-class CSVs in
+            the bundle are then derived, and the real sources are the XML
+            plus the Data Files below.
+        bundle_csvs: Basenames of the CSVs the input bundle ships
+            (``None`` = not inspected: every listed CSV is kept).
+        object_data_files: ``(class, object, (data file, ...))`` rows: the
+            Data Files each PLEXOS object's values were read from.
+    """
+
+    xml: str = CEN_XML_NAME
+    materialised: bool = False
+    bundle_csvs: frozenset[str] | None = None
+    object_data_files: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
+
+    @property
+    def is_cen_default(self) -> bool:
+        """A CEN PCP bundle: the historical file lists apply verbatim."""
+        return self.xml == CEN_XML_NAME and not self.materialised
+
+    def data_files_of(self, cls: str, name: str) -> tuple[str, ...]:
+        """Data Files read for PLEXOS object ``name`` of class ``cls``."""
+        for c, n, files in self.object_data_files:
+            if c == cls and n == name:
+                return files
+        return ()
+
+    def data_files_of_class(self, cls: str) -> tuple[str, ...]:
+        """Sorted Data Files read for any object of class ``cls``."""
+        return tuple(
+            sorted({f for c, _n, fs in self.object_data_files if c == cls for f in fs})
+        )
+
+    def files(
+        self, listed: list[str], cls: str = "", name: str | None = None
+    ) -> list[str]:
+        """Source files of one element (``name``) or class.
+
+        ``listed`` is the CEN file list (XML first).  CEN bundles keep it;
+        a plain XML input renames the XML and keeps only the CSVs (or
+        ``Gen_*.csv``-style patterns) the bundle ships;
+        a materialised model lists the XML plus the Data Files read for the
+        object (or for the whole class when ``name`` is ``None``).
+        """
+        if self.is_cen_default:
+            return list(listed)
+        if self.materialised:
+            extra = (
+                self.data_files_of(cls, name)
+                if name is not None
+                else self.data_files_of_class(cls)
+            )
+            return [self.xml, *extra]
+        out = [self.xml]
+        for f in listed:
+            if f == CEN_XML_NAME:
+                continue
+            if self.bundle_csvs is None or fnmatch.filter(self.bundle_csvs, f):
+                out.append(f)
+        return out
 
 
 @dataclass(frozen=True)
@@ -67,6 +141,9 @@ class BundleSpec:
     # availability), and the block duration = ``len(intervals)``
     # hours.
     block_layout: tuple[tuple[int, ...], ...] = ()
+    # Real input file names (descriptions / provenance); the default is a
+    # CEN PCP bundle.
+    sources: SourceNames = field(default_factory=SourceNames)
 
 
 @dataclass(frozen=True)
@@ -552,6 +629,15 @@ class BatterySpec:
     annual_standing_loss: float | None = None
     # Optional gtopt ``Battery.type`` tag (``""`` ⇒ writer default).
     storage_type: str = ""
+    # PLEXOS ``Simultaneous Charge and Discharge`` (-1 = yes ⇒ True, 0 = no
+    # ⇒ False); ``None`` when the bundle ships no row.
+    simultaneous_allowed: bool | None = None
+    # How a ``simultaneous_allowed = False`` battery is converted
+    # (``--bess-simultaneous-mode``): ``""`` ⇒ not mapped; ``"commitment"``
+    # ⇒ the writer emits ``Battery.commitment`` +
+    # ``exclusive_charge_discharge``; ``"envelope"`` ⇒
+    # ``model_options.battery_energy_envelope``.
+    exclusive_mode: str = ""
 
 
 @dataclass(frozen=True)
@@ -569,11 +655,15 @@ class ReservoirSpec:
     eini: float = 0.0
     efin: float = 0.0
     water_value: float = 0.0
-    # True for the Laja cascade head (ELTORO).  Its ONLY effect: the writer
-    # sets `spillway_capacity = 0` so water can leave only through turbines,
-    # never spilled.  It does NOT touch `efin` pricing — the efin_cost is
-    # resolved like any reservoir (own boundary-cut water value).
+    # True when the reservoir must never spill: its `Vert_<name>` spillway
+    # has a HARD Max Flow of 0 (Max Flow Penalty -1), or the name was given
+    # in `--plexos-never-drain`.  Its ONLY effect: the writer sets
+    # `spillway_capacity = 0` so water can leave only through turbines.  It
+    # does NOT touch `efin` pricing.
     never_drain: bool = False
+    # HARD positive spill capacity [m³/s] from a `Vert_<name>` spillway with
+    # Max Flow Penalty -1 and a finite Max Flow; `None` = unbounded.
+    spillway_capacity: float | None = None
     # PLEXOS Storage `Spill Penalty` ($/MWh) — 0 across all CEN PCP reservoirs.
     spill_penalty_per_mwh: float = 0.0
     # PLEXOS `Vert_<name>` spillway `Max Flow Penalty` ($/(m³/s)/h) — the real
@@ -1057,6 +1147,15 @@ class UserConstraintSpec:
     # time aggregation.  Used for PLEXOS ``RHS Week`` / ``Month`` / ``Year``
     # budgets.
     scope: str = ""
+    # Structural user-constraint family: ``"reserve"`` when the
+    # PLEXOS coefficient memberships show reserve modelling
+    # (:mod:`._reserve_structure`) or for the converter's Reserve Units
+    # linking rows whose variable only reserve rows use; empty ⇒ the name
+    # rules of :mod:`.uc_families`.  Read by ``--pampl-uc-only`` /
+    # ``--pampl-uc-off`` and the per-family ``.pampl`` files under
+    # ``--plexos-reserve-classification structural``; never written to the
+    # JSON.
+    family: str = ""
 
 
 @dataclass(frozen=True)
@@ -1251,6 +1350,11 @@ class CommitmentSpec:
     # +∞ on the cap side, 0 on the floor side).
     min_starts: int = 0
     starts_scope: str = ""  # "hour" | "day" | "week" | "horizon" (shared)
+    # The OTHER populated PLEXOS ``Max Starts *`` scopes ``((scope, count),
+    # …)`` beyond the one on ``max_starts`` (PLEXOS enforces all of them;
+    # gtopt's Commitment carries one scope, the writer adds the rest as
+    # start-count user constraints).
+    extra_max_starts: tuple[tuple[str, int], ...] = ()
     # PLEXOS ``Generator.Unit Commitment Optimality`` effective for the run
     # Model (scenario-tagged rows resolved against the Model's Scenarios):
     # 0 = Linear Relaxation, 1 = Rounded Relaxation, 2 = Integer Optimal.
@@ -1387,6 +1491,10 @@ class UserConstraintStats:
         UserConstraints synthesised by the converter (hydro daily-ramp /
         discharge rows; combined-cycle ``*_Uniq`` config-exclusivity caps)
         that do not originate from a single PLEXOS ``Constraint`` object.
+    ``empty_uc_dropped``
+        Detected constraints NOT written because no element term is left
+        on their LHS (constant stubs such as ``0 <= 0``;
+        ``--plexos-drop-empty-uc``).
     """
 
     raw_plexos_constraints: int = 0
@@ -1394,6 +1502,7 @@ class UserConstraintStats:
     base_emitted: int = 0
     hydro_synthesized: int = 0
     plant_cap_synthesized: int = 0
+    empty_uc_dropped: int = 0
 
 
 @dataclass(frozen=True)

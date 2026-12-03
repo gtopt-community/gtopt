@@ -35,6 +35,11 @@ def test_reduce_subcommand_writes_outputs(
     base = out.with_suffix("")
     assert base.with_name(base.name + ".busmap.csv").exists()
     assert base.with_name(base.name + ".linemap.csv").exists()
+    state_map = base.with_name(base.name + ".state_map.csv")
+    assert state_map.exists()
+    assert state_map.read_text().splitlines()[0] == (
+        "from_class,from_var,from_uid,to_class,to_var,to_uid,coeff"
+    )
     assert base.with_name(base.name + ".aggregator.csv").exists()
     assert base.with_name(base.name + ".reducer_config.json").exists()
 

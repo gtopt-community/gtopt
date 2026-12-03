@@ -29,6 +29,7 @@
 #include <gtopt/lp_debug_writer.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/sddp_common.hpp>
+#include <gtopt/sddp_convergence_check.hpp>
 #include <gtopt/sddp_cut_io.hpp>
 #include <gtopt/sddp_forward_crossover.hpp>
 #include <gtopt/sddp_method.hpp>
@@ -205,7 +206,8 @@ enum class StopReason : std::uint8_t
 {
   max_iterations,  ///< ran the full `max_iterations` budget
   gap_tol,  ///< primary gap test (`convergence_tol`, stationarity off)
-  stationary,  ///< ΔUB stationary over the own window, gap below ceiling
+  stationary,  ///< a watched bound stalled over the own window, gap
+               ///< between floor and ceiling (`stationary_bound`)
   statistical,  ///< statistical CI test
   stop_requested,  ///< sentinel / API / programmatic stop
   callback,  ///< iteration callback asked to stop
@@ -231,7 +233,9 @@ void log_stop_reason(StopReason reason,
   const auto n = results.size();
   const double gap = results.empty() ? 1.0 : results.back().effective_gap();
   const int dropped = results.empty() ? 0 : results.back().apertures_dropped;
-  const std::string_view why = [reason]
+  const auto stalled =
+      results.empty() ? StationaryBound::off : results.back().stalled_bound;
+  const std::string why = [reason, stalled]() -> std::string
   {
     switch (reason) {
       case StopReason::max_iterations:
@@ -239,8 +243,10 @@ void log_stop_reason(StopReason reason,
       case StopReason::gap_tol:
         return "converged by convergence_tol";
       case StopReason::stationary:
-        return "converged: UB stationary with gap below "
-               "stationary_gap_ceiling";
+        return std::format(
+            "converged: {} with gap between "
+            "stationary_gap_floor and stationary_gap_ceiling",
+            stalled_bound_label(stalled));
       case StopReason::statistical:
         return "converged by the statistical CI test";
       case StopReason::stop_requested:
@@ -257,124 +263,6 @@ void log_stop_reason(StopReason reason,
       why,
       aperture_drop_stop_note(dropped),
       gap);
-}
-
-/// Decomposition of the SDDP convergence test into its individual
-/// signals plus a combined verdict.  Used by both the synchronous
-/// ``SDDPMethod::iterate()`` and asynchronous
-/// ``SDDPMethod::solve_async()`` paths so the convergence semantics
-/// stay in lockstep — the prior pair of inline checks was easy to
-/// drift apart when one site was tweaked but not the other.
-///
-/// Semantics: ``converged() = past_min_iterations && (gap_ok ||
-/// stationary_ok)``, where at most one of the two signals is live,
-/// selected by ``SDDPOptions::stationarity_enabled()``:
-///
-///   1. ``past_min_iterations`` — caller's iter index has cleared the
-///      ``SDDPOptions::min_iterations`` bootstrap floor.
-///   2. ``stationary_ok`` (stationarity ENABLED) — ALL of:
-///      * ``stationary_signal``: the relative ΔUB lookback is below
-///        ``stationary_tol`` (carried in ``SDDPIterationResult::
-///        gap_change``; guarded against the ``1.0`` default sentinel);
-///      * ``window_full``: this solve has done at least
-///        ``stationary_window`` iterations of its OWN with cuts — the
-///        lookback never reaches into bounds seeded from a previous
-///        cascade level (``seed_prior_bounds``), and a level that started
-///        with no cut at all does not count its cut-less first iteration;
-///      * ``below_ceiling``: the signed (effective) gap is below
-///        ``stationary_gap_ceiling``.  A negative gap (multi-cut /
-///        aperture overshoot, LB above UB) passes, so the 2026-06-16
-///        concern — refusing stationary overshoot states — still holds;
-///        only a large POSITIVE gap blocks the stop.
-///      The gap test is not consulted otherwise: under multi-cut /
-///      aperture overshoot the signed gap zero-crosses before the policy
-///      stabilises.
-///   4. ``apertures_ok`` — the iteration's backward pass dropped no
-///      aperture (``SDDPIterationResult::apertures_dropped == 0``).  A
-///      dropped (infeasible / timed-out) aperture is renormalised out of
-///      the expected cut, so the LB is computed over a rescaled
-///      distribution; on a model without relatively complete recourse
-///      the same aperture is dropped every iteration and the bounds can
-///      meet on the wrong problem (issue #551).  Gates every criterion,
-///      including the statistical CI test.
-///   3. ``gap_ok`` (stationarity DISABLED: ``stationary_tol <= 0``,
-///      ``stationary_window <= 0`` or ``convergence_mode == gap_only``)
-///      — the signed relative gap lies in the converged band
-///      ``(-kSddpGapFpEpsilon, convergence_tol)``
-///      (``sddp_gap_converged``).  A negative ``convergence_tol``
-///      disables it.
-///
-/// History: the ceiling clause was removed on 2026-06-16 (it was a
-/// symmetric ``|gap|`` gate that refused stationary overshoot states) and
-/// reinstated one-sided in 2026-11 together with the own-iteration
-/// window: without them a cold cascade level seeded with the previous
-/// level's bounds declared "ΔUB stationary" at its first iteration with
-/// a 40 % gap, and large-case cascade levels stopped with a gap of
-/// several percent.
-struct ConvergenceCheck
-{
-  bool past_min_iterations {false};
-  bool gap_ok {false};
-  bool stationary_signal {false};
-  bool window_full {false};
-  bool below_ceiling {false};
-  bool stationary_ok {false};
-  bool apertures_ok {true};
-
-  /// The canonical stop predicate.
-  [[nodiscard]] auto converged() const noexcept -> bool
-  {
-    return apertures_ok && past_min_iterations && (gap_ok || stationary_ok);
-  }
-
-  /// A gap / stationary criterion is met but the stop is refused because
-  /// the backward pass dropped apertures.
-  [[nodiscard]] auto apertures_blocked() const noexcept -> bool
-  {
-    return !apertures_ok && past_min_iterations && (gap_ok || stationary_ok);
-  }
-
-  /// ΔUB is stationary but the stop is refused (window or ceiling).
-  [[nodiscard]] auto stationary_blocked() const noexcept -> bool
-  {
-    return past_min_iterations && stationary_signal && !stationary_ok;
-  }
-};
-
-/// @param own_iterations  iterations already completed by THIS solve
-///        (excluding the current one; seeded cascade bounds not counted).
-/// @param first_cut_iteration  0 when the solve started with cuts loaded
-///        (hot start, inherited cascade cuts, boundary cuts), else 1 — the
-///        first iteration of a cut-less start is not a policy iterate.
-[[nodiscard]] inline auto evaluate_convergence_check(
-    const SDDPIterationResult& ir,
-    IterationIndex iteration_index,
-    IterationIndex iteration_offset,
-    const SDDPOptions& opts,
-    std::size_t own_iterations,
-    std::size_t first_cut_iteration) noexcept -> ConvergenceCheck
-{
-  ConvergenceCheck c;
-
-  c.past_min_iterations = iteration_index
-      >= iteration_offset + IterationIndex {opts.min_iterations - 1};
-  c.apertures_ok = ir.apertures_dropped == 0;
-
-  if (!opts.stationarity_enabled()) {
-    // `effective_gap()` = corrected gap (UB + E[Φ'(v_T)] − LB) when
-    // boundary cuts are loaded, the raw gap otherwise.
-    c.gap_ok = sddp_gap_converged(ir.effective_gap(), opts.convergence_tol);
-  } else {
-    c.stationary_signal =
-        (ir.gap_change < opts.stationary_tol && ir.gap_change < 1.0);
-    c.window_full =
-        own_iterations >= static_cast<std::size_t>(opts.stationary_window)
-            + first_cut_iteration;
-    c.below_ceiling = ir.effective_gap() < opts.stationary_gap_ceiling;
-    c.stationary_ok = c.stationary_signal && c.window_full && c.below_ceiling;
-  }
-
-  return c;
 }
 
 }  // namespace
@@ -495,8 +383,14 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
       (num_stored_cuts() > 0 || m_boundary_cuts_loaded_) ? 0 : 1;
   StopReason stop_reason = StopReason::max_iterations;
 
-  // Dropped-aperture bookkeeping is per solve (cascade levels re-solve).
+  // Dropped-aperture bookkeeping is per solve (cascade levels re-solve):
+  // the soft→hard counters of `aperture_fcut_after_drops` restart too.
   m_aperture_drops_.reset();
+  m_aperture_drops_.set_hard_after_drops(
+      m_options_.aperture_infeasibility
+              == ApertureInfeasibilityMode::feasibility_cut
+          ? std::optional<int> {m_options_.aperture_fcut_after_drops}
+          : std::nullopt);
 
   // ── Async scene execution ──
   // When scenes are independent (no cut sharing) and max_async_spread > 0,
@@ -627,6 +521,7 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
       ir.backward_pass_s = bwd.elapsed_s;
       ir.apertures_dropped =
           m_aperture_drops_.drops_in_iteration(iteration_index);
+      ir.aperture_fcuts = m_aperture_drops_.fcuts_in_iteration(iteration_index);
       if (ir.apertures_dropped > 0) {
         SPDLOG_INFO(
             "SDDP Backward [i{}]: {} aperture solve(s) dropped as "
@@ -704,6 +599,19 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
       // ── Cap stored cuts ──
       cap_stored_cuts();
 
+      // ── Aperture feasibility cuts ──
+      // Staged by this iteration's backward pass, committed only now —
+      // after every scene finished it — so the backward cut set stays
+      // deterministic and the cuts are active from the next forward pass.
+      if (const int n_af = commit_pending_aperture_fcuts(); n_af > 0) {
+        SPDLOG_INFO(
+            "SDDP Backward [i{}]: {} aperture feasibility cut row(s) "
+            "installed for the next forward pass{}",
+            gtopt::uid_of(iteration_index),
+            n_af,
+            m_options_.aperture_fcut_sharing ? " (shared across scenes)" : "");
+      }
+
       // ── Convergence + live-query update ──
       // finalize_iteration_result() computes ir.gap AND ir.gap_change
       // (from the look-back window over `results`) before logging, so the
@@ -715,8 +623,8 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
       //
       // The convergence decision lives in exactly one place:
       // ``ConvergenceCheck::converged()`` returned by
-      // ``evaluate_convergence_check`` (anonymous namespace, top of this
-      // TU).  ``finalize_iteration_result`` does not set
+      // ``evaluate_convergence_check`` (sddp_convergence_check.hpp).
+      // ``finalize_iteration_result`` does not set
       // ``ir.converged`` — it only computes ``ir.gap`` and
       // ``ir.gap_change`` and emits the negative-gap WARN.
       //
@@ -755,17 +663,34 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
         } else {
           stop_reason = StopReason::stationary;
           ir.stationary_converged = true;
+          ir.stalled_bound = check.stalled_bound(m_options_.stationary_bound);
           SPDLOG_INFO(
-              "SDDP Iter [i{}]: ΔUB stationary convergence "
-              "(ΔUB={:.6f} < tol={:.6f} over {} own iteration(s); "
-              "signed gap={:.4f} < stationary_gap_ceiling={:.4f}) "
-              "[CONVERGED]",
+              "SDDP Iter [i{}]: {} convergence "
+              "(stationary_bound={}: ΔUB={:.6f}, ΔLB={:.6f}, "
+              "Δbest_UB={:.6f}, tol={:.6f} over "
+              "{} own iteration(s); stationary_gap_floor={:.4f} < signed "
+              "gap={:.4f} < stationary_gap_ceiling={:.4f}) [CONVERGED]",
               gtopt::uid_of(iteration_index),
+              stalled_bound_label(ir.stalled_bound),
+              enum_name(m_options_.stationary_bound),
               ir.gap_change,
+              ir.lb_change,
+              ir.ub_best_change,
               m_options_.stationary_tol,
               m_options_.stationary_window,
+              m_options_.stationary_gap_floor,
               ir.effective_gap(),
               m_options_.stationary_gap_ceiling);
+          if (check.lb_above_ub) {
+            SPDLOG_INFO(
+                "SDDP Iter [i{}]: LB above UB by {:.2f}%: expected when the "
+                "loaded cuts come from a different system (foreign "
+                "boundary / hot-start base cuts); the duals then follow "
+                "those cuts.  sddp_options.stationary_gap_floor (e.g. "
+                "-0.05) makes such a gap block the stationary stop",
+                gtopt::uid_of(iteration_index),
+                -100.0 * ir.effective_gap());
+          }
         }
       } else if (check.apertures_blocked()) {
         SPDLOG_INFO(
@@ -773,14 +698,38 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
             "aperture(s) infeasible in this backward pass, the LB is over a "
             "rescaled distribution; continuing",
             gtopt::uid_of(iteration_index),
-            check.gap_ok ? "gap" : "ΔUB stationary",
+            check.gap_ok ? std::string {"gap"}
+                         : std::format("{}",
+                                       stalled_bound_label(check.stalled_bound(
+                                           m_options_.stationary_bound))),
             ir.apertures_dropped);
+      } else if (check.negative_gap_blocked()) {
+        SPDLOG_INFO(
+            "SDDP Iter [i{}]: {} (ΔUB={:.6f}, ΔLB={:.6f}, "
+            "Δbest_UB={:.6f}, tol={:.6f}) but not converged — LB above UB: "
+            "signed gap {:.4f} "
+            "<= stationary_gap_floor {:.4f} (expected when the loaded cuts "
+            "come from a different system: foreign boundary / hot-start "
+            "base cuts); continuing",
+            gtopt::uid_of(iteration_index),
+            stalled_bound_label(
+                check.stalled_bound(m_options_.stationary_bound)),
+            ir.gap_change,
+            ir.lb_change,
+            ir.ub_best_change,
+            m_options_.stationary_tol,
+            ir.effective_gap(),
+            m_options_.stationary_gap_floor);
       } else if (check.stationary_blocked()) {
         SPDLOG_INFO(
-            "SDDP Iter [i{}]: ΔUB stationary (ΔUB={:.6f} < tol={:.6f}) "
-            "but not converged — {}; continuing",
+            "SDDP Iter [i{}]: {} (ΔUB={:.6f}, ΔLB={:.6f}, "
+            "Δbest_UB={:.6f}, tol={:.6f}) but not converged — {}; continuing",
             gtopt::uid_of(iteration_index),
+            stalled_bound_label(
+                check.stalled_bound(m_options_.stationary_bound)),
             ir.gap_change,
+            ir.lb_change,
+            ir.ub_best_change,
             m_options_.stationary_tol,
             !check.window_full
                 ? std::format("only {} own iteration(s) with cuts, "
@@ -961,15 +910,19 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
           ir.converged = true;
           ir.statistical_converged = true;
           ir.stationary_converged = true;
+          ir.stalled_bound = check.stalled_bound(m_options_.stationary_bound);
           update_live_metrics_([](LiveMetrics& m) { m.converged = true; });
           SPDLOG_INFO(
-              "SDDP Iter [i{}]: statistical + stationary convergence "
-              "(UB-LB={:.4f} > z*σ={:.4f} but gap_change={:.6f} "
-              "< stationary_tol={:.6f}) [CONVERGED]",
+              "SDDP Iter [i{}]: statistical + {} convergence "
+              "(UB-LB={:.4f} > z*σ={:.4f} but ΔUB={:.6f}, ΔLB={:.6f}, "
+              "Δbest_UB={:.6f}, stationary_tol={:.6f}) [CONVERGED]",
               gtopt::uid_of(iteration_index),
+              stalled_bound_label(ir.stalled_bound),
               gap_abs,
               ci_threshold,
               ir.gap_change,
+              ir.lb_change,
+              ir.ub_best_change,
               m_options_.stationary_tol);
         }
       }
@@ -1034,14 +987,18 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
                   gtopt::log::dur(elapsed_s),
                   eta_clause,
                   conv_clause);
-      SPDLOG_INFO("    iter {}  obj   ub={}  lb={}  gap={}  Δgap={}{}{}",
-                  iter_id,
-                  gtopt::log::money(ir.upper_bound),
-                  gtopt::log::money(ir.lower_bound),
-                  gtopt::log::pct(ir.gap),
-                  gtopt::log::pct(ir.gap_change),
-                  kappa_clause,
-                  feasibility_clause);
+      SPDLOG_INFO(
+          "    iter {}  obj   ub={}  lb={}  gap={}  Δgap={}  ΔLB={}  "
+          "Δbest_UB={}{}{}",
+          iter_id,
+          gtopt::log::money(ir.upper_bound),
+          gtopt::log::money(ir.lower_bound),
+          gtopt::log::pct(ir.gap),
+          gtopt::log::pct(ir.gap_change),
+          gtopt::log::pct(ir.lb_change),
+          gtopt::log::pct(ir.ub_best_change),
+          kappa_clause,
+          feasibility_clause);
       if (const auto& bd = ir.boundary; bd.active) {
         // Boundary-cut gap accounting: LB − UB → E[Φ'(v_T)] + cut
         // over-estimation.  ub* = ub + E[Φ'] (= ub under phi_expectation,
@@ -1680,17 +1637,23 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
           sddp_gap_converged(scene_gap, m_options_.convergence_tol);
       // Issue #551: a scene whose backward pass dropped apertures has an
       // LB over a rescaled distribution — never mark it converged.
+      // a scene whose backward pass built aperture
+      // feasibility cuts changes its forward policy next iteration —
+      // not converged either (same rule as the aggregate check).
       const int scene_drops = m_aperture_drops_.scene_drops_in_iteration(
           uid_of(scene_index), iteration_index);
-      if (gap_in_window && past_min && scene_drops > 0) {
+      const int scene_fcuts = m_aperture_drops_.scene_fcuts_in_iteration(
+          uid_of(scene_index), iteration_index);
+      if (gap_in_window && past_min && (scene_drops > 0 || scene_fcuts > 0)) {
         SPDLOG_INFO(
             "{}: gap criterion met but not converged — {} aperture(s) "
-            "infeasible in this backward pass",
+            "dropped, {} feasibility cut(s) in this backward pass",
             sddp_log(
                 "Async", gtopt::uid_of(iteration_index), uid_of(scene_index)),
-            scene_drops);
+            scene_drops,
+            scene_fcuts);
       }
-      if (gap_in_window && past_min && scene_drops == 0) {
+      if (gap_in_window && past_min && scene_drops == 0 && scene_fcuts == 0) {
         tracker.mark_converged(scene_index, iteration_index);
         SPDLOG_INFO(
             "{}: converged (gap={:.6f})",
@@ -1972,16 +1935,30 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
           // ``min + max_spread`` (= 53 with default spread=2).  The
           // active scenes then ``break`` out of the dispatch loop
           // forever, leaving the outer ``while(!all_done)`` spinning
-          // with no work in flight.  Observed on the large hydrothermal case
-          // hs8: 6 wettest scenes converged at iter 51, 9 dry scenes wedged at
-          // iter 54 against a frozen ``min=51``.
+          // with no work in flight.  Observed on the large hydrothermal case hs8: 6
+          // wettest scenes converged at iter 51, 9 dry scenes wedged
+          // at iter 54 against a frozen ``min=51``.
+          //
+          // The gate also holds BEFORE any active scene has completed an
+          // iteration: the floor is then the iteration just before this
+          // run (``m_iteration_offset_ - 1``).  It used to be skipped
+          // until the first completion, so a fast scene could run any
+          // number of iterations ahead of a slow first forward pass
+          // (seen under load: 7 iterations ahead with max_spread = 2).
+          // ``min_completed_iteration_among_active()`` returns INT_MAX
+          // when every scene has converged: no gate then.
           const auto min_iteration_index =
               tracker.min_completed_iteration_among_active();
-          if (min_iteration_index >= m_iteration_offset_
-              && sp.current_iteration_index
-                  > min_iteration_index + IterationIndex {max_spread})
+          if (min_iteration_index
+              != IterationIndex {std::numeric_limits<int>::max()})
           {
-            break;  // wait for slow scenes to catch up
+            const auto completed_floor = std::max(
+                min_iteration_index, m_iteration_offset_ - IterationIndex {1});
+            if (sp.current_iteration_index
+                > completed_floor + IterationIndex {max_spread})
+            {
+              break;  // wait for slow scenes to catch up
+            }
           }
 
           // Submit forward pass
@@ -2099,6 +2076,19 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
             break;
           }
           auto bwd = sp.bwd_future.get();
+          // this scene's backward pass is over and its next
+          // forward pass has not started — commit its staged aperture
+          // feasibility cuts onto its own LPs (other scenes may still be
+          // solving, so no cross-scene sharing here).
+          if (const int n_af = commit_pending_aperture_fcuts(scene); n_af > 0) {
+            SPDLOG_INFO(
+                "{}: {} aperture feasibility cut(s) installed for the next "
+                "forward pass",
+                sddp_log("Async",
+                         gtopt::uid_of(sp.current_iteration_index),
+                         uid_of(scene)),
+                n_af);
+          }
           if (!bwd.has_value()) {
             SPDLOG_WARN("SDDP Backward [i{} s{}]: async backward failed: {}",
                         sp.current_iteration_index,
@@ -2311,6 +2301,8 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
       // (each scene's backward pass for this iteration has completed).
       ir.apertures_dropped =
           m_aperture_drops_.drops_in_iteration(next_converge_iteration_index);
+      ir.aperture_fcuts =
+          m_aperture_drops_.fcuts_in_iteration(next_converge_iteration_index);
       if (ir.apertures_dropped > 0) {
         SPDLOG_INFO(
             "SDDP Async [i{}]: {} aperture solve(s) dropped as infeasible "
@@ -2356,11 +2348,17 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
           // Index over the combined sequence, counted from the
           // OLDEST entry.
           const std::size_t pos = avail - lookback;
-          const double old_ub = (pos < seed_n)
-              ? m_seed_prior_history_[pos].upper_bound
-              : results[pos - seed_n].upper_bound;
-          ir.gap_change = std::abs(ir.upper_bound - old_ub)
-              / std::max(1e-10, std::abs(old_ub));
+          const PriorIterBounds old = (pos < seed_n)
+              ? m_seed_prior_history_[pos]
+              : PriorIterBounds {
+                    .upper_bound = results[pos - seed_n].upper_bound,
+                    .lower_bound = results[pos - seed_n].lower_bound,
+                };
+          ir.gap_change =
+              relative_bound_change(ir.upper_bound, old.upper_bound);
+          ir.lb_change = relative_bound_change(ir.lower_bound, old.lower_bound);
+          ir.ub_best_change =
+              ub_best_improvement(results, ir.upper_bound, window);
 
           const auto check =
               evaluate_convergence_check(ir,
@@ -2374,9 +2372,36 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
           {
             ir.converged = true;
             ir.stationary_converged = true;
+            ir.stalled_bound = check.stalled_bound(m_options_.stationary_bound);
+            SPDLOG_INFO(
+                "SDDP Async [i{}]: {} convergence (ΔUB={:.6f}, "
+                "ΔLB={:.6f}, Δbest_UB={:.6f}, tol={:.6f}) [CONVERGED]",
+                gtopt::uid_of(next_converge_iteration_index),
+                stalled_bound_label(ir.stalled_bound),
+                ir.gap_change,
+                ir.lb_change,
+                ir.ub_best_change,
+                m_options_.stationary_tol);
+            if (check.lb_above_ub) {
+              SPDLOG_INFO(
+                  "SDDP Async [i{}]: LB above UB by {:.2f}%: expected when "
+                  "the loaded cuts come from a different system (foreign "
+                  "boundary / hot-start base cuts)",
+                  gtopt::uid_of(next_converge_iteration_index),
+                  -100.0 * ir.effective_gap());
+            }
+          } else if (check.negative_gap_blocked()) {
+            SPDLOG_INFO(
+                "SDDP Async [i{}]: bound stationary but not converged — LB "
+                "above UB (signed gap {:.4f} <= stationary_gap_floor "
+                "{:.4f}; expected with cuts from a different system); "
+                "continuing",
+                gtopt::uid_of(next_converge_iteration_index),
+                ir.effective_gap(),
+                m_options_.stationary_gap_floor);
           } else if (check.apertures_blocked()) {
             SPDLOG_INFO(
-                "SDDP Async [i{}]: ΔUB stationary but not converged — {} "
+                "SDDP Async [i{}]: bound stationary but not converged — {} "
                 "aperture(s) infeasible in this backward pass, the LB is "
                 "over a rescaled distribution; continuing",
                 gtopt::uid_of(next_converge_iteration_index),
@@ -2400,7 +2425,8 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
       // early-exit; treating its terminal state as aggregate
       // convergence keeps the two dispatch paths semantically
       // aligned.
-      if (!ir.converged && tracker.all_converged() && ir.apertures_dropped == 0)
+      if (!ir.converged && tracker.all_converged() && ir.apertures_dropped == 0
+          && ir.aperture_fcuts == 0)
       {
         ir.converged = true;
       }
@@ -2572,6 +2598,9 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
             .aperture_failed = apertures.failed,
             .aperture_dropped_last_iteration =
                 apertures.dropped_in_last_iteration,
+            .aperture_fcuts = apertures.fcuts,
+            .aperture_fcut_fallbacks = apertures.fcut_fallbacks,
+            .aperture_fcut_switched = apertures.switched_to_hard,
         };
         write_solver_status(status_file, results, elapsed, snapshot, monitor);
       }
@@ -2587,6 +2616,8 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
         m_stop_requested_.store(true);
       }
 
+      // Aggregated: the tracker no longer needs this iteration's bounds.
+      tracker.release_through(next_converge_iteration_index);
       next_converge_iteration_index = next(next_converge_iteration_index);
     }
 

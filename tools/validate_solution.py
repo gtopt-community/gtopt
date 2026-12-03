@@ -30,7 +30,9 @@ test):
    check only — value comparison lives in
    ``tools/gtopt_compare_csv.py``).
 
-Exit code: 0 on success, 1 on any validation failure.
+Exit code: 0 on success, 1 on any validation failure, 77 (skipped) when
+the solve step skipped the case (``SKIP_MARKER`` in ``OUTPUT_DIR``: a MIP
+case on an LP-only solver, see ``integration_test/cmake/run_gtopt.cmake``).
 
 Usage
 -----
@@ -60,6 +62,11 @@ from pathlib import Path
 from typing import NoReturn
 
 REQUIRED_COLUMNS = ("status", "obj_value")
+
+#: Written by run_gtopt.cmake when it skips a MIP case on an LP-only solver.
+SKIP_MARKER = "e2e_skipped_lp_only.txt"
+#: CTest SKIP_RETURN_CODE of the e2e tests.
+SKIP_EXIT_CODE = 77
 
 
 def _die(msg: str) -> NoReturn:
@@ -172,6 +179,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.output_dir.is_dir():
         _die(f"Output directory does not exist: {args.output_dir}")
+    if (args.output_dir / SKIP_MARKER).is_file():
+        print("SKIPPED: the solve step skipped this case (MIP on an LP-only solver)")
+        return SKIP_EXIT_CODE
     if not args.expected_dir.is_dir():
         _die(f"Expected directory does not exist: {args.expected_dir}")
 

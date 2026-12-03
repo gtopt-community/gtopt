@@ -337,6 +337,7 @@ ReserveZoneLP::ReserveZoneLP(const ReserveZone& preserve_zone,
                     SenseEq));
   }
   ur.equality = dr.equality = (sense == SenseEq);
+  init_ac(ic);
   if (ur.planes.empty() && dr.planes.empty()) {
     return;
   }
@@ -730,7 +731,7 @@ bool ReserveZoneLP::add_dynamic_requirements(const SystemContext& sc,
                     generation_terms(sc.element(gi), scenario, stage, buid))
             {
               for (const auto& [col, w] : t->cols) {
-                crow[col] = -(a * w);
+                crow[col] -= a * w;
               }
               members.emplace_back(gi, a);
               any = true;
@@ -741,7 +742,7 @@ bool ReserveZoneLP::add_dynamic_requirements(const SystemContext& sc,
                     demand_load_terms(sc.element(di), scenario, stage, buid))
             {
               for (const auto& [col, w] : t->cols) {
-                crow[col] = -(a * w);
+                crow[col] -= a * w;
               }
               rhs += a * t->offset;
               any = true;
@@ -751,7 +752,7 @@ bool ReserveZoneLP::add_dynamic_requirements(const SystemContext& sc,
             for (const auto& [col, w] :
                  line_flow_terms(sc.element(li), scenario, stage, buid).cols)
             {
-              crow[col] = -(a * w);
+              crow[col] -= a * w;
               any = true;
             }
           }
@@ -804,7 +805,10 @@ bool ReserveZoneLP::add_dynamic_requirements(const SystemContext& sc,
         PlaneEval peval;
         const auto add_term = [&](ColIndex c, double a)
         {
-          prow[c] = -a;
+          // Accumulate: a member that maps to the same column twice (a
+          // line repeated in `flow_lines`) keeps BOTH terms, exactly as
+          // `peval.terms` (the reported binding plane) does.
+          prow[c] -= a;
           peval.terms.emplace_back(c, a);
         };
         if (icol && ic != 0.0) {
@@ -984,6 +988,9 @@ bool ReserveZoneLP::add_to_lp(const SystemContext& sc,
                                         res.error().message),
               });
     }
+  }
+  if (!add_ac_requirements(sc, scenario, stage, lp)) {
+    return false;
   }
   if ((!ur.planes.empty() || !dr.planes.empty())
       && !add_dynamic_requirements(sc, scenario, stage, lp))
@@ -1178,6 +1185,7 @@ bool ReserveZoneLP::add_to_output(OutputContext& out) const
   add_plane_output(out, ur, UrplaneNames, UrplaneBindingName);
   add_plane_output(out, dr, DrplaneNames, DrplaneBindingName);
   add_credit_output(out);
+  add_ac_output(out);
 
   return true;
 }

@@ -18,9 +18,11 @@
 #include <gtopt/json/json_ammonia_storage.hpp>
 #include <gtopt/json/json_battery.hpp>
 #include <gtopt/json/json_bus.hpp>
+#include <gtopt/json/json_capacitor.hpp>
 #include <gtopt/json/json_capacity_profile.hpp>
 #include <gtopt/json/json_carrier_converter.hpp>
 #include <gtopt/json/json_commitment.hpp>
+#include <gtopt/json/json_contingency.hpp>
 #include <gtopt/json/json_converter.hpp>
 #include <gtopt/json/json_decision_variable.hpp>
 #include <gtopt/json/json_demand.hpp>
@@ -46,6 +48,7 @@
 #include <gtopt/json/json_lng_terminal.hpp>
 #include <gtopt/json/json_plant.hpp>
 #include <gtopt/json/json_pump.hpp>
+#include <gtopt/json/json_reserve_market.hpp>
 #include <gtopt/json/json_reserve_provision.hpp>
 #include <gtopt/json/json_reserve_zone.hpp>
 #include <gtopt/json/json_reservoir.hpp>
@@ -66,6 +69,7 @@
 namespace daw::json
 {
 
+using gtopt::Contingency;
 using gtopt::LineCommitment;
 using gtopt::System;
 
@@ -89,6 +93,7 @@ struct json_data_contract<System>
                       Array<CapacityProfile>,
                       CapacityProfile>,
       json_array_null<"battery_array", Array<Battery>, Battery>,
+      json_array_null<"capacitor_array", Array<Capacitor>, Capacitor>,
       json_array_null<"converter_array", Array<Converter>, Converter>,
       json_array_null<"thermal_node_array", Array<ThermalNode>, ThermalNode>,
       json_array_null<"thermal_storage_array",
@@ -124,6 +129,9 @@ struct json_data_contract<System>
       json_array_null<"reserve_provision_array",
                       Array<ReserveProvision>,
                       ReserveProvision>,
+      json_array_null<"reserve_market_array",
+                      Array<ReserveMarket>,
+                      ReserveMarket>,
       json_array_null<"fuel_array", Array<Fuel>, Fuel>,
       json_array_null<"emission_array", Array<Emission>, Emission>,
       json_array_null<"emission_zone_array", Array<EmissionZone>, EmissionZone>,
@@ -137,6 +145,7 @@ struct json_data_contract<System>
       json_array_null<"line_commitment_array",
                       Array<LineCommitment>,
                       LineCommitment>,
+      json_array_null<"contingency_array", Array<Contingency>, Contingency>,
       json_array_null<"inertia_zone_array", Array<InertiaZone>, InertiaZone>,
       json_array_null<"inertia_provision_array",
                       Array<InertiaProvision>,
@@ -183,6 +192,7 @@ struct json_data_contract<System>
                                  system.demand_profile_array,
                                  system.capacity_profile_array,
                                  system.battery_array,
+                                 system.capacitor_array,
                                  system.converter_array,
                                  system.thermal_node_array,
                                  system.thermal_storage_array,
@@ -202,6 +212,7 @@ struct json_data_contract<System>
                                  system.gas_turbine_array,
                                  system.reserve_zone_array,
                                  system.reserve_provision_array,
+                                 system.reserve_market_array,
                                  system.fuel_array,
                                  system.emission_array,
                                  system.emission_zone_array,
@@ -209,6 +220,7 @@ struct json_data_contract<System>
                                  system.commitment_array,
                                  system.simple_commitment_array,
                                  system.line_commitment_array,
+                                 system.contingency_array,
                                  system.inertia_zone_array,
                                  system.inertia_provision_array,
                                  system.junction_array,

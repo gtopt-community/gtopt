@@ -22,7 +22,6 @@ def _mk_client() -> CenApiClient:
         CenApiConfig(
             user_keys={"sip": "k"},
             backoff_base=0.0,
-            verify_tls=False,
         )
     )
 

@@ -18,7 +18,7 @@
  * ```json
  * {
  *   "uid": 1,
- *   "name": "bess_angamos_lw",
+ *   "name": "bess_1_lw",
  *   "lower_bound": -1000,
  *   "upper_bound":  1000,
  *   "cost": 0

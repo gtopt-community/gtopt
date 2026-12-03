@@ -1,9 +1,98 @@
 # What's New in GTOpt
 
 An overview of the capabilities added since October 2026 (releases
-1.1.0 and 1.2.0 and the current development line), with links to the
-pages that document them.  The authoritative list of changes, including
-behaviour changes and fixes, is the [Changelog](../CHANGELOG.md).
+1.1.0, 1.2.0 and 1.3.0), with links to the pages that document them.
+The first section summarises the 1.3.0 line; the sections after it are
+grouped by area and cover all three releases.  The authoritative list of
+changes, including behaviour changes and fixes, is the
+[Changelog](../CHANGELOG.md).
+
+## New in 1.3.0
+
+- **Distribution networks**: the LinDistFlow network model
+  (`model_options.network_model`) on radial and meshed feeders, with
+  reactive losses, radiality forms and per-area power scaling;
+  `opendss2gtopt` / `gtopt2opendss`; distributed energy resources
+  (rooftop PV, electric vehicles, home and C&I batteries, gensets) for
+  distribution tariff and expansion studies.  See
+  [Distribution expansion](methods/distribution-expansion.md) and
+  [opendss2gtopt](scripts/opendss2gtopt.md).
+- **AC validation of the DC dispatch** (`model_options.ac_check`) with a
+  Newton power flow or an AC OPF validator.  See
+  [AC OPF](methods/ac-opf.md).
+- **Dynamic line rating** (`Line.dlr`, IEEE Std 738) with the
+  `dlr2gtopt`, `gtopt_weather` and `re2gtopt` weather tools.  See
+  [dlr2gtopt](scripts/dlr2gtopt.md),
+  [gtopt_weather](scripts/gtopt_weather.md) and
+  [re2gtopt](scripts/re2gtopt.md).
+- **Typical-week sampling**: point-sampled stages, Chebyshev nodes,
+  storage integration rules and `tcheby2gtopt` (details below).
+- **Unit commitment**: power-based formulation, daily commitment grids,
+  operation wear and maintenance adders, per-stage storage cycle close
+  (`cycle_close`).  See [Unit Commitment](unit-commitment.md).
+- **Investment economics**: per-candidate `wacc`, `economic_life`,
+  `overnight_capcost` and fixed O&M; the `gtopt_cost_recovery`,
+  `gtopt_private_eval` and `gtopt_unit_study` tools; the mean-CVaR
+  planner.  See [Investment economics](methods/investment-economics.md),
+  [Private investor evaluation](methods/private-investor-evaluation.md)
+  and [gtopt_cost_recovery](scripts/gtopt_cost_recovery.md).
+- **LNG terminals**: optional spot cargoes (`spot_cargo_volume`,
+  `spot_cargo_max`, `spot_cost`, `spot_integer`, `spot_annual_max`),
+  enforced send-out limits (`sendout_min` / `sendout_max`,
+  `enforce_sendout`), gas-backed reserves and draw along the generator
+  fuel curve.  See [Gas Network](gas-network.md) and
+  [formulation §5.14](formulation/mathematical-formulation.md#514-lng-terminal).
+- **Emissions**: social prices of emissions in the converters,
+  multi-stage caps (`EmissionZone.cap_window`), `gtopt_emission_dual`,
+  and `gtopt_marginal_units` keeping negative LMPs by default
+  (`--clamp-negative-lmp` for the 1.2.0 floor).  See
+  [Emissions](emissions.md).
+- **Auditable runs**: run manifests and deterministic re-runs
+  (`integrity_options`), signed run policies (`--policy`), signed
+  Benders cut files, solver plugin integrity checks, the path sandbox,
+  signed releases and an SBOM.  See [Security](security.md),
+  [Cut auditing](cut-auditing.md) and [LP fingerprint](lp-fingerprint.md).
+- **Solvers and performance**: HiGHS 1.16 with parallel MIP and HiPO,
+  much faster HiGHS SDDP (`kappa_mode`), lower SDDP memory.  See
+  [Supported Solvers](solvers.md).
+- **Reserve market** (`ReserveMarket`): a day-ahead reserve auction
+  with an offer book, RSI3 / θ cap filter and offer audit, bidder
+  priority by a hard cut or a cap penalty, and a pay-as-bid settlement.
+  See [Reserve Market](reserve-market.md).
+- **Line losses**: the centered loss PWL (`line_losses_pwl`) and tangent
+  placement options, with their accuracy against the AC-OPF on IEEE
+  118 / 300; `plp2gtopt` writes centered K = 8 (details below).
+- **Single-flow batteries** (`battery_flow_mode = "single"`) and
+  **reactive / fault-level reserve** zones calibrated by the AC check.
+- **Untrusted-input hardening**: PAMPL and constraint expressions are
+  parsed under explicit limits (`sanity_options.pampl_limits`) with
+  `file:line:column` errors; ambiguous inputs that used to give a
+  silently wrong LP are rejected.  See
+  [User constraints](user-constraints.md#limits-and-validation).
+- **Tools**: exporters `gtopt2plp`, `gtopt2sddp`, `gtopt2plexos`;
+  import of the source tool's solution (`--results`);
+  `gtopt_compare_runs`; the daily short/medium-term case builder
+  `gtopt_daily`; the sub-hourly `gtopt_sced` and `gtopt_opsim`;
+  `infotec2gtopt` (SEN network from the CEN Infotécnica API);
+  the `gtopt-mcp` server for AI assistants.  See the
+  [Scripts Guide](scripts-guide.md) and [MCP server](mcp.md).
+
+- **plexos2gtopt for PLEXOS bundles**: source profiles
+  (`--source-profile {auto,cen,none}`: the clean generic conversion, or
+  the CEN PCP corrections, detected automatically), PLEXOS row
+  resolution of data rows (`--plexos-row-resolution`), fuel caps read
+  from the PLEXOS solution (`--plexos-fuel-caps-from-res`), structural
+  reserve classification, auxiliary-battery and orphan-variable pruning,
+  and native reserves replacing the PLEXOS reserve constraints.  See
+  [plexos2gtopt](scripts/plexos2gtopt.md#source-profile---source-profile-autocennone).
+- **Diagnostics**: `gtopt_check_lp` gives each solver a 2 h budget
+  (`--timeout`) and reports a timeout explicitly, keeps presolve on
+  (`--no-presolve`) and runs a parallel barrier (`--threads`);
+  `gtopt_check_output` warns on every negative LMP, attributes it to
+  KVL coupling or an actionable cause, and adds the loss-eps exposure
+  and battery simultaneity checks.  See
+  [gtopt_check_lp](scripts-guide.md#gtopt_check_lp) and
+  [gtopt_check_output](scripts-guide.md#gtopt_check_output).
 
 ## Time representation
 
@@ -62,7 +151,7 @@ behaviour changes and fixes, is the [Changelog](../CHANGELOG.md).
 - **Risk-averse planner** (`risk_measure = "cvar"`, `cvar_alpha`,
   `cvar_weight`): mean-CVaR over the scenarios of a monolithic plan;
   risk-adjusted scenario probabilities in `risk_measure.csv`.  See
-  [formulation §4.5](formulation/mathematical-formulation.md#45-risk-averse-objective-mean-cvar-opt-in).
+  [formulation §4.5](formulation/mathematical-formulation.md#45-risk-averse-objective-the-social-cvar-opt-in).
 - **Numerics switches**: `lp_matrix_options.pin_logic_rows` keeps ±1
   commitment-logic rows out of row equilibration;
   `solver_options.accept_optimal_infeas` accepts an "optimal with
@@ -72,8 +161,42 @@ behaviour changes and fixes, is the [Changelog](../CHANGELOG.md).
 - **Feasible MIP starting points** (`monolithic_options.mip_start`,
   `--mip-start`).  See [Monolithic §4.5](methods/monolithic.md).
 
+- **Reserve market** (`ReserveMarket`, `reserve_market_options`): a
+  day-ahead reserve auction on top of `ReserveZone` / `ReserveProvision`.
+  The offer book (participants, configurations, capacities, caps θ,
+  price-only offers per offer block; `rules: "cen"` profile) is a normal
+  input with table support; the RSI3 / θ / δ cap filter removes and
+  audits offers; bidders get priority either through a hard cut
+  (`clearing_rule: hard_priority`, default) or a soft cap penalty on
+  non-bidders (`cap_penalty`); an optional stage-2 pay-as-bid settlement
+  reports awards and payments.  See [Reserve Market](reserve-market.md).
+
 ## Network
 
+- **Loss PWL shapes of `tangent_signed_flow`** (`line_losses_pwl`,
+  renamed from `line_losses_lower_bound`, which stays accepted with a
+  deprecation warning): `tangent` (default; outer approximation, under
+  by at most `c·(F/K)²`), `secant` (inner approximation, exact at 0, at
+  the nodes and at the rating, over by at most `c·F²/(4m²)`, half the
+  rows) and `centered` (the secant rows lowered by `c·w²/8`: error
+  `±c·F²/(8m²)`, half of `secant` or the midpoint tangents, with the
+  rows of `secant`).  `line_losses_tangent_points` (`midpoint`,
+  `rating`, `minimax`) places the tangents so that the free tangent
+  `ℓ ≥ 0` at 0 is used.  On IEEE 118 / 300 against the AC-OPF, 4
+  secants per direction book the AC loss level, `centered` books the
+  DC quadratic `c·f²`, and from 4 pieces per direction on every shape
+  gives the LMP error of 4 `piecewise` segments.  `plp2gtopt` now
+  writes `centered` with K = 8 (4 per direction).  See
+  [tangent_signed_flow PWL shapes](methods/line-loss-tsf-lower-bound.md).
+- **AC validation of DC dispatches.**  `model_options.ac_check =
+  "report"` checks every block of a DC Kirchhoff solution with a full AC
+  power flow (PV buses from `Generator.vset`, Q limits, switched
+  shunts, distributed slack) and reports voltages, MVA overloads,
+  Q-limit hits and AC losses; `"derate"` feeds the reactive flows and
+  AC losses back and re-solves.  New optional AC fields: `Line.shunt_q`,
+  `Line.smax`, `Generator.vset` / `smax`, `Demand.qload`.  See
+  [Input Data](input-data.md#ac-validation-of-the-dc-dispatch-ac_check)
+  and [Monolithic §4.6](methods/monolithic.md#46-ac-validation-of-the-dc-dispatch-ac_check).
 - **Zero-impedance ties**: a relative floor
   (`tiny_reactance_rel_threshold`, default 0.01 of the median `|X/V²|`)
   on top of `dc_line_reactance_threshold`; ties are lossless by default
@@ -82,6 +205,10 @@ behaviour changes and fixes, is the [Changelog](../CHANGELOG.md).
   segments (`loss_segment_bound`), small loss costs
   (`loss_cost_eps`, `loss_flow_abs_cost`) and the overflow price past a
   loss envelope (`loss_overflow_cost`).
+- **Four loss segments by default** (`loss_segments`, was 1): the single
+  secant booked 2-3× the AC loss.  Accuracy of every loss mode against
+  AC-OPF losses and prices on IEEE 14 / 118 / 300:
+  [Line-loss accuracy](methods/line-loss-accuracy.md).
 - **Thermal limit with losses**: `line_thermal_limit_mode` (`flow`,
   `sending`, `full`) and line-limit duals in the output.
 - **Dynamic line rating** through critical spans (`Line.dlr`,
@@ -91,6 +218,18 @@ behaviour changes and fixes, is the [Changelog](../CHANGELOG.md).
   [Input Data §3.4](input-data.md#dynamic-line-rating-dlr) and
   [dlr2gtopt](scripts/dlr2gtopt.md).
 - **Optimal transmission switching** with `LineCommitment`.
+- **Per-scenario line outages**: `Line.scenario_in_service` opens a line
+  in chosen scenarios (and blocks) only — a true open circuit, unlike a
+  zero rating that keeps the KVL row — with investment shared across
+  scenarios.  `tools/outage_equivalence.py` checks each scenario against
+  the deterministic run without the line.  See
+  [formulation §scenario outages](formulation/mathematical-formulation.md#scenario-line-outage).
+- **Public safety power shutoffs (PSPS)**: `LineCommitment.status_cost`
+  prices every hour a line stays energised (\$/h, per scenario, stage
+  and block), so wildfire ignition risk is traded against unserved
+  energy.  `tools/psps_ops_benchmark.py` reproduces the Rhodes-Ntaimo-
+  Roald optimal power shutoff on the PowerModelsWildfire.jl networks.
+  See [formulation §PSPS](formulation/mathematical-formulation.md#energised-hour-cost-psps).
 - **Radial-line flow direction**: `model_options.line_direction_mode`
   (`off`, `report`, `structural`) and `Line.flow_direction` (`both`,
   `ab`, `ba`, `auto`) drop the impossible direction of one-way radial
@@ -117,6 +256,22 @@ behaviour changes and fixes, is the [Changelog](../CHANGELOG.md).
   [User Constraints](user-constraints.md).
 - **Emissions** per pollutant and fuel, emission zones with caps and
   prices, allowance pools.  See [Emissions](emissions.md).
+- **Social prices of emissions** in the converters: the Chilean social
+  price of carbon per stage year (`--carbon-price-schedule psc-cl`),
+  per-gas social costs (`--pollutant-prices epa2023-ratio`) and the
+  green-tax price of MP / NOx / SO2 per commune
+  (`--local-pollutants green-tax`).  See
+  [Emissions, Social costs](emissions.md#social-costs).
+
+- **Single-flow batteries** (`model_options.battery_flow_mode =
+  "single"`, per battery `Battery.flow_mode`): one signed flow column in
+  the bus balance and two SoC rows instead of charge + discharge columns,
+  exact at non-negative prices (Al Taha & Bitar 2024).  A cheap
+  post-solve spill check (`battery_spill_check = warn | error | off`)
+  reports energy thrown away under negative prices
+  (`Battery/spill_sol`).  The default `split` model is unchanged.  See
+  [Mathematical Formulation](formulation/mathematical-formulation.md)
+  and `cases/bat_single_flow`.
 
 ## SDDP and cascade
 
@@ -135,7 +290,7 @@ behaviour changes and fixes, is the [Changelog](../CHANGELOG.md).
 
 - Plugins for HiGHS (pinned release, HiPO parallel interior point),
   CBC / CLP, SCIP, MindOpt, cuOpt (GPU, monolithic), CPLEX and Gurobi,
-  loaded at run time; plugin ABI 18.  Plugins and the solver library
+  loaded at run time; plugin ABI 20.  Plugins and the solver library
   they load are verified at start-up (`--plugin-check`).
 - **Kappa reporting** on every backend that has it (`kappa_mode`:
   `estimate`, `exact`, `off`) with `simulation.kappa_warning` /
@@ -143,13 +298,51 @@ behaviour changes and fixes, is the [Changelog](../CHANGELOG.md).
 - New solver options: `barrier_solver`, `mip_lp_algorithm`,
   `mip_heuristic_effort`, `crossover`, `mip_polish`.
   See [Supported Solvers](solvers.md).
+- **Automatic battery and storage energy scales**
+  (`model_options.auto_scale_batteries`, `auto_scale_storage`, default
+  on): the reservoir's power-of-ten energy scale now also covers
+  batteries, thermal / hydrogen / ammonia storage and allowance pools,
+  scaling large storages down and storages below 1 MWh up.  Results are
+  unchanged.  See [Numerical stability §4.1](methods/lp-numerics.md#41-physical-variable-scaling).
+
+## Security
+
+- **Path sandbox** (`--sandbox-root`, `$GTOPT_SANDBOX_ROOT`): every file a
+  case reads or writes must stay beneath one directory; symlink escapes
+  are refused.  Off by default.  See [Security](security.md).
+- **Plugin trust**: plugin SHA-256 in the log and `solver_status.json`;
+  opt-in `--plugin-trust strict` (pinned plugin directory, owner and
+  permission checks), `--plugin-allowlist` and `--solver-param-allowlist`.
+  See [Security](security.md#solver-plugin-trust---plugin-trust---plugin-allowlist).
+  Under `strict` every failed plugin check is a hard error (exit code 2).
+- **Security-check profile** (`--security-checks auto|full|light`,
+  `$GTOPT_SECURITY_CHECKS`, `integrity_options.security_checks`): the
+  costly full-file SHA-256 checks of solver plugins and libraries run
+  only in an installed gtopt (or when forced); build-tree runs keep the
+  cheap checks.  See
+  [Security](security.md#security-check-profile---security-checks).
+- **Signed releases**: release assets come with `SHA256SUMS`, GitHub
+  build-provenance and SBOM attestations and optional minisign
+  signatures; `tools/verify_release.sh` checks them.  Vulnerabilities are
+  reported privately ([SECURITY.md](../SECURITY.md)).  See
+  [Release signing](security.md#release-signing).
+- **Case credentials and run certificates**: every converted case
+  carries `gtopt_case.cred.json` (input hashes, tool, author, source);
+  gtopt checks it before the solve (`input_verify`), including a pinned LP
+  fingerprint.  Runs can write a signed `gtopt_output.cert.json` tying the
+  outputs to inputs, options, LP and code (`output_cert`,
+  `run_gtopt --sign-run`).  One command checks anything:
+  `gtopt-case verify PATH`; auditors can use `minisign`, `sha256sum` or the
+  standalone verifier instead.  See
+  [Security, case credentials](security.md#case-credentials-and-run-certificates)
+  and the [Certification specification](design/certification-spec.md).
 
 ## Converters and tools
 
 New or extended converters: `plexos2gtopt` (PLEXOS 8.1–10.0, AEMO ISP
 expansion), `sddp2gtopt` (PSR SDDP), `psse2gtopt`, `sienna2gtopt`,
 `cucdata2gtopt` (clustered UC benchmark, power-based option),
-`tcheby2gtopt`, `dlr2gtopt`, `gasnet2gtopt`, `rts_gmlc_to_gtopt`, and
+`tcheby2gtopt`, `dlr2gtopt`, `gasnet2gtopt`, `rtsgmlc2gtopt`, and
 the `run_gtopt` dashboard with plain mode and `--attach`.  The
 exporters `gtopt2plp`, `gtopt2sddp` and `gtopt2plexos` write a gtopt
 case and its results in PLP, PSR SDDP and PLEXOS formats, reporting

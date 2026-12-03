@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <arrow/api.h>
@@ -211,6 +213,87 @@ TEST_CASE(
   auto table = arrow::Table::Make(schema, {a8, au32});
 
   CHECK_NOTHROW(reject_non_numeric_columns(*table, "ints.csv"));
+}
+
+TEST_CASE("narrow_wide_int_columns - 64-bit integer columns to int32")
+{
+  const auto table = [](const char* name, auto builder, const auto& values)
+  {
+    REQUIRE(builder.AppendValues(values).ok());
+    std::shared_ptr<arrow::Array> array;
+    REQUIRE(builder.Finish(&array).ok());
+    return arrow::Table::Make(
+        arrow::schema({arrow::field(name, array->type())}), {array});
+  };
+
+  SUBCASE("in-range int64 / uint32 / uint64 become int32")
+  {
+    const auto i64 = narrow_wide_int_columns(
+        table("uid", arrow::Int64Builder {}, std::vector<int64_t> {1, -5}),
+        "t.parquet");
+    REQUIRE(i64->column(0)->type()->id() == arrow::Type::INT32);
+    CHECK(std::static_pointer_cast<arrow::Int32Array>(i64->column(0)->chunk(0))
+              ->Value(1)
+          == -5);
+    const auto u32 = narrow_wide_int_columns(
+        table("stage", arrow::UInt32Builder {}, std::vector<uint32_t> {7}),
+        "t.parquet");
+    CHECK(u32->column(0)->type()->id() == arrow::Type::INT32);
+    const auto u64 = narrow_wide_int_columns(
+        table("block", arrow::UInt64Builder {}, std::vector<uint64_t> {9}),
+        "t.parquet");
+    CHECK(u64->column(0)->type()->id() == arrow::Type::INT32);
+  }
+
+  SUBCASE("an index column outside int32 is rejected naming file/column")
+  {
+    const auto t = table(
+        "uid", arrow::Int64Builder {}, std::vector<int64_t> {1, 4294967297});
+    std::string what;
+    try {
+      std::ignore = narrow_wide_int_columns(t, "t.parquet");
+    } catch (const std::runtime_error& e) {
+      what = e.what();
+    }
+    CHECK(what.find("t.parquet") != std::string::npos);
+    CHECK(what.find("'uid'") != std::string::npos);
+    CHECK(what.find("row 1") != std::string::npos);
+    CHECK(what.find("4294967297") != std::string::npos);
+    const auto u = table("stage",
+                         arrow::UInt64Builder {},
+                         std::vector<uint64_t> {
+                             std::numeric_limits<uint64_t>::max(),
+                         });
+    CHECK_THROWS_AS(std::ignore = narrow_wide_int_columns(u, "u.parquet"),
+                    std::runtime_error);
+  }
+
+  SUBCASE("a large integral value column is read as double")
+  {
+    const auto t =
+        narrow_wide_int_columns(table("value",
+                                      arrow::Int64Builder {},
+                                      std::vector<int64_t> {3000000000, 1}),
+                                "t.csv");
+    REQUIRE(t->column(0)->type()->id() == arrow::Type::DOUBLE);
+    CHECK(std::static_pointer_cast<arrow::DoubleArray>(t->column(0)->chunk(0))
+              ->Value(0)
+          == doctest::Approx(3e9));
+    // a wide-layout value column too
+    const auto w =
+        narrow_wide_int_columns(table("uid:3",
+                                      arrow::Int64Builder {},
+                                      std::vector<int64_t> {-3000000000}),
+                                "w.csv");
+    CHECK(w->column(0)->type()->id() == arrow::Type::DOUBLE);
+  }
+
+  SUBCASE("narrow and floating columns are left alone")
+  {
+    const auto t =
+        table("v", arrow::Int16Builder {}, std::vector<int16_t> {1, 2});
+    CHECK(narrow_wide_int_columns(t, "t") == t);
+  }
 }
 
 }  // namespace test_arrow_input_guards_ns

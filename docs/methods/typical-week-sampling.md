@@ -276,12 +276,12 @@ The previous behaviours stay reachable:
 
 | Piece | Where |
 |---|---|
-| Samplers, nodes, weights, fits | `scripts/plexos2gtopt/week_sampler.py` |
+| Samplers, nodes, weights, fits | `scripts/gtopt_shared/week_sampler.py` |
 | Hourly reconstruction (quantities, levels, prices) | `scripts/plexos2gtopt/week_reconstruct.py` |
 | ISP expansion case options | `scripts/plexos2gtopt/aemo_isp_expansion.py` (`--week-sampler`, `--week-start`, `--day-sampler`) |
 | Point stages, ramps, storage integration | `include/gtopt/stage.hpp`, `source/commitment_lp.cpp`, `include/gtopt/storage_integration.hpp` |
 | Small validation cases | `cases/cheby_small/`, `scripts/tcheby2gtopt/` |
-| Ramp refinement, nested Chebyshev nodes | `scripts/plexos2gtopt/week_sampler.py` (`RampRefineSampler`, `NestedChebyshevRefine`, `smooth_cell_means`) |
+| Ramp refinement, nested Chebyshev nodes | `scripts/gtopt_shared/week_sampler.py` (`RampRefineSampler`, `NestedChebyshevRefine`, `smooth_cell_means`) |
 | Per-unit commitment grid | `source/commitment_lp.cpp`, `scripts/gtopt_shared/point_sampling.py` |
 
 ## 6. Related continuous-time work and what gtopt can take from it
@@ -375,6 +375,9 @@ texts.)
 
 ## 7. FY28 AEMO ISP comparison
 
+The recommended storage rule on point stages is `cc`; §7a has the
+`cc` results per N.  The table below records the first runs.
+
 One AEMO ISP 2024 FY2028 expansion year (12 typical weeks, one per
 month; 138 batteries, no commitment_array, so the only status columns are
 the synthesized battery charge / discharge statuses and the integer
@@ -415,46 +418,42 @@ variables, 2.44M rows) has objective 4.1176e9 (HiGHS 5349 s): u2 is
 cycles the batteries more (10542 GWh) and ramps more (732 GW / week)
 than any Chebyshev week; that is resolution, not the storage rule.
 
-### 7a. Storage rule, separated from N
+### 7a. Storage rule: `cc`
 
-Same machine (one solve at a time, HiGHS 1.16), the same rule for
-batteries and reservoirs; error against the 1 h reference:
+The storage rule on point stages is `cc` (Clenshaw–Curtis, alias of
+`block`): one balance row per storage and node, positive weights, no
+envelope rows, so a Chebyshev LP is exactly as large as a block LP
+with the same number of blocks.  The converters emit it by default.
+Same machine (one solve at a time, HiGHS 1.16), `cc` for batteries and
+reservoirs; error against the 1 h reference:
 
-| N | Rule | Objective [\$] | vs 1 h | Rows | Nonzeros | Solve [s] | Battery discharge [GWh] | Zig-zag | Gen. ramp [GW / week] |
-|--:|------|--------------:|-------:|-----:|---------:|----------:|------------------------:|--------:|----------------------:|
-| 48 | cc | 4.0686e9 | −1.19 % | 0.70M | — | 225 | 9738 | 0.38 | 435 |
-| 48 | lg4_pos | 4.0646e9 | −1.29 % | 0.86M | — | 923 | 9691 | 0.31 | 443 |
-| 48 | trapezoid | 4.0477e9 | −1.70 % | 0.86M | — | 673 | 9942 | 0.30 | 442 |
-| 64 | cc | 4.0794e9 | −0.93 % | 0.93M | 3.05M | 309 | 10066 | 0.28 | 484 |
-| 64 | lg4_pos | 4.0763e9 | −1.00 % | 1.14M | 3.92M | 1401 | 10043 | 0.27 | 487 |
-| 64 | trapezoid | 4.0553e9 | −1.51 % | 1.14M | 3.90M | 1276 | 10294 | 0.27 | 487 |
-| 84 | cc | 4.1005e9 | −0.41 % | 1.22M | 3.99M | 705 | 10264 | 0.25 | 556 |
-| 84 | lg4_pos | 4.0971e9 | −0.50 % | 1.50M | 5.14M | 2703 (†) | 10312 | 0.21 | 559 |
-| 84 | trapezoid | 4.0746e9 | −1.04 % | 1.50M | 5.12M | 1889 | 10574 | 0.22 | 562 |
+| N | Objective [\$] | vs 1 h | Rows | Nonzeros | Solve [s] | Battery discharge [GWh] | Zig-zag | Gen. ramp [GW / week] |
+|--:|--------------:|-------:|-----:|---------:|----------:|------------------------:|--------:|----------------------:|
+| 48 | 4.0686e9 | −1.19 % | 0.70M | — | 225 | 9738 | 0.38 | 435 |
+| 64 | 4.0794e9 | −0.93 % | 0.93M | 3.05M | 309 | 10066 | 0.28 | 484 |
+| 84 | 4.1005e9 | −0.41 % | 1.22M | 3.99M | 705 | 10264 | 0.25 | 556 |
+| 128 (‡) | 4.1091e9 | −0.21 % | 1.86M | — | 8455 | 10454 | 0.15 | 662 |
+| 168, uniform hourly points (‡) | 4.1176e9 | 0.00 % | 2.44M | — | 14275 | 10542 | 0.14 | 732 |
+| 64 + nested ramp refinement | 4.1282e9 | +0.26 % | — | — | 943 | — | — | — |
 
-(†) overlapped with LP-only builds of other cases at its start.
+(‡) solved on a different, loaded host: the objective and the dispatch
+metrics are comparable, the solve time is not.
 
-`cc` is the fastest rule at every N (3.8–4.5× faster than `lg4_pos`)
-and the closest to the 1 h reference; `lg4_pos` stays within 0.1 % of
-it; `trapezoid` understates the cost by a further 0.5–0.6 % and
-cycles the batteries ~3 % more.  The zig-zag index is the same for
-every rule (`trapezoid` does not suppress it).  The converters
-therefore emit `cc` on point stages.
+The error falls steadily with N; at N = 84 `cc` is within 0.5 % of the
+1 h week with half its rows, at N = 128 within 0.21 %.  On 168 uniform
+hourly points `cc` reproduces the 1 h block week (objective, rows,
+battery cycling and ramping), as it must: with equal weights the `cc`
+recursion is the block recursion.  The nested sunrise / sunset nodes move
+N = 64 from −0.93 % to +0.26 %, for the same reason as in §7: the
+refined edges resolve the evening ramp.
 
-Where the extra coefficients come from (LP-only builds, rows grouped
-by element and constraint class): with `cc` a Chebyshev LP is exactly
-as large as a block LP with the same number of blocks (N = 84 vs u2:
-same rows and columns, nonzeros +0.05 %).  The banded rules add no
-columns but two envelope rows per battery and node (`envelope_up` /
-`envelope_dn`, about 3 nonzeros each: 275k rows and 0.84M nonzeros at
-N = 84) and widen the battery balance from 4 to 6 nonzeros per row;
-`lg4_pos` and `trapezoid` differ by only 0.3 % of the nonzeros, so the
-band width is not the cost, the envelope rows are.  `lg4_pos` also
-produces the smallest coefficients of the LP (battery balance down to
-2.9e-4 vs 2.2e-2 with `cc`; reservoir balance 1.2e-7 vs 8.6e-6).  The
-bus balances (0.97M nonzeros), user constraints (0.42M) and converter
-rows (0.81M) are identical for every rule.
+Historical note: the banded rules `lg4_pos` and `trapezoid` were run
+at the same N before `cc` became the default.  They add two envelope
+rows per battery and node (275k rows and 0.84M nonzeros at N = 84),
+solved 2.7–4.5× slower than `cc`, and landed 0.1 % (`lg4_pos`) and
+0.5–0.6 % (`trapezoid`) further below the 1 h reference; `lg4_pos`
+also produced the smallest coefficients of the LP (battery balance
+down to 2.9e-4).  They remain selectable
+(`--point-storage-integration`) but are not recommended.
 
-Pending: the hourly power-based point week with trapezoid and with
-lg4_pos (the trapezoid null-space test), Chebyshev 128, and the 1 h
-week with 30 / 15 min ramp refinement.
+Pending: the 1 h week with 30 / 15 min ramp refinement.

@@ -325,7 +325,12 @@ def make_parser() -> argparse.ArgumentParser:
     # hardcoded pp2gtopt convert() values so existing call sites
     # produce byte-identical JSON.
     add_scale_objective_argument(parser, default=1000.0)
-    add_demand_fail_cost_argument(parser, default=1000.0)
+    add_demand_fail_cost_argument(
+        parser,
+        default=None,
+        help_text="cost penalty for demand curtailment in $/MWh "
+        "(unset: gtopt's default, 1000)",
+    )
     add_use_kirchhoff_argument(parser, default=True)
     add_use_single_bus_argument(parser, default=False, dialect="boolean_optional")
     add_line_losses_mode_argument(parser, default=None)

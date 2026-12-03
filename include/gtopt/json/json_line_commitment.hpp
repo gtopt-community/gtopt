@@ -55,7 +55,10 @@ struct json_data_contract<LineCommitment>
       json_number_null<"hot_start_time", OptReal>,
       json_number_null<"cold_start_time", OptReal>,
       json_number_null<"initial_hours", OptReal>,
-      json_string_null<"cycle", OptName>>;
+      json_string_null<"cycle", OptName>,
+      json_variant_null<"status_cost",
+                        OptSTBRealFieldSched,
+                        jvtl_STBRealFieldSched>>;
 
   constexpr static auto to_json_data(LineCommitment const& obj)
   {
@@ -83,7 +86,8 @@ struct json_data_contract<LineCommitment>
                                  obj.hot_start_time,
                                  obj.cold_start_time,
                                  obj.initial_hours,
-                                 obj.cycle);
+                                 obj.cycle,
+                                 obj.status_cost);
   }
 };
 

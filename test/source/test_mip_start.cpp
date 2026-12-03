@@ -16,14 +16,18 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <doctest/doctest.h>
 #include <gtopt/enum_option.hpp>
 #include <gtopt/json/json_monolithic_options.hpp>
 #include <gtopt/linear_interface.hpp>
+#include <gtopt/lp_validation.hpp>
 #include <gtopt/mip_start.hpp>
+#include <gtopt/mip_start_dive.hpp>
 #include <gtopt/monolithic_enums.hpp>
 #include <gtopt/solver_enums.hpp>
 #include <gtopt/solver_registry.hpp>
@@ -704,6 +708,70 @@ TEST_CASE("MipStart file generator rejects an ncols mismatch")  // NOLINT
   CHECK_FALSE(gen->generate(ctx).has_value());  // ncols 3 ≠ 2 → refused
 
   std::filesystem::remove(path);
+}
+
+// An exception out of the pipeline (here: the relaxation solve refuses a
+// non-finite LP) must not leave the live LP relaxed: the caller would
+// solve it next as the real MIP.
+TEST_CASE("apply_mip_start: an exception restores integrality")  // NOLINT
+{
+  SolverRegistry& reg = SolverRegistry::instance();
+  if (!reg.has_mip_solver()) {
+    MESSAGE("Skipping MIP test - no MIP solver available");
+    return;
+  }
+  LinearInterface li;
+  const auto x = li.add_col(SparseCol {.lowb = 0.0, .uppb = 1.0, .cost = 1.0});
+  li.set_integer(x);
+  const auto y = li.add_col(SparseCol {.lowb = 0.0, .uppb = 5.0, .cost = 1.0});
+  const auto r = li.add_row(SparseRow {.lowb = 0.6, .uppb = SparseRow::DblMax});
+  li.set_coeff(r, x, 1.0);
+  li.set_coeff(r, y, 1.0);
+  li.set_col_low(y, std::numeric_limits<double>::quiet_NaN());
+  REQUIRE(li.lp_validation_stats().nan_count == 1);
+
+  MipStartOptions opts;
+  opts.enabled = true;
+  CHECK_THROWS_AS(
+      std::ignore = apply_mip_start(li, SolverOptions {.log_level = 0}, opts),
+      LpNonFiniteError);
+  CHECK(li.is_integer(x));
+}
+
+// The dive's temporary LP edits are undone when the solve throws.
+TEST_CASE("dive helpers restore bounds and objective after a throw")  // NOLINT
+{
+  if (!SolverRegistry::instance().has_mip_solver()) {
+    MESSAGE("Skipping MIP test - no MIP solver available");
+    return;
+  }
+  LinearInterface li;
+  const auto x = li.add_col(SparseCol {.lowb = 0.0, .uppb = 3.0, .cost = 2.0});
+  li.set_integer(x);
+  const auto y = li.add_col(SparseCol {.lowb = 0.0, .uppb = 5.0, .cost = 1.0});
+  const auto r = li.add_row(SparseRow {.lowb = 0.6, .uppb = SparseRow::DblMax});
+  li.set_coeff(r, x, 1.0);
+  li.set_coeff(r, y, 1.0);
+  li.set_col_low(y, std::numeric_limits<double>::quiet_NaN());
+
+  const std::vector<int> ints {static_cast<int>(x)};
+  const std::vector<double> cand {2.0, 0.0};
+  const SolverOptions sopts {.log_level = 0};
+
+  const auto fixed = solve_fixed_integer_lp(li, ints, cand, sopts);
+  CHECK_FALSE(fixed.feasible);
+  CHECK(li.get_col_low_raw()[0] == doctest::Approx(0.0));
+  CHECK(li.get_col_upp_raw()[0] == doctest::Approx(3.0));
+
+  const auto before = li.get_obj_coeff();
+  const std::vector<double> obj0(before.begin(), before.end());
+  const auto sol = solve_elastic_lp(li, ints, cand, 10.0, sopts);
+  CHECK(sol.empty());
+  const auto after = li.get_obj_coeff();
+  REQUIRE(after.size() == obj0.size());
+  for (std::size_t j = 0; j < obj0.size(); ++j) {
+    CHECK(after[j] == doctest::Approx(obj0[j]));
+  }
 }
 
 }  // namespace mip_start_test

@@ -5205,6 +5205,8 @@ TEST_CASE(  // NOLINT
     const std::vector<SDDPIterationResult> empty_history;
     sddp.finalize_iteration_result(ir, IterationIndex {0}, empty_history);
     CHECK(ir.gap_change == doctest::Approx(1.0));
+    CHECK(ir.lb_change == doctest::Approx(1.0));
+    CHECK(ir.ub_best_change == doctest::Approx(1.0));
   }
 
   SUBCASE("history present → gap_change = |UB - old_UB| / max(1e-10, |old_UB|)")
@@ -5226,6 +5228,8 @@ TEST_CASE(  // NOLINT
     sddp.finalize_iteration_result(ir, IterationIndex {2}, history);
     CHECK(ir.gap == doctest::Approx(0.1));
     CHECK(ir.gap_change == doctest::Approx(0.5));
+    // Best UB: best_ub[i-2] = 200, best_ub[i] = 100 -> 0.5 improvement.
+    CHECK(ir.ub_best_change == doctest::Approx(0.5));
   }
 }
 
@@ -5765,6 +5769,45 @@ TEST_CASE("SDDPMethod update_max_kappa(double) accumulator")  // NOLINT
   CHECK(sddp.max_kappa(SceneIndex {0}, PhaseIndex {1}) >= 7.0);
   CHECK(sddp.max_kappa(SceneIndex {0}, PhaseIndex {0})
         == doctest::Approx(cell0_before));
+}
+
+TEST_CASE("SDDPMethod current_iter_max_kappa is per iteration")  // NOLINT
+{
+  // The per-iteration value used to be the running max over all
+  // iterations of every cell touched in the current one.
+  auto planning = make_3phase_hydro_planning();
+  PlanningLP plp(std::move(planning));
+  SDDPMethod sddp(plp);
+  REQUIRE(sddp.solve().has_value());
+
+  // Iteration indices far beyond the solve() above.
+  const IterationIndex it_a {1000};
+  const IterationIndex it_b {1001};
+  const IterationIndex it_c {1002};
+  constexpr double big = 1.0e15;  // above anything solve() recorded
+
+  sddp.record_kappa(SceneIndex {0}, PhaseIndex {0}, it_a, big);
+  sddp.record_kappa(SceneIndex {0}, PhaseIndex {0}, it_a, 3.0);
+  CHECK(sddp.current_iter_max_kappa(it_a) == doctest::Approx(big));
+
+  // Next iteration: a small kappa on the same cell is what this
+  // iteration saw; the historical max stays in max_kappa().
+  sddp.record_kappa(SceneIndex {0}, PhaseIndex {0}, it_b, 7.0);
+  sddp.record_kappa(SceneIndex {0}, PhaseIndex {0}, it_b, 5.0);
+  CHECK(sddp.current_iter_max_kappa(it_b) == doctest::Approx(7.0));
+  CHECK(sddp.max_kappa(SceneIndex {0}, PhaseIndex {0}) == doctest::Approx(big));
+  CHECK(sddp.global_max_kappa() == doctest::Approx(big));
+
+  // Two cells in one iteration: the max of the two.
+  sddp.record_kappa(SceneIndex {0}, PhaseIndex {0}, it_c, 2.0);
+  sddp.record_kappa(SceneIndex {0}, PhaseIndex {1}, it_c, 9.0);
+  CHECK(sddp.current_iter_max_kappa(it_c) == doctest::Approx(9.0));
+  // it_b is no longer the latest iteration of any cell.
+  CHECK(sddp.current_iter_max_kappa(it_b) == doctest::Approx(-1.0));
+
+  // Negative values (no kappa) are ignored.
+  sddp.record_kappa(SceneIndex {0}, PhaseIndex {0}, it_c, -1.0);
+  CHECK(sddp.current_iter_max_kappa(it_c) == doctest::Approx(9.0));
 }
 
 // ─── 2-scene 10-phase two-reservoir cut-sharing tests ─────────────────────

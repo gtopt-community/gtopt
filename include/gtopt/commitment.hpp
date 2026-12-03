@@ -150,7 +150,33 @@ struct Commitment
   OptName description {};  ///< Optional free-text description (e.g. conversion
                            ///< provenance)
 
+  /// @name Commitment target (exactly one of generator / demand / battery)
+  /// @{
   SingleId generator {unknown_uid};  ///< FK to the Generator
+  /// FK to a dispatchable Demand: the served load is gated by the status
+  /// (`load <= lmax·u`, `load >= pmin·u`).  A battery charge-mode
+  /// commitment resolves to this target.
+  OptSingleId demand {};
+  /// FK to a Battery: commits one operating mode of the battery (see
+  /// `mode`).  Resolved by `System::expand_batteries()` to the battery's
+  /// discharge Generator or charge Demand.
+  OptSingleId battery {};
+  /// Battery operating mode, with `battery` only: `"discharge"` (default)
+  /// or `"charge"`.
+  OptName mode {};
+  /// @}
+
+  /// True when the commitment gates a Generator (the classic target).
+  [[nodiscard]] bool targets_generator() const noexcept
+  {
+    return !demand.has_value() && !battery.has_value();
+  }
+
+  /// True for a battery charge-mode commitment.
+  [[nodiscard]] bool is_charge_mode() const noexcept
+  {
+    return battery.has_value() && mode.value_or("discharge") == "charge";
+  }
 
   // ``fuel`` / ``pmax_segments`` / ``heat_rate_segments`` / ``fuel_cost``
   // / ``fuel_emission_factor`` were removed from Commitment on

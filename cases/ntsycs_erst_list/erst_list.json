@@ -1,0 +1,168 @@
+{
+ "options": {
+  "annual_discount_rate": 0.0,
+  "output_format": "csv",
+  "output_compression": "uncompressed",
+  "model_options": {
+   "use_single_bus": false,
+   "use_kirchhoff": true,
+   "line_losses_mode": "none",
+   "scale_objective": 1,
+   "demand_fail_cost": 1000.0,
+   "contingency_mode": "preventive",
+   "contingency_rating": "ste"
+  }
+ },
+ "simulation": {
+  "block_array": [
+   {
+    "uid": 1,
+    "duration": 1.0
+   }
+  ],
+  "stage_array": [
+   {
+    "uid": 1,
+    "first_block": 0,
+    "count_block": 1
+   }
+  ],
+  "scenario_array": [
+   {
+    "uid": 1,
+    "probability_factor": 1
+   }
+  ]
+ },
+ "system": {
+  "name": "erst_list",
+  "bus_array": [
+   {
+    "uid": 1,
+    "name": "a",
+    "reference_theta": 0
+   },
+   {
+    "uid": 2,
+    "name": "d"
+   },
+   {
+    "uid": 3,
+    "name": "e"
+   }
+  ],
+  "generator_array": [
+   {
+    "uid": 1,
+    "name": "g_a",
+    "bus": "a",
+    "pmin": 0.0,
+    "pmax": 900.0,
+    "gcost": 25.0,
+    "capacity": 900.0
+   },
+   {
+    "uid": 2,
+    "name": "g_d",
+    "bus": "d",
+    "pmin": 0.0,
+    "pmax": 400.0,
+    "gcost": 75.0,
+    "capacity": 400.0
+   },
+   {
+    "uid": 3,
+    "name": "g_e",
+    "bus": "e",
+    "pmin": 0.0,
+    "pmax": 100.0,
+    "gcost": 120.0,
+    "capacity": 100.0
+   }
+  ],
+  "demand_array": [
+   {
+    "uid": 1,
+    "name": "d_d",
+    "bus": "d",
+    "lmax": [
+     [
+      600.0
+     ]
+    ]
+   },
+   {
+    "uid": 2,
+    "name": "d_e",
+    "bus": "e",
+    "lmax": [
+     [
+      100.0
+     ]
+    ]
+   }
+  ],
+  "line_array": [
+   {
+    "uid": 1,
+    "name": "t1_a_d",
+    "bus_a": "a",
+    "bus_b": "d",
+    "reactance": 0.05,
+    "tmax_ab": 500.0,
+    "tmax_ba": 500.0,
+    "ste_rating_ab": 450.0,
+    "ste_rating_ba": 450.0
+   },
+   {
+    "uid": 2,
+    "name": "t2_a_d",
+    "bus_a": "a",
+    "bus_b": "d",
+    "reactance": 0.05,
+    "tmax_ab": 500.0,
+    "tmax_ba": 500.0,
+    "ste_rating_ab": 450.0,
+    "ste_rating_ba": 450.0
+   },
+   {
+    "uid": 3,
+    "name": "tie66_a_e",
+    "bus_a": "a",
+    "bus_b": "e",
+    "reactance": 0.4,
+    "tmax_ab": 60.0,
+    "tmax_ba": 60.0,
+    "ste_rating_ab": 70.0,
+    "ste_rating_ba": 70.0
+   },
+   {
+    "uid": 4,
+    "name": "tie66_d_e",
+    "bus_a": "d",
+    "bus_b": "e",
+    "reactance": 0.4,
+    "tmax_ab": 60.0,
+    "tmax_ba": 60.0,
+    "ste_rating_ab": 70.0,
+    "ste_rating_ba": 70.0
+   }
+  ],
+  "contingency_array": [
+   {
+    "uid": 1,
+    "name": "ctg_t1_a_d",
+    "lines": [
+     "t1_a_d"
+    ]
+   },
+   {
+    "uid": 2,
+    "name": "ctg_t2_a_d",
+    "lines": [
+     "t2_a_d"
+    ]
+   }
+  ]
+ }
+}

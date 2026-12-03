@@ -21,6 +21,7 @@ from gtopt_reduce_network._busmap import (
     save_aggregator,
     save_busmap,
     save_linemap,
+    save_state_map,
 )
 from gtopt_reduce_network._cluster import build_busmap, select_anchors
 from gtopt_reduce_network._components import rewrite_component_buses
@@ -61,6 +62,7 @@ __all__ = [
     "save_busmap",
     "save_case",
     "save_linemap",
+    "save_state_map",
     "select_anchors",
     "simplify_local",
     "zbus_distance_matrix",

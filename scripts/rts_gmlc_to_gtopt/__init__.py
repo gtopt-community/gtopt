@@ -1,32 +1,10 @@
-"""rts_gmlc_to_gtopt — converter for the RTS-GMLC (GridMod 2019) test system.
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
+"""Deprecated alias of :mod:`rtsgmlc2gtopt` (renamed).
 
-Reads the public RTS-GMLC ``RTS_Data/SourceData`` CSVs and emits a gtopt
-JSON suitable for the emission accounting pipeline (``--pollutants``).
-
-Unlike NREL-118 (per-fuel IPCC overlay), RTS-GMLC ships per-generator
-combustion rates in lbs CO2 / MMBTU directly on each row, so each Fuel
-synthesised here carries the unit-specific combustion factor.  Multi-
-pollutant CO2 / SO2 / NOX / CH4 / N2O / CO / VOCs handling is wired
-through ``EmissionSource.emission_factors[*]`` so a downstream caller can
-register additional ``Emission`` rows and zones.
-
-Use as a module:
-
-    python -m rts_gmlc_to_gtopt --day 1 -o rts_gmlc_day1.json
+``import rts_gmlc_to_gtopt`` and ``from rts_gmlc_to_gtopt.<sub> import ...`` return the
+``rtsgmlc2gtopt`` modules themselves, with a :class:`DeprecationWarning`.
 """
 
-from rts_gmlc_to_gtopt._converter import (
-    LBS_PER_MMBTU_TO_TCO2_PER_GJ,
-    POLLUTANTS,
-    RtsGen,
-    convert,
-    to_gtopt_json,
-)
+from gtopt_shared.deprecated_alias import alias_package
 
-__all__ = [
-    "LBS_PER_MMBTU_TO_TCO2_PER_GJ",
-    "POLLUTANTS",
-    "RtsGen",
-    "convert",
-    "to_gtopt_json",
-]
+alias_package(__name__, "rtsgmlc2gtopt")

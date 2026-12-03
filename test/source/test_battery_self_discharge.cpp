@@ -156,7 +156,7 @@ BatRun solve(const Vec& durations,
     const auto buid = block.uid();
     out.c.push_back(sol[finp.at(buid)]);
     out.d.push_back(sol[fout.at(buid)]);
-    out.soc.push_back(bat_lp.to_physical(sol[ecols.at(buid)]));
+    out.soc.push_back(sol[ecols.at(buid)]);
   }
   return out;
 }
@@ -342,7 +342,7 @@ TEST_CASE("Battery self-discharge default - Reservoir unaffected")  // NOLINT
   REQUIRE(ecols.size() == 1);
   const auto& sol = li.get_col_sol();
   for ([[maybe_unused]] const auto& [buid, col] : ecols) {
-    CHECK(rsv.to_physical(sol[col]) == doctest::Approx(100.0).epsilon(1e-9));
+    CHECK(sol[col] == doctest::Approx(100.0).epsilon(1e-9));
   }
 }
 

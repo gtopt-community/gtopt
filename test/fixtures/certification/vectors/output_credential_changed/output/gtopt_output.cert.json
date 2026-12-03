@@ -1,0 +1,108 @@
+{
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [
+    {
+      "name": "Generator/generation_sol.csv",
+      "digest": {
+        "sha256": "3f26e7f3070c2f8c571e12e9e8aa8d7e6e0dc8609e3f1ae348c868a2b50fa4bb"
+      }
+    },
+    {
+      "name": "solution.csv",
+      "digest": {
+        "sha256": "f2d45b8a4119f94aa17a7b82be342997ee865d19a7a1166b998340dc66803b4b"
+      }
+    }
+  ],
+  "predicateType": "https://github.com/gtopt-community/gtopt/blob/master/docs/design/certification-spec.md#run-certificate-v1",
+  "predicate": {
+    "format": "gtopt-output-certificate",
+    "format_version": 1,
+    "created_at": "2026-12-01T00:00:00Z",
+    "signer": {
+      "signed": true,
+      "key_id": "01000074706F7467",
+      "public_key": "RWRndG9wdAAAAeG33RR/rCGKbMKNyOk4BgDzzazEK8bX4RfUe7+eyc0a",
+      "note": "minisign Ed25519 (prehashed) over the exact bytes of this file"
+    },
+    "inputs": {
+      "case_credential_id": "f59722cd86733989ea959d9e57324c06572b1999e1558744b9f92377595fe143",
+      "credential_mode": "warn",
+      "case_credentials": [
+        {
+          "case_credential_id": "f59722cd86733989ea959d9e57324c06572b1999e1558744b9f92377595fe143",
+          "path": "gtopt_case.cred.json",
+          "signature": "verified",
+          "key_id": "01000074706F7467",
+          "trusted": true,
+          "tool": "make_certification_vectors",
+          "version": "1",
+          "author": "Test Vector",
+          "created_at": "2026-11-30T12:00:00Z",
+          "source": "synthetic one-bus case",
+          "source_hash": "",
+          "inputs_digest": "18817b9c592e9dbf90a1922e16b813b736f76965a86baa6fc10223b1b3e66a8c",
+          "files": []
+        }
+      ],
+      "manifest_inputs_digest": "",
+      "files": []
+    },
+    "code": {
+      "gtopt_version": "0.0.0-test",
+      "git_revision": "0000000",
+      "build_tag": "",
+      "binary": {
+        "name": "gtopt",
+        "build_id": "",
+        "sha256": ""
+      },
+      "plugins": [],
+      "solver": {
+        "name": "highs",
+        "version": "1.16.0"
+      }
+    },
+    "run": {
+      "manifest_id": "",
+      "status": "optimal",
+      "method": "monolithic",
+      "solver_status": {},
+      "solution": [
+        {
+          "scene": "1",
+          "phase": "1",
+          "obj_value": "0.5"
+        }
+      ],
+      "lp_fingerprints": [],
+      "options_sha256": "a1afa89d29e45a7c15d9d4733b93e671fe984493adc11f22e64adb13624a5395",
+      "options": {
+        "demand_fail_cost": 1000,
+        "scale_objective": 1000,
+        "method": "monolithic"
+      }
+    },
+    "outputs": {
+      "tier": "light",
+      "sums_file": "SHA256SUMS",
+      "outputs_digest": "4e0a2b135b12c8979864a687cfbfc7ce074a82ad02d96aaa305f998c2cd309cd",
+      "skipped": [
+        "logs/big.log"
+      ],
+      "unlisted_unsafe_names": [],
+      "files": [
+        {
+          "path": "Generator/generation_sol.csv",
+          "size": 36,
+          "hash": "streamed"
+        },
+        {
+          "path": "solution.csv",
+          "size": 59,
+          "hash": "streamed"
+        }
+      ]
+    }
+  }
+}

@@ -55,12 +55,16 @@ struct LowMemorySnapshot
   /// Subsequent calls just free the expanded vectors.
   /// With a non-null @p registry the buffer is deduplicated against the
   /// registry base for @p dedup_key (see `FlatLpDedupRegistry`).
+  /// @p checksum stores the XXH3-64 integrity hash (header v2).
   void compress(CompressionCodec codec,
                 FlatLpDedupRegistry* registry = nullptr,
-                const std::string& dedup_key = {});
+                const std::string& dedup_key = {},
+                bool checksum = true);
 
   /// Decompress the flat LP vectors from the compressed buffer.
   /// Keeps the compressed buffer intact (persistent cache).
+  /// @throws MemoryChecksumError when the restored bytes fail the
+  ///         buffer's checksum (the flat LP is left empty).
   void decompress();
 };
 

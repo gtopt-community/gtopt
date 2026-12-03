@@ -12,13 +12,19 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
+#include <string_view>
 
+#include <gtopt/battery_flow_mode.hpp>
 #include <gtopt/cell_partition.hpp>
 #include <gtopt/constraint_names.hpp>
 #include <gtopt/cost_helper.hpp>
+#include <gtopt/cycle_close.hpp>
 #include <gtopt/index_holder.hpp>
 #include <gtopt/input_context.hpp>
 #include <gtopt/linear_interface.hpp>
@@ -43,6 +49,38 @@ struct StorageOptions
   /// 24/stage_duration and close each stage with efin==eini. Implies
   /// use_state_variable=false.
   bool daily_cycle {false};
+
+  /// Form of this stage's `storage_close` row (`Battery.cycle_close`,
+  /// cycle_close.hpp): `equal` (`efin == eini`), `le` (`efin <= eini`)
+  /// or `none` (no row).  Unset: `equal`, unless
+  /// `relax_unchargeable_close` applies.  Only read when the stage closes
+  /// (no state variable, outside a weighted cycle group).
+  std::optional<CycleClose> cycle_close {};
+
+  /// The previous stage closes with `cycle_close = none`: its end level
+  /// carries into this stage.  Inside a phase this is the plain chain
+  /// (the previous efin column is this stage's start); at a phase
+  /// boundary the start column is linked to the previous phase's efin
+  /// state variable, as with `use_state_variable`.
+  bool prev_close_none {false};
+
+  /// `model_options.auto_relax_unchargeable_close` is on and the stage
+  /// has no explicit `cycle_close`: the close becomes `le` where the
+  /// `equal` close cannot hold for lack of charging (see
+  /// `no_charge_blocks`), provided the element's `eini > 0` and the stage
+  /// start level is bounded by `eini` (the first-stage chain; a free
+  /// start level would let `le` create energy).  Each relaxed (element,
+  /// stage) is logged.
+  bool relax_unchargeable_close {false};
+
+  /// Per block of the stage (stage block order): 1 = no charging
+  /// capability (`pmax_charge`, or a co-located source, is 0).  Read only
+  /// with `relax_unchargeable_close`.  The close is relaxed when the
+  /// trailing run of such blocks is the whole stage, or when the level
+  /// needed at the start of the run to come back to `eini` exceeds the
+  /// `emax` of the block before it (a full start: `eini` near `emax`).
+  /// Empty: every block can charge.
+  std::span<const std::uint8_t> no_charge_blocks {};
 
   /// Daily energy-throughput cap N (PLEXOS ``Max Cycles Day``).
   /// 0 = off; >0 = emit per-day ``cycle_limit`` rows enforcing
@@ -90,8 +128,12 @@ struct StorageOptions
 
   /// Energy (volume) scale factor: the LP energy variable is divided by this
   /// value so that the LP works in scaled units (physical_energy /
-  /// energy_scale). Default 1.0 = no scaling. For reservoirs the default is
-  /// 100000 (dam³→Gm³) and for batteries 0.01.
+  /// energy_scale).  Default 1.0 = no scaling.  Callers resolve it from the
+  /// `VariableScaleMap` (class, "energy", uid); unless the user set an
+  /// entry, the map holds the automatic power-of-ten scale of
+  /// `PlanningLP::storage_energy_scale` (reservoirs / LNG terminals:
+  /// `auto_scale_reservoirs` / `auto_scale_lng_terminals`; batteries and the
+  /// other storages: `auto_scale_storage`).
   double energy_scale {1.0};
 
   /// Flow variable scale factor applied to finp/fout/drain LP variables.
@@ -129,6 +171,45 @@ struct StorageOptions
   /// (`PlanningOptionsLP::storage_integration(element, reservoir)`);
   /// unset: the global `storage_integration`.
   std::optional<StorageIntegration> integration {};
+
+  /// Fixed per-block inflow RATE (same units as a `finp` column) folded
+  /// into the row right-hand sides instead of an LP column — the
+  /// substitute-out of a pinned `lowb = uppb = rate` inflow column
+  /// (`LngTerminal.delivery`, `AllowancePool.free_allocation` under
+  /// `model_options.lp_reduction`).  Every row a `finp` column of that
+  /// value would enter (energy balance, envelope rows) gets the same
+  /// constant moved to its bounds, so the feasible set, the optimum
+  /// and the balance duals are unchanged.  A block must not appear in
+  /// both `finp_cols` and here.  `nullptr` (default) = none.
+  const BIndexHolder<double>* fixed_finp {nullptr};
+  /// Exogenous outflow [energy units / h] per block (Battery.offtake);
+  /// empty = none.  Enters the energy balance as a constant.
+  std::function<double(BlockUid)> exogenous_outflow {};
+
+  /// Emit the single-period convex-hull facets of exclusive charge /
+  /// discharge on the block recursion (Elgersma et al. 2024, TO-MIP
+  /// (4a)/(4b)):
+  ///   a·e_{k−1} + η_in·Δ·finp  ≤ U   (charge alone must fit)
+  ///   a·e_{k−1} − Δ·fout/η_out ≥ L   (discharge alone must fit)
+  /// with a = 1 − loss·Δ the self-discharge factor of the balance row,
+  /// U = max(emax_k, a·ub(e_{k−1})) and L = min(lowb_k, a·lb(e_{k−1})).
+  /// Valid for every schedule with finp·fout = 0, so they only cut
+  /// simultaneous charge + discharge.  Banded integration already emits
+  /// the same rows; this switch adds them to the plain recursion.
+  /// Battery passes `model_options.battery_energy_envelope` (default
+  /// false); the other storages leave it off.
+  bool energy_envelope {false};
+
+  /// Single-flow storage (`Battery.flow_mode = single`,
+  /// battery_flow_mode.hpp): `fout_cols` holds ONE signed flow column `p`
+  /// (+ = outflow), `finp_cols` is empty, and the energy balance of each
+  /// block becomes the two rows
+  ///   e_k − a·e_{k−1} + Δ·p/η_out ≤ rhs   (`energy_balance`)
+  ///   e_k − a·e_{k−1} + Δ·η_in·p  ≤ rhs   (`energy_balance_c`)
+  /// (η_in from `finp_efficiency_at`).  Each block's coefficients are
+  /// recorded for the post-solve spill check (`single_flow_balance`).
+  /// Requires the plain block recursion (no banded integration).
+  bool single_flow {false};
 };
 
 template<typename Object>
@@ -155,6 +236,10 @@ public:
   /// downstream tooling (ScaledView lookup, cut I/O, Pampl readers)
   /// already depends on.
   static constexpr std::string_view EnergyBalanceName {"energy_balance"};
+  /// Charge-side twin of the energy-balance row under
+  /// `StorageOptions::single_flow` (`e_k ≤ a·e_{k−1} − Δ·η_in·p`).
+  static constexpr std::string_view EnergyBalanceChargeName {
+      "energy_balance_c"};
   /// Point-stage envelope rows (banded integration): charge-only /
   /// discharge-only level bounds over each node interval.
   static constexpr std::string_view EnvelopeUpName {"envelope_up"};
@@ -225,6 +310,20 @@ public:
   {
     const auto it = efin_rows.find({scenario.uid(), stage.uid()});
     if (it == efin_rows.end()) {
+      return std::nullopt;
+    }
+    return it->second;
+  }
+
+  /// Non-throwing lookup of the `storage_close` row (`efin == eini` /
+  /// `efin <= eini`, `StorageOptions::cycle_close`) of (scenario, stage);
+  /// `nullopt` with a state variable, inside a cycle group or under
+  /// `cycle_close = none`.
+  [[nodiscard]] constexpr std::optional<RowIndex> find_close_row(
+      const ScenarioLP& scenario, const StageLP& stage) const noexcept
+  {
+    const auto it = close_rows.find({scenario.uid(), stage.uid()});
+    if (it == close_rows.end()) {
       return std::nullopt;
     }
     return it->second;
@@ -391,8 +490,9 @@ public:
   }
 
   /// Energy/volume scale factor used in the LP: LP_var = physical / scale.
-  /// For batteries this is Battery::energy_scale; for reservoirs it is
-  /// Reservoir::energy_scale.  Use to convert between LP and physical units.
+  /// The `StorageOptions::energy_scale` resolved for this element (from
+  /// `variable_scales`, explicit or automatic).  Use to convert between LP
+  /// and physical units.
   [[nodiscard]] constexpr double energy_scale() const noexcept
   {
     return m_energy_scale_;
@@ -837,7 +937,13 @@ public:
           .variable_uid = opts.variable_uid,
           .context = stg_ctx,
       });
-      if (effective_usv && !opts.skip_state_link) {
+      // `cycle_close = none` on the previous stage carries its end
+      // level into this phase like a state variable.
+      const bool linked = effective_usv
+          || (opts.prev_close_none
+              && !(opts.daily_cycle && prev_stage->cycle_group())
+              && is_active(*prev_stage));
+      if (linked && !opts.skip_state_link) {
         // Queue a deferred dependent-variable link to the previous
         // phase's efin StateVariable.  Resolution happens in the
         // per-scene tightening pass after parallel phase build joins
@@ -848,7 +954,7 @@ public:
             // NOLINTNEXTLINE(readability-suspicious-call-argument)
             StateVariable::key(scenario, *prev_stage, cname, uid(), EfinName),
             eicol);
-      } else if (effective_usv && opts.skip_state_link) {
+      } else if (linked && opts.skip_state_link) {
         SPDLOG_TRACE(
             "StorageLP: skipping state link at phase boundary "
             "(class='{}' uid={}) — eini is independently provisioned "
@@ -858,6 +964,28 @@ public:
       }
       // If !use_state_variable: sini is free (within emin/emax bounds).
       // An efin==eini close constraint is added after the block loop below.
+    }
+
+    // Start level bounded by `eini`: the first stage of a chain
+    // pinned at `eini`, or a same-phase stage reusing the end level of
+    // such a stage.  Only there may the close be relaxed to `efin <= eini`
+    // without letting a free start level create energy.
+    const bool start_bounded = [&]
+    {
+      if (effective_usv) {
+        return false;  // no close row: nothing to relax
+      }
+      if (is_first_stage) {
+        return !free_cycle_start && storage().eini.has_value();
+      }
+      const bool plain_chain = prev_phase == nullptr && !prev_chained
+          && !free_cycle_start && !opts.break_stage_chain;
+      return plain_chain
+          && bounded_start_stages.contains(
+              make_stage_context(scenario.uid(), prev_stage->uid()));
+    }();
+    if (start_bounded) {
+      bounded_start_stages[stg_ctx] = 1;
     }
 
     // Drain (spillway) emission gate: skip the per-block drain column when
@@ -960,6 +1088,29 @@ public:
       }
     }
 
+    // Fixed inflow rate of block `b` (`StorageOptions::fixed_finp`).
+    const auto fixed_finp_at = [&](BlockUid b) -> std::optional<double>
+    {
+      if (opts.fixed_finp == nullptr) {
+        return std::nullopt;
+      }
+      const auto it = opts.fixed_finp->find(b);
+      if (it == opts.fixed_finp->end()) {
+        return std::nullopt;
+      }
+      return it->second;
+    };
+    // Move the LHS constant `v` of `row` to its (finite) bounds.
+    const auto shift_row_rhs = [](SparseRow& row, double v)
+    {
+      if (row.lowb > -LinearProblem::DblMax) {
+        row.lowb -= v;
+      }
+      if (row.uppb < LinearProblem::DblMax) {
+        row.uppb -= v;
+      }
+    };
+
     // Flow terms of block `fb` with time weight `dt` (the block's own
     // duration·dc_stage_scale for the block recursion, D_kj when banded).
     const auto add_flow_terms = [&](SparseRow& row, const auto& fb, double dt)
@@ -987,6 +1138,11 @@ public:
       if (drain_enabled && dcols.contains(fbuid)) {
         row[dcols.at(fbuid)] += flow_conversion_rate * dt;
       }
+      // Fixed inflow: the `−fcr·η·dt·rate` LHS constant moves to the RHS.
+      if (const auto r = fixed_finp_at(fbuid)) {
+        shift_row_rhs(
+            row, -(flow_conversion_rate * finp_efficiency_at(fbuid)) * dt * *r);
+      }
     };
 
     // Charge-only / discharge-only terms of block `fb` (envelope rows).
@@ -995,6 +1151,10 @@ public:
     const auto add_charge_terms = [&](SparseRow& row, const auto& fb, double dt)
     {
       const auto fbuid = fb.uid();
+      if (const auto r = fixed_finp_at(fbuid)) {
+        shift_row_rhs(
+            row, (flow_conversion_rate * finp_efficiency_at(fbuid)) * dt * *r);
+      }
       if (!finp_cols.contains(fbuid)) {
         return;
       }
@@ -1148,6 +1308,56 @@ public:
         add_flow_terms(erow, block, block.duration() * dc_stage_scale);
       }
 
+      // Exogenous outflow [energy units / h] (Battery.offtake): a
+      // constant on the balance, weighted like the flow terms.
+      if (opts.exogenous_outflow) {
+        double out = 0.0;
+        if (banded) {
+          for (const auto& term : band_rows[k]) {
+            out +=
+                term.weight * opts.exogenous_outflow(blocks[term.node].uid());
+          }
+        } else {
+          out =
+              opts.exogenous_outflow(buid) * block.duration() * dc_stage_scale;
+        }
+        if (out != 0.0) {
+          erow.equal(-out);
+        }
+      }
+
+      // ── Single-flow storage: the equality becomes two ≤ rows ──
+      // The row built above carries the outflow coefficient Δ/η_out on
+      // the signed flow p; its twin carries Δ·η_in instead.  Together:
+      // e_k ≤ a·e_{k−1} − Δ·max(p/η_out, η_in·p) − offtake.
+      if (opts.single_flow && !banded) {
+        const double dt = block.duration() * dc_stage_scale;
+        const double rhs = erow.uppb;
+        erow.less_equal(rhs);
+        if (const auto pit = fout_cols.find(buid); pit != fout_cols.end()) {
+          const auto pcol = pit->second;
+          const double coef_d =
+              (flow_conversion_rate / fout_efficiency_at(buid)) * dt;
+          const double coef_c =
+              (flow_conversion_rate * finp_efficiency_at(buid)) * dt;
+          auto crow = erow;
+          crow.constraint_name = EnergyBalanceChargeName;
+          crow[pcol] = coef_c;
+          single_flow_rows[stg_ctx][buid] = lp.add_row(std::move(crow));
+          single_flow_balance[stg_ctx][buid] = SingleFlowBalance {
+              .prev = prev_vc,
+              .cur = ec,
+              .flow = pcol,
+              .a = 1.0 - (hour_loss * loss_dt),
+              .coef_d = coef_d,
+              .coef_c = coef_c,
+              .rhs = rhs,
+              .emax = block_emax,
+              .duration = block.duration(),
+          };
+        }
+      }
+
       erows[buid] = lp.add_row(std::move(erow));
 
       // Capacity constraint: capacity_col >= ec (both physical).
@@ -1165,6 +1375,65 @@ public:
         crow[ec] = -1.0;
 
         crows[buid] = lp.add_row(std::move(crow));
+      }
+
+      // ── Single-period convex-hull facets (opt-in, plain recursion) ──
+      // Elgersma et al. (2024), TO-MIP (4a)/(4b): with the balance row
+      //   e_k = a·e_{k−1} + η_in·Δ·finp − Δ·fout/η_out
+      // an exclusive schedule (finp·fout = 0) satisfies
+      //   a·e_{k−1} + η_in·Δ·finp  ≤ U,  U = max(emax_k, a·ub(e_{k−1}))
+      //   a·e_{k−1} − Δ·fout/η_out ≥ L,  L = min(lowb_k, a·lb(e_{k−1}))
+      // (charge-only: the first row IS e_k ≤ emax_k; discharge-only:
+      // a·e_{k−1} ≤ a·ub(e_{k−1}); symmetric for the second row).  A
+      // simultaneous point whose charge (discharge) alone would overflow
+      // (underflow) the store is cut.  With an expandable store the
+      // in-stage rows (k > 0) use the capacity column instead of U:
+      // a·e_{k−1} ≤ e_{k−1} ≤ capacity.
+      if (!banded && opts.energy_envelope) {
+        const double a = 1.0 - (hour_loss * loss_dt);
+        static constexpr double unbounded = 1e20;
+        const double prev_lb = lp.get_col_lowb(prev_vc);
+        const double prev_ub = lp.get_col_uppb(prev_vc);
+        const bool cap_form = capacity_col.has_value() && k > 0;
+        const double up_rhs =
+            cap_form ? 0.0 : std::max(block_emax, a * prev_ub);
+        if (a > 0.0 && (cap_form || up_rhs < unbounded)) {
+          auto up =
+              SparseRow {
+                  .class_name = cname,
+                  .constraint_name = EnvelopeUpName,
+                  .variable_uid = opts.variable_uid,
+                  .context = block_ctx,
+              }
+                  .less_equal(up_rhs);
+          add_charge_terms(up, block, block.duration() * dc_stage_scale);
+          if (up.size() > 0) {
+            up[prev_vc] += a;
+            if (cap_form) {
+              up[*capacity_col] = -1.0;
+            }
+            [[maybe_unused]] const auto r = lp.add_row(std::move(up));
+          }
+        }
+        const double dn_rhs = std::min(block_lowb, a * prev_lb);
+        if (a > 0.0 && dn_rhs > -unbounded) {
+          auto dn =
+              SparseRow {
+                  .class_name = cname,
+                  .constraint_name = EnvelopeDnName,
+                  .variable_uid = opts.variable_uid,
+                  .context = block_ctx,
+              }
+                  .greater_equal(dn_rhs);
+          add_discharge_terms(dn, block, block.duration() * dc_stage_scale);
+          if (dn.size() > 0) {
+            for (auto&& [col, coef] : dn.cmap) {
+              coef = -coef;
+            }
+            dn[prev_vc] += a;
+            [[maybe_unused]] const auto r = lp.add_row(std::move(dn));
+          }
+        }
       }
 
       // ── Envelope rows (banded integration on point stages) ──
@@ -1194,8 +1463,11 @@ public:
                 .context = block_ctx,
             }
                 .less_equal(capacity_col ? 0.0 : block_emax);
+        const double up_rhs = up.uppb;
         add_interval(up, add_charge_terms);
-        if (up.size() > 0) {
+        // A folded fixed inflow (`fixed_finp`) leaves no column but still
+        // moves the bound: keep the row exactly as the column form would.
+        if (up.size() > 0 || up.uppb != up_rhs) {
           up[prev_vc] += 1.0;
           if (capacity_col) {
             up[*capacity_col] = -1.0;
@@ -1466,21 +1738,84 @@ public:
         cycle_shift_rows[stg_ctx] = add_shift_rows(w_d - 1.0, eicol, prev_vc);
       }
     } else {
-      // No cross-stage/phase state coupling: add efin == eini constraint so
-      // that each independent segment (phase or single-stage horizon) is
-      // "closed" – i.e., the storage ends at the same energy level it started.
-      auto close_row =
-          SparseRow {
-              .class_name = cname,
-              .constraint_name = storage_close_constraint_name,
-              .variable_uid = opts.variable_uid,
-              .context = stg_ctx,
+      // No cross-stage/phase state coupling: close the stage so that each
+      // independent segment (phase or single-stage horizon) ends at the
+      // energy level it started with (`equal`, the default), at most at
+      // it (`le`: the stored energy may only decay or be discharged), or
+      // not at all (`none`) — `StorageOptions::cycle_close`.
+      auto close = opts.cycle_close.value_or(CycleClose::equal);
+      const double eini_v = storage().eini.value_or(0.0);
+      if (!opts.cycle_close && opts.relax_unchargeable_close && start_bounded
+          && eini_v > 0.0 && opts.no_charge_blocks.size() == blocks.size())
+      {
+        // Trailing run of blocks without charging capability.
+        std::size_t run = 0;
+        while (run < blocks.size()
+               && opts.no_charge_blocks[blocks.size() - 1 - run] != 0)
+        {
+          ++run;
+        }
+        std::string_view reason;
+        if (run == blocks.size()) {
+          reason = "no charging capability in the stage";
+        } else if (run > 0 && band_interval.empty()) {
+          // Level needed at the start of the run to end at eini.
+          double keep = 1.0;
+          for (std::size_t k = blocks.size() - run; k < blocks.size(); ++k) {
+            keep *= 1.0 - (hour_loss * blocks[k].duration() * dc_stage_scale);
           }
-              .equal(0);
-      close_row[prev_vc] = 1;
-      close_row[eicol] = -1;
-      [[maybe_unused]] const auto close_row_idx =
-          lp.add_row(std::move(close_row));
+          const auto& before = blocks[blocks.size() - run - 1];
+          const auto [before_emax, before_emin] =
+              sc.block_maxmin_at(stage, before, emax, emin, stage_capacity);
+          if (keep > 0.0 && eini_v > before_emax * keep * (1.0 + 1e-9) + 1e-9) {
+            reason =
+                "full start: no charging capability in the trailing "
+                "blocks";
+          }
+        }
+        if (!reason.empty()) {
+          close = CycleClose::le;
+          SPDLOG_INFO(
+              "{} uid={} stage {} scenario {}: {} and eini {} > 0 -> "
+              "storage_close relaxed to efin <= eini "
+              "(auto_relax_unchargeable_close)",
+              cname,
+              uid(),
+              stage.uid(),
+              scenario.uid(),
+              reason,
+              eini_v);
+        }
+      }
+      if (close == CycleClose::none && next_stage == nullptr) {
+        // `none` on the last stage of a phase: the end level carries into
+        // the next phase (its first stage links to this state variable,
+        // `StorageOptions::prev_close_none`).
+        sc.add_state_col(
+            lp,
+            // NOLINTNEXTLINE(readability-suspicious-call-argument)
+            StateVariable::key(scenario, stage, cname, uid(), EfinName),
+            prev_vc,
+            opts.scost,
+            energy_scale,
+            stg_ctx);
+      }
+      if (close != CycleClose::none) {
+        auto close_row = SparseRow {
+            .class_name = cname,
+            .constraint_name = storage_close_constraint_name,
+            .variable_uid = opts.variable_uid,
+            .context = stg_ctx,
+        };
+        if (close == CycleClose::le) {
+          close_row.less_equal(0);
+        } else {
+          close_row.equal(0);
+        }
+        close_row[prev_vc] = 1;
+        close_row[eicol] = -1;
+        close_rows[stg_ctx] = lp.add_row(std::move(close_row));
+      }
     }
 
     // Store the per-(scenario, stage) factor applied to the
@@ -1700,6 +2035,13 @@ public:
     // duration term via the Power default.)
     out.add_row_dual(
         cname, energy_dual_name, pid, energy_rows, output_dual_scale);
+    // Single-flow storage: dual of the charge-side twin row (the SoC
+    // value is the sum of both duals).  Empty map otherwise.
+    out.add_row_dual(cname,
+                     EnergyBalanceChargeName,
+                     pid,
+                     single_flow_rows,
+                     output_dual_scale);
 
     out.add_row_dual(cname, CapacityName, pid, capacity_rows);
     out.add_row_dual(cname, EfinName, pid, efin_rows);
@@ -1738,6 +2080,19 @@ public:
   }
   /// @}
 
+  /// Per-block coefficients of the two SoC rows of a single-flow storage
+  /// (`StorageOptions::single_flow`); empty otherwise.
+  [[nodiscard]] constexpr const auto& single_flow_balances() const noexcept
+  {
+    return single_flow_balance;
+  }
+
+  /// Charge-side twin rows of a single-flow storage; empty otherwise.
+  [[nodiscard]] constexpr const auto& single_flow_charge_rows() const noexcept
+  {
+    return single_flow_rows;
+  }
+
 private:
   OptTBRealSched emin;  ///< Per-(stage, block) min SoC.  Sources from
                         ///< the Element's ``emin`` field (Battery /
@@ -1758,6 +2113,10 @@ private:
   STBIndexHolder<ColIndex> drain_cols;
   STBIndexHolder<RowIndex> energy_rows;
   STBIndexHolder<RowIndex> capacity_rows;
+  /// `StorageOptions::single_flow`: charge-side twin rows and the
+  /// per-block coefficients of both rows (spill check).
+  STBIndexHolder<RowIndex> single_flow_rows;
+  STBIndexHolder<SingleFlowBalance> single_flow_balance;
 
   STIndexHolder<ColIndex> eini_cols;  ///< Global initial (first stage) and
                                       ///< same-phase reuse entries; used by
@@ -1796,6 +2155,11 @@ private:
   STBIndexHolder<RowIndex> cycle_shift_rows;
   /// `efin = s + n·(x_{N−1} − s)` rows (state storages, periodic stages).
   STIndexHolder<RowIndex> cycle_scale_rows;
+  /// `storage_close` rows (`efin == eini` / `efin <= eini`) per
+  /// (scenario, stage); absent with a state variable or `none`.
+  STIndexHolder<RowIndex> close_rows;
+  /// (scenario, stage) whose start level is bounded by `eini`.
+  STIndexHolder<std::uint8_t> bounded_start_stages;  ///< value unused (set)
   /// Balance time scale of periodic stages (see balance_time_scale_at).
   STIndexHolder<double> balance_time_scale;
 

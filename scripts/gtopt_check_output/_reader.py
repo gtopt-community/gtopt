@@ -6,12 +6,14 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, cast
 
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.dataset as pads
+
+from . import _sealed
 
 log = logging.getLogger(__name__)
 
@@ -29,7 +31,10 @@ def read_table(directory: Path, stem: str) -> pd.DataFrame | None:
     * CSV shards: ``{stem}_s*_p*.{csv,csv.zst,csv.gz}`` concatenated in
       sorted order (CSV has no dataset equivalent).
 
-    Parquet is preferred.  Returns ``None`` if nothing matches.
+    Parquet is preferred.  Returns ``None`` if nothing matches.  A
+    sealed stream (``*.gtseal``) is decrypted in memory with the key of
+    the active :mod:`._sealed` context, else recorded as SKIPPED and
+    ``None`` is returned.
 
     .. warning::
        On wide hive-partitioned datasets (1000+ columns × thousands of
@@ -43,6 +48,10 @@ def read_table(directory: Path, stem: str) -> pd.DataFrame | None:
        :func:`read_table` is fine for small per-element metadata
        tables (planning.json, solver_status.json, etc.).
     """
+    sealed = _sealed.stream_files(directory, stem)
+    if sealed is not None:
+        mem = _sealed.open_sealed_stream(directory, stem, sealed)
+        return None if mem is None else mem.to_table().to_pandas()
     pq_path = directory / (stem + ".parquet")
     if pq_path.is_dir() or pq_path.is_file():
         try:
@@ -93,7 +102,24 @@ def open_dataset(directory: Path, stem: str) -> pads.Dataset | None:
     ``<stem>.parquet``; the check needs a CSV fallback so
     curtailment / fail / dual checks run regardless of the on-disk
     serialisation.
+
+    Sealed streams (``*.gtseal``, confidential market mode) are decrypted
+    in memory into a duck-typed :class:`._sealed.MemDataset` with the key
+    of the active :mod:`._sealed` context; without a key (or when they
+    cannot be opened) the stream is recorded as SKIPPED and ``None`` is
+    returned -- never an error on ciphertext.
     """
+    sealed = _sealed.stream_files(directory, stem)
+    if sealed is not None:
+        return cast(pads.Dataset, _sealed.open_sealed_stream(directory, stem, sealed))
+    dataset = _open_plain_dataset(directory, stem)
+    if dataset is None:
+        _sealed.note_missing(stem)
+    return dataset
+
+
+def _open_plain_dataset(directory: Path, stem: str) -> pads.Dataset | None:
+    """:func:`open_dataset` of a plaintext stream (the original reader)."""
     pq_path = directory / (stem + ".parquet")
     if pq_path.is_dir() or pq_path.is_file():
         try:

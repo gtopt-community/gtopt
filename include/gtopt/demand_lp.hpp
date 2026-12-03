@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <vector>
@@ -25,6 +26,10 @@ public:
   static constexpr std::string_view CapacityName {"capacity"};
   static constexpr std::string_view EminName {"emin"};
   static constexpr std::string_view LmanName {"lman"};
+  /// Per-period energy row on the served load (`emin_period`), keyed
+  /// by the first block of the period, and its shortfall column.
+  static constexpr std::string_view EminPeriodName {"emin_period"};
+  static constexpr std::string_view EshortName {"eshort"};
   /// LP variable name of the served-load tranche columns k ≥ 2 of a
   /// stepwise failure curve (`fail_segments`).  Tranche 1 keeps the
   /// `load` name so a single-segment curve is LP-identical to `fcost`.
@@ -97,6 +102,12 @@ public:
   {
     return find_or_empty_inner(load_cols, scenario, stage);
   }
+
+  /// True when some block's failure (`lmax − load`) carries a positive
+  /// cost — a real demand whose curtailment is penalised, as opposed to an
+  /// unpenalised dispatchable load such as a battery-charge `<name>_dem`.
+  /// Valid after `add_to_lp`.  Read by the MIP-start unserved-energy guard.
+  [[nodiscard]] bool fail_penalized() const noexcept { return fail_penalized_; }
 
   /// True when the served load is split into K ≥ 2 tranche columns
   /// (stepwise failure curve active).  Consumers that reference the
@@ -174,6 +185,11 @@ public:
   {
     return lmax.at(s, b);
   }
+  /// Reactive load at full lmax [MVAr] (`Demand::qload`).
+  [[nodiscard]] auto param_qload(StageUid s, BlockUid b) const
+  {
+    return qload.at(s, b);
+  }
   [[nodiscard]] auto param_fcost(StageUid s, BlockUid b) const
   {
     return fcost.at(s, b);
@@ -184,16 +200,51 @@ public:
   }
   /// @}
 
+  /// Every `capacity` row (`capainst − load ≥ 0`) of this demand, keyed
+  /// (scenario, stage) → block.  Empty when the demand has no capacity
+  /// column.  See `GeneratorLP::all_capacity_rows`.
+  [[nodiscard]] constexpr const auto& all_capacity_rows() const noexcept
+  {
+    return capacity_rows;
+  }
+
 private:
   /// True when a Converter or Pump writes rows on this demand's load
   /// column (cached on first use).  Such loads never use Option C.
   [[nodiscard]] bool is_coupled_load(const SystemContext& sc);
+
+  /// `Demand.emin_period` parsed (fails the build on an unknown value).
+  enum class EminPeriod : std::uint8_t
+  {
+    none,
+    stage,
+    day,
+  };
+  [[nodiscard]] EminPeriod emin_period_mode(const ScenarioLP& scenario,
+                                            const StageLP& stage) const;
+
+  /// Served-load columns of one block for the `emin_period` rows.
+  struct PeriodTerms
+  {
+    std::vector<ColIndex> cols;
+    double offset {0.0};  ///< Option C: served = Σ col + lmax
+  };
+  void add_emin_period_rows(const ScenarioLP& scenario,
+                            const StageLP& stage,
+                            LinearProblem& lp,
+                            EminPeriod mode,
+                            double energy,
+                            std::optional<double> shortfall_cost,
+                            std::span<const PeriodTerms> terms);
   std::optional<bool> m_coupled_load_ {};
 
   OptTBRealSched lmax;
   OptTBRealSched lmin;
   OptTBRealSched lossfactor;
   OptTBRealSched fcost;
+  OptTBRealSched qload;  ///< reactive load at full lmax [MVAr]
+  /// `Demand.sink_price`: set → optional sink, no failure variable.
+  OptTBRealSched sink_price;
 
   OptTRealSched emin;
   OptTRealSched ecost;
@@ -225,6 +276,11 @@ private:
   STIndexHolder<RowIndex> emin_rows;
 
   STBIndexHolder<ColIndex> lman_cols;
+
+  /// `emin_period` rows / shortfall columns, keyed by the period's
+  /// first block.
+  STBIndexHolder<RowIndex> emin_period_rows_;
+  STBIndexHolder<ColIndex> eshort_cols_;
 
   /// Cached `block_lmax` post-capacity-clamp values populated during
   /// `add_to_lp` and consumed by `fail_sol_at` / `add_to_output` to

@@ -98,7 +98,6 @@ import json
 import logging
 import math
 import re
-import subprocess
 import sys
 from collections import defaultdict
 from collections.abc import Callable, Sequence
@@ -119,20 +118,7 @@ from gtopt_shared.point_sampling import (
 )
 
 from gtopt_shared import safe_xml
-
-from . import aemo_isp_constraints as isp_c
-from .aemo_isp import (
-    IspCase,
-    IspCaseOptions,
-    IspResolver,
-    _gen_type,
-    _json_default,
-    _single_child,
-    build_dispatch_case,
-)
-from .isp_traces import TraceLocator, steps_per_day, trace_resolution
-from .plexos_xml import PlexosDb, load_xml
-from .week_sampler import (
+from gtopt_shared.week_sampler import (
     AUDIT_TAG,
     GUARD_STATS,
     WEEK_HOURS,
@@ -149,6 +135,20 @@ from .week_sampler import (
     reset_guard_stats,
     select_window,
 )
+
+from . import aemo_isp_constraints as isp_c
+from .aemo_isp import (
+    IspCase,
+    IspCaseOptions,
+    IspResolver,
+    _gen_type,
+    _json_default,
+    _single_child,
+    build_dispatch_case,
+    git_revision,
+)
+from .isp_traces import TraceLocator, steps_per_day, trace_resolution
+from .plexos_xml import PlexosDb, load_xml
 
 logger = logging.getLogger(__name__)
 
@@ -1110,7 +1110,7 @@ def _auto_orders(
     maximum: every stage needs the same block count)."""
     _, tol, metric = auto
     probe = with_week_start(make_sampler(auto[0].format(n=64)), opts.week_start)
-    assert isinstance(probe, ChebyshevSampler)
+    assert isinstance(probe, ChebyshevSampler)  # noqa: S101 - invariant / type narrowing
     step = 24.0 / steps_per_day()
     n_win = int(round(WEEK_HOURS / step))
     out = []
@@ -2113,22 +2113,6 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def _git_revision() -> str | None:
-    """Commit of the converter checkout (None outside a git tree)."""
-    try:
-        out = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=Path(__file__).resolve().parent,
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=10,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return out.stdout.strip() or None
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point."""
     args = _parse_args(argv)
@@ -2181,7 +2165,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "plexos2gtopt.aemo_isp_expansion",
         *(sys.argv[1:] if argv is None else list(argv)),
     ]
-    case.stats["converter_revision"] = _git_revision()
+    case.stats["converter_revision"] = git_revision()
     path = write_expansion_case(case, args.output_dir, name)
     (args.output_dir / f"{name}.stats.json").write_text(
         json.dumps(case.stats, indent=1, sort_keys=True, default=_json_default) + "\n"

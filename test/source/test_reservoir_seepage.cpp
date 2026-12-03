@@ -980,6 +980,8 @@ TEST_CASE("ReservoirSeepageLP - add_to_output via write_out")
   };
 
   PlanningOptions opts;
+  // These cases pin the PLP form (segment frozen at vini, update_lp).
+  opts.model_options.seepage_mode = OptName {"segment_at_start"};
   opts.output_directory = tmpdir.string();
   opts.output_format = DataFormat::parquet;
 
@@ -1159,6 +1161,8 @@ TEST_CASE("ReservoirSeepageLP - update_lp with piecewise segments")
   };
 
   PlanningOptions opts;
+  // These cases pin the PLP form (segment frozen at vini, update_lp).
+  opts.model_options.seepage_mode = OptName {"segment_at_start"};
   opts.model_options.demand_fail_cost = 1000.0;
   const PlanningOptionsLP options_lp(opts);
   SimulationLP simulation_lp(simulation, options_lp);
@@ -1334,6 +1338,8 @@ TEST_CASE("ReservoirSeepageLP - update_lp with different eini segment")
   };
 
   PlanningOptions opts;
+  // These cases pin the PLP form (segment frozen at vini, update_lp).
+  opts.model_options.seepage_mode = OptName {"segment_at_start"};
   opts.model_options.demand_fail_cost = 1000.0;
   const PlanningOptionsLP options_lp(opts);
   SimulationLP simulation_lp(simulation, options_lp);
@@ -1563,6 +1569,8 @@ TEST_CASE(  // NOLINT
   };
 
   PlanningOptions opts;
+  // These cases pin the PLP form (segment frozen at vini, update_lp).
+  opts.model_options.seepage_mode = OptName {"segment_at_start"};
   opts.model_options.demand_fail_cost = 1000.0;
   const PlanningOptionsLP options_lp(opts);
   SimulationLP simulation_lp(simulation, options_lp);
@@ -1781,6 +1789,8 @@ TEST_CASE("ReservoirSeepageLP - zero-slope segment edge case")
   };
 
   PlanningOptions opts;
+  // These cases pin the PLP form (segment frozen at vini, update_lp).
+  opts.model_options.seepage_mode = OptName {"segment_at_start"};
   opts.model_options.demand_fail_cost = 1000.0;
   const PlanningOptionsLP options_lp(opts);
   SimulationLP simulation_lp(simulation, options_lp);
@@ -1962,6 +1972,8 @@ TEST_CASE("ReservoirSeepageLP - multi-stage segments with output")
   };
 
   PlanningOptions opts;
+  // These cases pin the PLP form (segment frozen at vini, update_lp).
+  opts.model_options.seepage_mode = OptName {"segment_at_start"};
   opts.output_directory = tmpdir.string();
   opts.output_format = DataFormat::parquet;
 

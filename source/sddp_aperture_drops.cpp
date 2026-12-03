@@ -9,8 +9,11 @@
 
 #include <algorithm>
 #include <format>
+#include <limits>
 #include <ranges>
 #include <string>
+#include <tuple>
+#include <vector>
 
 #include <gtopt/sddp_aperture_drops.hpp>
 #include <spdlog/spdlog.h>
@@ -62,22 +65,30 @@ namespace
 [[nodiscard]] auto format_iteration(const ApertureIterationCounts& c)
     -> std::string
 {
-  return std::format("i{} {}/{} dropped ({} infeasible, {} failed)",
-                     uid_of(c.iteration_index),
-                     c.dropped(),
-                     c.solves,
-                     c.infeasible,
-                     c.failed);
+  auto out = std::format("i{} {}/{} dropped ({} infeasible, {} failed)",
+                         uid_of(c.iteration_index),
+                         c.dropped(),
+                         c.solves,
+                         c.infeasible,
+                         c.failed);
+  if (c.fcuts > 0 || c.fcut_fallbacks > 0) {
+    out += std::format(
+        ", {} feasibility cut(s), {} fallback(s)", c.fcuts, c.fcut_fallbacks);
+  }
+  return out;
 }
 
 }  // namespace
 
 void ApertureSummary::accumulate(const ApertureSummary& other)
 {
-  const bool was_empty = solves == 0 && dropped() == 0;
+  const bool was_empty = solves == 0 && dropped() == 0 && fcuts == 0;
   solves += other.solves;
   infeasible += other.infeasible;
   failed += other.failed;
+  fcuts += other.fcuts;
+  fcut_fallbacks += other.fcut_fallbacks;
+  switched_to_hard += other.switched_to_hard;
   iterations += other.iterations;
   distinct_dropped += other.distinct_dropped;
   persistent += other.persistent;
@@ -113,9 +124,33 @@ ApertureDropRecord ApertureDropTracker::record(
   counts.iteration_index = iteration_index;
   counts.solves += std::max(n_solves, static_cast<int>(drops.size()));
 
-  bool all_escalated = !drops.empty();
+  bool all_escalated = std::ranges::any_of(
+      drops, [](const ApertureDrop& d) { return !d.feasibility_cut; });
   int counted = 0;
+  // A triple turns hard at most once; report it in `newly_hard`.
+  const auto mark_hard = [&](const TripleKey& key, Uid ap)
+  {
+    if (m_hard_.insert(key).second) {
+      const auto it = m_infeasible_drops_.find(key);
+      out.newly_hard.push_back(HardApertureSwitch {
+          .aperture_uid = ap,
+          .drops = it == m_infeasible_drops_.end() ? 0 : it->second,
+      });
+    }
+  };
   for (const auto& drop : drops) {
+    const TripleKey key {scene, phase, drop.aperture_uid};
+    if (drop.feasibility_cut || drop.fcut_fallback) {
+      // A cut was attempted: the triple is hard (N = 0, or a switch
+      // recorded earlier).
+      mark_hard(key, drop.aperture_uid);
+    }
+    if (drop.feasibility_cut) {
+      // Replaced by a feasibility cut: not a drop, no streak.
+      ++counts.fcuts;
+      ++m_scene_iteration_fcuts_[SceneIterKey {scene, iter}];
+      continue;
+    }
     auto& streak = m_streaks_[TripleKey {scene, phase, drop.aperture_uid}];
     if (streak.last_iteration == iter) {
       // Duplicate record within the same iteration — count once.
@@ -131,6 +166,17 @@ ApertureDropRecord ApertureDropTracker::record(
       ++counts.infeasible;
     } else {
       ++counts.failed;
+    }
+    if (drop.fcut_fallback) {
+      ++counts.fcut_fallbacks;
+    }
+    if (drop.infeasible && !drop.fcut_fallback) {
+      // Soft handling of a proven-infeasible aperture: one step closer
+      // to the switch to feasibility cuts.
+      const int n = ++m_infeasible_drops_[key];
+      if (m_hard_after_.has_value() && n >= *m_hard_after_) {
+        mark_hard(key, drop.aperture_uid);
+      }
     }
     ++m_phase_drops_[phase];
     ++m_aperture_drops_[drop.aperture_uid];
@@ -185,6 +231,15 @@ int ApertureDropTracker::drops_in_iteration(
       : static_cast<int>(it->second.dropped());
 }
 
+int ApertureDropTracker::fcuts_in_iteration(
+    IterationIndex iteration_index) const
+{
+  const std::scoped_lock lock(m_mutex_);
+  const auto it = m_iteration_counts_.find(static_cast<int>(iteration_index));
+  return it == m_iteration_counts_.end() ? 0
+                                         : static_cast<int>(it->second.fcuts);
+}
+
 int ApertureDropTracker::scene_drops_in_iteration(
     SceneUid scene_uid, IterationIndex iteration_index) const
 {
@@ -194,6 +249,48 @@ int ApertureDropTracker::scene_drops_in_iteration(
       static_cast<int>(iteration_index),
   });
   return it == m_scene_iteration_drops_.end() ? 0 : it->second;
+}
+
+std::vector<Uid> ApertureDropTracker::hard_apertures(SceneUid scene_uid,
+                                                     PhaseUid phase_uid) const
+{
+  const auto scene = static_cast<uid_t>(scene_uid);
+  const auto phase = static_cast<uid_t>(phase_uid);
+  const std::scoped_lock lock(m_mutex_);
+  std::vector<Uid> out;
+  for (auto it = m_hard_.lower_bound(
+           TripleKey {scene, phase, std::numeric_limits<uid_t>::min()});
+       it != m_hard_.end() && std::get<0>(*it) == scene
+       && std::get<1>(*it) == phase;
+       ++it)
+  {
+    out.push_back(std::get<2>(*it));
+  }
+  return out;
+}
+
+int ApertureDropTracker::infeasible_drops(SceneUid scene_uid,
+                                          PhaseUid phase_uid,
+                                          Uid aperture_uid) const
+{
+  const std::scoped_lock lock(m_mutex_);
+  const auto it = m_infeasible_drops_.find(TripleKey {
+      static_cast<uid_t>(scene_uid),
+      static_cast<uid_t>(phase_uid),
+      aperture_uid,
+  });
+  return it == m_infeasible_drops_.end() ? 0 : it->second;
+}
+
+int ApertureDropTracker::scene_fcuts_in_iteration(
+    SceneUid scene_uid, IterationIndex iteration_index) const
+{
+  const std::scoped_lock lock(m_mutex_);
+  const auto it = m_scene_iteration_fcuts_.find(SceneIterKey {
+      static_cast<uid_t>(scene_uid),
+      static_cast<int>(iteration_index),
+  });
+  return it == m_scene_iteration_fcuts_.end() ? 0 : it->second;
 }
 
 int ApertureDropTracker::persistent_count() const
@@ -216,6 +313,8 @@ ApertureSummary ApertureDropTracker::summary(std::size_t top_n) const
     s.solves += c.solves;
     s.infeasible += c.infeasible;
     s.failed += c.failed;
+    s.fcuts += c.fcuts;
+    s.fcut_fallbacks += c.fcut_fallbacks;
   }
   s.iterations = static_cast<int>(m_iteration_counts_.size());
   if (!m_iteration_counts_.empty()) {
@@ -231,6 +330,7 @@ ApertureSummary ApertureDropTracker::summary(std::size_t top_n) const
     }
   }
   s.persistent = m_persistent_count_;
+  s.switched_to_hard = static_cast<int>(m_hard_.size());
   s.top_phases = top_by_drops(m_phase_drops_, top_n);
   s.top_apertures = top_by_drops(m_aperture_drops_, top_n);
   return s;
@@ -242,10 +342,13 @@ void ApertureDropTracker::reset()
   m_streaks_.clear();
   m_iteration_counts_.clear();
   m_scene_iteration_drops_.clear();
+  m_scene_iteration_fcuts_.clear();
   m_phase_drops_.clear();
   m_aperture_drops_.clear();
   m_persistent_count_ = 0;
   m_total_drops_ = 0;
+  m_infeasible_drops_.clear();
+  m_hard_.clear();
 }
 
 void log_aperture_summary(const ApertureSummary& summary,
@@ -264,6 +367,18 @@ void log_aperture_summary(const ApertureSummary& summary,
       100.0 * summary.dropped_fraction(),
       summary.infeasible,
       summary.failed);
+  if (summary.fcuts > 0 || summary.fcut_fallbacks > 0
+      || summary.switched_to_hard > 0)
+  {
+    spdlog::info(
+        "{}:   feasibility cuts (aperture_infeasibility): {} (scene, phase, "
+        "aperture) switched to cuts, {} infeasible aperture(s) replaced by "
+        "a cut, {} fell back to drop (cut could not be built)",
+        prefix,
+        summary.switched_to_hard,
+        summary.fcuts,
+        summary.fcut_fallbacks);
+  }
   if (summary.dropped() <= 0) {
     return;
   }

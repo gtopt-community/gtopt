@@ -1,0 +1,131 @@
+/**
+ * @file      resource_limits.hpp
+ * @brief     Opt-in size limits on the input case and the assembled LPs
+ * @date      2026-11-28
+ * @author    marcelo
+ * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
+ *            see LICENSING.md
+ *
+ * `ResourceLimits` (JSON `options.resource_limits`) lets a service that
+ * runs untrusted or user-submitted cases reject oversized input with a
+ * clear error instead of exhausting memory or disk.  Every
+ * limit is unset by default — unlimited, the historical behaviour — so
+ * no legitimate long or large run is ever cut short unless the operator
+ * asks for it.  A limit `<= 0` also means unlimited.
+ *
+ * Limits:
+ *  - `max_scenarios`, `max_stages`, `max_blocks`: simulation size,
+ *    checked by `validate_planning` (a validation error);
+ *  - `max_lp_rows`, `max_lp_cols`, `max_lp_nonzeros`: size of every
+ *    (scene, phase) LP, checked right after it is assembled (the build
+ *    throws `ResourceLimitError`);
+ *  - `max_input_file_size` (bytes): every Parquet / CSV input data file
+ *    is checked before it is read; the planning JSON files too when the
+ *    limit is given on the command line
+ *    (`--set resource_limits.max_input_file_size=N`), since the case
+ *    options are only known after the JSON is parsed.
+ *
+ * Memory / CPU-time ceilings belong to the OS (`prlimit`, systemd
+ * `MemoryMax=` / cgroups); see docs/security.md.
+ */
+
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <gtopt/basic_types.hpp>
+#include <gtopt/utils.hpp>
+
+namespace gtopt
+{
+
+/// Thrown when an assembled LP exceeds a `ResourceLimits` LP-size limit.
+class ResourceLimitError : public std::runtime_error
+{
+public:
+  using std::runtime_error::runtime_error;
+};
+
+struct ResourceLimits
+{
+  OptInt max_scenarios {};  ///< scenario_array size
+  OptInt max_stages {};  ///< stage_array size
+  OptInt max_blocks {};  ///< block_array size
+  OptInt max_lp_rows {};  ///< rows of one (scene, phase) LP
+  OptInt max_lp_cols {};  ///< columns of one (scene, phase) LP
+  OptInt max_lp_nonzeros {};  ///< matrix non-zeros of one (scene, phase) LP
+  /// Size in bytes of any planning JSON / input data file.  A real so
+  /// that large values (`1e10`) are easy to write in JSON.
+  OptReal max_input_file_size {};
+
+  constexpr void merge(const ResourceLimits& other) noexcept
+  {
+    merge_opt(max_scenarios, other.max_scenarios);
+    merge_opt(max_stages, other.max_stages);
+    merge_opt(max_blocks, other.max_blocks);
+    merge_opt(max_lp_rows, other.max_lp_rows);
+    merge_opt(max_lp_cols, other.max_lp_cols);
+    merge_opt(max_lp_nonzeros, other.max_lp_nonzeros);
+    merge_opt(max_input_file_size, other.max_input_file_size);
+  }
+
+  /// True when @p n is within @p limit (unset or `<= 0` = unlimited).
+  [[nodiscard]] static constexpr bool within(const OptInt& limit,
+                                             std::size_t n) noexcept
+  {
+    return !limit.has_value() || *limit <= 0
+        || n <= static_cast<std::size_t>(*limit);
+  }
+
+  /// The effective file-size limit in bytes, or nullopt when unlimited.
+  [[nodiscard]] constexpr std::optional<std::uint64_t>
+  effective_max_input_file_size() const noexcept
+  {
+    if (!max_input_file_size.has_value() || !(*max_input_file_size > 0.0)) {
+      return std::nullopt;
+    }
+    if (*max_input_file_size >= 1.8e19) {  // beyond uint64: unlimited
+      return std::nullopt;
+    }
+    return static_cast<std::uint64_t>(*max_input_file_size);
+  }
+};
+
+/// Error message when the simulation exceeds a limit, else nullopt.
+[[nodiscard]] std::optional<std::string> check_simulation_limits(
+    const ResourceLimits& limits,
+    std::size_t num_scenarios,
+    std::size_t num_stages,
+    std::size_t num_blocks);
+
+/// Error message when an LP exceeds a limit, else nullopt.
+[[nodiscard]] std::optional<std::string> check_lp_limits(
+    const ResourceLimits& limits,
+    std::string_view lp_name,
+    std::size_t rows,
+    std::size_t cols,
+    std::size_t nonzeros);
+
+/// Error message when @p path is larger than @p max_bytes (nullopt =
+/// unlimited), else nullopt.  A file that cannot be sized is not an error
+/// here (the reader reports a missing file itself).
+[[nodiscard]] std::optional<std::string> check_input_file_size(
+    const std::filesystem::path& path, std::optional<std::uint64_t> max_bytes);
+
+/// Check every planning file of @p planning_files against the limit given
+/// on the command line as `--set resource_limits.max_input_file_size=N`
+/// (looked up in @p set_options; the case options are not parsed yet).
+/// A planning file named without its `.json` extension is also tried with
+/// it.  Returns the first error, or nullopt (also when no limit is set or
+/// the value does not parse).
+[[nodiscard]] std::optional<std::string> check_planning_file_sizes(
+    const std::vector<std::string>& planning_files,
+    const std::vector<std::string>& set_options);
+
+}  // namespace gtopt

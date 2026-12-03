@@ -825,7 +825,7 @@ class SddpWriter:
         table: dict[tuple[int, int], dict[int, float]] = defaultdict(dict)
         clash = False
         for p in plants:
-            assert p.inflow is not None
+            assert p.inflow is not None  # noqa: S101 - invariant / type narrowing
             for s in range(g.n_scenarios):
                 for k, (y, m) in enumerate(self.dates):
                     key = (self.hydro_year + s + (y - y_first), m)

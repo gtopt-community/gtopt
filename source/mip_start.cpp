@@ -11,16 +11,23 @@
 #include <cmath>
 #include <format>
 #include <fstream>
+#include <span>
 #include <string>
+#include <string_view>
+#include <tuple>
 #include <unordered_set>
 
 #include <arrow/api.h>
 #include <arrow/csv/api.h>
 #include <arrow/io/api.h>
+#include <gtopt/confidential_mode.hpp>
 #include <gtopt/domain_rules.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/mip_start.hpp>
 #include <gtopt/mip_start_dive.hpp>
+#include <gtopt/path_sandbox_arrow.hpp>
+#include <gtopt/run_manifest.hpp>
+#include <gtopt/scope_exit.hpp>
 #include <spdlog/spdlog.h>
 
 namespace gtopt
@@ -105,7 +112,7 @@ void apply_seed_and_domain_rules(const MipStartContext& ctx,
     const MipStartContext& ctx, std::string_view generator_name)
 {
   auto& li = ctx.li;
-  const auto sol = li.get_col_sol_raw();
+  const auto sol = ctx.relax_sol.empty() ? li.get_col_sol_raw() : ctx.relax_sol;
   std::vector<double> start(sol.begin(), sol.end());
   if (sol.empty()) {
     return start;
@@ -212,11 +219,12 @@ public:
           "replay");
       return std::nullopt;
     }
-    std::ifstream in(*path);
+    auto in = sandbox_ifstream(*path);
     if (!in) {
       spdlog::error("MIP-start[file]: cannot open '{}' for reading", *path);
       return std::nullopt;
     }
+    record_input_file(manifest_role::mip_start, *path);
 
     const auto ncols = static_cast<std::size_t>(ctx.li.get_numcols());
     const std::unordered_set<int> int_set(ctx.int_cols.begin(),
@@ -370,6 +378,139 @@ void report_saturated_rows(LinearInterface& li, int max_items)
   }
 }
 
+/// One served-load floor of the unserved-energy guard: the column and its
+/// original lower bound (restored by `lift_floors`).
+struct ServedLoadFloor
+{
+  ColIndex col {};
+  double old_low {};
+};
+
+/// Unserved-energy guard: raise each served-load column's lower bound
+/// to its relaxation value minus `tol` (never above its upper bound), so the
+/// start may not shed more load than the relaxation does.  Columns already at
+/// or below their lower bound are skipped.  @return the floors applied.
+[[nodiscard]] std::vector<ServedLoadFloor> apply_served_load_floors(
+    LinearInterface& li,
+    std::span<const int> cols,
+    std::span<const double> relax,
+    double tol)
+{
+  const auto lo = li.get_col_low_raw();
+  const auto up = li.get_col_upp_raw();
+  std::vector<ServedLoadFloor> floors;
+  std::vector<ColIndex> idx;
+  std::vector<char> lu;
+  std::vector<double> vals;
+  for (const int jj : cols) {
+    const auto j = static_cast<std::size_t>(jj);
+    if (jj < 0 || j >= relax.size() || j >= lo.size() || j >= up.size()) {
+      continue;
+    }
+    const double floor = std::min(up[j], relax[j] - tol);
+    if (floor <= lo[j]) {
+      continue;
+    }
+    floors.push_back({
+        .col = ColIndex {jj},
+        .old_low = lo[j],
+    });
+    idx.emplace_back(jj);
+    lu.push_back('L');
+    vals.push_back(floor);
+  }
+  li.set_col_bounds_raw(idx, lu, vals);
+  return floors;
+}
+
+/// Restore the lower bounds `apply_served_load_floors` raised.
+void lift_floors(LinearInterface& li, std::vector<ServedLoadFloor>& floors)
+{
+  if (floors.empty()) {
+    return;
+  }
+  std::vector<ColIndex> idx;
+  std::vector<double> vals;
+  idx.reserve(floors.size());
+  vals.reserve(floors.size());
+  for (const auto& f : floors) {
+    idx.push_back(f.col);
+    vals.push_back(f.old_low);
+  }
+  const std::vector<char> lu(floors.size(), 'L');
+  li.set_col_bounds_raw(idx, lu, vals);
+  floors.clear();
+}
+
+/// Guard repair of an UNVERIFIED candidate (the legacy `warmstart` one) while
+/// the served-load floors are in place: verify it with the fixed-integer LP;
+/// when infeasible (the commitment cannot serve the relaxation's load), let a
+/// pure-feasibility elastic LP move the fewest integer cells, round the moved
+/// cells away from the candidate (a unit the elastic LP partly commits is
+/// committed), re-apply the domain rules (run lengths, v/w logic) and retry.
+/// @return the verified fixed-LP result, or nullopt after `rounds` repairs.
+[[nodiscard]] std::optional<FixedLpResult> guard_repair_candidate(
+    const MipStartContext& ctx, std::vector<double> cand, int rounds)
+{
+  auto& li = ctx.li;
+  // Same LP options as the dive's verify / elastic solves.
+  SolverOptions lp_opts = ctx.relax_opts;
+  lp_opts.max_fallbacks = 0;
+  lp_opts.param_file.reset();
+  lp_opts.algorithm = LPAlgo::dual;
+  SolverOptions elastic_opts = lp_opts;
+  elastic_opts.algorithm = LPAlgo::primal;
+  lp_opts.force_barrier_crossover = true;
+  lp_opts.advanced_basis = false;
+
+  const DomainRulePipeline pipeline =
+      make_default_domain_rules(ctx.opts.domain_rules);
+  constexpr double int_tol = 1e-6;
+  for (int r = 0;; ++r) {
+    auto fx = solve_fixed_integer_lp(li, ctx.int_cols, cand, lp_opts);
+    if (fx.feasible) {
+      spdlog::info(
+          "MIP-start[guard]: start serves the relaxation's load after {} "
+          "repair round(s) (fixed-integer LP obj={})",
+          r,
+          confidential_value(fx.obj.value_or(0.0), 10));
+      return fx;
+    }
+    if (r >= rounds) {
+      break;
+    }
+    const auto el = solve_elastic_lp(li, ctx.int_cols, cand, 0.0, elastic_opts);
+    if (el.size() != cand.size()) {
+      spdlog::warn("MIP-start[guard]: elastic LP failed; stopping repair");
+      break;
+    }
+    int moved = 0;
+    for (const int jj : ctx.int_cols) {
+      const auto j = static_cast<std::size_t>(jj);
+      const double d = el[j] - cand[j];
+      if (std::abs(d) <= int_tol) {
+        continue;
+      }
+      cand[j] =
+          (d > 0.0) ? std::ceil(el[j] - int_tol) : std::floor(el[j] + int_tol);
+      ++moved;
+    }
+    spdlog::info(
+        "MIP-start[guard]: repair round {}: elastic LP moves {} "
+        "integer cells",
+        r + 1,
+        moved);
+    if (moved == 0) {
+      break;
+    }
+    (void)pipeline.apply(cand,
+                         DomainRuleContext {
+                             .commitments = ctx.commitments,
+                             .injections = ctx.injections,
+                         });
+  }
+  return std::nullopt;
+}
 }  // namespace
 
 std::unique_ptr<MipStartGenerator> make_mip_start_generator(
@@ -408,7 +549,7 @@ std::expected<void, Error> dump_integer_solution(const LinearInterface& li,
     }
   }
 
-  std::ofstream out(path, std::ios::trunc);
+  auto out = sandbox_ofstream(path, std::ios::trunc);
   if (!out) {
     return std::unexpected(Error {
         .code = ErrorCode::FileIOError,
@@ -450,7 +591,7 @@ std::expected<SeedCommitmentMap, Error> load_seed_commitment(
   // skipping and type inference are handled by a battle-tested reader instead
   // of a bespoke parser.  Required header + columns: `generator_uid` (int),
   // `block_uid` (int), `u` (0/1 status).
-  auto maybe_infile = arrow::io::ReadableFile::Open(path);
+  auto maybe_infile = sandbox_open_readable(path);
   if (!maybe_infile.ok()) {
     return std::unexpected(Error {
         .code = ErrorCode::FileIOError,
@@ -459,6 +600,7 @@ std::expected<SeedCommitmentMap, Error> load_seed_commitment(
                                maybe_infile.status().ToString()),
     });
   }
+  record_input_file(manifest_role::mip_start, path, "seed_csv");
 
   auto read_options = arrow::csv::ReadOptions::Defaults();
   auto parse_options = arrow::csv::ParseOptions::Defaults();
@@ -547,7 +689,8 @@ std::expected<MipStartReport, Error> apply_mip_start(
     const MipStartOptions& opts,
     std::span<const CommitmentRunInfo> commitments,
     std::span<const PeakInjectionInfo> injections,
-    const FlatLinearProblem* flat_lp)
+    const FlatLinearProblem* flat_lp,
+    std::span<const int> served_load_cols)
 {
   MipStartReport report;
 
@@ -573,7 +716,12 @@ std::expected<MipStartReport, Error> apply_mip_start(
   // CPLEX, a per-column loop otherwise).  Done in place (no clone) — cloning
   // the full monolithic LP per scene would re-trigger the known CPXcloneprob
   // global-side-effect crash.
-  const auto restore_integrality = [&] { li.restore_integers(int_cols); };
+  bool integrality_restored = false;
+  const auto restore_integrality = [&]
+  {
+    li.restore_integers(int_cols);
+    integrality_restored = true;
+  };
 
   // ── Fast path: seed / file replay, no throwaway relaxation ──────────────
   // When `skip_relaxation` is set and either a seed CSV fully specifies the
@@ -641,6 +789,16 @@ std::expected<MipStartReport, Error> apply_mip_start(
 
   // ── Stage A: solve & analyze the LP relaxation ──────────────────────────
   li.relax_integers();
+  // Every exit restores integrality, also an exception out of a solve or a
+  // generator: the caller solves this same LP as the real MIP next.  The
+  // normal paths restore it explicitly (before injecting); the guard then
+  // does nothing, so a start already injected is never disturbed.
+  const ScopeExit integrality_guard {[&]
+                                     {
+                                       if (!integrality_restored) {
+                                         restore_integrality();
+                                       }
+                                     }};
   const auto rr = li.resolve(relax_opts);
   report.relaxation_solved = true;
   const bool feasible = rr.has_value() && li.is_optimal();
@@ -687,18 +845,27 @@ std::expected<MipStartReport, Error> apply_mip_start(
     report_saturated_rows(li, 50);
   }
 
+  // The relaxation's served load: the post-MIP unserved check's reference.
+  if (!served_load_cols.empty()) {
+    const auto sol = li.get_col_sol_raw();
+    report.relax_served_load.reserve(served_load_cols.size());
+    for (const int j : served_load_cols) {
+      const auto ju = static_cast<std::size_t>(j);
+      report.relax_served_load.push_back((j >= 0 && ju < sol.size()) ? sol[ju]
+                                                                     : 0.0);
+    }
+  }
+
   // ── Stage B: integer-solution generation & injection ────────────────────
   if (!enabled) {
     restore_integrality();  // diagnosis-only run (relax.check)
     return report;
   }
 
-  auto gen = make_mip_start_generator(opts);
-  if (!gen) {
-    spdlog::warn("MIP-start: no generator available; skipping injection");
-    restore_integrality();
-    return report;
-  }
+  // Snapshot the relaxation primal: the generators read it from here, so the
+  // unserved-energy guard's bound edits below cannot invalidate it.
+  const auto relax_span = li.get_col_sol_raw();
+  const std::vector<double> relax_sol(relax_span.begin(), relax_span.end());
 
   MipStartContext ctx {
       .li = li,
@@ -708,22 +875,99 @@ std::expected<MipStartReport, Error> apply_mip_start(
       .commitments = commitments,
       .injections = injections,
       .flat_lp = flat_lp,
+      .served_load_cols = served_load_cols,
+      .relax_sol = relax_sol,
   };
-  auto start = gen->generate(ctx);
-  std::string source {gen->name()};
-  bool verified = false;
-  if (const auto* dive = dynamic_cast<const DiveGenerator*>(gen.get());
-      dive != nullptr)
+
+  // Build one candidate with a fresh generator; fills the dive fields of the
+  // report.  @return {start, generator name, verified}.
+  struct Candidate
   {
-    const auto& sm = dive->summary();
-    verified = sm.verified;
-    report.start_verified = sm.verified;
-    report.start_obj = sm.start_obj;
-    report.repair_rounds = sm.repair_rounds;
-    report.sub_mip_used = sm.sub_mip_used;
-    report.violated_int_rows_rounded = sm.violated_int_rows_rounded;
-    report.violated_int_rows_dive = sm.violated_int_rows_dive;
+    std::optional<std::vector<double>> start;
+    std::string source;
+    bool verified {false};
+  };
+  const auto run_generator = [&]
+  {
+    const auto gen = make_mip_start_generator(opts);
+    Candidate c {
+        .start = gen->generate(ctx),
+        .source = std::string {gen->name()},
+    };
+    if (const auto* dive = dynamic_cast<const DiveGenerator*>(gen.get());
+        dive != nullptr)
+    {
+      const auto& sm = dive->summary();
+      c.verified = sm.verified;
+      report.start_verified = sm.verified;
+      report.start_obj = sm.start_obj;
+      report.repair_rounds = sm.repair_rounds;
+      report.sub_mip_used = sm.sub_mip_used;
+      report.violated_int_rows_rounded = sm.violated_int_rows_rounded;
+      report.violated_int_rows_dive = sm.violated_int_rows_dive;
+    }
+    return c;
+  };
+
+  // Stage 3b — unserved-energy guard.  Build the start with every
+  // penalised served-load column floored at its relaxation value, so a
+  // rounded commitment that is short of capacity cannot be "repaired" by
+  // shedding load; the floors are lifted before injection.  A `from_file`
+  // replay is the user's explicit start and is never guarded.
+  const auto& gopts = opts.unserved_guard;
+  auto floors = (gopts.enabled.value_or(true) && !has_from_file)
+      ? apply_served_load_floors(
+            li, served_load_cols, relax_sol, gopts.tolerance.value_or(1e-6))
+      : std::vector<ServedLoadFloor> {};
+  // The floors are lifted on every exit (`lift_floors` is idempotent: the
+  // normal path below lifts them before injecting).
+  const ScopeExit floors_guard {[&] { lift_floors(li, floors); }};
+  const bool guarding = !floors.empty();
+  if (guarding) {
+    spdlog::info(
+        "MIP-start[guard]: start may not shed more load than the relaxation "
+        "({} served-load columns floored)",
+        floors.size());
   }
+
+  auto cand = run_generator();
+  if (guarding) {
+    // The dive verifies (and repairs) under the floors itself; a legacy
+    // `warmstart` candidate (or an unverified dive with verify off) gets the
+    // guard's own fixed-LP check + elastic repair.
+    const bool dive_verifies =
+        opts.dive.enabled.value_or(true) && opts.dive.verify.value_or(true);
+    if (cand.start && !cand.verified && !dive_verifies) {
+      if (auto fx = guard_repair_candidate(
+              ctx, *cand.start, std::max(0, gopts.repair_rounds.value_or(3))))
+      {
+        cand.start = std::move(fx->solution);
+        cand.verified = true;
+        report.start_verified = true;
+        report.start_obj = fx->obj;
+      }
+    }
+    lift_floors(li, floors);
+    report.unserved_guard_ok = cand.start.has_value() && cand.verified;
+    if (!*report.unserved_guard_ok) {
+      if (gopts.drop_on_fail.value_or(false)) {
+        spdlog::warn(
+            "MIP-start[guard]: no start serving the relaxation's load found; "
+            "injecting nothing (unserved_guard.drop_on_fail)");
+        restore_integrality();
+        return report;
+      }
+      spdlog::warn(
+          "MIP-start[guard]: no start serving the relaxation's load found; "
+          "falling back to the unguarded start (it may shed load)");
+      report.start_verified = false;
+      report.start_obj.reset();
+      cand = run_generator();
+    }
+  }
+  auto& start = cand.start;
+  auto& source = cand.source;
+  const bool verified = cand.verified;
 
   // Stage 4 (optional): SCIP repair.  Composable with any base candidate and
   // any active solver — turns the round+rules candidate into a genuinely
@@ -737,7 +981,7 @@ std::expected<MipStartReport, Error> apply_mip_start(
       spdlog::warn(
           "MIP-start[scip]: repair stage produced no result; keeping the "
           "round+rules candidate from '{}'",
-          gen->name());
+          source);
     }
   }
 
@@ -785,27 +1029,204 @@ std::expected<MipStartReport, Error> apply_mip_start(
         (std::abs(sobj) > 0.0) ? 100.0 * (sobj - relax) / std::abs(sobj) : 0.0;
     spdlog::info(
         "MIP-start[{}]: {} VERIFIED start ({} integer cols, effort={}, "
-        "start_obj={:.10g}, relax_obj={:.10g}, gap={:.3f}%, repair_rounds={}, "
+        "start_obj={}, relax_obj={}, gap={:.3f}%, repair_rounds={}, "
         "sub_mip={})",
         source,
         report.injected ? "injected" : "backend declined",
         int_cols.size(),
         enum_name(effort),
-        sobj,
-        relax,
+        confidential_value(sobj, 10),
+        confidential_value(relax, 10),
         gap,
         report.repair_rounds,
         report.sub_mip_used);
     return report;
   }
-  spdlog::info(
-      "MIP-start[{}]: {} ({} integer cols, effort={}, relax_obj={:.6g})",
-      source,
-      report.injected ? "injected" : "backend declined",
-      int_cols.size(),
-      enum_name(effort),
-      report.relax_obj.value_or(0.0));
+  spdlog::info("MIP-start[{}]: {} ({} integer cols, effort={}, relax_obj={})",
+               source,
+               report.injected ? "injected" : "backend declined",
+               int_cols.size(),
+               enum_name(effort),
+               confidential_value(report.relax_obj.value_or(0.0), 6));
   return report;
+}
+
+namespace
+{
+
+/// Unserved energy of the live solution below the reference.
+struct UnservedMeasure
+{
+  double mwh {0.0};  ///< excess unserved energy (physical MWh)
+  double cost {0.0};  ///< its objective cost (physical units)
+};
+
+[[nodiscard]] UnservedMeasure measure_unserved(
+    const LinearInterface& li,
+    std::span<const int> cols,
+    std::span<const double> durations,
+    std::span<const double> relax_ref,
+    double tol)
+{
+  const auto x = li.get_col_sol_raw();
+  const auto up = li.get_col_upp_raw();
+  const bool use_relax = relax_ref.size() == cols.size();
+  const auto shed_of = [&](std::size_t k) -> double
+  {
+    const int jj = cols[k];
+    const auto j = static_cast<std::size_t>(jj);
+    if (jj < 0 || j >= x.size() || j >= up.size()) {
+      return 0.0;
+    }
+    const double ref = use_relax ? std::min(up[j], relax_ref[k]) : up[j];
+    return std::max(0.0, ref - tol - x[j]);
+  };
+  UnservedMeasure m;
+  // The objective coefficients are read only when something is shed (the
+  // common shed-free case reads cached primal / bounds alone).
+  std::span<const double> cost {};
+  for (std::size_t k = 0; k < cols.size(); ++k) {
+    const double shed_raw = shed_of(k);
+    if (shed_raw <= 0.0) {
+      continue;
+    }
+    if (cost.empty()) {
+      cost = li.get_obj_coeff();  // raw objective coefficients
+    }
+    const int jj = cols[k];
+    const auto j = static_cast<std::size_t>(jj);
+    const double dur = k < durations.size() ? durations[k] : 1.0;
+    m.mwh += shed_raw * li.get_col_scale(ColIndex {jj}) * dur;
+    if (j < cost.size()) {
+      m.cost += shed_raw * std::max(0.0, -cost[j]);
+    }
+  }
+  m.cost *= li.scale_objective();
+  return m;
+}
+
+}  // namespace
+
+std::expected<UnservedCheckReport, Error> check_unserved_after_mip(
+    LinearInterface& li,
+    const SolverOptions& mip_opts,
+    const MipUnservedCheck& opts,
+    std::span<const int> served_load_cols,
+    std::span<const double> durations,
+    std::span<const double> relax_ref)
+{
+  UnservedCheckReport rep;
+  if (!opts.enabled.value_or(true) || served_load_cols.empty()
+      || !li.has_integer_cols())
+  {
+    return rep;
+  }
+  const double tol = opts.tolerance.value_or(1e-6);
+  const double min_mwh = opts.min_unserved.value_or(1e-3);
+  const double fraction = opts.gap_fraction.value_or(0.5);
+  const double min_gap = opts.min_gap.value_or(1e-6);
+  const int max_rounds = std::max(0, opts.max_rounds.value_or(3));
+  const bool tighten = opts.tighten.value_or(true);
+
+  rep.ran = true;
+  rep.relaxation_reference = relax_ref.size() == served_load_cols.size();
+  const std::string_view ref_name =
+      rep.relaxation_reference ? "beyond the LP relaxation" : "in total";
+
+  auto m = measure_unserved(li, served_load_cols, durations, relax_ref, tol);
+  rep.initial_unserved_mwh = m.mwh;
+  rep.initial_cost = m.cost;
+
+  SolverOptions cur = mip_opts;
+  // Relative gap the solver stopped at: the requested one or the backends'
+  // common default (CPLEX / HiGHS / Gurobi: 1e-4).
+  double gap = cur.mip_gap.value_or(1e-4);
+  while (m.mwh > min_mwh && m.cost > 0.0) {
+    const double obj = std::abs(li.get_obj_value());
+    const double slack = gap * obj;
+    const double target_gap =
+        std::max(min_gap, fraction * m.cost / std::max(obj, 1e-12));
+    if (target_gap >= gap) {
+      // The shedding costs more than the gap can hide: it is economic
+      // within the requested tolerance (or the gap cannot go lower).
+      spdlog::info(
+          "MIP unserved-check: {:.3f} MWh unserved {} (cost {:.6g}) exceed "
+          "what the {:.4g} relative gap can hide (slack {:.6g}); kept",
+          m.mwh,
+          ref_name,
+          m.cost,
+          gap,
+          slack);
+      break;
+    }
+    if (!tighten || rep.rounds >= max_rounds) {
+      rep.accepted_with_unserved = true;
+      spdlog::warn(
+          "MIP unserved-check: the result sheds {:.3f} MWh {} (cost {:.6g}) "
+          "inside the {:.4g} relative MIP gap (slack {:.6g}) — a commitment "
+          "serving it may exist; {}",
+          m.mwh,
+          ref_name,
+          m.cost,
+          gap,
+          slack,
+          tighten ? "max_rounds reached"
+                  : "not re-solved (unserved_check.tighten=false)");
+      break;
+    }
+
+    // Re-solve with the gap tightened below the shedding cost, starting
+    // from the current incumbent (an upper bound; the MIP is unchanged).
+    const auto x0 = li.get_col_sol_raw();
+    const std::vector<double> incumbent(x0.begin(), x0.end());
+    spdlog::warn(
+        "MIP unserved-check: the result sheds {:.3f} MWh {} (cost {:.6g}) "
+        "inside the {:.4g} relative MIP gap (slack {:.6g}); re-solving at "
+        "gap {:.4g} (round {}/{})",
+        m.mwh,
+        ref_name,
+        m.cost,
+        gap,
+        slack,
+        target_gap,
+        rep.rounds + 1,
+        max_rounds);
+    cur.mip_gap = target_gap;
+    if (cur.mip_gap_abs.has_value()) {
+      cur.mip_gap_abs = std::min(*cur.mip_gap_abs, fraction * m.cost);
+    }
+    std::ignore = li.set_mip_start(incumbent, MipStartEffort::solve_fixed);
+    ++rep.rounds;
+    gap = target_gap;
+    rep.final_mip_gap = gap;
+    if (auto r = li.resolve(cur); !r || !li.is_optimal()) {
+      // Keep the run's verdict: restore the pre-round incumbent under the
+      // caller's options (accepted at the root, already within that gap).
+      spdlog::warn(
+          "MIP unserved-check: the tightened re-solve failed ({}); restoring "
+          "the previous incumbent",
+          r ? std::string {"non-optimal"} : r.error().message);
+      std::ignore = li.set_mip_start(incumbent, MipStartEffort::solve_fixed);
+      if (auto back = li.resolve(mip_opts); !back) {
+        return std::unexpected(std::move(back.error()));
+      }
+      rep.accepted_with_unserved = true;
+      m = measure_unserved(li, served_load_cols, durations, relax_ref, tol);
+      break;
+    }
+    m = measure_unserved(li, served_load_cols, durations, relax_ref, tol);
+    spdlog::info(
+        "MIP unserved-check: round {} at gap {:.4g}: objective {}, "
+        "{:.3f} MWh unserved {}",
+        rep.rounds,
+        gap,
+        confidential_value(li.get_obj_value(), 10),
+        m.mwh,
+        ref_name);
+  }
+  rep.final_unserved_mwh = m.mwh;
+  rep.final_cost = m.cost;
+  return rep;
 }
 
 }  // namespace gtopt

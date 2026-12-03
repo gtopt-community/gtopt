@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,12 @@ from .planos_parser import PLANOS_GRAD_SCALE
 from .planos_writer import write_boundary_cuts_csv
 
 _logger = logging.getLogger(__name__)
+
+
+def _efin_is_priced(reservoir: dict[str, Any]) -> bool:
+    """True when *reservoir*'s ``efin`` is soft (a positive ``efin_cost``)."""
+    cost = reservoir.get("efin_cost")
+    return isinstance(cost, (int, float)) and cost > 0
 
 
 class BoundaryMixin:
@@ -57,6 +64,59 @@ class BoundaryMixin:
                 "{string: string} pairs."
             )
         return data
+
+    # pylint: disable-next=too-many-arguments,too-many-positional-arguments
+    def _certify_boundary_cuts(
+        self,
+        csv_path: Path,
+        options: dict[str, Any],
+        planos: Any,
+        name_alias: dict[str, str] | None,
+        bc_mode: str | None,
+        num_scenarios: int | None,
+    ) -> str:
+        """Write the audit manifest (+ signature) of ``boundary_cuts.csv``.
+
+        origin ``plp``; signed (status ``imported`` or, after
+        ``--cut-validate``, ``validated``) with ``--cut-sign-key``, else
+        ``uncertified`` with a warning.  ``--no-cut-manifest`` skips it.
+        Returns the cut file name the FutureCost element must load
+        (``boundary_cuts.parquet`` under ``--cut-format parquet``).
+        """
+        if not options.get("cut_manifest", True):
+            return csv_path.name
+        # pylint: disable-next=import-outside-toplevel
+        from gtopt_cuts.plp import certify_plp_boundary_cuts, load_sign_key
+
+        # pylint: disable-next=import-outside-toplevel
+        from plp2gtopt import __version__ as plp2gtopt_version
+
+        planning = dict(self.planning)
+        planning["system"] = {
+            **self.planning.get("system", {}),
+            "name": options.get("name", "plp2gtopt"),
+        }
+        validate = None
+        if options.get("cut_validate"):
+            gtopt_bin = options.get("cut_validate_gtopt") or os.environ.get(
+                "GTOPT_BIN", "gtopt"
+            )
+            validate = (Path(options["cut_validate"]), str(gtopt_bin))
+        out = certify_plp_boundary_cuts(
+            csv_path,
+            planning=planning,
+            input_dir=Path(options.get("input_dir", "") or "."),
+            reservoir_names=list(planos.reservoir_names),
+            name_alias=name_alias,
+            grad_scale=PLANOS_GRAD_SCALE,
+            mode=bc_mode,
+            num_scenarios=num_scenarios,
+            version=plp2gtopt_version,
+            sign_key=load_sign_key(options.get("cut_sign_key")),
+            validate=validate,
+            cut_format=options.get("cut_format") or "text",
+        )
+        return out.name
 
     def process_boundary_cuts(self, options: dict[str, Any]) -> None:
         """Write boundary-cut and hot-start-cut CSVs from parsed PLP planos data.
@@ -97,10 +157,16 @@ class BoundaryMixin:
         """
         planos = self.parser.parsed_data.get("planos_parser")
         if planos is None:
+            self._apply_terminal_volume_policy(
+                options, cuts_loaded=False, cut_path=False
+            )
             return
 
         # Honour --no-boundary-cuts
         if options.get("no_boundary_cuts", False):
+            self._apply_terminal_volume_policy(
+                options, cuts_loaded=False, cut_path=False
+            )
             return
 
         output_dir = Path(options.get("output_dir", ""))
@@ -179,6 +245,9 @@ class BoundaryMixin:
                 num_scenarios=num_scenarios,
                 grad_scale=PLANOS_GRAD_SCALE,
             )
+            cuts_name = self._certify_boundary_cuts(
+                csv_path, options, planos, name_alias, bc_mode, num_scenarios
+            )
             self.planning["_boundary_cuts_count"] = len(planos.cuts)
             self.planning["_boundary_state_variables"] = len(planos.reservoir_names)
             # ALWAYS emit just the bare ``"boundary_cuts.csv"`` —
@@ -190,7 +259,8 @@ class BoundaryMixin:
             # which then silently fell back to "no boundary cuts"
             # (α pinned at 0, terminal value treated as zero, UB
             # shifted down by the missing future-cost envelope).
-            fcf["cuts_file"] = "boundary_cuts.csv"
+            # (``boundary_cuts.parquet`` with ``--cut-format parquet``.)
+            fcf["cuts_file"] = cuts_name
 
         # Wire mode and max-iterations options through to the JSON
         # (`bc_mode` was resolved above, BEFORE the CSV write, because
@@ -252,17 +322,16 @@ class BoundaryMixin:
         # purpose is to replicate PLP as closely as possible, and PLP
         # governs CFUE reservoirs by the FCF cuts (not a soft slack).
         # ``--no-cuts-govern-terminal`` restores the legacy behaviour.
-        if options.get("cuts_govern_terminal", True):
-            if bc_mode in ("combined", "phi_expectation"):
-                self._apply_cuts_govern_terminal()
-            # PLP's LeeManEmb (leemanem.f) overwrites the last-stage
-            # EmbVMin from plpmanem.dat AFTER volfinem installs the vfin
-            # pin, so a reservoir with a last-stage maintenance entry
-            # loses its hard vol_end>=EmbVFin bound (its terminal floor is
-            # the maintenance emin instead).  Drop efin for those.  This is
-            # independent of the FCF-cut governance (LeeManEmb runs last),
-            # so it applies regardless of the boundary-cut loading mode.
-            self._drop_efin_for_last_stage_maintenance()
+        if options.get("cuts_govern_terminal", True) and bc_mode in (
+            "combined",
+            "phi_expectation",
+        ):
+            self._apply_cuts_govern_terminal()
+        self._apply_terminal_volume_policy(
+            options,
+            cuts_loaded=bc_mode in ("combined", "phi_expectation"),
+            cut_path=True,
+        )
 
         # ── Hot-start cuts retired (2026-05) ───────────────────────────────
         # The "hot-start planos" CSV writer was removed; those cuts are
@@ -319,7 +388,167 @@ class BoundaryMixin:
                 pinned,
             )
 
-    def _drop_efin_for_last_stage_maintenance(self) -> int:
+    def _apply_terminal_volume_policy(
+        self, options: dict[str, Any], *, cuts_loaded: bool, cut_path: bool
+    ) -> None:
+        """Apply the terminal-volume policy to the per-reservoir ``efin``.
+
+        ``--terminal-volume-policy`` selects one of:
+
+        * ``clamp`` (default): the previous behaviour plus one data guard:
+          an ``efin`` above the reservoir's last-stage upper bound is
+          clamped to it, with a warning (``vol_end >= efin > emax`` is
+          infeasible by construction).
+          A CFUE reservoir that no loaded cut governs keeps its hard
+          VolFin, and a warning points at ``plp`` (PLP itself has no such
+          floor, and an unreachable VolFin makes the LP infeasible).
+        * ``plp``: PLP's rules, in PLP order:
+
+          1. PLP's ``LeeManEmb`` last-stage maintenance override, with or
+             without cuts (:meth:`_drop_efin_for_last_stage_maintenance`);
+          2. no ``vol_end >= EmbVFin`` bound on CFUE reservoirs that no
+             loaded FCF cut governs (:meth:`_drop_efin_for_uncut_cfue`):
+             PLP's ``volfinem.f`` never pins a CFUE reservoir.  Without
+             cuts their end-of-horizon water then has no value in the LP;
+          3. the clamp above.
+
+          Off the boundary-cut path, steps 1-2 touch only a HARD ``efin``:
+          a priced one (``--soft-storage-bounds``) cannot make the LP
+          infeasible.  Steps 1-2 follow ``--cuts-govern-terminal``.
+        * ``legacy``: exactly the previous behaviour (step 1 only on the
+          boundary-cut path, *cut_path*; no clamp).
+        """
+        policy = options.get("terminal_volume_policy", "clamp")
+        govern = options.get("cuts_govern_terminal", True)
+        if policy in ("legacy", "clamp"):
+            if cut_path and govern:
+                self._drop_efin_for_last_stage_maintenance()
+            if policy == "clamp":
+                self._clamp_efin_to_last_stage_emax()
+                if govern:
+                    self._warn_uncut_cfue_efin(cuts_loaded=cuts_loaded)
+            return
+        if govern:
+            # Off the cut path this rule is new: leave a priced (soft)
+            # efin alone, as the uncut-CFUE rule does.
+            self._drop_efin_for_last_stage_maintenance(hard_only=not cut_path)
+            self._drop_efin_for_uncut_cfue(cuts_loaded=cuts_loaded)
+        self._clamp_efin_to_last_stage_emax()
+
+    def _uncut_cfue_hard_efin(self, *, cuts_loaded: bool) -> list[dict[str, Any]]:
+        """Reservoirs with a hard ``efin`` that are CFUE and cut-less."""
+        centrals = self.parser.parsed_data.get("central_parser")
+        if centrals is None:
+            return []
+        cfue = {
+            str(c.get("name", "")): bool(c.get("cfue", True))
+            for c in getattr(centrals, "centrals", [])
+        }
+        covered = set(self._build_cut_water_values()) if cuts_loaded else set()
+        return [
+            r
+            for r in self.planning["system"].get("reservoir_array", [])
+            if "efin" in r
+            and not _efin_is_priced(r)
+            and str(r.get("name", "")) not in covered
+            and cfue.get(str(r.get("name", "")), False)
+        ]
+
+    def _warn_uncut_cfue_efin(self, *, cuts_loaded: bool) -> int:
+        """Warn about hard VolFin floors PLP would not impose (``clamp``)."""
+        kept = [
+            str(r.get("name", ""))
+            for r in self._uncut_cfue_hard_efin(cuts_loaded=cuts_loaded)
+        ]
+        if kept:
+            _logger.warning(
+                "terminal volume: %d CFUE reservoir(s) without boundary cuts "
+                "keep PLP's VolFin as a HARD end-of-horizon floor, which PLP "
+                "itself does not impose (volfinem.f pins only non-CFUE "
+                "reservoirs): %s.  An unreachable VolFin makes the LP "
+                "infeasible; pass --terminal-volume-policy plp to drop them.",
+                len(kept),
+                ", ".join(kept),
+            )
+        return len(kept)
+
+    def _drop_efin_for_uncut_cfue(self, *, cuts_loaded: bool) -> int:
+        """Drop ``efin`` from CFUE reservoirs that no loaded cut governs.
+
+        PLP pins ``vol_end >= EmbVFin`` only on NON-CFUE reservoirs
+        (``volfinem.f``); a CFUE reservoir's terminal value comes from the
+        FCF cuts alone.  Without cuts covering it, PLP has no terminal
+        floor for it, and its ``EmbVFin`` is often a placeholder (equal to
+        or above ``vmax``).  Warns with the list: the LP then has no
+        terminal value for that water (monolithic end effect).
+        """
+        dropped: list[str] = []
+        for r in self._uncut_cfue_hard_efin(cuts_loaded=cuts_loaded):
+            r.pop("efin", None)
+            r.pop("efin_cost", None)
+            dropped.append(str(r.get("name", "")))
+        if dropped:
+            _logger.warning(
+                "terminal volume: %d CFUE reservoir(s) without boundary cuts "
+                "had their PLP VolFin (efin) dropped, as PLP does "
+                "(volfinem.f pins only non-CFUE reservoirs): %s.  Their "
+                "end-of-horizon water has no value in the LP; load the "
+                "boundary cuts, or pass --terminal-volume-policy legacy to "
+                "keep VolFin as a hard floor.",
+                len(dropped),
+                ", ".join(dropped),
+            )
+        return len(dropped)
+
+    def _last_stage_emax(self, reservoir: dict[str, Any]) -> float | None:
+        """Upper volume bound of *reservoir* at the last stage [hm³].
+
+        The smaller of the static ``emax`` / ``capacity`` and the
+        ``plpmanem.dat`` maintenance ``emax`` at the last stage (if listed).
+        """
+        bounds = [
+            float(v)
+            for v in (reservoir.get("emax"), reservoir.get("capacity"))
+            if isinstance(v, (int, float))
+        ]
+        manems = self.parser.parsed_data.get("manem_parser")
+        stages = self.parser.parsed_data.get("stage_parser")
+        if manems is not None and stages is not None:
+            last = int(getattr(stages, "num_stages", 0))
+            entry = manems.get_manem_by_name(str(reservoir.get("name", "")))
+            if entry is not None and last > 0:
+                for stage, emax in zip(entry["stage"], entry["emax"]):
+                    if int(stage) == last:
+                        bounds.append(float(emax))
+        return min(bounds) if bounds else None
+
+    def _clamp_efin_to_last_stage_emax(self) -> int:
+        """Clamp an ``efin`` above the last-stage ``emax``, with a warning.
+
+        ``vol_end >= efin`` with ``efin > emax`` is infeasible by
+        construction, so it is input data the LP cannot honour.
+        """
+        clamped = 0
+        for r in self.planning["system"].get("reservoir_array", []):
+            efin = r.get("efin")
+            if not isinstance(efin, (int, float)) or _efin_is_priced(r):
+                continue
+            emax = self._last_stage_emax(r)
+            if emax is None or efin <= emax:
+                continue
+            _logger.warning(
+                "terminal volume: reservoir '%s' efin %.4f hm3 exceeds its "
+                "last-stage emax %.4f hm3 (infeasible as given); clamped "
+                "to emax",
+                r.get("name"),
+                efin,
+                emax,
+            )
+            r["efin"] = emax
+            clamped += 1
+        return clamped
+
+    def _drop_efin_for_last_stage_maintenance(self, *, hard_only: bool = False) -> int:
         """Drop ``efin`` from reservoirs whose plpmanem.dat profile covers
         the last stage — PLP's ``LeeManEmb`` overwrites the vfin bound.
 
@@ -356,7 +585,7 @@ class BoundaryMixin:
             return 0
         dropped = 0
         for r in self.planning["system"].get("reservoir_array", []):
-            if "efin" not in r:
+            if "efin" not in r or (hard_only and _efin_is_priced(r)):
                 continue
             entry = manems.get_manem_by_name(str(r.get("name", "")))
             if entry is None:

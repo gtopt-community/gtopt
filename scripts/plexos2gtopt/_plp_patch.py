@@ -34,6 +34,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
+from gtopt_shared import safe_archive
+
 from .entities import PlexosCase, ReservoirSpec
 
 
@@ -67,8 +69,10 @@ def find_compressed_path(path: Path) -> Path | None:
 def _open_text(path: Path) -> str:
     """Read ``path`` as text, decompressing ``.xz`` transparently."""
     if path.suffix.lower() == ".xz":
-        with lzma.open(path, "rt", encoding="utf-8", errors="ignore") as fh:
-            return fh.read()
+        buf = io.BytesIO()
+        with lzma.open(path, "rb") as fh:
+            safe_archive.copy_limited(fh, buf, what=str(path))
+        return buf.getvalue().decode("utf-8", errors="ignore")
     return path.read_text(encoding="utf-8", errors="ignore")
 
 

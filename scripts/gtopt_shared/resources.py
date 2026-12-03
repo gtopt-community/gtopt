@@ -120,9 +120,12 @@ _SOLVER_PARAM_FILES: tuple[str, ...] = (
 REQUIRED_DATA_FILES: tuple[tuple[str, str], ...] = (
     ("gtopt_shared", "data/ipcc_emission_factors.json"),
     ("gtopt_shared", "data/json_contracts.json"),
+    ("gtopt_shared", "data/units_catalog.json"),
+    ("gtopt_shared", "data/gtopt-defaults.conf"),
     ("gtopt_shared", "data/emissions/cen_chile.json"),
     ("gtopt_shared", "data/cogen/cen_chile_cogen.csv"),
     ("opendss2gtopt", "data/vad_params.json"),
+    ("infotec2gtopt", "templates/overrides.csv"),
     *(
         ("gtopt_shared", f"data/countries/{cc}.toml")
         for cc in ("au", "cl", "co", "gt", "pe")

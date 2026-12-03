@@ -126,7 +126,7 @@ def _build_weighted_graph(graph: LineGraph, weight_mode: str) -> Any:
     import networkx as nx  # noqa: PLC0415
 
     dc_mask = graph.line_is_dc
-    assert dc_mask is not None
+    assert dc_mask is not None  # noqa: S101 - invariant / type narrowing
     g = nx.Graph()
     g.add_nodes_from(int(u) for u in graph.bus_uids)
     for pos in range(graph.n_lines):

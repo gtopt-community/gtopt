@@ -250,6 +250,26 @@ class TestWriteApertureAfluents:
         csv_files = list((tmp_path / "Flow").glob("*.csv"))
         assert len(csv_files) == 1
 
+    def test_refuses_central_name_with_path(self, tmp_path):
+        """A central name holding a path separator never leaves Flow/."""
+        aflce_parser = MagicMock()
+        aflce_parser.items = [
+            {"name": "../EVIL", "flow": np.array([[1.0]]), "block": np.array([1])}
+        ]
+        block_parser = MagicMock()
+        block_parser.items = [{"number": 1, "stage": 1}]
+        with pytest.raises(ValueError, match="unsafe central name"):
+            write_aperture_afluents(
+                aflce_parser=aflce_parser,
+                central_parser=MagicMock(),
+                block_parser=block_parser,
+                aperture_hydros=[1],
+                forward_hydros={0},
+                output_dir=tmp_path / "out",
+                options={"output_format": "csv"},
+            )
+        assert not list(tmp_path.rglob("EVIL*"))
+
     def test_missing_block_in_flow_data(self, tmp_path):
         """Handles blocks not found in afluent data (uses 0.0)."""
         flow_matrix = np.array([[10.0, 20.0]], dtype=np.float64)

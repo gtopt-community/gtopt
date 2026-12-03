@@ -286,3 +286,37 @@ def test_bus_lmp_and_emission_carbon_columns(tmp_path, tiny_planning, tiny_outpu
     # Adder consistency.
     expected = 50.0 * df["emission_intensity_t_per_mwh"].fillna(0.0)
     assert (df["carbon_adder_usd_per_mwh"] - expected).abs().max() < 1e-9
+
+
+# ---------------------------------------------------------------------------
+# --clamp-negative-lmp (default off: negative LMPs are written as they are)
+# ---------------------------------------------------------------------------
+
+
+def test_clamp_negative_lmp_flag_persisted(tmp_path, tiny_planning, tiny_output_dir):
+    base = [
+        "--input-kind",
+        "gtopt-dir",
+        "--mode",
+        "simulated",
+        "--planning",
+        str(tiny_planning),
+        "--output",
+        str(tiny_output_dir),
+    ]
+    out_default = tmp_path / "default.parquet"
+    cli([*base, "--out", str(out_default)])
+    extras = json.loads((out_default / "manifest.json").read_text()).get("extras")
+    assert "clamp_negative_lmp" not in (extras or {})
+
+    out_clamp = tmp_path / "clamp.parquet"
+    cli([*base, "--out", str(out_clamp), "--clamp-negative-lmp"])
+    extras = json.loads((out_clamp / "manifest.json").read_text())["extras"]
+    assert extras["clamp_negative_lmp"] is True
+    assert "neg_lmp_emissions" not in extras
+
+    out_zero = tmp_path / "zero.parquet"
+    cli([*base, "--out", str(out_zero), "--neg-lmp-emissions", "zero"])
+    extras = json.loads((out_zero / "manifest.json").read_text())["extras"]
+    assert extras["neg_lmp_emissions"] == "zero"
+    assert "clamp_negative_lmp" not in extras

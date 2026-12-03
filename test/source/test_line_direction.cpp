@@ -528,10 +528,12 @@ TEST_CASE("line_direction LP — structural on piecewise losses")  // NOLINT
 
   // Per block: each one-way line drops one direction (flow + loss + K
   // segments; link + loss rows); the dead end drops both.
+  // In node_angle (default) the dead end also drops its KVL row and
+  // the angle column of its stub bus.
   const int per_dir_cols = K + 2;
   const int per_dir_rows = 2;
-  CHECK(off.cols - st.cols == n_blocks * 4 * per_dir_cols);
-  CHECK(off.rows - st.rows == n_blocks * 4 * per_dir_rows);
+  CHECK(off.cols - st.cols == n_blocks * ((4 * per_dir_cols) + 1));
+  CHECK(off.rows - st.rows == n_blocks * ((4 * per_dir_rows) + 1));
 }
 
 TEST_CASE("line_direction LP — explicit Line.flow_direction")  // NOLINT

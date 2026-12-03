@@ -284,10 +284,58 @@ class TestApplyEmissionOverridesSystemWide:
         mo = pl["options"]["model_options"]
         assert mo["reserve_shortage_cost"] == pytest.approx(500.0 / 35.0)
         assert mo["state_violation_cost"] == pytest.approx(500.0 / 35.0)
-        assert mo["water_fail_cost"] == pytest.approx(100.0 / 35.0)
         assert mo["hydro_spill_cost"] == pytest.approx(0.1 / 35.0)
-        assert mo["soft_penalty_cost"] == pytest.approx(300.0 / 35.0)
-        assert mo["default_uc_penalty"] == pytest.approx(10000.0 / 35.0)
+        # Converter-side knobs are not gtopt ModelOptions fields: stamping
+        # them would make gtopt reject the planning JSON.
+        for name in ("water_fail_cost", "soft_penalty_cost", "default_uc_penalty"):
+            assert name not in mo
+
+    def test_loss_cost_eps_in_emission_units(self) -> None:
+        """The loss tie-breaker follows the SCC bridge.
+
+        Left at gtopt's 0.1 default it would read as 0.1 tCO2eq per MWh of
+        losses in the emissions objective.
+        """
+        pl = _make_planning()
+        apply_emission_overrides(pl)
+        mo = pl["options"]["model_options"]
+        assert mo["loss_cost_eps"] == pytest.approx(0.1 / 35.0)
+        # The cost-mode default value is converted too.
+        pl = _make_planning()
+        pl["options"]["model_options"]["loss_cost_eps"] = 0.1
+        apply_emission_overrides(pl)
+        assert pl["options"]["model_options"]["loss_cost_eps"] == pytest.approx(
+            0.1 / 35.0
+        )
+        # An explicit user value is kept (0 disables the tie-breaker).
+        pl = _make_planning()
+        pl["options"]["model_options"]["loss_cost_eps"] = 0.0
+        apply_emission_overrides(pl)
+        assert pl["options"]["model_options"]["loss_cost_eps"] == 0.0
+
+    def test_state_violation_cost_converter_default_converted(self) -> None:
+        """plp2gtopt's own 1000 $/MWh default follows the SCC bridge;
+        the registry default (500) too; another explicit value is kept."""
+        for value, expected in ((1000.0, 1000.0 / 35.0), (500.0, 500.0 / 35.0)):
+            pl = _make_planning()
+            pl["options"]["model_options"]["state_violation_cost"] = value
+            applied = apply_emission_overrides(pl)
+            mo = pl["options"]["model_options"]
+            assert mo["state_violation_cost"] == pytest.approx(expected)
+            assert applied["model_options.state_violation_cost"] == pytest.approx(
+                expected
+            )
+        pl = _make_planning()
+        pl["options"]["model_options"]["state_violation_cost"] = 28.0
+        apply_emission_overrides(pl)
+        assert pl["options"]["model_options"]["state_violation_cost"] == 28.0
+        # The bridge follows a non-default SCC.
+        pl = _make_planning()
+        pl["options"]["model_options"]["state_violation_cost"] = 1000.0
+        apply_emission_overrides(pl, scc=50.0)
+        assert pl["options"]["model_options"]["state_violation_cost"] == pytest.approx(
+            20.0
+        )
 
     def test_hydro_use_value_dropped_from_model_options(self) -> None:
         pl = _make_planning()
@@ -588,7 +636,7 @@ class TestPhysicalAnchors:
 # ---------------------------------------------------------------------------
 #
 # Uses the NREL-118 (Pena 2017) test system already wired through
-# ``scripts/nrel118_to_gtopt`` as the reference emission-enabled fixture
+# ``scripts/nrel2gtopt`` as the reference emission-enabled fixture
 # (test/source/test_emission_nrel118_port.cpp validates the C++ side
 # in cost mode; this test inverts it into --only-emissions).
 #
@@ -638,7 +686,7 @@ class TestNREL118OnlyEmissionsInversion:
 
     @pytest.fixture(scope="class")
     def nrel118_planning(self, tmp_path_factory: pytest.TempPathFactory) -> dict:
-        """Run ``nrel118_to_gtopt`` once (cached if possible) and return
+        """Run ``nrel2gtopt`` once (cached if possible) and return
         the loaded planning dict."""
         out = tmp_path_factory.mktemp("nrel118") / "nrel118.json"
         # Try cached path first; fall back to network only if explicitly
@@ -651,7 +699,7 @@ class TestNREL118OnlyEmissionsInversion:
                     "python3",
                     "-B",
                     "-m",
-                    "nrel118_to_gtopt",
+                    "nrel2gtopt",
                     "--week",
                     "1",
                     "--no-download",
@@ -665,11 +713,11 @@ class TestNREL118OnlyEmissionsInversion:
             )
             if result.returncode != 0 or not out.is_file():
                 pytest.skip(
-                    f"nrel118_to_gtopt fixture unavailable "
+                    f"nrel2gtopt fixture unavailable "
                     f"(cache miss, network disabled): {result.stderr[:200]}"
                 )
         except (FileNotFoundError, ModuleNotFoundError) as exc:
-            pytest.skip(f"nrel118_to_gtopt not installed: {exc}")
+            pytest.skip(f"nrel2gtopt not installed: {exc}")
         import json as _json
 
         return _json.loads(out.read_text())

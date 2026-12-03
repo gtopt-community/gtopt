@@ -7,6 +7,8 @@ add the market-independent costs (variable cost as modelled in gtopt,
 extra VOM, fixed O&M = % of capex); run the pre-tax cash flow (EBITDA,
 depreciation, EBIT, NPV, IRR, payback, LCOE); compare with the planning
 view (gtopt's annuity and margin from ``gtopt_cost_recovery``).
+Optional layers (off by default): lifecycle costs (:func:`lifecycle`),
+the after-tax view (:func:`tax_config`) and debt (:func:`debt_config`).
 """
 
 from __future__ import annotations
@@ -19,7 +21,15 @@ from typing import Any
 from .capex_trajectory import capex_factor
 from .case_data import ProjectData, SystemData
 from .emissions import co2_tonnes, marginal_emission_factors, read_mef_csv
-from .finance import CashFlowResult, build_cash_flows, crf
+from .finance import (
+    CashFlowResult,
+    DebtConfig,
+    TaxConfig,
+    after_tax,
+    build_cash_flows,
+    crf,
+    levered,
+)
 from .storage_value import notes as storage_notes, valuation_modes
 from .fuel_trajectory import (
     IEA_WEO,
@@ -32,7 +42,7 @@ from .fuel_trajectory import (
     trajectory_config,
 )
 from .markets import Component, Components, EvalContext, MarketModel, get_market
-from .params import Params
+from .params import Params, deep_merge
 from .risk import RiskResult, measure, risk_config
 from .streams import StreamResult, evaluate_streams, stream_config
 
@@ -151,6 +161,17 @@ class EvalReport:
     #: (:mod:`.storage_value`)
     storages: list[dict[str, Any]] = field(default_factory=list)
 
+    @property
+    def analysis(self) -> str:
+        """What the headline figures are (pre-tax unless a layer is on)."""
+        base = "pre-tax (EBIT): no income tax, no tax shield"
+        extra = []
+        if any(p.cash.tax is not None for p in self.projects):
+            extra.append("after-tax view (finance.tax)")
+        if any(p.cash.debt is not None for p in self.projects):
+            extra.append("levered view (finance.debt)")
+        return base + ("; plus " + ", ".join(extra) if extra else "")
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "storages": self.storages,
@@ -160,7 +181,7 @@ class EvalReport:
             "notes": self.notes,
             "peak_demand_mw": self.peak_demand_mw,
             "scale": self.scale,
-            "analysis": "pre-tax (EBIT): no income tax, no tax shield",
+            "analysis": self.analysis,
             "projects": [p.to_dict() for p in self.projects],
             "sources": self.sources,
         }
@@ -204,13 +225,15 @@ def resolve_wacc(params: Params, proj: ProjectData, tech: str) -> float:
     return float(params.finance.get("wacc", 0.08))
 
 
-def resolve_capex(params: Params, proj: ProjectData, life: int) -> float:
-    """Overnight capex [$] of the NEW capacity.
+def capex_parts(params: Params, proj: ProjectData, life: int) -> tuple[float, float]:
+    """Overnight capex [$] of the NEW capacity as (energy, power) parts.
 
     Per-unit cost: project override ``overnight_capcost`` [$/MW or $/MWh]
     (``power_overnight_capcost`` for a battery's MW), else the element's
     ``overnight_capcost``, else its ``annual_capcost`` / CRF(planning
-    rate, life).
+    rate, life).  A battery's energy part is $/MWh × new MWh and its
+    power part $/MW × new MW; any other project has all of it in the
+    first part.
     """
     over = params.project(proj.name)
     rate = float(params.finance.get("wacc", 0.08))
@@ -228,10 +251,18 @@ def resolve_capex(params: Params, proj: ProjectData, life: int) -> float:
         tech = params.technology(proj.name, proj.kind, proj.elem_type)
         kw = _num(params.tech(tech).get("capex_usd_kw")) or 0.0
         kwh = _num(params.tech(tech).get("capex_usd_kwh")) or 0.0
-        return 1000.0 * (kw * proj.new_mw + kwh * proj.new_mwh)
+        if proj.kind == "Battery":
+            return 1000.0 * kwh * proj.new_mwh, 1000.0 * kw * proj.new_mw
+        return 1000.0 * (kw * proj.new_mw + kwh * proj.new_mwh), 0.0
     if proj.kind == "Battery":
-        return (unit or 0.0) * proj.new_mwh + (punit or 0.0) * proj.new_mw
-    return (unit or 0.0) * proj.new_mw
+        return (unit or 0.0) * proj.new_mwh, (punit or 0.0) * proj.new_mw
+    return (unit or 0.0) * proj.new_mw, 0.0
+
+
+def resolve_capex(params: Params, proj: ProjectData, life: int) -> float:
+    """Overnight capex [$] of the NEW capacity (:func:`capex_parts`)."""
+    energy, power = capex_parts(params, proj, life)
+    return energy + power
 
 
 def trajectory_factor(
@@ -385,6 +416,167 @@ def _costs(
     return out
 
 
+def merged(params: Params, name: str, tech: str, key: str) -> dict[str, Any]:
+    """``finance.<key>`` deep-merged with the technology's and the
+    project's ``<key>`` block (project wins)."""
+    out: dict[str, Any] = dict(params.finance.get(key) or {})
+    for over in (params.tech(tech).get(key), params.project(name).get(key)):
+        if isinstance(over, Mapping) and over:
+            out = deep_merge(out, over)
+    return out
+
+
+def tax_config(ctx: EvalContext, proj: ProjectData) -> TaxConfig | None:
+    """The project's income-tax settings; None when ``tax.enabled`` is off.
+
+    Tax life: ``tax.life`` → ``tax_life`` (project → technology →
+    finance) → the economic life.
+    """
+    params = ctx.params
+    tech = ctx.tech[proj.name]
+    cfg = merged(params, proj.name, tech, "tax")
+    if not cfg.get("enabled"):
+        return None
+    life = cfg.get("life")
+    if life is None:
+        life = params.value(proj.name, tech, "tax_life", None)
+    if life is None:
+        life = ctx.life[proj.name]
+    wacc = cfg.get("wacc_after_tax")
+    return TaxConfig(
+        rate=float(cfg.get("rate", 0.27)),
+        life=int(life),
+        method=str(cfg.get("depreciation", "straight_line")),
+        losses=str(cfg.get("losses", "carry_forward")),
+        loss_offset_limit=float(cfg.get("loss_offset_limit", 1.0)),
+        wacc=None if wacc is None else float(wacc),
+    )
+
+
+def debt_config(ctx: EvalContext, proj: ProjectData) -> DebtConfig | None:
+    """The project's debt settings; None when ``debt.enabled`` is off."""
+    cfg = merged(ctx.params, proj.name, ctx.tech[proj.name], "debt")
+    if not cfg.get("enabled"):
+        return None
+    dscr = cfg.get("target_dscr")
+    coe = cfg.get("cost_of_equity")
+    return DebtConfig(
+        share=float(cfg.get("share", 0.6)),
+        tenor=int(cfg.get("tenor", 15)),
+        rate=float(cfg.get("rate", 0.06)),
+        repayment=str(cfg.get("repayment", "annuity")),
+        target_dscr=None if dscr is None else float(dscr),
+        cost_of_equity=None if coe is None else float(coe),
+    )
+
+
+#: components that follow the faded capacity (``degradation``)
+DEGRADED_COMPONENTS = (
+    "energy",
+    "scarcity_excluded",
+    "variable",
+    "vom_extra",
+    "sufficiency",
+    "reserves",
+    "sscc",
+    "co2",
+    "green_tax",
+)
+
+AUGMENTATION_RULES = ("none", "top_up", "schedule")
+
+
+@dataclass
+class Lifecycle:
+    """Degradation and lifecycle investments of one project."""
+
+    #: usable capacity of each operating year / the built capacity
+    #: (None = no degradation)
+    capacity: list[float] | None = None
+    #: ``{item: {year: $}}`` (augmentation, overhaul, decommissioning)
+    investments: dict[str, dict[int, float]] = field(default_factory=dict)
+    components: tuple[str, ...] = DEGRADED_COMPONENTS
+
+
+def lifecycle(ctx: EvalContext, proj: ProjectData, capex: float) -> Lifecycle:
+    """Battery / plant degradation, augmentation, overhauls and
+    decommissioning (all off or zero by default).
+
+    * ``overhauls`` ``{year: fraction of capex}`` paid at the end of that
+      operating year (project → technology → finance, merged);
+    * ``decommissioning_pct_capex`` × capex paid in the last year;
+    * ``degradation`` (``enabled``): usable capacity
+      ``s_{y+1} = (s_y + a_y)(1 − fade_pct_year)``, ``s_1 = 1``; the
+      augmentation ``a_y`` added at the end of year ``y`` is
+      ``top_up_to − s`` when ``s`` would fall below ``top_up_threshold``
+      (``augmentation: top_up``) or the ``schedule`` ``{year: fraction}``
+      (``schedule``); it costs ``a × base × cost_factor`` with ``base``
+      the energy part of a battery's capex (MWh), the whole capex
+      otherwise.  The ``components`` (default
+      :data:`DEGRADED_COMPONENTS`) and the energy scale with ``s``.
+    """
+    params = ctx.params
+    tech = ctx.tech[proj.name]
+    life = ctx.life[proj.name]
+    out = Lifecycle()
+    for year, frac in merged(params, proj.name, tech, "overhauls").items():
+        if float(frac or 0.0):
+            y = int(year)
+            if not 1 <= y <= life:
+                raise ValueError(f"overhauls: year {y} outside 1..{life}")
+            sched = out.investments.setdefault("overhaul", {})
+            sched[y] = sched.get(y, 0.0) + float(frac) * capex
+    dec = float(params.value(proj.name, tech, "decommissioning_pct_capex", 0.0) or 0.0)
+    if dec and capex:
+        out.investments["decommissioning"] = {life: dec * capex}
+    deg = merged(params, proj.name, tech, "degradation")
+    if not deg.get("enabled"):
+        return out
+    rule = str(deg.get("augmentation", "none"))
+    if rule not in AUGMENTATION_RULES:
+        raise ValueError(
+            f"degradation.augmentation {rule!r}: expected one of"
+            f" {', '.join(AUGMENTATION_RULES)}"
+        )
+    fade = float(deg.get("fade_pct_year", 0.0))
+    threshold = float(deg.get("top_up_threshold", 0.8))
+    target = float(deg.get("top_up_to", 1.0))
+    plan = {int(k): float(v) for k, v in (deg.get("schedule") or {}).items()}
+    energy, power = capex_parts(params, proj, life)
+    share = energy / (energy + power) if energy + power > 0 else 1.0
+    base = capex * share * float(deg.get("cost_factor", 1.0))
+    cap: list[float] = []
+    s = 1.0
+    for y in range(1, life + 1):
+        cap.append(s)
+        s *= 1.0 - fade
+        add = 0.0
+        if y < life and rule == "top_up" and s < threshold - 1e-12:
+            add = target - s
+        elif y < life and rule == "schedule":
+            add = plan.get(y, 0.0)
+        if add > 0.0:
+            out.investments.setdefault("augmentation", {})[y] = add * base
+            s += add
+    out.capacity = cap
+    comps = deg.get("components")
+    if comps is not None:
+        out.components = tuple(str(c) for c in comps)
+    return out
+
+
+def _faded(value: Component, capacity: list[float]) -> list[float]:
+    return [_year(value, y) * s for y, s in enumerate(capacity, start=1)]
+
+
+def _year(value: Component, y: int) -> float:
+    if isinstance(value, (int, float)):
+        return float(value)
+    if not value:
+        return 0.0
+    return float(value[min(y - 1, len(value) - 1)])
+
+
 def _cash(
     ctx: EvalContext,
     proj: ProjectData,
@@ -393,15 +585,36 @@ def _cash(
     costs: Components,
 ) -> CashFlowResult:
     dep = ctx.params.finance.get("depreciation_life")
-    return build_cash_flows(
+    life = lifecycle(ctx, proj, capex)
+    base_energy = proj.energy_mwh() if proj.kind != "Line" else 0.0
+    energy: float | list[float] = base_energy
+    if life.capacity is not None:
+        cap = life.capacity
+        revenues = {
+            k: _faded(v, cap) if k in life.components else v
+            for k, v in revenues.items()
+        }
+        costs = {
+            k: _faded(v, cap) if k in life.components else v for k, v in costs.items()
+        }
+        energy = [base_energy * s for s in cap]
+    cash = build_cash_flows(
         capex=capex,
         life=ctx.life[proj.name],
         wacc=ctx.wacc[proj.name],
         revenues=revenues,
         costs=costs,
-        energy_mwh=proj.energy_mwh() if proj.kind != "Line" else 0.0,
+        energy_mwh=energy,
         depreciation_life=int(dep) if dep else None,
+        investments=life.investments or None,
     )
+    tax = tax_config(ctx, proj)
+    if tax is not None:
+        cash.tax = after_tax(cash, tax)
+    debt = debt_config(ctx, proj)
+    if debt is not None:
+        cash.debt = levered(cash, debt, tax)
+    return cash
 
 
 class FuelPath:
@@ -551,9 +764,13 @@ def _apply_fuel(
     revenues: Components,
     costs: Components,
     scen: str | None = None,
+    market: MarketModel | None = None,
 ) -> tuple[Components, Components]:
-    """Revenues and costs with the fuel trajectory of scenario ``scen``."""
+    """Revenues and costs with the fuel trajectory of scenario ``scen``
+    (``market``: re-prices its own CMg-valued components too)."""
     rv, cs = dict(revenues), dict(costs)
+    if market is not None:
+        rv = dict(market.fuel_adjust(fp.ctx, proj, rv, fp, scen))
     var = fp.variable(proj, scen)
     if var is not None:
         cs["variable"] = var
@@ -700,7 +917,7 @@ def _evaluate_one(
     capex = ctx.capex[proj.name]
     revenues = market.revenues(ctx, proj)
     if ctx.fuel is not None:
-        revenues, costs = _apply_fuel(ctx.fuel, proj, revenues, costs)
+        revenues, costs = _apply_fuel(ctx.fuel, proj, revenues, costs, market=market)
     cash = _cash(ctx, proj, capex, revenues, costs)
     rec = proj.planning
     avoided, own = (0.0, 0.0)
@@ -740,7 +957,9 @@ def _evaluate_one(
         fp = ctx.fuel
         base_rv = market.revenues(ctx, proj)
         ev.sensitivity["npv_vs_fuel_scenario"] = {
-            sc: _cash(ctx, proj, capex, *_apply_fuel(fp, proj, base_rv, costs, sc)).npv
+            sc: _cash(
+                ctx, proj, capex, *_apply_fuel(fp, proj, base_rv, costs, sc, market)
+            ).npv
             for sc in scenarios(fp.table)
         }
     scfg = stream_config(params.finance, params.project(proj.name))
@@ -819,7 +1038,7 @@ def _risk(
         rv = market.revenues(ctx, view)
         cs = _costs(ctx, market, view, capex)
         if ctx.fuel is not None:
-            rv, cs = _apply_fuel(ctx.fuel, view, rv, cs)
+            rv, cs = _apply_fuel(ctx.fuel, view, rv, cs, market=market)
         cash = _cash(ctx, view, capex, rv, cs)
         npvs[sc] = cash.npv
         irrs[sc] = cash.irr

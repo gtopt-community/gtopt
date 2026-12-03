@@ -24,6 +24,7 @@ from gtopt_reduce_network._busmap import (
     save_busmap,
     save_linemap,
     save_reducer_config,
+    save_state_map,
 )
 from gtopt_reduce_network._cascade_run import cascade_run
 from gtopt_reduce_network._io import load_case, save_case
@@ -451,6 +452,9 @@ def _cmd_reduce(args: argparse.Namespace) -> None:
     save_case(result.case, out_path)
     save_busmap(result.busmap, base.with_name(base.name + ".busmap.csv"))
     save_linemap(result.linemap, base.with_name(base.name + ".linemap.csv"))
+    # Cascade state map: a reduced level's cuts onto the full network
+    # (`transition.inherit_cuts_state_map_file`).
+    save_state_map(result.linemap, base.with_name(base.name + ".state_map.csv"))
     save_aggregator(result.aggregator, base.with_name(base.name + ".aggregator.csv"))
     save_reducer_config(
         config.as_dict(), base.with_name(base.name + ".reducer_config.json")

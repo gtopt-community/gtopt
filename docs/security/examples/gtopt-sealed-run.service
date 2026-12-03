@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
+#
+# Example unit: one gtopt study run from a sealed install
+# (docs/security/sealed-install.md, "Running it: systemd").
+#
+# Layout assumed (adapt the paths, keep the directives):
+#   /opt/gtopt          static gtopt (GTOPT_STATIC_BUILD=ON), root-owned, RO
+#   /opt/gtopt-python   sealed Python tools (gtopt-sealed-install), root-owned
+#   /etc/gtopt          release_keys.d/ (trust dir), policy, root-owned 0755
+#   /srv/gtopt/runs/<case>  the staged case; its output/ is written here
+#                           (the only writable path)
+#
+# Install: copy to /etc/systemd/system/, `systemctl daemon-reload`, then
+# `systemctl start gtopt-sealed-run@<case>.service`.  Check the hardening
+# score with `systemd-analyze security gtopt-sealed-run@x.service`.
+
+[Unit]
+Description=gtopt sealed study run (%i)
+Documentation=file:///opt/gtopt/share/doc/gtopt/security/sealed-install.md
+After=local-fs.target
+# Refuse to start when the installs are not where the manifests say.
+AssertPathExists=/opt/gtopt/share/gtopt/install-manifest.json
+AssertPathExists=/opt/gtopt-python/share/gtopt-python/sealed-manifest.json
+
+[Service]
+Type=exec
+User=gtopt
+Group=gtopt
+# Verify both installs before every run: a modified file stops the unit.
+# (Each launcher also re-checks its own tree at start; run_gtopt
+# --verify-binary re-hashes gtopt against its install manifest.)
+ExecStartPre=/opt/gtopt-python/bin/gtopt-verify-install --require-signature
+ExecStart=/opt/gtopt-python/bin/run_gtopt --verify-binary --no-tui /srv/gtopt/runs/%i
+
+# --- environment: nothing inherited, loader injection removed ---
+# A sealed gtopt loads plugins only from /opt/gtopt/lib/gtopt/plugins
+# (fixed: next to its binary), each verified against the signed install
+# manifest; $GTOPT_PLUGIN_DIR is removed (it would be ignored anyway).
+# GTOPT_SEALED_REQUIRE_SIGNATURE=1: an unsigned or untrusted manifest
+# refuses every plugin.
+Environment=GTOPT_VERIFY_BINARY=1
+Environment=GTOPT_BIN=/opt/gtopt/bin/gtopt
+Environment=GTOPT_SEALED_REQUIRE_SIGNATURE=1
+UnsetEnvironment=LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH GTOPT_PLUGIN_DIR PYTHONPATH PYTHONHOME PYTHONSTARTUP
+UMask=0027
+
+# --- file system: everything read-only except the run directory ---
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/srv/gtopt/runs
+ReadOnlyPaths=/etc/gtopt
+# Only the sealed trees and the system interpreter may be executed.
+NoExecPaths=/
+ExecPaths=/opt/gtopt /opt/gtopt-python /usr/bin/python3.12 /usr/lib /usr/lib64 /lib /lib64
+InaccessiblePaths=-/dev/shm
+
+# --- privileges and kernel surface ---
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# W^X: no writable+executable memory (the solvers and CPython need none).
+MemoryDenyWriteExecute=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+# A study run needs no network.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @mount memfd_create
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

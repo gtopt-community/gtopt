@@ -16,6 +16,7 @@
 #include <expected>
 #include <filesystem>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -36,15 +37,30 @@ namespace gtopt
  * Configures the CSV reader to use typed columns for Scenario, Stage and
  * Block UIDs.  Returns an error string on failure.
  */
-[[nodiscard]] auto csv_read_table(const std::filesystem::path& fpath)
+///
+/// @p max_decompressed_bytes (opt-in, `resource_limits.max_input_file_size`)
+/// caps what a `.csv.gz` / `.csv.zst` variant may expand to, so a small
+/// compressed file cannot bypass the input size limit (decompression bomb).
+[[nodiscard]] auto csv_read_table(
+    const std::filesystem::path& fpath,
+    std::string_view record_role = {},
+    std::optional<std::uint64_t> max_decompressed_bytes = std::nullopt)
     -> std::expected<ArrowTable, std::string>;
 
 /**
  * @brief Read an Arrow table from a Parquet file.
  *
- * Returns an error string on failure.
+ * Returns an error string on failure.  A non-empty @p record_role
+ * records the file actually opened (incl. its .gz / .zst variant) in the
+ * run manifest (see run_manifest.hpp).
  */
-[[nodiscard]] auto parquet_read_table(const std::filesystem::path& fpath)
+///
+/// @p max_decompressed_bytes caps the in-memory expansion of a
+/// `.parquet.gz` / `.parquet.zst` variant (see csv_read_table).
+[[nodiscard]] auto parquet_read_table(
+    const std::filesystem::path& fpath,
+    std::string_view record_role = {},
+    std::optional<std::uint64_t> max_decompressed_bytes = std::nullopt)
     -> std::expected<ArrowTable, std::string>;
 
 /**
@@ -86,7 +102,13 @@ namespace gtopt
  * @param cname     Class name (used as sub-directory when '@' is absent).
  * @param fname     Field name, possibly containing an '@' separator.
  * @return          Resolved path (without file extension).
+ * @throws std::runtime_error when unsafe_table_ref() refuses the reference.
  */
+/// Why the table reference (@p cname, @p fname) would leave the input
+/// directory (an absolute or `..` class / field part), or `std::nullopt`.
+[[nodiscard]] std::optional<std::string> unsafe_table_ref(
+    std::string_view cname, std::string_view fname);
+
 [[nodiscard]] std::filesystem::path build_table_path(std::string_view input_dir,
                                                      std::string_view cname,
                                                      std::string_view fname);
@@ -99,8 +121,10 @@ namespace gtopt
  * @param format  Preferred format: @c "parquet" or anything else (CSV).
  * @return        Loaded table or an error description.
  */
-[[nodiscard]] auto try_read_table(const std::filesystem::path& fpath,
-                                  std::string_view format)
+[[nodiscard]] auto try_read_table(
+    const std::filesystem::path& fpath,
+    std::string_view format,
+    std::optional<std::uint64_t> max_decompressed_bytes = std::nullopt)
     -> std::expected<ArrowTable, std::string>;
 
 /// True when the index builder for these UID axes provides a long-direct

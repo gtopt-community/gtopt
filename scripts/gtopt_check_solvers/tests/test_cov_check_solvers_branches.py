@@ -14,6 +14,7 @@ import pytest
 from gtopt_check_solvers import _solver_tests
 from gtopt_check_solvers import gtopt_check_solvers as cli
 from gtopt_check_solvers._solver_tests import (
+    SolverListing,
     SolverTestReport,
     SolverTestResult,
     _parse_cpp_check_output,
@@ -136,7 +137,9 @@ def test_print_test_result_variants(out: _Out) -> None:
 def _fake_bin(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     seen: dict[str, Any] = {}
     monkeypatch.setattr(cli, "find_gtopt_binary", lambda: "/bin/gtopt")
-    monkeypatch.setattr(cli, "list_available_solvers", lambda _b: ["clp"])
+    monkeypatch.setattr(
+        cli, "probe_available_solvers", lambda _b: SolverListing(solvers=["clp"])
+    )
 
     def _check(gtopt_bin: str, solvers: list[str], **kw: Any) -> int:
         seen.update(bin=gtopt_bin, solvers=solvers, **kw)
@@ -170,7 +173,7 @@ def test_main_no_solvers(
     fake_bin: dict[str, Any],  # pylint: disable=unused-argument
     out: _Out,
 ) -> None:
-    monkeypatch.setattr(cli, "list_available_solvers", lambda _b: [])
+    monkeypatch.setattr(cli, "probe_available_solvers", lambda _b: SolverListing())
     assert cli.main([]) == 1
     assert "No solvers to test" in out.text
 
@@ -186,6 +189,72 @@ def test_main_unknown_solver_requested(
     fake_bin: dict[str, Any],  # pylint: disable=unused-argument
     out: _Out,
 ) -> None:
-    monkeypatch.setattr(cli, "list_available_solvers", lambda _b: [])
+    monkeypatch.setattr(cli, "probe_available_solvers", lambda _b: SolverListing())
     assert cli.main(["--solver", "nope"]) == 1
     assert "available: none" in out.text
+
+
+def test_main_missing_solver_relists_and_explains(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_bin: dict[str, Any],
+    out: _Out,
+) -> None:
+    """A solver missing from the list is re-listed once, then explained."""
+    calls: list[str] = []
+    listings = [
+        SolverListing(
+            solvers=["clp"],
+            problems=["Solver 'highs' removed: failed subprocess validation (x)"],
+        ),
+        SolverListing(solvers=["clp", "highs"]),
+    ]
+
+    def _probe(gtopt_bin: str) -> SolverListing:
+        calls.append(gtopt_bin)
+        return listings[len(calls) - 1]
+
+    monkeypatch.setattr(cli, "probe_available_solvers", _probe)
+    assert cli.main(["--solver", "highs"]) == 0
+    assert len(calls) == 2  # listed once more
+    assert fake_bin["solvers"] == ["highs"]
+    assert "not available" not in out.text
+
+
+def test_main_missing_solver_reports_reason(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_bin: dict[str, Any],  # pylint: disable=unused-argument
+    out: _Out,
+) -> None:
+    reason = "Solver 'highs' removed: failed subprocess validation (probe x)"
+    monkeypatch.setattr(
+        cli,
+        "probe_available_solvers",
+        lambda _b: SolverListing(solvers=["clp"], problems=[reason]),
+    )
+    assert cli.main(["--solver", "highs"]) == 1
+    assert "solver 'highs' not available" in out.text
+    assert "failed subprocess validation (probe x)" in out.text
+
+
+def test_main_list_prints_problems(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_bin: dict[str, Any],  # pylint: disable=unused-argument
+    out: _Out,
+) -> None:
+    monkeypatch.setattr(
+        cli,
+        "probe_available_solvers",
+        lambda _b: SolverListing(solvers=["clp"], problems=["plugin x refused"]),
+    )
+    assert cli.main(["--list"]) == 0
+    assert "Why solvers may be missing" in out.text
+    assert "plugin x refused" in out.text
+
+
+def test_relist_keeps_first_problems(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        cli, "probe_available_solvers", lambda _b: SolverListing(problems=["b"])
+    )
+    first = SolverListing(problems=["a", "b"])
+    got = cli._relist("/bin/gtopt", first)  # pylint: disable=protected-access
+    assert got.problems == ["b", "(first listing) a"]

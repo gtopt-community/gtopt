@@ -27,9 +27,11 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
-from gtopt_shared import safe_xml
+from gtopt_shared import safe_archive, safe_xml
 
 from .entities import (
+    CEN_XML_NAME,
+    SourceNames,
     PUMPED_STORAGE_BATTERY_SUFFIX,
     BatterySpec,
     BoundaryCutSpec,
@@ -93,10 +95,27 @@ from ._lng_inflexible import (
     tank_terminal_value,
     zero_empty_tank_generators,
 )
+from ._reserve_structure import (
+    AUX_BATTERY_MODES,
+    ConstraintTerm,
+    aux_mixed_constraints,
+    aux_only_constraints,
+    constraint_terms,
+    detect_aux_batteries,
+    reserve_structure_names,
+)
+from ._rhs_period import RHS_PERIOD_RESOLUTION_MODES, RhsPeriodResolver
 from .plexos_csv import DEFAULT_PERIODS, read_long, read_long_stepped, read_wide
 from .plexos_loader import PlexosBundle
 from .plexos_model import pattern_is_hour_only, timeslice_matcher
-from .plexos_xml import PlexosDataRow, PlexosDb, PlexosObject, load_xml
+from .plexos_xml import (
+    ROW_RESOLUTION_MODES,
+    PlexosDataRow,
+    PlexosDb,
+    PlexosObject,
+    load_xml,
+)
+from .uc_families import uc_family
 
 
 logger = logging.getLogger(__name__)
@@ -141,10 +160,36 @@ _SENSE_ZERO_LEGACY = ">="
 #: 365 · 24 in ``basic_types.hpp``).
 HOURS_PER_YEAR = 8760.0
 
-# Reservoirs whose drain (spill) variable is disabled (``spillway_capacity =
-# 0``) so water leaves only through turbines.  Reserved for ELTORO — the head
-# of the Laja cascade, which PLEXOS forces to refill and never spills.
-_NEVER_DRAIN_RESERVOIRS = frozenset({"ELTORO"})
+#: ``--plexos-hard-flow-penalty`` modes.  PLEXOS reads a Waterway
+#: ``Max Flow Penalty`` of -1 as "no penalty: the Max Flow limit is HARD".
+#: ``hard`` (default) honours it: a ``Vert_<reservoir>`` spillway with
+#: penalty -1 and a finite ``Max Flow`` caps the reservoir's spill at that
+#: Max Flow (0 ⇒ no spill at all, ``never_drain``) and a collapsed or
+#: emitted spill arc is capped likewise.  ``legacy`` ignores the -1 (spill
+#: free and unbounded, the historical behaviour).
+HARD_FLOW_PENALTY_MODES: tuple[str, ...] = ("hard", "legacy")
+
+
+def _hard_max_flow(db: PlexosDb, waterway_oid: int) -> float | None:
+    """The HARD ``Max Flow`` of a waterway, or ``None`` when not hard.
+
+    Hard = ``Max Flow Penalty`` < 0 (the PLEXOS -1 "no penalty" value) and
+    a finite ``Max Flow`` (unset or the 1e+30 sentinel = unbounded).
+    """
+    pen = db.static_property("Waterway", waterway_oid, "Max Flow Penalty")
+    if float(pen) >= 0.0:
+        return None
+    # Unset Max Flow = the PLEXOS default 1e+30 (unbounded): not hard.
+    raw = db.static_property(
+        "Waterway",
+        waterway_oid,
+        "Max Flow",
+        default=math.inf,
+        keep_sentinel=True,
+    )
+    if abs(float(raw)) >= 1.0e20:
+        return None
+    return max(float(raw), 0.0)
 
 
 # Coefficient kinds that map 1:1 to a single gtopt LP variable.
@@ -837,6 +882,30 @@ def extract_bundle_spec(bundle: PlexosBundle) -> BundleSpec:
         day_beginning=day_beginning,
         bundle_name=name,
         n_days=bundle.n_days,
+        sources=bundle_source_names(bundle),
+    )
+
+
+def bundle_source_names(bundle: PlexosBundle) -> SourceNames:
+    """The real input file names of ``bundle`` (see :class:`SourceNames`)."""
+    xml = str(getattr(bundle, "xml_name", "") or CEN_XML_NAME)
+    materialised = getattr(bundle, "materialised_model", None) is not None
+    if xml == CEN_XML_NAME and not materialised:
+        return SourceNames()
+    by_obj = getattr(bundle, "model_object_data_files", None) or {}
+    rows = tuple(
+        (cls, name, tuple(files))
+        for cls, objs in sorted(by_obj.items())
+        for name, files in sorted(objs.items())
+    )
+    csvs: frozenset[str] | None = None
+    if not materialised:
+        try:
+            csvs = frozenset(p.name for p in bundle.csv_paths())
+        except (AttributeError, OSError):
+            csvs = None
+    return SourceNames(
+        xml=xml, materialised=materialised, bundle_csvs=csvs, object_data_files=rows
     )
 
 
@@ -3152,9 +3221,10 @@ def extract_lines(
             # ``--lift-line-caps`` list (the shipped default included) are NOT
             # pinned here: they are the curated corridors PLEXOS runs above
             # rating and fall through to the lift branch below.  Hard-capping
-            # them (as before) created false negative LMPs — e.g. the 62 MW
-            # ``S-Km6100->Salar110`` that PLEXOS runs at up to 95 MW drove
-            # Salar110 to −113…−891 $/MWh in every CEN PCP case.  A
+            # them (as before) created false negative LMPs — e.g. a hard
+            # cap on the 62 MW ``S-Km6100->Salar110`` transformer, which
+            # PLEXOS runs at up to 95 MW, produced strongly negative prices
+            # at the downstream bus.  A
             # radial pocket PLEXOS itself ran above rating may turn the LP
             # infeasible — surfaced, not silently re-lifted.
             enforce_limits = 2
@@ -3861,7 +3931,60 @@ def extract_demands(db: PlexosDb, bundle: PlexosBundle) -> tuple[DemandSpec, ...
     return tuple(out_fallback)
 
 
-def extract_batteries(db: PlexosDb, bundle: PlexosBundle) -> tuple[BatterySpec, ...]:
+#: ``static_property`` default marking an unset ``Simultaneous Charge and
+#: Discharge`` (PLEXOS booleans are -1 / 0).
+_SIMULTANEOUS_UNSET = -99.0
+
+#: ``--bess-simultaneous-mode`` choices: how a PLEXOS Battery with
+#: ``Simultaneous Charge and Discharge = 0`` (no simultaneity) is
+#: converted.  ``ignore`` (default) keeps the historical behaviour: the
+#: property is not mapped and the LP battery may charge and discharge in
+#: the same block.
+BESS_SIMULTANEOUS_MODES = ("ignore", "commitment", "envelope")
+DEFAULT_BESS_SIMULTANEOUS_MODE = "ignore"
+
+
+def apply_bess_simultaneous_mode(
+    batteries: tuple[BatterySpec, ...], mode: str
+) -> tuple[BatterySpec, ...]:
+    """Tag the batteries PLEXOS forbids to charge and discharge at once.
+
+    ``commitment``: the writer emits ``Battery.commitment`` +
+    ``exclusive_charge_discharge`` (exact, 2 binaries per block).
+    ``envelope``: the writer turns on the global
+    ``model_options.battery_energy_envelope`` (LP facets).  Batteries out
+    of service all horizon are left alone (no power, nothing to exclude).
+    """
+    if mode not in BESS_SIMULTANEOUS_MODES:
+        raise ValueError(f"unknown bess_simultaneous_mode {mode!r}")
+    if mode == "ignore":
+        return batteries
+    tagged = [
+        b.name
+        for b in batteries
+        if b.simultaneous_allowed is False and not b.out_of_service
+    ]
+    if tagged:
+        logger.info(
+            "batteries: %d with 'Simultaneous Charge and Discharge' = No "
+            "mapped to %s (--bess-simultaneous-mode): %s",
+            len(tagged),
+            mode,
+            ", ".join(tagged),
+        )
+    names = set(tagged)
+    return tuple(
+        dataclasses.replace(b, exclusive_mode=mode) if b.name in names else b
+        for b in batteries
+    )
+
+
+def extract_batteries(
+    db: PlexosDb,
+    bundle: PlexosBundle,
+    *,
+    aux_names: frozenset[str] | None = None,
+) -> tuple[BatterySpec, ...]:
     """One :class:`BatterySpec` per Battery object attached to a Node.
 
     Initial SOC comes from ``BESS_IniValue.csv`` (long format, no BAND
@@ -3937,9 +4060,26 @@ def extract_batteries(db: PlexosDb, bundle: PlexosBundle) -> tuple[BatterySpec, 
         # produce spurious free generation that distorts the LP
         # objective.  Drop them entirely; if a
         # future bundle needs them, re-enable via a CLI flag.
-        if batt.name.endswith("_AUX"):
+        #
+        # ``aux_names`` (``--plexos-aux-batteries drop``): the PLEXOS
+        # auxiliary batteries detected by structure (category / signature,
+        # :func:`._reserve_structure.detect_aux_batteries`), never by name.
+        # ``None`` keeps the old ``*_AUX`` name filter
+        # (``--plexos-aux-batteries keep``).
+        if aux_names is None:
+            if batt.name.endswith("_AUX"):
+                skipped_aux += 1
+                continue
+        elif batt.name in aux_names:
             skipped_aux += 1
             continue
+        elif batt.name.endswith("_AUX"):
+            logger.warning(
+                "Battery '%s' is named like a PLEXOS auxiliary battery but has "
+                "neither the auxiliary category nor its signature: kept as a "
+                "real battery",
+                batt.name,
+            )
         # pull SOC bounds + power rating from t_data. CEN PCP only
         # ships symmetric Max Power, so charge/discharge limits share
         # the value (DESIGN.md §9 resolved: 2026-04-22 bundle has no
@@ -4008,6 +4148,26 @@ def extract_batteries(db: PlexosDb, bundle: PlexosBundle) -> tuple[BatterySpec, 
             or 100.0
         )
         emax_mwh = (max_soc_pct / 100.0) * capacity if capacity > 0.0 else 0.0
+        # A dated ``Capacity`` row covering only part of the horizon (e.g. a
+        # maintenance de-rating) -> hourly usable-capacity schedule
+        # (``--plexos-row-resolution plexos``; ``()`` when constant).
+        n_bat_hours = int(getattr(bundle, "n_days", 0) or 0) * 24
+        cap_profile = db.static_property_profile(
+            "Battery", batt.object_id, "Capacity", n_bat_hours
+        )
+        bat_emax_profile: tuple[float, ...] = ()
+        if cap_profile:
+            bat_emax_profile = tuple(
+                (max_soc_pct / 100.0) * max(c, 0.0) for c in cap_profile
+            )
+            emax_mwh = max(bat_emax_profile)
+            logger.info(
+                "Battery '%s': dated Capacity rows in the horizon -> hourly emax "
+                "schedule %g..%g MWh",
+                batt.name,
+                min(bat_emax_profile),
+                emax_mwh,
+            )
         # Min Charge / Discharge Level (MW): minimum dispatch power
         # when the battery is actively charging / discharging.  Only 2
         # batteries carry these in CEN PCP.
@@ -4023,6 +4183,38 @@ def extract_batteries(db: PlexosDb, bundle: PlexosBundle) -> tuple[BatterySpec, 
         # N·capacity per day, not a cost).  0.0 ⇒ no limit emitted.
         max_cycles_day = (
             db.static_property("Battery", batt.object_id, "Max Cycles Day") or 0.0
+        )
+        # A dated in-horizon ``Max Cycles Day`` override (e.g. raised from
+        # day 2): gtopt's ``max_cycles_day`` is one scalar, so take the
+        # largest daily value -- never cut dispatch PLEXOS allows -- and
+        # say so.
+        cycles_profile = db.static_property_profile(
+            "Battery", batt.object_id, "Max Cycles Day", n_bat_hours
+        )
+        if cycles_profile:
+            per_day = [
+                max(cycles_profile[i : i + 24])
+                for i in range(0, len(cycles_profile), 24)
+            ]
+            logger.warning(
+                "Battery '%s': Max Cycles Day varies over the horizon (per day "
+                "%s); gtopt max_cycles_day is a scalar -> using the largest, %g",
+                batt.name,
+                ", ".join(f"{v:g}" for v in per_day),
+                max(per_day),
+            )
+            max_cycles_day = max(per_day)
+        # PLEXOS ``Simultaneous Charge and Discharge`` (boolean: -1 = yes,
+        # 0 = no).  CEN PCP: 0 on the 41 real batteries (exclusive), -1
+        # on the ``*_AUX`` buffers (dropped below).  Unset => ``None``.
+        simultaneous = db.static_property(
+            "Battery",
+            batt.object_id,
+            "Simultaneous Charge and Discharge",
+            default=_SIMULTANEOUS_UNSET,
+        )
+        simultaneous_allowed = (
+            None if simultaneous == _SIMULTANEOUS_UNSET else simultaneous != 0.0
         )
         # PLEXOS ``Self Discharge Rate`` [% of stored energy lost per hour,
         # default 0].  gtopt's loss is linear in time
@@ -4105,6 +4297,7 @@ def extract_batteries(db: PlexosDb, bundle: PlexosBundle) -> tuple[BatterySpec, 
                 pmax_charge=max_charge,
                 pmax_discharge=max_power,
                 power_profile=battery_power_profile,
+                emax_profile=bat_emax_profile,
                 out_of_service=out_of_service,
                 pmin_charge=pmin_charge,
                 pmin_discharge=pmin_discharge,
@@ -4118,6 +4311,7 @@ def extract_batteries(db: PlexosDb, bundle: PlexosBundle) -> tuple[BatterySpec, 
                 # writer emits the PLEXOS default 0).
                 annual_standing_loss=0.0 if is_pumped else self_discharge_annual,
                 storage_type="pumped_hydro" if is_pumped else "",
+                simultaneous_allowed=simultaneous_allowed,
             )
         )
     if skipped_aux:
@@ -4135,8 +4329,20 @@ def extract_reservoirs(
     bundle: PlexosBundle,
     *,
     skip_storages: frozenset[str] = frozenset(),
+    hard_flow_penalty: str = HARD_FLOW_PENALTY_MODES[0],
+    never_drain_reservoirs: frozenset[str] = frozenset(),
+    zero_values: str = "explicit",
 ) -> tuple[ReservoirSpec, ...]:
     """One :class:`ReservoirSpec` per PLEXOS Storage object.
+
+    ``hard_flow_penalty`` (:data:`HARD_FLOW_PENALTY_MODES`): under ``hard``
+    a ``Vert_<name>`` spillway with ``Max Flow Penalty`` -1 and a finite
+    ``Max Flow`` caps the reservoir's spill (``spillway_capacity``; 0 ⇒
+    ``never_drain``).  ``never_drain_reservoirs`` disables the spill of the
+    named reservoirs outright (``--plexos-never-drain``).
+    ``zero_values="explicit"`` takes an explicit 0 ``Hydro_InitialVolume``
+    value as data; ``legacy`` reads it as absent and falls back to the
+    static ``Initial Volume``.
 
     ``skip_storages`` names Storage objects handled by another model (the
     inflexible-LNG tanks of :mod:`._lng_inflexible`, the hydro-emulated
@@ -4237,6 +4443,9 @@ def extract_reservoirs(
     # PLEXOS ``-1`` deactivated-feature sentinel are excluded.  Keyed by the
     # source reservoir name (the part after the ``Vert_`` prefix).
     vert_spill_penalty: dict[str, float] = {}
+    # ``Vert_<src>`` spillways whose Max Flow is HARD (penalty -1, finite
+    # Max Flow) — the reservoir's spill capacity.  Only under ``hard``.
+    vert_hard_cap: dict[str, float] = {}
     for _w in db.objects_of_class("Waterway"):
         if not _w.name.startswith("Vert_"):
             continue
@@ -4246,6 +4455,10 @@ def extract_reservoirs(
         _pen = db.static_property("Waterway", _w.object_id, "Max Flow Penalty")
         if _pen is not None and float(_pen) > 0.0:
             vert_spill_penalty[_src] = float(_pen)
+        if hard_flow_penalty == "hard":
+            _cap = _hard_max_flow(db, _w.object_id)
+            if _cap is not None:
+                vert_hard_cap[_src] = _cap
 
     out: list[ReservoirSpec] = []
     skipped_lng = 0
@@ -4298,9 +4511,13 @@ def extract_reservoirs(
         eini = eini_series[0] if eini_series else 0.0
         if emax == 0.0:
             emax = static_emax
-        if eini == 0.0 and bess_ini_csv.get(name):
+        # ``explicit``: a Hydro_InitialVolume value of 0 is data (an empty
+        # reservoir); only an ABSENT column falls back.  ``legacy`` read any
+        # 0 as absent.
+        eini_absent = not eini_series if zero_values == "explicit" else eini == 0.0
+        if eini_absent and bess_ini_csv.get(name):
             eini = bess_ini_csv[name][0]
-        elif eini == 0.0:
+        elif eini_absent:
             eini = db.static_property("Storage", storage.object_id, "Initial Volume")
         # ── Build per-block emin/emax profile ─────────────────────────
         # PLEXOS ``Hydro_*Volume.csv`` ships a TRUE per-period operational
@@ -4479,13 +4696,15 @@ def extract_reservoirs(
         )
         # ``never_drain`` disables the reservoir's drain (spill) variable
         # (writer sets ``spillway_capacity = 0``) so water can leave ONLY
-        # through turbines, never spilled.  Reserved for ELTORO — the head
-        # of the Laja cascade, which PLEXOS forces to refill to ``efin``
-        # and never spills; without this guard a global spill mode
-        # (``GTOPT_RESERVOIR_SPILL``) or an added ``Vert_*`` waterway would
-        # give it a free spill escape.  NOT a hard-efin and unrelated to
-        # terminal pricing (efin stays soft, cost derived in C++).
-        never_drain = name in _NEVER_DRAIN_RESERVOIRS
+        # through turbines, never spilled.  Data-driven: a ``Vert_<name>``
+        # spillway with a HARD ``Max Flow`` of 0 (penalty -1) — PLEXOS
+        # cannot spill such a reservoir — or a name given in
+        # ``--plexos-never-drain``.  A hard positive Max Flow becomes the
+        # spill capacity.  NOT a hard-efin and unrelated to terminal
+        # pricing (efin stays soft, cost derived in C++).
+        hard_cap = vert_hard_cap.get(name)
+        never_drain = name in never_drain_reservoirs or hard_cap == 0.0
+        spill_cap = hard_cap if (hard_cap is not None and hard_cap > 0.0) else None
         # ── Pass-through PLEXOS Storage objects ─────────────────
         # CEN PCP "Storage" entries that are topology-only nodes
         # (bocatomas ``B_*``, ``Post_*``, run-of-river intakes,
@@ -4511,6 +4730,7 @@ def extract_reservoirs(
                 efin=efin,
                 water_value=water_value_gwh,
                 never_drain=never_drain,
+                spillway_capacity=spill_cap,
                 spill_penalty_per_mwh=spill_penalty,
                 spill_flow_penalty=vert_spill_penalty.get(name, 0.0),
                 emin_profile=emin_profile,
@@ -4604,6 +4824,7 @@ def extract_waterways(
     real_reservoir_names: frozenset[str] | None = None,
     reservoir_drain_enabled: bool = True,
     skip_storages: frozenset[str] = frozenset(),
+    hard_flow_penalty: str = HARD_FLOW_PENALTY_MODES[0],
 ) -> tuple[WaterwaySpec, ...]:
     """One :class:`WaterwaySpec` per PLEXOS Waterway object.
 
@@ -4832,6 +5053,15 @@ def extract_waterways(
                 drain_capacity = (
                     float(fmax_raw) if fmax_raw and fmax_raw > 0.0 else None
                 )
+                # Penalty -1 + finite Max Flow = HARD cap in PLEXOS (0 = no
+                # spill), not "free and unbounded".
+                _hard = (
+                    _hard_max_flow(db, ww.object_id)
+                    if hard_flow_penalty == "hard"
+                    else None
+                )
+                if _hard is not None:
+                    drain_capacity = _hard
                 drain_cost = float(fcost_raw) if fcost_raw and fcost_raw > 0.0 else None
                 # CLI overrides for the spillway cost — apply to the
                 # collapsed Junction.drain_cost (same effect as the
@@ -5032,6 +5262,11 @@ def extract_waterways(
         # can drive the upstream water value negative.  Drop it.
         fcost_raw = db.static_property("Waterway", ww.object_id, "Max Flow Penalty")
         fcost = fcost_raw if fcost_raw and fcost_raw > 0.0 else 0.0
+        # Penalty -1 with a finite Max Flow is a HARD limit (not "off"): a
+        # hard Max Flow of 0 closes the arc (``inactive`` below).
+        hard_fmax = (
+            _hard_max_flow(db, ww.object_id) if hard_flow_penalty == "hard" else None
+        )
         if fcost > 0.0 and fmax_is_unbounded:
             logger.debug(
                 "extract_waterways: %s Max Flow Penalty %g ignored (Max Flow "
@@ -5145,7 +5380,16 @@ def extract_waterways(
             and not (fmax and fmax > 0.0)
             and not fmax_is_unbounded  # 1e30-sentinel = uncapped, not zero
         )
-        if inactive:
+        if hard_fmax == 0.0 and not has_forced and not inactive:
+            inactive = True
+            fmin = 0.0
+            fmax = 0.0
+            logger.info(
+                "extract_waterways: closing %s — Max Flow 0 with Max Flow "
+                "Penalty -1 is a HARD zero limit in PLEXOS",
+                ww.name,
+            )
+        elif inactive:
             fmin = 0.0
             fmax = 0.0
             logger.info(
@@ -5681,7 +5925,7 @@ def _parse_res_requirement_csv(
                 series[hour - 1] = value
 
     if use_slices:
-        assert day_slices is not None
+        assert day_slices is not None  # noqa: S101 - invariant / type narrowing
         for name, table in by_slice.items():
             profile: list[float] = []
             for d in range(n_days):
@@ -6298,7 +6542,11 @@ def _cf_maxresp_series(
     rows).  Ramp data lives in ``Gen_MaxRampDay.csv`` / DB ``Max Ramp
     Up/Down`` properties — see ``extract_commitments``.
     """
-    path = bundle.root / "CFdata" / subdir / f"{prefix}_{gen_name}_{direction}.csv"
+    fname = f"{prefix}_{gen_name}_{direction}.csv"
+    if safe_archive.safe_member_name(fname) != fname:
+        logger.warning("CFdata: unsafe generator name %r skipped", gen_name)
+        return []
+    path = bundle.root / "CFdata" / subdir / fname
     if not path.is_file():
         return []
     vals: list[float] = []
@@ -6356,9 +6604,11 @@ def _uc_optimality(
 ) -> int | None:
     """PLEXOS ``Generator.Unit Commitment Optimality`` for the run Model.
 
-    Rows are tiered like ``Include in ST Schedule``: a row tagged with an
-    ACTIVE scenario wins over the untagged default; rows tagged only with
-    inactive scenarios are ignored; ties → lowest ``data_id``.  Returns the
+    Rows are resolved by :meth:`PlexosDb.resolve_rows` (a row tagged with
+    an ACTIVE Scenario wins over the base; rows tagged only with inactive
+    Scenarios are ignored; ``Data File`` / ``Variable`` tags never drop a
+    row; dated rows apply inside their window).  ``legacy`` keeps the old
+    tiering (any non-active tag read as an inactive Scenario).  Returns the
     enum (0 = Linear Relaxation, 1 = Rounded Relaxation, 2 = Integer
     Optimal) or ``None`` when unset / ``-1`` (Production default).
     """
@@ -6369,18 +6619,88 @@ def _uc_optimality(
     mid = db.system_membership_id("Generator", generator_oid)
     if prop_id is None or mid is None:
         return None
-    ranked: list[tuple[int, int, float]] = []
-    for row in db.data_for(mid, prop_id):
-        tags = db.tag_for_data.get(row.data_id, [])
-        if not tags:
-            ranked.append((1, row.data_id, row.value))
-        elif any(t in active_scen_ids for t in tags):
-            ranked.append((0, row.data_id, row.value))
-    if not ranked:
-        return None
-    _, _, raw = min(ranked, key=lambda k: (k[0], k[1]))
+    rows = db.data_for(mid, prop_id)
+    if db.row_resolution == "legacy":
+        ranked: list[tuple[int, int, float]] = []
+        for row in rows:
+            tags = db.tag_for_data.get(row.data_id, [])
+            if not tags:
+                ranked.append((1, row.data_id, row.value))
+            elif any(t in active_scen_ids for t in tags):
+                ranked.append((0, row.data_id, row.value))
+        if not ranked:
+            return None
+        _, _, raw = min(ranked, key=lambda k: (k[0], k[1]))
+    else:
+        res = db.resolve_rows(
+            rows,
+            when=db.horizon_start,
+            band=1,
+            active_scenarios=active_scen_ids,
+        )
+        if res.winner is None:
+            return None
+        raw = res.winner.value
     value = int(round(raw))
     return value if value in (0, 1, 2) else None
+
+
+def _apply_scenario_commit_rows(
+    db: PlexosDb,
+    generators: Sequence[GeneratorSpec],
+    commit_csv: dict[str, list[float]],
+    n_hours: int,
+) -> dict[str, list[float]]:
+    """Overlay active-Scenario static ``Generator.Commit`` rows on the CSV.
+
+    PLEXOS: a row tagged with a Scenario of the run Model replaces the base
+    row, here the ``Gen_Commit.csv`` Data File row, on the hours it applies
+    (its date window).  Only rows with no ``Data File`` / ``Variable`` tag
+    of their own override (theirs is a static value).  Hours not covered
+    keep the CSV value (``-1`` = free when the CSV has no row).  A no-op in
+    ``legacy`` mode or without a horizon start.
+    """
+    hs = db.horizon_start
+    if db.row_resolution == "legacy" or hs is None or n_hours <= 0:
+        return commit_csv
+    coll = db.collection_for("System", "Generator")
+    prop_id = (
+        db.property_by_name(coll.collection_id, "Commit") if coll is not None else None
+    )
+    if prop_id is None:
+        return commit_csv
+    out = commit_csv
+    for gen in generators:
+        mid = db.system_membership_id("Generator", gen.object_id)
+        rows = db.data_for(mid, prop_id) if mid is not None else []
+        if not any(db.row_tier(r) == 0 for r in rows):
+            continue
+        series = list(commit_csv.get(gen.name, ()))[:n_hours]
+        series += [series[-1] if series else -1.0] * (n_hours - len(series))
+        changed = 0
+        for h in range(n_hours):
+            res = db.resolve_rows(rows, when=hs + timedelta(hours=h), band=1)
+            win = res.winner
+            if (
+                win is not None
+                and db.row_tier(win) == 0
+                and not db.source_tags(win.data_id)
+                and series[h] != win.value
+            ):
+                series[h] = win.value
+                changed += 1
+        if changed:
+            if out is commit_csv:
+                out = dict(commit_csv)
+            out[gen.name] = series
+            logger.info(
+                "commitment %s: active-Scenario Commit row overrides "
+                "Gen_Commit.csv on %d/%d hour(s)",
+                gen.name,
+                changed,
+                n_hours,
+            )
+    return out
 
 
 def min_down_across_outages(
@@ -6516,6 +6836,12 @@ def extract_commitments(
         if bundle.has("Gen_Commit.csv")
         else {}
     )
+    # A static ``Commit`` row tagged with an ACTIVE Scenario overrides the
+    # ``Gen_Commit.csv`` Data File series where it applies (PLEXOS scenario
+    # semantics; ``--plexos-row-resolution plexos``).
+    gen_commit_csv = _apply_scenario_commit_rows(
+        db, generators, gen_commit_csv, int(bundle.n_days or 0) * 24
+    )
     # Scenario set of the run Model, to resolve scenario-tagged
     # ``Unit Commitment Optimality`` rows (CEN: ``SouthLinearUnits`` /
     # ``NorthLinearUnits`` … are NOT in ``PRGdia_Full_Definitivo``).
@@ -6636,14 +6962,21 @@ def extract_commitments(
             ("month", "Max Starts Month"),
             ("year", "Max Starts Year"),
         )
+        # The first populated scope (priority order) goes on the native
+        # ``Commitment.max_starts``; every OTHER populated scope is kept in
+        # ``extra_max_starts`` (the writer emits it as a start-count UC under
+        # ``--plexos-max-starts all``) — PLEXOS enforces Day AND Week.
         max_starts_count: int = 0
         starts_scope_value: str = ""
+        extra_max_starts: list[tuple[str, int]] = []
         for scope_key, prop_name in max_starts_props:
             raw = db.static_property("Generator", gen.object_id, prop_name)
             if raw and raw > 0.0:
-                max_starts_count = int(round(raw))
-                starts_scope_value = scope_key
-                break
+                if not starts_scope_value:
+                    max_starts_count = int(round(raw))
+                    starts_scope_value = scope_key
+                else:
+                    extra_max_starts.append((scope_key, int(round(raw))))
         # No-load cost: PLEXOS ``Heat Rate Base`` × fuel price. For
         # generators carrying ``Heat Rate Base = 0`` (the CEN PCP and
         # most simple PLEXOS exports), this stays zero and the LP
@@ -6695,31 +7028,26 @@ def extract_commitments(
             # the per-hour raw FL values are 3.9/4.0/4.8/4.9, but
             # block 34 averages several of these down).
             #
-            # A per-block clamp would need the block-aggregated
-            # profile (not available in this extractor — the writer
-            # does the aggregation).  Cleaner: drop ``cmt_pmin``
-            # entirely for any gen that has a Fixed-Load profile.
-            # Rationale: PLEXOS only respects MSL when Fixed Load
-            # isn't binding, but if Fixed Load is published at all,
-            # PLEXOS will let it win.  Setting ``cmt_pmin = 0`` here
-            # leaves the actual dispatch level under FixedLoad's
-            # control (still a hard equality) without making the
-            # commitment row trigger an artificial MSL infeasibility.
-            if gen_spec.fixed_load_profile and any(
-                v > 0.0 for v in gen_spec.fixed_load_profile
-            ):
-                cmt_pmin = 0.0
-            else:
-                # No Fixed Load — still defensively clamp ``cmt_pmin``
-                # to the smallest positive pmax in the raw profile so
-                # block-aggregation rounding can't push pmax[t] below
-                # cmt_pmin at a single block.
-                positive_pmax = [
-                    v for v in (gen_spec.pmax_profile or (gen_spec.pmax,)) if v > 0.0
-                ]
-                min_positive_pmax = min(positive_pmax, default=0.0)
-                if cmt_pmin > min_positive_pmax > 0.0:
-                    cmt_pmin = min_positive_pmax
+            # The clash is per block: PLEXOS still applies MSL in the
+            # periods where Fixed Load is NOT set (e.g. COCHRANE_1:
+            # FixedLoad only in hours 1-3, free dispatch with its MSL
+            # floor in hours 4-168).  So keep ``cmt_pmin`` here; the
+            # writer (``build_commitment_array``) zeroes the
+            # commitment floor only on the blocks where the
+            # block-aggregated Fixed Load is positive (it has the
+            # block layout this extractor lacks).  Dropping the MSL
+            # for the whole horizon -- the old rule -- let such a unit
+            # run below its stable minimum in every free block.
+            #
+            # Clamp ``cmt_pmin`` to the smallest positive pmax in the
+            # raw profile so block-aggregation rounding can't push
+            # pmax[t] below cmt_pmin at a single block.
+            positive_pmax = [
+                v for v in (gen_spec.pmax_profile or (gen_spec.pmax,)) if v > 0.0
+            ]
+            min_positive_pmax = min(positive_pmax, default=0.0)
+            if cmt_pmin > min_positive_pmax > 0.0:
+                cmt_pmin = min_positive_pmax
         # Per-period Min Stable Level profile (full horizon).  PLEXOS
         # ships Min Stable Level as a time series; the scalar ``cmt_pmin``
         # above (period-1 value) over-constrains units whose floor drops
@@ -6730,22 +7058,15 @@ def extract_commitments(
         # when it genuinely varies (constant series use the scalar).
         cmt_pmin_profile: tuple[float, ...] = ()
         if msl_series and len(set(msl_series)) > 1:
-            if (
-                gen_spec is not None
-                and gen_spec.fixed_load_profile
-                and any(v > 0.0 for v in gen_spec.fixed_load_profile)
-            ):
-                prof = [0.0] * len(msl_series)
-            else:
-                cap = 0.0
-                if gen_spec is not None:
-                    pos_pmax = [
-                        v
-                        for v in (gen_spec.pmax_profile or (gen_spec.pmax,))
-                        if v > 0.0
-                    ]
-                    cap = min(pos_pmax, default=0.0)
-                prof = [min(v, cap) if (0.0 < cap < v) else v for v in msl_series]
+            # (Fixed-Load blocks are zeroed later, per block, by the
+            # writer -- see the clamp comment above.)
+            cap = 0.0
+            if gen_spec is not None:
+                pos_pmax = [
+                    v for v in (gen_spec.pmax_profile or (gen_spec.pmax,)) if v > 0.0
+                ]
+                cap = min(pos_pmax, default=0.0)
+            prof = [min(v, cap) if (0.0 < cap < v) else v for v in msl_series]
             if len(set(prof)) > 1:
                 cmt_pmin_profile = tuple(prof)
         # PLEXOS ``Initial Generation`` (Gen_IniGeneration.csv) →
@@ -6999,6 +7320,7 @@ def extract_commitments(
                 commit_status_profile=commit_profile,
                 max_starts=max_starts_count,
                 starts_scope=starts_scope_value,
+                extra_max_starts=tuple(extra_max_starts),
                 uc_optimality=_uc_optimality(db, gen.object_id, active_scen_ids),
             )
         )
@@ -7577,6 +7899,8 @@ def _horizon_value(
     horizon_start: datetime | None,
     *,
     prefer_min: bool = False,
+    db: PlexosDb | None = None,
+    label: str = "",
 ) -> float | None:
     """Select the effective PLEXOS property value for ``horizon_start``.
 
@@ -7596,8 +7920,8 @@ def _horizon_value(
          0) and dated rows whose window covers it (priority 1).
       2. Among the highest priority present, keep the rows with the
          latest ``date_from`` (an open-ended ``date_from`` runs until a
-         later one supersedes it; same rule as the native reserve
-         builder), then pick
+         later one supersedes it; same rule as the native reserve builder),
+         then pick
          the value.  For RHS (``prefer_min=True``) take the minimum — the
          relaxed bound PLEXOS applies when a constraint is effectively
          disabled (e.g. a ``Σ status >= 1`` disjunction whose live RHS is 0,
@@ -7608,9 +7932,32 @@ def _horizon_value(
     Falls back to undated/base rows when ``horizon_start`` is unknown or no
     dated row is active, so unit tests without Horizon dates behave as
     before.
+
+    With ``db`` in ``--plexos-row-resolution plexos`` mode (the default)
+    the rows go through :meth:`PlexosDb.resolve_rows` instead: rows tagged
+    only with Scenarios outside the Model are dropped and an
+    active-Scenario row replaces the base before the date rule above; an
+    expired-window / base fallback is recorded (``label``) for the
+    end-of-run warning summary.  Without ``db`` (or ``legacy``) the
+    tag-blind rule above applies unchanged.
     """
     if not rows:
         return None
+    if db is not None and db.row_resolution != "legacy":
+        res = db.resolve_rows(rows, when=horizon_start, expired_fallback=True)
+        if res.fallback and label:
+            db.note_resolution(
+                "no row in force at the horizon start; expired / base row used",
+                label,
+            )
+        live = [r for r in res.candidates if abs(r.value) < 1.0e20]
+        if not live:
+            return None
+        if prefer_min:
+            return min(r.value for r in live)
+        if label and len({r.value for r in live}) > 1:
+            db.note_resolution("several live rows tie (lowest data_id taken)", label)
+        return live[0].value
 
     def _active_priority(row: Any) -> int | None:
         df, dt_ = row.date_from, row.date_to
@@ -7719,7 +8066,16 @@ def _index_coefficient_rows(
         parent_obj = objs.get(parent_oid)
         if parent_obj is None:
             continue
-        value = _horizon_value(rows, horizon_start)
+        constr_obj = objs.get(constr_oid)
+        value = _horizon_value(
+            rows,
+            horizon_start,
+            db=db,
+            label=(
+                f"{parent_obj.name}->"
+                f"{constr_obj.name if constr_obj else constr_oid} coefficient"
+            ),
+        )
         if value is None or value == 0.0:
             continue
         per_constr.setdefault(constr_oid, []).append((parent_obj.name, value))
@@ -7817,10 +8173,9 @@ def resolve_include_in_st(
         ]
 
     def _tier(r: PlexosDataRow) -> int:
-        tags = db.tag_for_data.get(r.data_id, [])
-        if not tags:
-            return 1
-        return 0 if any(t in active_scen_ids for t in tags) else 2
+        # ``plexos``: only Scenario tags tier a row (a Data File / Variable
+        # tag never makes it "inactive"); ``legacy``: every tag counts.
+        return db.row_tier(r, active_scen_ids)
 
     best = min(
         (r for r in rows if _tier(r) < 2),
@@ -8617,11 +8972,13 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
     plexos_legacy: bool = False,
     drop_batteries: bool = False,
     period_rhs_mode: str = "prorate",
+    rhs_period_resolution: str = RHS_PERIOD_RESOLUTION_MODES[0],
     sense_zero_op: str = _SENSE_ZERO_LEGACY,
     generator_aliases: Mapping[str, GeneratorAlias] | None = None,
     skip_constraints: Mapping[str, str] | None = None,
     reserve_units_out: dict[str, ReserveUnitsVar] | None = None,
     soft_unpenalised: float | None = None,
+    zero_uc_shutoff: str = "cause",
 ) -> tuple[UserConstraintSpec, ...]:
     """Translate PLEXOS ``Constraint`` objects into gtopt UserConstraints.
 
@@ -8677,6 +9034,16 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
       5. Map Sense → ``<=`` / ``>=`` / ``=`` and emit
          ``LHS <op> RHS`` as the final expression string.
     """
+    if zero_uc_shutoff not in ("cause", "shape"):
+        raise ValueError(f"unknown zero_uc_shutoff {zero_uc_shutoff!r}")
+    solution_constraints: frozenset[str] | None = None
+    if zero_uc_shutoff == "cause":
+        from .plexos_block_layout import solution_constraint_names
+
+        solution_constraints = solution_constraint_names(
+            getattr(_bundle, "accdb_cache_dir", None),
+            getattr(_bundle, "accdb_path", None),
+        )
     constraints = db.objects_of_class("Constraint")
     if not constraints:
         return ()
@@ -8799,13 +9166,11 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
 
     # Row tier: 0 = tagged with an ACTIVE scenario, 1 = untagged,
     # 2 = tagged only with inactive scenarios (ignored).
+    # ``plexos`` classifies tags by their class (only Scenario tags tier a
+    # row); ``legacy`` reads any tag outside the active set as an inactive
+    # Scenario (see :meth:`PlexosDb.row_tier`).
     def _row_tier(r: PlexosDataRow) -> int:
-        tags = db.tag_for_data.get(r.data_id, [])
-        if not tags:
-            return 1
-        if any(t in active_scen_ids for t in tags):
-            return 0
-        return 2
+        return db.row_tier(r, active_scen_ids)
 
     # Tiered resolution: :func:`resolve_include_in_st` (active-tagged >
     # untagged default > inactive-tagged rows, ignored; ties → lowest
@@ -9115,6 +9480,21 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
             start=_start_date,
             n_hours=_n_rhs_days * 24,
         )
+    # Scenario / Data File tags of the RHS-period rows (``RHS Day`` /
+    # ``Hour`` / ``Custom`` / ``Week`` / ``Month`` / ``Year``), see
+    # :mod:`._rhs_period` (``--plexos-rhs-period-resolution``).
+    # The RHS-period rows are scenario-resolved by the resolver below; the
+    # row resolver adds the active-Scenario precedence on top, except under
+    # ``--plexos-rhs-period-resolution legacy`` (old static rows, unchanged).
+    period_db = db if rhs_period_resolution != "legacy" else None
+    rhs_period_resolver = RhsPeriodResolver(
+        db,
+        _bundle,
+        active_scen_ids,
+        _start_date,
+        _n_rhs_days * 24,
+        mode=rhs_period_resolution,
+    )
     for constr in constraints:
         if skip_constraints and constr.name in skip_constraints:
             logger.info(
@@ -9162,7 +9542,12 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
         mid = sys_mid_by_constr.get(constr.object_id)
         if mid is None:
             continue
-        sense_val = _horizon_value(db.data_for(mid, prop_sense), horizon_start)
+        sense_val = _horizon_value(
+            db.data_for(mid, prop_sense),
+            horizon_start,
+            db=db,
+            label=f"Constraint.{constr.name}.Sense",
+        )
         # RHS uses the relaxed (min) value among horizon-active rows: PLEXOS
         # ships dated historical overrides that a lowest-data_id pick would take
         # by mistake, forcing units committed (e.g. CAMPICHE / coal staying
@@ -9189,10 +9574,23 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
         # emitted before this filter.  Conversely
         # ``CTF_DownMinProvision`` carries a SINGLE tier-2 row (293, tag
         # 4114): PLEXOS still applies it, so it is kept.
+        #
+        # ``--plexos-row-resolution plexos`` (default): that single row's tag
+        # is a Data File / Variable, not a Scenario -- the old diagnosis
+        # above.  With tags classified by class, a tier-2 row is a row whose
+        # Scenario is outside the Model: it does not exist, so drop it
+        # unconditionally.  ``legacy`` keeps the "all tier-2 -> keep"
+        # shortcut.
         _kept = [r for r in rhs_rows if _row_tier(r) < 2]
-        if _kept:
+        if _kept or db.row_resolution != "legacy":
             rhs_rows = _kept
-        rhs_val = _horizon_value(rhs_rows, horizon_start, prefer_min=True)
+        rhs_val = _horizon_value(
+            rhs_rows,
+            horizon_start,
+            prefer_min=True,
+            db=db,
+            label=f"Constraint.{constr.name}.RHS",
+        )
         # PLEXOS timeslice tags (``<t_text class_id=76>``: ``H16-20``,
         # ``H1-8,H20-24``, ``W2-6,H8-21``) modulate individual RHS rows
         # to a recurring hour-of-day / day-of-week pattern.  When ANY
@@ -9274,7 +9672,12 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
         rhs_from_custom = False
         if rhs_val is None and prop_rhs_custom is not None and rhs_custom_factor > 0.0:
             rhs_custom = _horizon_value(
-                db.data_for(mid, prop_rhs_custom), horizon_start, prefer_min=True
+                rhs_period_resolver.resolve(
+                    db.data_for(mid, prop_rhs_custom), constr.name, "RHS Custom"
+                ).rows,
+                horizon_start,
+                prefer_min=True,
+                db=period_db,
             )
             if rhs_custom is not None:
                 rhs_val = rhs_custom * rhs_custom_factor
@@ -9287,8 +9690,13 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
         # applied later, only when this turns out to be a daily-ENERGY
         # (``generator(...).generation`` LHS) constraint.
         rhs_from_day = False
+        # Per-day ``RHS Day`` values read from its Data File (raw units).
+        rhs_day_file: list[float] = []
         if prop_rhs_day is not None:
-            day_rows = db.data_for(mid, prop_rhs_day)
+            day_res = rhs_period_resolver.resolve(
+                db.data_for(mid, prop_rhs_day), constr.name, "RHS Day"
+            )
+            day_rows = day_res.rows
             # Use RHS Day when there is no plain RHS, OR when the only plain
             # RHS is an expired historical override AND an ACTIVE RHS Day
             # exists (the live daily budget then wins — e.g. PANGUE).
@@ -9296,10 +9704,14 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
                 rhs_from_expired_only and _has_active_rhs_row(day_rows, horizon_start)
             )
             if use_day:
-                rhs_day = _horizon_value(day_rows, horizon_start, prefer_min=True)
+                rhs_day = _horizon_value(
+                    day_rows, horizon_start, prefer_min=True, db=period_db
+                )
                 if rhs_day is not None:
                     rhs_val = rhs_day
                     rhs_from_day = True
+                    if day_res.hourly:
+                        rhs_day_file = day_res.hourly[::24]
         # Hydro daily-ramp constraints (e.g. ``RALCOramp_max_e1``) carry NO
         # ``RHS`` / ``RHS Custom`` in the PLEXOS DB — their right-hand side
         # lives entirely in ``Hydro_MaxRampDay.csv``.  Without seeding it
@@ -9316,10 +9728,17 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
             rhs_val = hydro_bound_profile[0]
         # PLEXOS ``RHS Hour``: a per-hour bound — one row per block with the
         # value as is (hourly blocks; a multi-hour block bounds its average).
+        # A Data-File ``RHS Hour`` is an hourly profile (like the hydro
+        # bounds above).
         if rhs_val is None and prop_rhs_hour is not None:
-            rhs_val = _horizon_value(
-                db.data_for(mid, prop_rhs_hour), horizon_start, prefer_min=True
+            hour_res = rhs_period_resolver.resolve(
+                db.data_for(mid, prop_rhs_hour), constr.name, "RHS Hour"
             )
+            rhs_val = _horizon_value(
+                hour_res.rows, horizon_start, prefer_min=True, db=period_db
+            )
+            if rhs_val is not None and hour_res.hourly and not hydro_bound_profile:
+                hydro_bound_profile = hour_res.hourly
         # PLEXOS ``RHS Week`` / ``RHS Month`` / ``RHS Year``: a budget over the
         # calendar period, pro-rated to the horizon (one stage-scope row).
         # ``rhs_period = (period, raw RHS, period hours)``; the scalar
@@ -9332,7 +9751,14 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
                 for pid, period in prop_rhs_periods
                 if (
                     v := _horizon_value(
-                        db.data_for(mid, pid), horizon_start, prefer_min=True
+                        rhs_period_resolver.resolve(
+                            db.data_for(mid, pid),
+                            constr.name,
+                            f"RHS {period.capitalize()}",
+                        ).rows,
+                        horizon_start,
+                        prefer_min=True,
+                        db=period_db,
                     )
                 )
                 is not None
@@ -9412,12 +9838,12 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
         if sense_val == 0.0 and _uc_policy._is_bat_complementarity(constr.name):
             op = "=" if plexos_legacy else "<="
         penalty_val = (
-            _horizon_value(db.data_for(mid, prop_penalty), horizon_start)
+            _horizon_value(db.data_for(mid, prop_penalty), horizon_start, db=db)
             if prop_penalty
             else None
         )
         penalty_val = (
-            _horizon_value(db.data_for(mid, prop_penalty), horizon_start)
+            _horizon_value(db.data_for(mid, prop_penalty), horizon_start, db=db)
             if prop_penalty
             else None
         )
@@ -10154,9 +10580,13 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
             # Subtract from the current per-block RHS so the final
             # emitted profile is ``rhs_val_per_block`` rather than the
             # daily total.  ``shift = rhs_val - per_block_rhs`` for
-            # every block.
-            shift = rhs_val - per_block_rhs
+            # every block.  A Data-File ``RHS Day`` varies by day: each
+            # block takes its own day's value (``_rhs_period``).
             for idx in range(horizon):
+                if rhs_from_day and rhs_day_file:
+                    day_val = rhs_day_file[min(idx // 24, len(rhs_day_file) - 1)]
+                    per_block_rhs = day_val * _DAILY_ENERGY_RHS_SCALE / blocks_per_day
+                shift = rhs_val - per_block_rhs
                 _set_shift(
                     rhs_shift_per_block,
                     idx,
@@ -10608,7 +11038,7 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
             if period_expr[1] == "energy":
                 rhs_val *= _DAILY_ENERGY_RHS_SCALE
                 period_expr = build_period_sum_expression(terms, op, rhs_val)
-                assert period_expr is not None
+                assert period_expr is not None  # noqa: S101 - invariant / type narrowing
             expression = period_expr[0]
             uc_scope = "stage"
             period_rhs_converted += 1
@@ -10704,6 +11134,41 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
             and "generator(" in terms[0]
             and ".generation" in terms[0]
         )
+        # The shape alone (single battery / generator term ``= 0``) is NOT a
+        # cause: under ``--plexos-zero-uc-shutoff cause`` (default) such a row
+        # is disabled only when PLEXOS itself dropped it — absent from the
+        # solution ``t_object`` (Include-in-ST exclusion is handled above via
+        # ``is_excluded_by_plexos``).  Without a solution there is no
+        # evidence: the row stays active and a warning names it.  ``shape``
+        # keeps the historical shape-only rule (now with a warning).
+        if (
+            is_battery_shutoff_artifact or is_generator_shutoff_artifact
+        ) and not is_excluded_by_plexos:
+            if zero_uc_shutoff == "shape":
+                logger.warning(
+                    "constraint %s: single-term '= 0' row disabled by shape "
+                    "(--plexos-zero-uc-shutoff shape)",
+                    constr.name,
+                )
+            elif solution_constraints is not None and (
+                constr.name not in solution_constraints
+            ):
+                logger.info(
+                    "constraint %s: single-term '= 0' row disabled — absent "
+                    "from the PLEXOS solution",
+                    constr.name,
+                )
+            else:
+                logger.warning(
+                    "constraint %s: single-term '= 0' row kept ACTIVE — no "
+                    "cause to disable it (%s)",
+                    constr.name,
+                    "present in the PLEXOS solution"
+                    if solution_constraints is not None
+                    else "no PLEXOS solution to check",
+                )
+                is_battery_shutoff_artifact = False
+                is_generator_shutoff_artifact = False
         is_inactive = (
             is_excluded_by_plexos
             or is_structurally_infeasible
@@ -10751,7 +11216,9 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
         # that day's 24 hours so the writer aggregates it to per-block
         # ``user_constraint.rhs``.  Overrides any scalar/shift RHS for the
         # named ramp constraints (e.g. ``RALCOramp_max_e1``).
-        day_rhs = ramp_day_rhs.get(constr.name)
+        day_rhs = ramp_day_rhs.get(constr.name) or (
+            rhs_day_file if rhs_from_day and not is_fuel_offtake else None
+        )
         if day_rhs:
             rhs_profile_tuple = tuple(v for v in day_rhs for _ in range(24))
         if hydro_bound_profile:
@@ -10886,8 +11353,18 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
         # contingency flips active in a future run, plexos2gtopt re-reads
         # the t_data and an effective RHS below the sentinel emits the
         # real constraint.
+        # The sentinel is an MW magnitude: a daily fuel / energy budget
+        # (``RHS Day`` x 1000, e.g. ``Diesel_Huasco`` 10 -> 10000 per day)
+        # is a real cap, not a "no limit" marker (plexos resolution only).
+        daily_budget = rhs_period_resolution == "plexos" and (
+            (is_fuel_offtake and rhs_from_day)
+            or is_daily_energy
+            or is_daily_count
+            or is_daily_hours
+        )
         if (
             rhs_period is None
+            and not daily_budget
             and _is_nolimit_line_sentinel(expression, rhs_val)
             and constr.name not in _load_plexos_hard_uc_list()
         ):
@@ -11079,32 +11556,168 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
 _FUEL_OFFTAKE_SOFT_PENALTY = 1000.0
 
 
+#: ``--plexos-fuel-day-caps`` modes.  ``daily`` (default, PLEXOS
+#: semantics): each ``FueMaxOffWeek_*`` becomes the fuel's
+#: ``max_offtake`` horizon budget (duration-weighted ``Σ dur·RHS``) and
+#: each ``FueMaxOffDay_*`` one soft ``daily_sum`` energy UserConstraint
+#: per calendar day; a fuel with both keeps both.  ``legacy``: the old
+#: single budget — the TIGHTER of Day / Week (per-hour rate) summed over
+#: the whole horizon WITHOUT duration weighting, set as ``max_offtake``.
+FUEL_DAY_CAP_MODES: tuple[str, ...] = ("daily", "legacy")
+
+#: RHS placed on the blocks of a day without a PLEXOS daily cap (a day
+#: past the solution horizon) — never binds.
+_FUEL_DAY_CAP_NO_LIMIT = 1.0e12
+
+
+def _fuel_burn_terms(
+    fuel: str, generators: Sequence[GeneratorSpec]
+) -> list[tuple[float, str]]:
+    """``[(heat_rate, generator)]`` of the units burning ``fuel``.
+
+    Mirrors gtopt's ``FuelLP`` offtake LHS: a generator burns its PRIMARY
+    fuel (``fuel_names[0]``, the writer's ``Generator.fuel``) at its scalar
+    ``heat_rate`` (the mean of ``heat_rate_profile`` when only a profile
+    is given).  Units with a piecewise heat rate or that can never
+    dispatch (``pmax`` 0 everywhere) are skipped.
+    """
+    out: list[tuple[float, str]] = []
+    for g in generators:
+        if not g.fuel_names or g.fuel_names[0] != fuel:
+            continue
+        if g.heat_rate_segments:
+            logger.warning(
+                "fuel day cap %s: generator %s has a piecewise heat rate — "
+                "left out of the daily offtake row",
+                fuel,
+                g.name,
+            )
+            continue
+        if g.pmax <= 0.0 and not any(g.pmax_profile):
+            continue
+        hr = g.heat_rate
+        if hr <= 0.0 and g.heat_rate_profile:
+            hr = sum(g.heat_rate_profile) / len(g.heat_rate_profile)
+        if hr > 0.0:
+            out.append((hr, g.name))
+    return sorted(out, key=lambda t: t[1])
+
+
+def build_fuel_day_cap_ucs(
+    records: Sequence[Any],
+    generators: Sequence[GeneratorSpec],
+    *,
+    block_layout: tuple[tuple[int, ...], ...],
+    horizon_hours: int,
+    penalty: float,
+) -> tuple[UserConstraintSpec, ...]:
+    """One soft ``daily_sum`` energy UC per ``FueMaxOffDay_*`` record.
+
+    ``Σ_g hr_g · Σ_{b ∈ day d} gen_g[b] · Δt_b ≤ cap_d`` for every calendar
+    day ``d``: ``constraint_type = "energy"`` makes gtopt weight each block
+    by its duration and ``daily_sum`` flushes one row per day at the
+    day-ending block, whose per-block RHS carries ``cap_d``
+    (``record.day_totals[d]``).  Days without a cap (beyond the solution
+    horizon) get a non-binding RHS.  Records without consuming units
+    are skipped.
+    """
+    if block_layout:
+        block_to_day = [((max(iv) - 1) // 24) if iv else 0 for iv in block_layout]
+    else:
+        block_to_day = [h // 24 for h in range(max(int(horizon_hours), 1))]
+    out: list[UserConstraintSpec] = []
+    for rec in records:
+        if rec.scope_hours != 24.0 or not rec.day_totals:
+            continue
+        burn = _fuel_burn_terms(rec.fuel, generators)
+        if not burn:
+            logger.info(
+                "fuel day cap %s: no unit burns %s — row skipped", rec.name, rec.fuel
+            )
+            continue
+        lhs = " + ".join(
+            f'{fmt_exact(hr)} * generator("{gen}").generation' for hr, gen in burn
+        )
+        profile = tuple(
+            rec.day_totals[d] if d < len(rec.day_totals) else _FUEL_DAY_CAP_NO_LIMIT
+            for d in block_to_day
+        )
+        out.append(
+            UserConstraintSpec(
+                name=rec.name,
+                expression=f"{lhs} <= {fmt_exact(_FUEL_DAY_CAP_NO_LIMIT)}",
+                penalty=penalty,
+                rhs_profile=profile,
+                daily_sum=True,
+                constraint_type="energy",
+                directive=ConstraintDirective(
+                    kind="daily_budget", scope=f"fuel:{rec.fuel}"
+                ),
+                description=(
+                    f"PLEXOS Max Offtake Day of fuel {rec.fuel}: one row per "
+                    f"calendar day, Σ heat_rate·gen·Δt ≤ the day's Σ dur·RHS "
+                    f"(soft at {penalty:g} per fuel unit, as the weekly cap)."
+                ),
+            )
+        )
+    return tuple(out)
+
+
+def _fuel_offtake_records(bundle: PlexosBundle) -> list[Any] | None:
+    """The solution ``FueMaxOff*`` records of ``bundle``, or ``None``.
+
+    Prefers the records the driver read from the RES ``.accdb``
+    (``bundle.fuel_offtake_records``, the default whenever a RES is
+    present); else the full solution-table cache when one was built.
+    """
+    records = getattr(bundle, "fuel_offtake_records", None)
+    if records is not None:
+        return list(records)
+    cache = getattr(bundle, "accdb_cache_dir", None)
+    if cache is None or not Path(cache).is_dir():
+        return None
+    from .plexos_block_layout import extract_fuel_offtake_constraints
+
+    return extract_fuel_offtake_constraints(cache)
+
+
 def _apply_native_fuel_offtake_caps(
-    bundle: PlexosBundle, fuels: tuple[FuelSpec, ...]
+    bundle: PlexosBundle,
+    fuels: tuple[FuelSpec, ...],
+    *,
+    mode: str = "legacy",
 ) -> tuple[FuelSpec, ...]:
     """Set native ``Fuel.max_offtake`` (+ soft ``max_offtake_cost``) from
-    the PLEXOS ``FueMaxOffWeek_*`` weekly caps.
+    the PLEXOS solution ``FueMaxOff*`` caps.
 
-    Replaces the ``FueMaxOff_*`` UserConstraint approximation
-    (``Σ heat_rate·gen ≤ cap`` per block) with gtopt's native per-stage
-    fuel-budget row (``Σ heat_rate·gen·duration ≤ max_offtake`` over the
-    week).  The model has one stage = the week, so each fuel's weekly
-    cap maps directly to ``max_offtake``.  The cap is SOFT
-    (``max_offtake_cost`` = the standard soft penalty) because PLEXOS
-    violates these caps — a hard budget re-throttles LNG and forces coal.
+    ``mode="legacy"``: one budget per fuel, the tighter of Day / Week
+    summed without duration weighting (the historical behaviour).
+    ``mode="daily"``: only ``FueMaxOffWeek_*`` caps set ``max_offtake``
+    (duration-weighted); the Day caps are emitted separately by
+    :func:`build_fuel_day_cap_ucs`.  The cap is SOFT (``max_offtake_cost``
+    = the standard soft penalty) because PLEXOS violates these caps — a
+    hard budget re-throttles LNG and forces coal.
 
     Returns the fuels tuple with caps applied; unmatched fuels pass
     through unchanged.
     """
-    if bundle.accdb_cache_dir is None or not bundle.accdb_cache_dir.is_dir():
+    if mode not in FUEL_DAY_CAP_MODES:
+        raise ValueError(f"unknown fuel day-cap mode {mode!r}")
+    records = _fuel_offtake_records(bundle)
+    if records is None:
         return fuels
-    from .plexos_block_layout import extract_fuel_offtake_caps
+    from .plexos_block_layout import tightest_fuel_offtake_caps
 
-    caps = extract_fuel_offtake_caps(bundle.accdb_cache_dir)
-    if not caps:
-        return fuels
+    binding: dict[str, float] = {}
+    if mode == "legacy":
+        caps = tightest_fuel_offtake_caps(records, weighted=False)
+        binding = {f: cap for f, (cap, _scope) in caps.items()}
+    else:
+        for rec in records:
+            if rec.scope_hours != 24.0:
+                binding[rec.fuel] = min(binding.get(rec.fuel, rec.total), rec.total)
     # Drop never-binding sentinels (cap ≥ 1e15 = "no real limit").
-    binding = {f: cap for f, (cap, _scope) in caps.items() if cap < 1e15}
+    binding = {f: cap for f, cap in binding.items() if cap < 1e15}
     if not binding:
         return fuels
     return tuple(
@@ -11116,6 +11729,22 @@ def _apply_native_fuel_offtake_caps(
         if fuel.name in binding
         else fuel
         for fuel in fuels
+    )
+
+
+def _fuel_day_cap_ucs_for_case(
+    bundle: PlexosBundle,
+    generators: Sequence[GeneratorSpec],
+    horizon_hours: int,
+) -> tuple[UserConstraintSpec, ...]:
+    """``build_fuel_day_cap_ucs`` over the bundle's solution caps."""
+    records = _fuel_offtake_records(bundle) or []
+    return build_fuel_day_cap_ucs(
+        records,
+        generators,
+        block_layout=getattr(bundle, "block_layout", ()) or (),
+        horizon_hours=horizon_hours,
+        penalty=_FUEL_OFFTAKE_SOFT_PENALTY,
     )
 
 
@@ -11364,6 +11993,8 @@ def _build_plant_cap_ucs(
         return True
 
     spec_by_name = {g.name: g for g in case.generators}
+    # Real XML name (a bundle-less test case reads as CEN PCP).
+    xml_name = getattr(case.bundle, "sources", SourceNames()).xml
     out: list[UserConstraintSpec] = []
     covered: set[str] = set()
     n_mutex = 0
@@ -11378,7 +12009,7 @@ def _build_plant_cap_ucs(
             f"{len(variants)} (config × fuel-band) variants of the physical "
             f"plant ≤ its largest single-config pmax — stops the LP "
             f"co-dispatching mutually-exclusive configurations "
-            f"(File: DBSEN_PRGDIARIO.xml)"
+            f"(File: {xml_name})"
         )
         if _emit_cap(f"PlantCap_{stem}", variants, desc):
             n_mutex += 1
@@ -11397,7 +12028,7 @@ def _build_plant_cap_ucs(
             f"prevent co-commitment that PlantCap alone could not stop "
             f"(LP can satisfy a generation cap by splitting Σ status "
             f"across every variant at a fraction of its pmax).  "
-            f"(File: DBSEN_PRGDIARIO.xml)"
+            f"(File: {xml_name})"
         )
         _emit_commit_mutex(f"PlantCommit_{stem}", variants, cmt_desc)
 
@@ -11411,7 +12042,7 @@ def _build_plant_cap_ucs(
             f"Multi-fuel-band plant cap (synth, no PLEXOS '_Uniq' present): "
             f"Σ generation [MW] over the fuel-band variants of '{stem}' ≤ the "
             f"single-config pmax — caps fuel-band arbitrage within one config "
-            f"(File: DBSEN_PRGDIARIO.xml)"
+            f"(File: {xml_name})"
         )
         _emit_cap(f"PlantCap_{stem}", variants, desc)
         # And the matching commitment-level mutex on the fuel-band
@@ -11424,7 +12055,7 @@ def _build_plant_cap_ucs(
             f"Σ commitment status [0/1] over the fuel-band variants of "
             f"'{stem}' ≤ 1 — pairs with PlantCap_{stem} so the LP cannot "
             f"co-commit fuel bands of the same physical generator.  "
-            f"(File: DBSEN_PRGDIARIO.xml)"
+            f"(File: {xml_name})"
         )
         _emit_commit_mutex(f"PlantCommit_{stem}", variants, cmt_desc)
 
@@ -12300,13 +12931,126 @@ def _prepare_storage_models(
     )
 
 
+def _aux_battery_plan(
+    db: PlexosDb,
+    uc_terms: Mapping[str, tuple[ConstraintTerm, ...]],
+    aux_set: frozenset[str],
+    mode: str,
+) -> dict[str, str]:
+    """``--plexos-aux-batteries``: constraints to skip, with the logs.
+
+    ``drop`` skips every constraint whose only element terms are on a PLEXOS
+    auxiliary battery (the reserve-deployment rows) and warns about the
+    rows that mix an auxiliary battery with a real element (their AUX term
+    is redirected to the main battery, as before).  ``keep`` skips nothing
+    (pre-#772 behaviour: the ``*_AUX``-named batteries are not emitted and
+    their rows are kept with the AUX term redirected).
+    """
+    n_battery = len(db.objects_of_class("Battery"))
+    if mode != "drop":
+        logger.info(
+            "aux-batteries keep: %d PLEXOS auxiliary battery(ies) detected; "
+            "old behaviour (*_AUX name filter, their rows redirected to the "
+            "main battery)",
+            len(aux_set),
+        )
+        return {}
+    if not aux_set:
+        return {}
+    only = aux_only_constraints(uc_terms, aux_set)
+    mixed = aux_mixed_constraints(uc_terms, aux_set)
+    if mixed:
+        logger.warning(
+            "aux-batteries drop: %d constraint(s) use a PLEXOS auxiliary "
+            "battery AND a real element; kept, the AUX term redirected to the "
+            "main battery: %s",
+            len(mixed),
+            ", ".join(sorted(mixed)),
+        )
+    logger.info(
+        "aux-batteries drop: %d of %d PLEXOS Battery object(s) are auxiliary "
+        "(fictitious reserve-deployment stores) and are dropped, with the %d "
+        "constraint(s) that only reference them",
+        len(aux_set),
+        n_battery,
+        len(only),
+    )
+    return {
+        name: "only references dropped PLEXOS auxiliary batteries "
+        "(--plexos-aux-batteries drop)"
+        for name in sorted(only)
+    }
+
+
+def check_no_aux_battery_refs(
+    ucs: Sequence[UserConstraintSpec], aux_set: frozenset[str]
+) -> None:
+    """Fail when a written constraint still names a dropped AUX battery."""
+    if not aux_set:
+        return
+    pat = re.compile(r'"(' + "|".join(re.escape(a) for a in sorted(aux_set)) + r')"')
+    bad = sorted(uc.name for uc in ucs if pat.search(uc.expression))
+    if bad:
+        raise ValueError(
+            "--plexos-aux-batteries drop: user constraint(s) still reference a "
+            f"dropped PLEXOS auxiliary battery: {', '.join(bad)}"
+        )
+
+
+def stamp_structural_families(
+    ucs: Sequence[UserConstraintSpec], reserve_names: frozenset[str]
+) -> tuple[UserConstraintSpec, ...]:
+    """Set ``family = "reserve"`` on the reserve rows found by structure.
+
+    ``reserve_names``: PLEXOS constraints whose coefficient memberships are
+    reserve modelling (:func:`._reserve_structure.reserve_structure_names`).
+    The Reserve Units linking rows (``reserve_units_*_le_status`` /
+    ``_gate_*``) follow the rows that use their variable: ``reserve`` when
+    every user is in the ``reserve`` family (by structure or by name), so
+    ``--pampl-uc-off reserve`` never keeps a row on a Reserve Units
+    variable whose ``r <= status`` link it removed.
+    """
+    stamped = [
+        dataclasses.replace(uc, family="reserve")
+        if uc.name in reserve_names and not uc.family
+        else uc
+        for uc in ucs
+    ]
+    users: dict[str, set[str]] = {}
+    for uc in stamped:
+        if _is_reserve_units_gate(uc):
+            continue
+        fam = uc_family(uc.name, uc.family or None)
+        for var in _RU_REF_RE.findall(uc.expression):
+            users.setdefault(var, set()).add(fam)
+    out = []
+    for uc in stamped:
+        if _is_reserve_units_gate(uc) and not uc.family:
+            fams = set().union(
+                *(users.get(v, set()) for v in _RU_REF_RE.findall(uc.expression))
+            )
+            if fams <= {"reserve"}:
+                uc = dataclasses.replace(uc, family="reserve")
+        out.append(uc)
+    n_struct = sum(1 for uc in out if uc.family == "reserve")
+    if n_struct:
+        logger.info(
+            "reserve-classification: %d user constraint(s) are reserve "
+            "modelling by structure (%d Reserve Units linking rows)",
+            n_struct,
+            sum(1 for uc in out if uc.family and _is_reserve_units_gate(uc)),
+        )
+    return tuple(out)
+
+
 def extract_case(  # pylint: disable=too-many-arguments
     bundle: PlexosBundle,
     *,
     lax_uc_refs: bool = False,
     plexos_legacy: bool = False,
     period_rhs_mode: str = "prorate",
-    sense_zero_op: str = _SENSE_ZERO_LEGACY,
+    rhs_period_resolution: str = RHS_PERIOD_RESOLUTION_MODES[0],
+    sense_zero_op: str = "=",
     lng_inflexible_mode: str = DEFAULT_LNG_INFLEXIBLE_MODE,
     lng_value_source: str = "bundle",
     lng_diesel_cost: float | None = None,
@@ -12315,6 +13059,15 @@ def extract_case(  # pylint: disable=too-many-arguments
     gas_refill: str = "instant",
     gas_usable: str = "capacity",
     soft_unpenalised_constraints: float | None = None,
+    bess_simultaneous_mode: str = DEFAULT_BESS_SIMULTANEOUS_MODE,
+    aux_batteries: str = AUX_BATTERY_MODES[0],
+    row_resolution: str = ROW_RESOLUTION_MODES[0],
+    fuel_day_caps: str = FUEL_DAY_CAP_MODES[0],
+    fuel_caps_from_res: bool = True,
+    hard_flow_penalty: str = "hard",
+    never_drain_reservoirs: frozenset[str] = frozenset(),
+    zero_uc_shutoff: str = "cause",
+    zero_values: str = "explicit",
 ) -> PlexosCase:
     """Run every extractor and return the assembled :class:`PlexosCase`.
 
@@ -12357,10 +13110,59 @@ def extract_case(  # pylint: disable=too-many-arguments
         PLEXOS Constraint without a Penalty Price HARD, as PLEXOS solves
         it; a number re-softens the rows the legacy CEN ladder softened at
         that penalty (``--soft-unpenalised-constraints``).
+    :param bess_simultaneous_mode: ``ignore`` (default), ``commitment`` or
+        ``envelope`` — how batteries with PLEXOS ``Simultaneous Charge and
+        Discharge = 0`` are converted (``--bess-simultaneous-mode``, see
+        :func:`apply_bess_simultaneous_mode`).
+    :param aux_batteries: ``drop`` (default) or ``keep`` — PLEXOS auxiliary
+        batteries (``--plexos-aux-batteries``): ``drop`` removes the
+        batteries detected by category / signature
+        (:func:`._reserve_structure.detect_aux_batteries`) and the
+        constraints that only reference them, and fails if a written
+        constraint still names one; ``keep`` is the old behaviour.
+    :param row_resolution: ``plexos`` (default) or ``legacy`` -- how
+        ``t_data`` rows with Scenario / Data File tags, date windows and
+        bands are resolved (:meth:`PlexosDb.resolve_rows`,
+        ``--plexos-row-resolution``).
+    :param fuel_day_caps: ``daily`` (default) or ``legacy`` — how the
+        solution ``FueMaxOffDay_*`` / ``FueMaxOffWeek_*`` caps are converted
+        (``--plexos-fuel-day-caps``, see :data:`FUEL_DAY_CAP_MODES`).
+    :param fuel_caps_from_res: when False, the RES ``FueMaxOff*`` caps are
+        not used at all (``--no-plexos-fuel-caps-from-res``).
+    :param hard_flow_penalty: ``hard`` (default) or ``legacy`` — a
+        ``Max Flow Penalty`` of -1 with a finite ``Max Flow`` is a HARD flow
+        limit in PLEXOS (``--plexos-hard-flow-penalty``).
+    :param never_drain_reservoirs: extra reservoirs whose spill (drain) is
+        disabled (``--plexos-never-drain``).
+    :param zero_uc_shutoff: ``cause`` (default) or ``shape`` — when a
+        single-term ``= 0`` constraint is disabled
+        (``--plexos-zero-uc-shutoff``).
+    :param zero_values: ``explicit`` (default) or ``legacy`` — whether an
+        explicit 0 Initial Volume is data (``--plexos-zero-values``).
     """
+    if row_resolution not in ROW_RESOLUTION_MODES:
+        raise ValueError(
+            f"row_resolution must be one of {ROW_RESOLUTION_MODES}, "
+            f"got {row_resolution!r}"
+        )
+    if fuel_day_caps not in FUEL_DAY_CAP_MODES:
+        raise ValueError(f"unknown fuel_day_caps {fuel_day_caps!r}")
+    if bess_simultaneous_mode not in BESS_SIMULTANEOUS_MODES:
+        raise ValueError(f"unknown bess_simultaneous_mode {bess_simultaneous_mode!r}")
     if sense_zero_op not in ("=", ">="):
         raise ValueError(f"sense_zero_op must be '=' or '>=': {sense_zero_op!r}")
+    if aux_batteries not in AUX_BATTERY_MODES:
+        raise ValueError(f"unknown aux_batteries mode {aux_batteries!r}")
     db = load_xml(bundle.xml_path)
+    db.row_resolution = row_resolution
+    # Coefficient structure of every PLEXOS Constraint, for the
+    # structural reserve family and the auxiliary-battery detection.
+    uc_terms = constraint_terms(db)
+    aux_set = frozenset(detect_aux_batteries(db, uc_terms, _battery_bus_map(db)))
+    aux_skip = _aux_battery_plan(db, uc_terms, aux_set, aux_batteries)
+    battery_specs = extract_batteries(
+        db, bundle, aux_names=aux_set if aux_batteries == "drop" else None
+    )
     # ``generator_nameplates``: PHYSICAL ``Max Capacity`` [MW] per gen,
     # captured here so the reservoir extraction-flow estimator can size
     # ``fmax`` from full turbine capacity even for units PLEXOS holds
@@ -12377,7 +13179,14 @@ def extract_case(  # pylint: disable=too-many-arguments
         .union(g.storage for g in models.bess_groups)
         .union(models.orphan_storages)
     )
-    reservoirs = extract_reservoirs(db, bundle, skip_storages=skip_storages)
+    reservoirs = extract_reservoirs(
+        db,
+        bundle,
+        skip_storages=skip_storages,
+        hard_flow_penalty=hard_flow_penalty,
+        never_drain_reservoirs=never_drain_reservoirs,
+        zero_values=zero_values,
+    )
     reservoirs = reservoirs + tuple(
         lng_reservoir_spec(
             t, getattr(bundle, "block_layout", ()), mode=lng_inflexible_mode
@@ -12418,6 +13227,7 @@ def extract_case(  # pylint: disable=too-many-arguments
         junction_drain_configs_out=junction_drain_configs,
         real_reservoir_names=real_reservoir_names,
         skip_storages=skip_storages,
+        hard_flow_penalty=hard_flow_penalty,
     )
     # GTOPT_RESERVOIR_SPILL=1 (--reservoir-spillway) shifts spillage
     # from the Junction.drain collapse onto Reservoir.spillway_cost=0.
@@ -12763,16 +13573,7 @@ def extract_case(  # pylint: disable=too-many-arguments
                 max(voll_values),
                 chosen,
             )
-        bundle_spec = BundleSpec(
-            bundle_date=bundle_spec.bundle_date,
-            step_count=bundle_spec.step_count,
-            step_type=bundle_spec.step_type,
-            day_beginning=bundle_spec.day_beginning,
-            currency=bundle_spec.currency,
-            bundle_name=bundle_spec.bundle_name,
-            demand_fail_cost=chosen,
-            n_days=bundle_spec.n_days,
-        )
+        bundle_spec = dataclasses.replace(bundle_spec, demand_fail_cost=chosen)
     # PLEXOS contingency-state shadow Line names with Units=0 across the
     # entire horizon — captured here so the UC extractor can recognise
     # ``waterway("Vert_X").flow``-style terms whose parent Line is
@@ -12823,7 +13624,8 @@ def extract_case(  # pylint: disable=too-many-arguments
         generators=generators,
         lines=extract_lines(db, bundle, shadow_lines_all_off_out=shadow_lines_all_off),
         demands=extract_demands(db, bundle),
-        batteries=extract_batteries(db, bundle) + bess_batteries,
+        batteries=apply_bess_simultaneous_mode(battery_specs, bess_simultaneous_mode)
+        + bess_batteries,
         reservoirs=reservoirs,
         waterways=waterways,
         junctions=junctions,
@@ -12843,7 +13645,7 @@ def extract_case(  # pylint: disable=too-many-arguments
             - _bess_removed_generators(models),
             bundle=bundle,
         )
-        + extract_sscc_bess_provisions(db, bundle, extract_batteries(db, bundle)),
+        + extract_sscc_bess_provisions(db, bundle, battery_specs),
         commitments=extract_commitments(db, bundle, generators, fuels),
         flow_rights=_synthesise_pinned_flow_rights(
             forced_waterway_targets, known_junction_names
@@ -13003,11 +13805,13 @@ def extract_case(  # pylint: disable=too-many-arguments
         plexos_legacy=plexos_legacy,
         drop_batteries=drop_batteries,
         period_rhs_mode=period_rhs_mode,
+        rhs_period_resolution=rhs_period_resolution,
         sense_zero_op=sense_zero_op,
         generator_aliases=models.aliases,
-        skip_constraints=models.skip_constraints,
+        skip_constraints={**models.skip_constraints, **aux_skip},
         reserve_units_out=reserve_units_vars,
         soft_unpenalised=soft_unpenalised_constraints,
+        zero_uc_shutoff=zero_uc_shutoff,
     )
     ru_dvs, ru_rows = build_reserve_units_model(reserve_units_vars, case)
     if ru_dvs:
@@ -13061,8 +13865,28 @@ def extract_case(  # pylint: disable=too-many-arguments
     # ``Σ heat_rate·gen·duration ≤ max_offtake`` over the week with a
     # priced slack — the correct weekly-fuel-budget semantics, and it
     # avoids the per-block decomposition artifacts of the UC form.
-    case = dataclasses.replace(
-        case, fuels=_apply_native_fuel_offtake_caps(bundle, case.fuels)
+    # ``--no-plexos-fuel-caps-from-res``: the RES caps are not used at all
+    # (weekly caps stay the Fuel_MaxOfftakeWeek.csv ones).
+    if fuel_caps_from_res and _fuel_offtake_records(bundle) is None and case.fuels:
+        logger.info(
+            "fuel offtake caps: no PLEXOS solution (RES) — daily caps "
+            "(FueMaxOffDay_*) unavailable; weekly caps from "
+            "Fuel_MaxOfftakeWeek.csv"
+        )
+    if fuel_caps_from_res:
+        case = dataclasses.replace(
+            case,
+            fuels=_apply_native_fuel_offtake_caps(
+                bundle, case.fuels, mode=fuel_day_caps
+            ),
+        )
+    # ``FueMaxOffDay_*`` → one soft daily_sum energy row per calendar day
+    # (``--plexos-fuel-day-caps daily``); the legacy mode folded them into
+    # the horizon budget above.
+    fuel_day_ucs: tuple[UserConstraintSpec, ...] = (
+        _fuel_day_cap_ucs_for_case(bundle, case.generators, horizon_hours)
+        if fuel_day_caps == "daily" and fuel_caps_from_res
+        else ()
     )
     if gas_bands_as_tanks != "off":
         case, band_futures = _apply_gas_band_tanks(
@@ -13112,10 +13936,16 @@ def extract_case(  # pylint: disable=too-many-arguments
             "Dispatch will ignore the emission limit.",
             n_emission,
         )
+    all_ucs = stamp_structural_families(
+        tuple(base_ucs) + tuple(hydro_ucs) + fuel_day_ucs,
+        reserve_structure_names(uc_terms, aux_set),
+    )
+    if aux_batteries == "drop":
+        check_no_aux_battery_refs(all_ucs, aux_set)
     case = dataclasses.replace(
         case,
         plants=plants,
-        user_constraints=(tuple(base_ucs) + tuple(hydro_ucs)),
+        user_constraints=all_ucs,
         uc_stats=uc_stats,
         raw_class_counts=raw_class_counts,
         generator_nameplates=generator_nameplates,
@@ -13137,6 +13967,7 @@ def extract_case(  # pylint: disable=too-many-arguments
         logger.info(
             "gas future value: %d tank α(s) (--gas-usable %s)", len(fcf_dvs), gas_usable
         )
+    db.log_row_resolution_summary()
     logger.info(
         "parsed bundle %s: nodes=%d fuels=%d gens=%d lines=%d demands=%d "
         "batteries=%d reservoirs=%d waterways=%d turbines=%d flows=%d "

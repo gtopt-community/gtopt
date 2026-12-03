@@ -12,13 +12,53 @@ from .manli_writer import ManliWriter
 from .block_parser import BlockParser
 
 
-#: Default ``--loss-tangents`` policy: one tangent per PLP loss tramo per
-#: flow direction (``K = 2 * Num.Tramos``; Num.Tramos counts tramos per
-#: direction, ``leecnfli.f``).
-DEFAULT_LOSS_TANGENTS = "double"
+#: Default ``--loss-tangents`` policy: ``K = 8`` pieces TOTAL over the
+#: signed range, i.e. 4 PER DIRECTION, on every lossy line, paired with
+#: the ``centered`` PWL (``DEFAULT_LINE_LOSSES_PWL``): LMP MAPE 0.38 % /
+#: 1.07 % on IEEE 118 / 300 (docs/methods/line-loss-tsf-lower-bound.md).
+#: ``K`` is gtopt's ``loss_segments``, which counts pieces over the
+#: whole signed range ``[-F, +F]``.  The previous default,
+#: one tangent per PLP tramo per direction (``K = 2 * Num.Tramos``), is
+#: ``--loss-tangents double --line-losses-pwl tangent``.
+DEFAULT_LOSS_TANGENTS: str | int = 8
+
+#: ``model_options.line_losses_pwl`` choices (``tangent_signed_flow`` loss
+#: rows): ``tangent`` (outer approximation, under), ``secant`` (inner,
+#: over) or ``centered`` (secants lowered by ``c*w^2/8``: error
+#: ``+-c*F^2/(8*m^2)``, exact at 0).
+LINE_LOSSES_PWL_CHOICES = ("tangent", "secant", "centered")
+
+#: Default ``--line-losses-pwl`` of generated cases.
+DEFAULT_LINE_LOSSES_PWL = "centered"
 
 #: Symbolic ``--loss-tangents`` policies (an integer K >= 2 is also valid).
 LOSS_TANGENTS_POLICIES = ("tramos", "double")
+
+#: Default ``--single-tramo-segments``: K = 8 (4 per direction) pieces for
+#: a lossy PLP line with Num.Tramos = 1, the same as every other
+#: lossy line (``DEFAULT_LOSS_TANGENTS``).  K counts pieces in TOTAL over
+#: the signed flow range, like ``--loss-tangents``: it is written as
+#: ``loss_segments = K`` under ``tangent_signed_flow`` and as
+#: ``ceil(K / 2)`` per direction under the per-direction modes
+#: (``piecewise``, ``bidirectional``, ``adaptive`` ...).  PLP models such a
+#: line with one secant ``R * tmax * |f| / V^2``, which at the usual
+#: loadings books 2-3x the AC loss.  ``1`` keeps PLP's secant.
+DEFAULT_SINGLE_TRAMO_SEGMENTS = 8
+
+
+def parse_single_tramo_segments(value: str) -> int:
+    """Validate a ``--single-tramo-segments`` value (an integer >= 1)."""
+    try:
+        k = int(str(value).strip())
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"invalid --single-tramo-segments {value!r}: expected an integer >= 1"
+        ) from exc
+    if k < 1:
+        raise argparse.ArgumentTypeError(
+            f"invalid --single-tramo-segments {value!r}: must be >= 1"
+        )
+    return k
 
 
 def parse_loss_tangents(value: str) -> str | int:
@@ -44,7 +84,10 @@ def parse_loss_tangents(value: str) -> str | int:
 
 
 def loss_segments_for(
-    losses_mode: Optional[str], num_sections: int, loss_tangents: str | int
+    losses_mode: Optional[str],
+    num_sections: int,
+    loss_tangents: str | int,
+    single_tramo_segments: int = DEFAULT_SINGLE_TRAMO_SEGMENTS,
 ) -> int:
     """Return the per-line ``loss_segments`` for a PLP line with losses.
 
@@ -60,16 +103,27 @@ def loss_segments_for(
     * ``"tramos"``: ``K = Num.Tramos`` — the smallest LP (half PLP's
       tramo count over the signed range).  Max loss under-estimate
       ``R * fmax^2 / (V^2 * K^2)``.
-    * ``"double"`` (default): ``K = 2 * Num.Tramos`` — Num.Tramos
+    * ``"double"``: ``K = 2 * Num.Tramos`` — Num.Tramos
       tangents per flow direction, one per PLP tramo, the same worst-case error as PLP's secants
       (``R * fmax^2 / (4 * V^2 * Num.Tramos^2)``) at twice the rows.
-    * an integer ``K``: that tangent count on every piecewise lossy
-      line (Num.Tramos >= 2).
+    * an integer ``K`` (default ``8`` total = 4 per direction): that
+      piece count on every piecewise lossy line (Num.Tramos >= 2).
 
-    Every other mode (``piecewise_direct`` PLP-replication runs,
-    ``piecewise``, ``bidirectional``, ``adaptive`` ...) keeps PLP's
-    per-direction count verbatim.
+    Every other mode (``piecewise``, ``bidirectional``, ``adaptive`` ...)
+    keeps PLP's per-direction count verbatim.
+
+    A line with Num.Tramos = 1 (PLP's single secant) gets
+    ``single_tramo_segments`` = K pieces in TOTAL instead
+    (``--single-tramo-segments``): ``loss_segments = K`` under
+    ``tangent_signed_flow`` (gtopt counts its pieces over the signed
+    range) and ``ceil(K / 2)`` under every other mode (gtopt counts their
+    segments per direction), except ``piecewise_direct`` (PLP
+    replication), which keeps 1.
     """
+    if num_sections <= 1 and losses_mode != "piecewise_direct":
+        if losses_mode == "tangent_signed_flow":
+            return single_tramo_segments
+        return -(-single_tramo_segments // 2)
     if losses_mode != "tangent_signed_flow":
         return num_sections
     if isinstance(loss_tangents, int):
@@ -135,6 +189,11 @@ class LineWriter(BaseWriter):
         )
 
         loss_tangents = (self.options or {}).get("loss_tangents", DEFAULT_LOSS_TANGENTS)
+        single_tramo = int(
+            (self.options or {}).get(
+                "single_tramo_segments", DEFAULT_SINGLE_TRAMO_SEGMENTS
+            )
+        )
         # PLP global FPerdTram (plpcnfli.dat header); mock parsers in
         # tests may not carry it -> PLP default (losses on).
         fperdtram = bool(getattr(self.line_parser, "loss_modeling_enabled", True))
@@ -197,13 +256,13 @@ class LineWriter(BaseWriter):
             plp_lossy = bool(mod_perdidas) and fperdtram
             if plp_lossy:
                 json_line["use_line_losses"] = True
-                # Only include loss_segments when > 1 (piecewise-linear
-                # model); Num.Tramos = 1 keeps gtopt's linear fallback,
-                # which equals PLP's single-tramo secant R·tmax/V²·|f|.
-                if num_sections > 1:
-                    json_line["loss_segments"] = loss_segments_for(
-                        losses_mode, num_sections, loss_tangents
-                    )
+                # Always explicit, so gtopt's own default never decides.
+                # Num.Tramos = 1 gets --single-tramo-segments (default
+                # K = 8 (4 per direction)); 1 is PLP's single-tramo
+                # secant R·tmax/V²·|f|.
+                json_line["loss_segments"] = loss_segments_for(
+                    losses_mode, num_sections, loss_tangents, single_tramo
+                )
             else:
                 json_line["use_line_losses"] = False
 

@@ -18,6 +18,15 @@ from typing import Any
 
 
 @dataclass
+class BranchFlow:
+    """AC flow of one Line / Transformer (all phases summed)."""
+
+    p_a: float  # MW entering the branch at terminal 1 (bus A)
+    q_a: float  # MVAr entering the branch at terminal 1
+    isq: float  # sum over phases of |I|^2 at terminal 2 [kA^2]
+
+
+@dataclass
 class AcSolution:
     """AC power-flow results of one snapshot."""
 
@@ -28,6 +37,8 @@ class AcSolution:
     losses_kvar: float = 0.0
     source_kw: float = 0.0
     source_kvar: float = 0.0
+    #: lower-case OpenDSS element name (``line.x`` / ``transformer.x``)
+    branches: dict[str, BranchFlow] = field(default_factory=dict)
 
 
 def load_engine() -> Any:
@@ -75,7 +86,36 @@ def _collect(dss: Any) -> AcSolution:
     total = dss.Circuit.TotalPower()  # kW, kvar (negative = supplied)
     sol.source_kw = -float(total[0])
     sol.source_kvar = -float(total[1])
+    sol.branches = _branches(dss)
     return sol
+
+
+def _branches(dss: Any) -> dict[str, BranchFlow]:
+    """Terminal-1 power and terminal-2 current of every Line / Transformer.
+
+    Empty when the engine has no element API (test doubles)."""
+    circuit = dss.Circuit
+    elem = getattr(dss, "CktElement", None)
+    if elem is None or not hasattr(circuit, "AllElementNames"):
+        return {}
+    out: dict[str, BranchFlow] = {}
+    for name in circuit.AllElementNames():
+        low = str(name).lower()
+        if not low.startswith(("line.", "transformer.")):
+            continue
+        circuit.SetActiveElement(name)
+        nc = int(elem.NumConductors())
+        nph = min(int(elem.NumPhases()), nc)
+        cur = list(elem.Currents())  # A: [re, im] per conductor per terminal
+        powers = list(elem.Powers())  # kW, kvar: per conductor per terminal
+        isq = 0.0
+        for k in range(nc, nc + nph):
+            re, im = float(cur[2 * k]), float(cur[2 * k + 1])
+            isq += (re * re + im * im) / 1e6
+        p = sum(float(powers[2 * k]) for k in range(nph)) / 1000.0
+        q = sum(float(powers[2 * k + 1]) for k in range(nph)) / 1000.0
+        out[low] = BranchFlow(p_a=p, q_a=q, isq=isq)
+    return out
 
 
 @dataclass

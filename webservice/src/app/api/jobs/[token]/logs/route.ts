@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getJob, getJobLogs } from "@/lib/jobs";
+import { getAuthorizedJob, getJobLogs } from "@/lib/jobs";
 import { createLogger } from "@/lib/logger";
+import { JOB_KEY_HEADER } from "@/lib/jobaccess";
 
 const log = createLogger("api/jobs/logs");
 
@@ -8,13 +9,13 @@ export const dynamic = "force-dynamic";
 
 // GET /api/jobs/[token]/logs - Retrieve stdout/stderr for a job
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ token: string }> }
 ) {
   const startTime = Date.now();
   const { token } = await params;
   log.info(`GET /api/jobs/${token}/logs: request received`);
-  const job = await getJob(token);
+  const job = await getAuthorizedJob(token, request.headers.get(JOB_KEY_HEADER));
 
   if (!job) {
     log.warn(`GET /api/jobs/${token}/logs: job not found (${Date.now() - startTime}ms)`);

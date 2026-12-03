@@ -1,0 +1,375 @@
+/**
+ * @file      ac_check.hpp
+ * @brief     AC validation of the DC (Kirchhoff) dispatch on every block
+ * @date      2026-11-28
+ * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
+ *            see LICENSING.md
+ *
+ * `model_options.ac_check` (monolithic, `network_model = "dc"`):
+ *
+ *  - `"report"`: after the solve of a (scene, phase), every (scenario,
+ *    stage, block) of the DC dispatch is checked by an AC power flow
+ *    (`ac_power_flow.hpp`, Newton–Raphson) of the same network:
+ *      P: the bus injections of the LP, read from the balance rows
+ *         (generation, served demand, storage, DC links, curtailment
+ *         spill: everything but the AC lines' own terms);
+ *      Q: `Demand::qload` (× served share) or the `power_factor` of the
+ *         served load; units without `vset` at their `power_factor`;
+ *      PV: units with `Generator::vset` hold their bus |V|, their Q
+ *         within `qmin`/`qmax` (else ±√(smax² − P²)), switched to PQ
+ *         at the limit (`ac_check_q_limits`);
+ *      shunts: `Bus::shunt_q`, `Capacitor` banks (switched within their
+ *         `vmin_pu`/`vmax_pu` band, `ac_check_shunt_control`), line
+ *         charging `Line::shunt_q`;
+ *      branches: every line with a reactance, in service and built in
+ *         the block (r, x [Ω] over `voltage`² [kV²], or p.u. on
+ *         `ac_check_base_mva` without a voltage), taps and phase shifts;
+ *      slack: one per island (the `reference_theta` bus, else the bus
+ *         with the most generation), the AC-minus-DC mismatch spread
+ *         over the units by `ac_check_slack`; warm start from the
+ *         previous block; blocks in parallel.
+ *    Outputs: Bus `vac_sol` [p.u.] / `thetaac_sol` [rad], Line `iac_sol`
+ *    [kA], `lossac_sol` [MW], `sac_sol` [MVA, the larger terminal flow];
+ *    `ac_check_blocks_s<scene>_p<phase>.csv` (per block),
+ *    `ac_check_lines_*.csv` (overloads), `ac_check_units_*.csv` (slack
+ *    shares, Q-limit hits), `ac_check_s*_p*.csv` (horizon summary) and
+ *    the log.
+ *  - `ac_check_calibrate` (`voltage` / `strength` / `both`, with
+ *    `report` or `derate`): before any derating, the reactive and
+ *    fault-level reserve requirements of the ReserveZones
+ *    (`reactive_req`, `fault_level_req`) are calibrated from the AC
+ *    network and the LP re-solved until no requirement rises (at most
+ *    `ac_check_iterations` passes): in every AC-infeasible or low-|V|
+ *    block a virtual SVC holds each flagged zone's pilot bus at its
+ *    `vmin_pu`; its Q is the deficit ΔQ and the requirement becomes
+ *    max(Q_req, Q_provided + ΔQ + margin) — never lower, so the loop is
+ *    monotone.  Unset effectiveness factors come from the Q–V
+ *    sensitivities (B'') and unset fault-level contributions / S0 from
+ *    the Z-bus (first pass).  `ac_check_calibration_s*_p*.csv` logs
+ *    every change.
+ *  - `"derate"`: report, then iterate: per line and block the active
+ *    limit becomes √(S² − Q_AC²) (S = `smax`, else the active limit as
+ *    MVA), the AC-minus-DC loss of each line is booked as a fixed
+ *    withdrawal at its receiving bus, and the LP is re-solved, until the
+ *    limits and losses move less than `ac_check_derate_tolerance` [MW]
+ *    or `ac_check_iterations` re-solves.  After the first iteration
+ *    the limits move by at most `ac_check_derate_damping` of the way to
+ *    the new AC targets (halved while the change grows, regrown by 1.25 while
+ * it shrinks); an LP that turns infeasible is rolled back to the last solved
+ * plan.
+ */
+
+#pragma once
+
+#include <cstdint>
+#include <expected>
+#include <string>
+#include <vector>
+
+#include <gtopt/ac_opf.hpp>
+#include <gtopt/error.hpp>
+#include <gtopt/model_options.hpp>
+#include <gtopt/solver_options.hpp>
+#include <gtopt/sparse_lu.hpp>
+
+namespace gtopt
+{
+
+class SystemLP;
+
+enum class AcCheckMode : std::uint8_t
+{
+  off = 0,
+  report = 1,
+  derate = 2,
+};
+
+/// Who takes the AC-minus-DC active mismatch (the extra losses).
+enum class AcCheckSlack : std::uint8_t
+{
+  single = 0,  ///< the island's slack bus
+  headroom = 1,  ///< every dispatched unit by pmax − p
+  pmax = 2,  ///< every dispatched unit by pmax
+};
+
+/// How `derate` treats the investment decisions.
+enum class AcDerateStrategy : std::uint8_t
+{
+  free = 0,  ///< limits and investment move every iteration
+  freeze = 1,  ///< investment fixed after `freeze_after` re-solves
+  monotone = 2,  ///< a line's derating never shrinks
+  capacity_cuts = 3,  ///< overloaded expandable lines: C ≥ S_AC
+};
+
+/// How `derate` books the AC losses on the LP.
+enum class AcLossUpdate : std::uint8_t
+{
+  constant = 0,  ///< L_AC − L_DC at the receiving bus (a fixed MW)
+  tangent = 1,  ///< the tangent of R f² at the LP flow (loss factors)
+  /// marginal loss factors of the AC point (V², Q), the LP's own R f²
+  /// slope subtracted; the constant keeps the AC loss at the LP flow
+  loss_factors = 2,
+};
+
+/// How `derate` limits an overloaded expandable line.
+enum class AcMvaUpdate : std::uint8_t
+{
+  constant = 0,  ///< C − f ≥ δ (the derating at the built C*)
+  tangent = 1,  ///< a·C − f ≥ Q²/P_max, a = C*/P_max (first order)
+};
+
+/// Which blocks the AC check solves.
+enum class AcCheckBlocks : std::uint8_t
+{
+  all = 0,  ///< every (scenario, stage, block): the final validation
+  selected = 1,  ///< the representative blocks of `ac_check_block_selectors`
+};
+
+/// A representative-block selector (`ac_check_block_selectors`).
+enum class AcBlockSelector : std::uint8_t
+{
+  peak_demand = 0,  ///< highest served demand
+  peak_net_demand = 1,  ///< highest demand − VRE output
+  solar_peak = 2,  ///< highest PV output (VRE when no PV unit)
+  min_demand = 3,  ///< lowest served demand
+  min_net_demand = 4,  ///< lowest demand − VRE (`night` is an alias)
+  max_flow = 5,  ///< highest Σ |f| / rating of the DC dispatch
+  hours = 6,  ///< blocks starting at `ac_check_block_hours` (clock hour)
+  uids = 7,  ///< the blocks of `ac_check_block_uids`
+};
+
+/// Scope of the top-k of each selector.
+enum class AcSelectionScope : std::uint8_t
+{
+  stage = 0,  ///< per (scenario, stage)
+  global = 1,  ///< over every (scenario, stage) of the (scene, phase)
+};
+
+/// How far a derate found on the checked blocks reaches (`selected`).
+enum class AcSubsetApply : std::uint8_t
+{
+  checked = 0,  ///< only the checked blocks
+  stage = 1,  ///< the tightest derate to every block of the stage
+  all = 2,  ///< the tightest derate to every block of the horizon
+};
+
+/// How the blocks are grouped into pool tasks (`ac_check_chunk_mode`).
+enum class AcChunkMode : std::uint8_t
+{
+  per_scene = 0,  ///< one task per (scenario, stage)
+  per_block = 1,  ///< one task per block
+  chunked = 2,  ///< `chunk_size` blocks per task (auto when 0)
+};
+
+/// Newton start of a block without a warm start (`ac_check_cold_start`).
+/// Dispatch of a band-controlled shunt bank in the AC check.
+enum class AcShuntDispatch : std::uint8_t
+{
+  automatic,  ///< continuous for a bank without integer steps
+  steps,  ///< every bank switches its `q_step` steps
+};
+
+/// The banks written by `reactive_candidates`.
+enum class AcCandidateModel : std::uint8_t
+{
+  switched,  ///< continuous Q in [0, capacity] within a band
+  stepped,  ///< `reactive_step` integer steps within a band
+  fixed,  ///< always in service
+};
+
+enum class AcColdStart : std::uint8_t
+{
+  flat = 0,  ///< |V| = 1, θ = 0
+  dc = 1,  ///< the DC power-flow angles on flat magnitudes
+};
+
+/// Who solves a checked block (`ac_check_validator`).
+enum class AcValidator : std::uint8_t
+{
+  power_flow = 0,  ///< Newton power flow at the LP dispatch
+  opf = 1,  ///< the minimal-redispatch AC-OPF (acopf::Objective::validate)
+};
+
+/// The Newton start of a block (`ac_check_warm_start`).
+enum class AcWarmStart : std::uint8_t
+{
+  none = 0,  ///< flat start
+  previous_iteration = 1,  ///< the same block of the previous check
+  scenario = 2,  ///< the seed (first) scenario's same block
+  neighbor_block = 3,  ///< the previous block of its task
+  automatic = 4,  ///< the first of the above that exists
+};
+
+/// The `ac_check_*` model options, parsed with their defaults.
+struct AcCheckConfig
+{
+  AcCheckMode mode {AcCheckMode::off};
+  AcCheckSlack slack {AcCheckSlack::headroom};
+  bool q_limits {true};
+  bool shunt_control {true};
+  AcShuntDispatch shunt_dispatch {AcShuntDispatch::automatic};
+  double tolerance {1e-8};  ///< [MVA]
+  /// Pool threads: 0 = the LP solver pool (cpu_factor 2, memory limit),
+  /// 1 = sequential, N = N threads.
+  int threads {0};
+  double base_mva {100.0};
+  int iterations {5};
+  double derate_tolerance {0.1};  ///< [MW]
+  /// Max step of the derate iterations after the first (0, 1]; halved
+  /// while the change grows.
+  double derate_damping {0.5};
+  AcDerateStrategy strategy {AcDerateStrategy::monotone};
+  int freeze_after {2};
+  AcLossUpdate loss_update {AcLossUpdate::constant};
+  AcMvaUpdate mva_update {AcMvaUpdate::constant};
+  /// `derate`: lazy linear voltage rows (`ac_check_voltage_rows`)
+  bool voltage_rows {false};
+  double voltage_row_cost {0.0};  ///< [$/p.u.·h]; 0 = hard rows
+  /// max |ΔV| [p.u.] a voltage row asks for per iteration; 0 = no limit
+  double voltage_trust_region {0.0};
+  /// MIP: unfix the polished plan and re-solve the MIP each iteration
+  bool reoptimize_investment {false};
+  int max_mip_resolves {40};
+  /// Size shunt support at the AC-infeasible blocks and write it as
+  /// Capacitor elements (`ac_check_capacitors_s*_p*.json`).
+  bool reactive_candidates {false};
+  double reactive_step {10.0};  ///< [MVAr]
+  AcCandidateModel candidate_model {AcCandidateModel::switched};
+  /// a PV bus at a Q limit is a candidate site
+  bool candidates_pv {true};
+  /// voltage rows with a deficit invest in reactive support
+  /// (`ac_check_reactive_invest`)
+  bool reactive_invest {false};
+  double candidate_cost {0.0};  ///< [$/MVAr-year]; 0 = installed banks
+  AcChunkMode chunk_mode {AcChunkMode::chunked};
+  /// `chunked` blocks per task (0: max(⌈n / (4·threads)⌉, min(8, n)))
+  int chunk_size {0};
+  AcWarmStart warm_start {AcWarmStart::none};
+  /// a warm start over this many Newton iterations is redone flat
+  int warm_max_iterations {30};
+  /// A Newton solution with an energised bus below this |V| [p.u.] is a
+  /// low-voltage branch: the solve is redone from the next (higher
+  /// voltage) start and, when every start lands there, the block is
+  /// AC-unsolvable (`ac_check_vmin_floor`; 0 accepts it)
+  double vmin_floor {0.7};
+  /// start without a warm start (`ac_check_cold_start`); a DC start that
+  /// fails is redone flat
+  AcColdStart cold_start {AcColdStart::dc};
+  /// who solves a checked block (`ac_check_validator`)
+  AcValidator validator {AcValidator::power_flow};
+  /// Newton sparse LU; `linear_auto` resolves it per network size and
+  /// thread count (sparse_lu::choose_auto)
+  sparse_lu::Backend linear_solver {sparse_lu::Backend::builtin};
+  bool linear_auto {true};
+  /// builtin LU pivot test and growth check (`ac_check_lu_pivot_mode`,
+  /// `ac_check_lu_growth_limit`)
+  sparse_lu::PivotMode lu_pivot_mode {sparse_lu::PivotMode::relative};
+  double lu_growth_limit {1e8};
+  /// Time every LU factor / solve (AcCheckStats::lu_*_seconds); set by
+  /// benchmarks, not an option
+  bool lu_profile {false};
+  AcCheckBlocks blocks {AcCheckBlocks::selected};
+  std::vector<AcBlockSelector> selectors {
+      AcBlockSelector::peak_net_demand,
+      AcBlockSelector::solar_peak,
+      AcBlockSelector::min_net_demand,
+  };
+  std::vector<std::string> selector_names {
+      "peak_net_demand",
+      "solar_peak",
+      "night",
+  };
+  int blocks_per_selector {1};
+  AcSelectionScope scope {AcSelectionScope::stage};
+  AcSubsetApply subset_apply {AcSubsetApply::checked};
+  std::vector<int> block_hours {};  ///< hours of day (`hours`)
+  std::vector<int> block_uids {};  ///< block uids (`uids`)
+  /// `opf`: the AC-OPF solver settings (from the `ac_opf_*` options;
+  /// objective `validate`)
+  acopf::Options opf {.objective = acopf::Objective::validate};
+  /// `ac_check_calibrate`: raise the reactive reserve requirements
+  /// (virtual-SVC deficit) / set the fault-level data (Z-bus).
+  bool calibrate_voltage {false};
+  bool calibrate_strength {false};
+  double calibrate_margin {0.0};  ///< [MVAr]
+  /// raise the requirement for a slack unit beyond its qmax
+  bool calibrate_slack_q {false};
+
+  /// Throws std::invalid_argument on an unknown name / bad value.
+  [[nodiscard]] static AcCheckConfig from(const ModelOptions& mo);
+};
+
+/// Horizon summary of the last check (every (scenario, stage, block)).
+struct AcCheckStats
+{
+  int blocks {0};  ///< checked blocks
+  int horizon_blocks {0};  ///< every block (= `blocks` under `all`)
+  int converged {0};
+  int resolves {0};  ///< LP re-solves (`derate`)
+  /// MIP re-solves with the investment released
+  /// (`ac_check_reoptimize_investment`)
+  int mip_resolves {0};
+  bool derate_converged {false};
+  bool derate_rolled_back {false};  ///< an LP turned infeasible
+  double derate_gap {0.0};  ///< final gap to the AC targets [MW]
+  int capacity_cuts {0};  ///< capacity lower bounds raised (`capacity_cuts`)
+  int voltage_rows {0};  ///< linear voltage rows added (`voltage_rows`)
+  /// largest voltage-row slack at the last LP [p.u.] (soft rows)
+  double voltage_deficit {0.0};
+  /// reactive investment columns added (`ac_check_reactive_invest`)
+  int reactive_invest {0};
+  double reactive_invest_mvar {0.0};  ///< their built size [MVAr]
+  int overload_blocks {0};
+  int q_limit_blocks {0};  ///< blocks with a PV → PQ switch
+  int voltage_blocks {0};  ///< blocks with a bus / unit |V| limit breach
+  int beyond_limit_blocks {0};  ///< blocks pushing a unit past pmin/pmax
+  double vmin {0.0};
+  double vmax {0.0};
+  double loss_ac_mwh {0.0};
+  double loss_dc_mwh {0.0};
+  double seconds {0.0};
+  int checks {0};  ///< power-flow sweeps (1 + derate re-checks)
+  long nr_iterations {0};  ///< Newton iterations of every sweep
+  int warm_starts {0};
+  /// Newton sparse LU (every sweep): the backend and its work
+  sparse_lu::Backend linear_solver {sparse_lu::Backend::builtin};
+  long lu_analyses {0};  ///< pattern analyses (structure changes)
+  long lu_factors {0};  ///< factors with pivoting
+  long lu_refactors {0};  ///< refactors with the stored pivots
+  long lu_repivots {0};  ///< refactors redone with pivoting
+  long lu_solves {0};
+  long lu_dense_fallbacks {0};
+  std::size_t lu_jac_nnz {0};  ///< max nnz(J)
+  std::size_t lu_fill_nnz {0};  ///< max nnz(L + U)
+  std::size_t lu_task_bytes {0};  ///< max LU bytes of one pool task
+  double lu_factor_seconds {0.0};  ///< with `lu_profile` only
+  double lu_solve_seconds {0.0};
+  int warm_fallbacks {0};  ///< warm starts redone from a flat start
+  int dc_starts {0};  ///< blocks started from the DC angles
+  int dc_fallbacks {0};  ///< DC starts redone from a flat start
+  /// Newton solutions rejected as a low-voltage branch
+  /// (`ac_check_vmin_floor`), redone starts included
+  int low_voltage_rejects {0};
+  /// Wall-time split of `seconds` (every sweep): the serial reading of
+  /// the LP solution and block data, the block pool, the serial
+  /// reduction, the LP re-solves and the report files.
+  double prepare_seconds {0.0};
+  double pool_seconds {0.0};
+  double reduce_seconds {0.0};
+  double resolve_seconds {0.0};
+  double report_seconds {0.0};
+  /// Σ over blocks of the block solve time (pool work; /pool_seconds =
+  /// the mean busy threads)
+  double block_seconds {0.0};
+  int pool_tasks {0};  ///< pool tasks of the last sweep
+  int calibration_passes {0};  ///< LP re-solves of the calibration
+  int calibration_raises {0};  ///< requirements raised / coefficients set
+  bool calibration_converged {false};
+};
+
+/// Run the AC check (and the derate iterations) of a solved system;
+/// a no-op returning empty stats when `ac_check` is off.
+[[nodiscard]] std::expected<AcCheckStats, Error> ac_check_refine(
+    SystemLP& system, const SolverOptions& solver_options);
+
+}  // namespace gtopt

@@ -1,0 +1,5 @@
+# ClusterFuzzLite project (fuzz/README.md, "ClusterFuzzLite").
+language: c++
+# Ubuntu 24.04 builder and runner: the Apache Arrow APT repository ships the
+# pinned Arrow/Parquet for noble, and the libstdc++ 14 the code base needs.
+base_os_version: ubuntu-24-04

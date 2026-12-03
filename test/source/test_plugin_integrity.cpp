@@ -10,23 +10,30 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <ranges>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <doctest/doctest.h>
+#include <elf.h>
+#include <gnu/libc-version.h>
 #include <gtopt/build_info.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/solver_registry.hpp>
 #include <link.h>
 #include <unistd.h>
 
+#include "config_test_helpers.hpp"
 #include "log_capture.hpp"
 
 using namespace gtopt;
@@ -120,10 +127,12 @@ TEST_CASE("find_loaded_object - shared library and null")  // NOLINT
 {
   CHECK_FALSE(find_loaded_object(nullptr).has_value());
 
-  // dl_iterate_phdr lives in libc: the object must be a shared library
-  // with a real path, not the main program.
+  // gnu_get_libc_version lives in libc: the object must be a shared
+  // library with a real path, not the main program.  (Not dl_iterate_phdr:
+  // ASan/TSan intercept it, so its address is in the main program.)
   const auto libc = find_loaded_object(
-      reinterpret_cast<const void*>(&::dl_iterate_phdr));  // NOLINT
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+      reinterpret_cast<const void*>(&::gnu_get_libc_version));
   REQUIRE(libc.has_value());
   const auto obj = libc.value_or(LoadedObject {});
   CHECK_FALSE(obj.is_main_program);
@@ -142,6 +151,128 @@ TEST_CASE("read_elf_identity - errors")  // NOLINT
   const auto r = read_elf_identity(dir / "text.so");
   REQUIRE_FALSE(r.has_value());
   CHECK(r.error().contains("not an ELF"));
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("read_elf_identity - hostile note alignment terminates")  // NOLINT
+{
+  // Regression (fuzz/fuzz_elf_identity): a PT_NOTE with a garbage p_align
+  // made the note walker wrap around to earlier offsets (endless loop).
+  struct Image
+  {
+    Elf64_Ehdr eh;
+    Elf64_Phdr ph;
+    Elf64_Nhdr nh;
+    std::array<char, 4> name;
+    std::array<unsigned char, 4> desc;
+  };
+  Image img {};
+  std::ranges::copy(std::string_view {ELFMAG, SELFMAG},
+                    std::begin(img.eh.e_ident));
+  img.eh.e_ident[EI_CLASS] = ELFCLASS64;
+  img.eh.e_ident[EI_DATA] = ELFDATA2LSB;
+  img.eh.e_ident[EI_VERSION] = EV_CURRENT;
+  img.eh.e_type = ET_DYN;
+  img.eh.e_machine = EM_X86_64;
+  img.eh.e_version = EV_CURRENT;
+  img.eh.e_phoff = offsetof(Image, ph);
+  img.eh.e_ehsize = sizeof(Elf64_Ehdr);
+  img.eh.e_phentsize = sizeof(Elf64_Phdr);
+  img.eh.e_phnum = 1;
+  img.ph.p_type = PT_NOTE;
+  img.ph.p_offset = offsetof(Image, nh);
+  img.ph.p_filesz = sizeof(Image) - offsetof(Image, nh);
+  // Not a power of two: align_up() wrapped to offset 0 and walked back.
+  img.ph.p_align = ~std::uint64_t {0xF};
+  img.nh.n_namesz = 4;
+  img.nh.n_descsz = 4;
+  img.nh.n_type = NT_GNU_BUILD_ID;
+  img.name = {'G', 'N', 'U', '\0'};
+  img.desc = {0xde, 0xad, 0xbe, 0xef};
+
+  const auto dir = pi_make_tmp_dir("elf_align");
+  const auto path = dir / "hostile.so";
+  {
+    std::ofstream out(path, std::ios::binary);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    out.write(reinterpret_cast<const char*>(&img), sizeof(img));
+  }
+  const auto id = read_elf_identity(path);
+  REQUIRE(id.has_value());
+  // The out-of-spec alignment is read as 4, which this image satisfies.
+  CHECK(id.value_or(ElfIdentity {}).build_id == "deadbeef");
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("read_elf_identity - wrapping string table offset")  // NOLINT
+{
+  // Regression: `strtab_vaddr - p_vaddr + p_offset` wrapped around 2^64 to
+  // a chosen file offset; hostile p_vaddr + p_filesz could wrap too.  The
+  // reader must refuse such a PT_LOAD (no SONAME), not read elsewhere.
+  struct Image
+  {
+    Elf64_Ehdr eh;
+    std::array<Elf64_Phdr, 2> ph;
+    std::array<Elf64_Dyn, 4> dyn;
+    std::array<char, 16> strtab;
+  };
+  Image img {};
+  std::ranges::copy(std::string_view {ELFMAG, SELFMAG},
+                    std::begin(img.eh.e_ident));
+  img.eh.e_ident[EI_CLASS] = ELFCLASS64;
+  img.eh.e_ident[EI_DATA] = ELFDATA2LSB;
+  img.eh.e_ident[EI_VERSION] = EV_CURRENT;
+  img.eh.e_type = ET_DYN;
+  img.eh.e_machine = EM_X86_64;
+  img.eh.e_version = EV_CURRENT;
+  img.eh.e_phoff = offsetof(Image, ph);
+  img.eh.e_ehsize = sizeof(Elf64_Ehdr);
+  img.eh.e_phentsize = sizeof(Elf64_Phdr);
+  img.eh.e_phnum = 2;
+  constexpr std::uint64_t delta = std::uint64_t {1} << 63U;
+  img.ph[0].p_type = PT_DYNAMIC;
+  img.ph[0].p_offset = offsetof(Image, dyn);
+  img.ph[0].p_filesz = sizeof(img.dyn);
+  img.ph[1].p_type = PT_LOAD;
+  img.ph[1].p_vaddr = 0;
+  img.ph[1].p_filesz = ~std::uint64_t {0};
+  // p_offset + delta == offsetof(strtab) only modulo 2^64.
+  img.ph[1].p_offset = offsetof(Image, strtab) + delta;
+  img.dyn[0].d_tag = DT_STRTAB;
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-union-access)
+  img.dyn[0].d_un.d_ptr = delta;
+  img.dyn[1].d_tag = DT_STRSZ;
+  img.dyn[1].d_un.d_val = img.strtab.size();
+  img.dyn[2].d_tag = DT_SONAME;
+  img.dyn[2].d_un.d_val = 1;
+  img.dyn[3].d_tag = DT_NULL;
+  std::ranges::copy(std::string_view {"\0libevil.so\0", 12},
+                    img.strtab.begin());
+
+  const auto dir = pi_make_tmp_dir("elf_wrap");
+  const auto path = dir / "wrap.so";
+  {
+    std::ofstream out(path, std::ios::binary);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    out.write(reinterpret_cast<const char*>(&img), sizeof(img));
+  }
+  const auto id = read_elf_identity(path);
+  REQUIRE(id.has_value());
+  CHECK(id.value_or(ElfIdentity {}).soname.empty());
+
+  // Control: the same image with a sane PT_LOAD does yield the SONAME.
+  img.ph[1].p_filesz = 0x100;
+  img.ph[1].p_offset = offsetof(Image, strtab);
+  img.dyn[0].d_un.d_ptr = 0;
+  // NOLINTEND(cppcoreguidelines-pro-type-union-access)
+  {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    out.write(reinterpret_cast<const char*>(&img), sizeof(img));
+  }
+  const auto ok = read_elf_identity(path);
+  REQUIRE(ok.has_value());
+  CHECK(ok.value_or(ElfIdentity {}).soname == "libevil.so");
   std::filesystem::remove_all(dir);
 }
 
@@ -379,9 +510,10 @@ TEST_CASE("plugin check mode: compiled-in default")  // NOLINT
 
 TEST_CASE("plugin check mode: precedence CLI > env > default")  // NOLINT
 {
-  // NOLINTBEGIN(concurrency-mt-unsafe)
+  const test::config::ScopedEnv env {"GTOPT_PLUGIN_CHECK", std::nullopt};
+  // Standard trust: strict would force 'error' over every source.
+  const test::config::ScopedEnv trust {"GTOPT_PLUGIN_TRUST", "standard"};
   SolverRegistry::set_plugin_check_mode(std::nullopt);
-  ::unsetenv("GTOPT_PLUGIN_CHECK");
 
   SUBCASE("nothing set: the compiled-in default")
   {
@@ -400,10 +532,10 @@ TEST_CASE("plugin check mode: precedence CLI > env > default")  // NOLINT
 
   SUBCASE("empty or unparsable env: the compiled-in default")
   {
-    ::setenv("GTOPT_PLUGIN_CHECK", "", 1);
+    env.set("");
     CHECK(SolverRegistry::effective_plugin_check().second
           == PluginCheckSource::compiled_default);
-    ::setenv("GTOPT_PLUGIN_CHECK", "bogus", 1);
+    env.set("bogus");
     CHECK_FALSE(plugin_check_mode_from_env().has_value());
     CHECK(PluginIntegrityPolicy::from_env().mode
           == k_default_plugin_check_mode);
@@ -415,13 +547,13 @@ TEST_CASE("plugin check mode: precedence CLI > env > default")  // NOLINT
   SUBCASE("env beats the default (both values)")
   {
     for (const auto m : {PluginCheckMode::warning, PluginCheckMode::error}) {
-      ::setenv("GTOPT_PLUGIN_CHECK", std::string(to_string(m)).c_str(), 1);
+      env.set(std::string(to_string(m)));
       CHECK(PluginIntegrityPolicy::from_env().mode == m);
       CHECK(SolverRegistry::plugin_check_policy().mode == m);
       CHECK(SolverRegistry::effective_plugin_check()
             == std::pair {m, PluginCheckSource::environment});
     }
-    ::setenv("GTOPT_PLUGIN_CHECK", "warning", 1);
+    env.set("warning");
     CHECK(describe_plugin_check(PluginCheckMode::warning,
                                 PluginCheckSource::environment)
           == std::format("plugin check: warning (from $GTOPT_PLUGIN_CHECK; "
@@ -431,7 +563,7 @@ TEST_CASE("plugin check mode: precedence CLI > env > default")  // NOLINT
 
   SUBCASE("CLI beats env and default")
   {
-    ::setenv("GTOPT_PLUGIN_CHECK", "error", 1);
+    env.set("error");
     SolverRegistry::set_plugin_check_mode(PluginCheckMode::warning);
     CHECK(SolverRegistry::plugin_check_policy().mode
           == PluginCheckMode::warning);
@@ -439,7 +571,7 @@ TEST_CASE("plugin check mode: precedence CLI > env > default")  // NOLINT
           == std::pair {PluginCheckMode::warning,
                         PluginCheckSource::command_line});
 
-    ::setenv("GTOPT_PLUGIN_CHECK", "warning", 1);
+    env.set("warning");
     SolverRegistry::set_plugin_check_mode(PluginCheckMode::error);
     CHECK(SolverRegistry::plugin_check_policy().mode == PluginCheckMode::error);
     CHECK(describe_plugin_check(PluginCheckMode::error,
@@ -453,8 +585,6 @@ TEST_CASE("plugin check mode: precedence CLI > env > default")  // NOLINT
   }
 
   SolverRegistry::set_plugin_check_mode(std::nullopt);
-  ::unsetenv("GTOPT_PLUGIN_CHECK");
-  // NOLINTEND(concurrency-mt-unsafe)
 }
 
 TEST_CASE("resolve_in_runpath")  // NOLINT
@@ -565,8 +695,7 @@ TEST_CASE("SolverRegistry - HiGHS plugin identity is verified")  // NOLINT
                                });
   };
 
-  // NOLINTBEGIN(concurrency-mt-unsafe)
-  ::unsetenv("GTOPT_PLUGIN_CHECK");
+  const test::config::ScopedEnv env {"GTOPT_PLUGIN_CHECK", std::nullopt};
   SolverRegistry::set_plugin_check_mode(std::nullopt);
 
   SUBCASE("error mode: a copy with a tampered manifest is refused")
@@ -607,7 +736,7 @@ TEST_CASE("SolverRegistry - HiGHS plugin identity is verified")  // NOLINT
   {
     for (const auto via_env : {false, true}) {
       if (via_env) {
-        ::setenv("GTOPT_PLUGIN_CHECK", "warning", 1);
+        env.set("warning");
       } else {
         SolverRegistry::set_plugin_check_mode(PluginCheckMode::warning);
       }
@@ -624,11 +753,9 @@ TEST_CASE("SolverRegistry - HiGHS plugin identity is verified")  // NOLINT
         std::filesystem::remove_all(plugin_copy.parent_path());
       }
       SolverRegistry::set_plugin_check_mode(std::nullopt);
-      ::unsetenv("GTOPT_PLUGIN_CHECK");
+      env.set(std::nullopt);
     }
   }
 
   SolverRegistry::set_plugin_check_mode(std::nullopt);
-  ::unsetenv("GTOPT_PLUGIN_CHECK");
-  // NOLINTEND(concurrency-mt-unsafe)
 }

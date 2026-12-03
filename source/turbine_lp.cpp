@@ -12,6 +12,7 @@
  */
 
 #include <algorithm>
+#include <format>
 
 #include <gtopt/coupler_fail_closed.hpp>
 #include <gtopt/linear_problem.hpp>
@@ -216,6 +217,7 @@ bool TurbineLP::add_to_lp(const SystemContext& sc,
     const auto& waterway = sc.element<WaterwayLP>(waterway_sid());
 
     const auto use_drain = drain();
+    const bool reduce_capacity_row = sc.options().lp_reduction();
     for (auto&& block : blocks) {
       const auto buid = block.uid();
       // Same rationale as the flow-connected branch: tolerate
@@ -230,10 +232,34 @@ bool TurbineLP::add_to_lp(const SystemContext& sc,
         // into a free spillway and the solver may route water through an
         // offline turbine (a tie that HiGHS 1.16 breaks that way).  A
         // drain turbine (`gen <= rate * flow`) may still pass water.
+        //
+        // A positive waterway `fmin` is never silently dropped: with
+        // gen = 0 the row `gen = rate * flow` makes it infeasible in the
+        // un-reduced LP, so the reduced LP rejects it at build time with
+        // the turbine, waterway and block named.
         if (fcol_opt && !use_drain && stage_conversion_rate > 0.0) {
           auto& fc = lp.col_at(*fcol_opt);
+          if (fc.lowb > 0.0) {
+            fail_lp(*this,
+                    scenario,
+                    stage,
+                    {
+                        .field = "waterway.fmin",
+                        .value = std::format("{}", fc.lowb),
+                        .expected = "0 when the generator has no capacity",
+                        .detail = std::format(
+                            "waterway '{}' requires a minimum flow, but "
+                            "generator '{}' has zero capacity in this block "
+                            "and a non-drain turbine converts all of its "
+                            "flow (gen = rate * flow); set drain = true or "
+                            "lower fmin",
+                            std::get<1>(waterway.id()),
+                            std::get<1>(generator.id())),
+                        .block = static_cast<Uid>(buid),
+                    });
+          }
           fc.uppb = std::min(fc.uppb, 0.0);
-          fc.lowb = std::min(std::max(fc.lowb, 0.0), 0.0);
+          fc.lowb = 0.0;
         }
         continue;
       }
@@ -258,7 +284,16 @@ bool TurbineLP::add_to_lp(const SystemContext& sc,
       rrows[buid] =
           lp.add_row(std::move(use_drain ? rrow.less_equal(0) : rrow.equal(0)));
 
-      if (stage_capacity) {
+      if (stage_capacity && reduce_capacity_row) {
+        // ``lp_reduction``: the single-variable ``flow ≤ capacity`` row is
+        // a column bound in disguise — tighten the waterway column's upper
+        // bound instead (same feasible set and optimum; the capacity
+        // shadow price moves to the column reduced cost, so no
+        // ``capacity_dual`` output).  ``min`` keeps a tighter fmax or a
+        // second turbine's capacity on the same waterway.
+        auto& fc = lp.col_at(fcol);
+        fc.uppb = std::min(fc.uppb, *stage_capacity);
+      } else if (stage_capacity) {
         auto crow =
             SparseRow {
                 .class_name = Element::class_name.full_name(),

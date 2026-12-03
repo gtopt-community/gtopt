@@ -243,10 +243,14 @@ def case_list_and_check_one_solver(ctx: CliRun) -> None:
     pick = next((n for n in ("highs", "cbc") if n in names), None)
     if pick is None:
         return
+    # gtopt validates each plugin in a fork child (retried once) and
+    # gtopt_check_solvers lists once more before giving up on a solver, so
+    # a probe hiccup on a loaded host does not flip the result; when the
+    # solver really is gone, the output says why.
     res = ctx.run(
         ["--gtopt-bin", ctx.gtopt_bin, "--solver", pick, "--no-color"], timeout=600
     )
-    assert "0 failed" in res.output
+    assert "0 failed" in res.output, res.output
 
 
 @e2e("gtopt_monitor")

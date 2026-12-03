@@ -3,17 +3,22 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <format>
+#include <limits>
 #include <map>
 #include <numbers>
 #include <optional>
 #include <queue>
 #include <ranges>
+#include <stdexcept>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
 
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/collection.hpp>
 #include <gtopt/constraint_names.hpp>
+#include <gtopt/kirchhoff_candidate.hpp>
 #include <gtopt/kirchhoff_cycle_basis.hpp>
 #include <gtopt/line_lp.hpp>
 #include <gtopt/linear_problem.hpp>
@@ -54,7 +59,8 @@ namespace
 }  // namespace
 
 std::vector<Cycle> build_fundamental_cycles(std::size_t num_buses,
-                                            std::span<const Edge> edges)
+                                            std::span<const Edge> edges,
+                                            const std::vector<bool>& deferred)
 {
   if (num_buses == 0) {
     return {};
@@ -83,6 +89,41 @@ std::vector<Cycle> build_fundamental_cycles(std::size_t num_buses,
   std::vector<bool> visited(num_buses, false);
   std::vector<bool> is_tree_edge(edges.size(), false);
 
+  // Deferred edges (candidate lines): pick the spanning forest with
+  // union-find, every non-deferred edge first, so a deferred edge is a
+  // tree edge only when no non-deferred path joins its ends.  The BFS
+  // below then walks the chosen tree edges only.
+  std::vector<bool> allowed;
+  if (!deferred.empty()) {
+    allowed.assign(edges.size(), false);
+    std::vector<std::size_t> root_of(num_buses);
+    for (std::size_t b = 0; b < num_buses; ++b) {
+      root_of[b] = b;
+    }
+    const auto find = [&root_of](std::size_t b)
+    {
+      while (root_of[b] != b) {
+        root_of[b] = root_of[root_of[b]];
+        b = root_of[b];
+      }
+      return b;
+    };
+    for (const bool pass_deferred : {false, true}) {
+      for (std::size_t e = 0; e < edges.size(); ++e) {
+        const bool is_deferred = e < deferred.size() && deferred[e];
+        if (is_deferred != pass_deferred) {
+          continue;
+        }
+        const auto ra = find(edges[e].bus_a);
+        const auto rb = find(edges[e].bus_b);
+        if (ra != rb) {
+          root_of[ra] = rb;
+          allowed[e] = true;
+        }
+      }
+    }
+  }
+
   for (std::size_t root = 0; root < num_buses; ++root) {
     if (visited[root]) {
       continue;
@@ -94,7 +135,7 @@ std::vector<Cycle> build_fundamental_cycles(std::size_t num_buses,
       const auto u = q.front();
       q.pop();
       for (const auto& [v, e_idx] : adj[u]) {
-        if (visited[v]) {
+        if (visited[v] || (!allowed.empty() && !allowed[e_idx])) {
           continue;
         }
         visited[v] = true;
@@ -222,13 +263,15 @@ struct ResolvedLine
 
 }  // namespace
 
-std::size_t add_kvl_rows(const SystemContext& sc,
-                         const ScenarioLP& scenario,
-                         const StageLP& stage,
-                         LinearProblem& lp,
-                         const Collection<BusLP>& buses,
-                         const Collection<LineLP>& lines,
-                         const SwitchableLineLookup& switchable_lookup)
+std::size_t add_kvl_rows(
+    const SystemContext& sc,
+    const ScenarioLP& scenario,
+    const StageLP& stage,
+    LinearProblem& lp,
+    const Collection<BusLP>& buses,
+    const Collection<LineLP>& lines,
+    const SwitchableLineLookup& switchable_lookup,
+    std::span<const std::optional<candidate::CandidateKvl>> candidates)
 {
   const auto& line_elements = lines.elements();
   if (line_elements.empty()) {
@@ -255,6 +298,11 @@ std::size_t add_kvl_rows(const SystemContext& sc,
   // `node_angle` row (there the θ_LP coefficient is
   // 1 / scale_theta ≈ 3 · median(|x_τ|), against the x_τ flow terms).
   // Cross-mode coefficient consistency.
+  //
+  // The rows are stored in physical units (rad: coefficients x_τ, RHS
+  // −Σ ε·φ, big-M in rad) with `SparseRow::scale = 1 / row_scale`, so
+  // `flatten()` emits the same `x_τ · row_scale` LP coefficients and the
+  // dual reads back in physical $/rad (independent of scale_theta).
   const double scale_theta_value = sc.options().scale_theta();
   const double row_scale = (scale_theta_value > 0.0) ? scale_theta_value : 1.0;
 
@@ -273,6 +321,15 @@ std::size_t add_kvl_rows(const SystemContext& sc,
         .phi_rad = 0.0,
         .active = false,
     };
+
+    // Mixed per-zone LinDistFlow model: a line with LinDistFlow rows
+    // (LinDistFlow zone or boundary branch) is not a DC KVL edge.
+    if (sc.options().ldf_mixed()
+        && !line.qflow_cols_at(scenario, stage).empty())
+    {
+      resolved.push_back(rl);
+      continue;
+    }
 
     // A structural dead-end line (``line_direction_mode``) emits no
     // flow column at all: drop it from the KVL graph up front (it is a
@@ -341,10 +398,84 @@ std::size_t add_kvl_rows(const SystemContext& sc,
     return 0;
   }
 
+  // Candidate and switchable lines (disjunctive KVL) join the spanning
+  // tree last.  As co-tree edges each one lies in exactly one
+  // fundamental cycle, its own, so relaxing that cycle when the line is
+  // open (or unbuilt) keeps every loop of the remaining network: the
+  // other fundamental cycles do not contain the line and still span the
+  // cycle space of the network without it.  The same holds for a tree
+  // edge in exactly one cycle.  A line in several cycles would relax all
+  // of them, also dropping the loops their sum closes without the line.
+  const auto first_block_uid = blocks.front().uid();
+  const auto switchable_at = [&](std::size_t line_index)
+  {
+    return switchable_lookup
+        && switchable_lookup(line_index, first_block_uid).has_value();
+  };
+  const auto candidate_at =
+      [&](std::size_t line_index) -> const candidate::CandidateKvl*
+  {
+    if (line_index < candidates.size() && candidates[line_index]) {
+      return &*candidates[line_index];
+    }
+    return nullptr;
+  };
+  const auto deferred_mask = [&](std::span<const Edge> es)
+  {
+    std::vector<bool> mask;
+    if (!candidates.empty() || switchable_lookup) {
+      mask.reserve(es.size());
+      for (const auto& e : es) {
+        mask.push_back(candidate_at(e.line_index) != nullptr
+                       || switchable_at(e.line_index));
+      }
+    }
+    // No deferred edge: keep the plain BFS tree (LP unchanged).
+    if (std::ranges::find(mask, true) == mask.end()) {
+      mask.clear();
+    }
+    return mask;
+  };
+
   // ── Build fundamental cycles ───────────────────────────────────────
-  const auto cycles = build_fundamental_cycles(buses.elements().size(), edges);
+  const auto stage_deferred = deferred_mask(edges);
+  const auto cycles =
+      build_fundamental_cycles(buses.elements().size(), edges, stage_deferred);
   if (cycles.empty()) {
     return 0;
+  }
+
+  // A candidate in more than one fundamental cycle is a tree edge: no
+  // existing-line path joins its ends (e.g. a new bus reached only by
+  // candidates).  Relaxing each such cycle while it is unbuilt would
+  // also relax the loop two BUILT candidates across the same cut close.
+  // `PlanningLP::resolve_candidate_kirchhoff_mode` switches such inputs
+  // to node_angle up front; reaching this point means the topology
+  // changed below its static view — fail instead of a wrong result.
+  if (!candidates.empty() || switchable_lookup) {
+    std::map<std::size_t, std::size_t> cand_cycles;
+    for (const auto& cycle : cycles) {
+      for (const auto& ce : cycle) {
+        if (candidate_at(ce.line_index) != nullptr
+            || switchable_at(ce.line_index))
+        {
+          ++cand_cycles[ce.line_index];
+        }
+      }
+    }
+    for (const auto& [li, n] : cand_cycles) {
+      if (n > 1) {
+        throw std::runtime_error(std::format(
+            "kirchhoff_mode=cycle_basis: {} line '{}' lies in {} cycles at "
+            "stage {} (no firm existing path closes a loop around it), so "
+            "its loops cannot be kept exact — set "
+            "model_options.kirchhoff_mode=node_angle",
+            candidate_at(li) != nullptr ? "candidate" : "switchable",
+            line_elements[li].line().name,
+            n,
+            stage.uid()));
+      }
+    }
   }
 
   // ── Emit one KVL row per cycle per block ───────────────────────────
@@ -359,24 +490,45 @@ std::size_t add_kvl_rows(const SystemContext& sc,
   static constexpr std::string_view constraint_name_lower = "kvl_minus";
 
   // ── Big-M for the OTS disjunctive form ─────────────────────────────
-  // `M_C = 2·θ_max · |C| · row_scale + Σ_{e ∈ C} |φ_e| · row_scale`
-  // (Fisher 2008 baseline refined for phase shifts).  Bounds the
-  // maximum magnitude of `LHS − RHS_eq` over feasible flows when every
-  // line in the cycle is in-service, so collapsing `Σ (1 − u_l) · M_C`
-  // to zero (all `u_l = 1`) recovers the original equality, and any
-  // `u_l = 0` slacks the cycle by exactly `M_C`.
+  // The deviation `D = LHS − RHS_eq = Σ_{e ∈ C} ε_e (x_τ_e f_e + φ_e)`
+  // [rad] must stay within `Σ_{l open} M_l` whenever a switchable /
+  // candidate line `l` of the cycle is open (`u_l = 0` ⇒ `f_l = 0`).
   //
-  // We use `theta_max` from the planning options (auto-set by
-  // `PlanningLP::auto_scale_theta` to `Σ_l |x_τ_l|·tmax_l`).  Per-line
-  // `LineCommitment.kvl_big_m` overrides are NOT consulted here — the
-  // cycle-form big-M is a sum-of-edges bound, not a per-edge value.
+  // - `per_cycle`: `M_l = Σ_{e ∈ C, e ≠ l} |x_τ_e|·F_e +
+  //   |Σ_e ε_e φ_e|`, `F_e` the flow-column bound at the block
+  //   (`candidate::line_flow_bound`).  A valid bound of `|D|` with
+  //   `f_l = 0`; falls back to the global bound when some `F_e` is
+  //   unbounded.
+  // - `shortest_path` (default): `min(per_cycle, P_l)`, `P_l` the
+  //   shortest path between the ends of `l` over the always-on existing
+  //   lines (`candidate::path_bounds`, Binato 2001 / Fattahi 2019).  At
+  //   any physical operating point an open `l` contributes
+  //   `ε_l (φ_l − Δθ_l)` to `D`, and `|Δθ_l| + |φ_l| ≤ P_l`, so the
+  //   bound is valid with several open lines in the cycle too.
+  // - `global_theta` (legacy): `M_C = 2·θ_max·|C| + Σ_e |φ_e|` (Fisher
+  //   2008 baseline refined for phase shifts) with the global
+  //   `theta_max` (auto-set by `PlanningLP::auto_scale_theta` to
+  //   `Σ_l |x_τ_l|·tmax_l`): orders of magnitude looser on large
+  //   networks (118-bus: M ~ 1e7 against O(1) flow coefficients after
+  //   scaling, so the KVL drops sink below the feasibility tolerance).
+  //
+  // `LineCommitment.kvl_big_m` / `Line.kvl_big_m` [rad] cap `M_l` in
+  // every mode.
   const double theta_max = sc.options().theta_max();
+  const auto big_m_mode = sc.options().kvl_big_m_mode();
+  const bool per_cycle_big_m = big_m_mode != KvlBigMMode::global_theta;
+  const bool use_path = big_m_mode == KvlBigMMode::shortest_path;
 
   std::size_t total_rows = 0;
 
-  // Big-M of the OTS disjunctive form for one cycle (block-invariant:
-  // depends only on the cycle's edges' `x_tau`s and `phi_rad`s, both
-  // stage-resolved).
+  // `kvl_row_scale` post-equilibration factor (node-angle parity), from
+  // the cycle's largest x_τ.  1 when the option is off.
+  const auto kvl_factor = [&](double max_x_tau)
+  { return max_x_tau > 0.0 ? sc.options().kvl_row_factor(max_x_tau) : 1.0; };
+
+  // Legacy global big-M of one cycle [rad] (block-invariant: depends
+  // only on the cycle's edges' `phi_rad`s and the global `theta_max`).
+  // Also the `per_cycle` fallback when a flow column is unbounded.
   const auto cycle_big_m = [&](const Cycle& cycle)
   {
     double sum_abs_phi = 0.0;
@@ -384,33 +536,69 @@ std::size_t add_kvl_rows(const SystemContext& sc,
       const auto& rl = resolved[ce.line_index];
       sum_abs_phi += std::abs(rl.phi_rad);
     }
-    return (2.0 * theta_max * static_cast<double>(cycle.size()) * row_scale)
-        + (sum_abs_phi * row_scale);
+    return (2.0 * theta_max * static_cast<double>(cycle.size())) + sum_abs_phi;
   };
+  const double inv_row_scale = 1.0 / row_scale;
+  // Big-M range of the disjunctive terms (summary log).
+  double m_min = std::numeric_limits<double>::infinity();
+  double m_max = 0.0;
+  std::size_t m_count = 0;
 
   // Emit the KVL row(s) of `cycle` (basis index `cycle_idx`) at `block`.
   // Every edge of `cycle` must have a flow column at the block.
   const auto emit_cycle_block = [&](const Cycle& cycle,
                                     std::size_t cycle_idx,
-                                    double M_C,
+                                    double M_global,
                                     const auto& block)
   {
     const auto buid = block.uid();
 
     // ── Collect switchable lines on this cycle (OTS disjunctive
     //    form is needed iff at least one u_l column exists).
-    std::vector<ColIndex> u_cols;
+    std::vector<std::pair<std::size_t, SwitchableEdge>> sw_edges;
     if (switchable_lookup) {
-      u_cols.reserve(cycle.size());
+      sw_edges.reserve(cycle.size());
       for (const auto& ce : cycle) {
         if (auto sw = switchable_lookup(ce.line_index, buid)) {
-          u_cols.push_back(sw->u_col);
+          sw_edges.emplace_back(ce.line_index, *sw);
         }
       }
     }
-    const bool disjunctive = !u_cols.empty();
+    // Candidate lines on this cycle: per-edge slack M_l·(1 − u_l) with
+    // M_l = min(M_l^cycle, big_m_l) and u_l = u_coef·u_col.
+    struct CandTerm
+    {
+      std::size_t line_index {};
+      ColIndex col {};
+      double u_coef {};  ///< u_l = u_coef · u_col
+      double big_m {};  ///< `Line.kvl_big_m` cap [rad] (+inf = unset)
+      double path_m {};  ///< existing-path bound [rad] (+inf = none)
+    };
+    std::vector<CandTerm> cand_terms;
+    if (!candidates.empty()) {
+      for (const auto& ce : cycle) {
+        if (const auto* cand = candidate_at(ce.line_index)) {
+          cand_terms.push_back({
+              .line_index = ce.line_index,
+              .col = cand->u_col,
+              .u_coef = cand->u_coef,
+              .big_m = cand->big_m,
+              .path_m = cand->path_m,
+          });
+        }
+      }
+    }
+    const bool disjunctive = !sw_edges.empty() || !cand_terms.empty();
 
     double rhs = 0.0;
+    double max_x_tau = 0.0;
+    // per_cycle big-M: Σ_e |x_τ_e|·F_e over the cycle (only when the row
+    // is disjunctive) and each edge's own term, so M_l excludes l.
+    double drop_sum = 0.0;
+    std::vector<std::pair<std::size_t, double>> edge_drop;
+    if (disjunctive && per_cycle_big_m) {
+      edge_drop.reserve(cycle.size());
+    }
     // Build a "core" sparse map of flow coefficients first (shared
     // between upper and lower rows when disjunctive).  `flat_map` has
     // no `reserve`; the inserts amortise.
@@ -421,10 +609,17 @@ std::size_t add_kvl_rows(const SystemContext& sc,
       if (!rl.active) {
         continue;  // defensive — should not happen for cycle members
       }
-      const double coef_base = ce.sign * rl.x_tau * row_scale;
-      rhs += ce.sign * rl.phi_rad * row_scale;
+      const double coef_base = ce.sign * rl.x_tau;
+      rhs += ce.sign * rl.phi_rad;
       if (coef_base == 0.0) {
         continue;  // zero-impedance tie: no flow term, only φ
+      }
+      max_x_tau = std::max(max_x_tau, std::abs(rl.x_tau));
+      if (disjunctive && per_cycle_big_m) {
+        const double drop = std::abs(rl.x_tau)
+            * candidate::line_flow_bound(*rl.line, scenario, stage, buid, lp);
+        edge_drop.emplace_back(ce.line_index, drop);
+        drop_sum += drop;
       }
 
       // Stamp flow cols.  In `piecewise_direct` line-loss mode the
@@ -470,7 +665,7 @@ std::size_t add_kvl_rows(const SystemContext& sc,
             "zero-impedance ties with net phase shift {:.6g} rad ≠ 0 "
             "(scenario={}, stage={}) — KVL row dropped",
             cycle_idx,
-            rhs / row_scale,
+            rhs,
             scenario.uid(),
             stage.uid());
       }
@@ -481,6 +676,8 @@ std::size_t add_kvl_rows(const SystemContext& sc,
       // ── Standard equality row (no OTS in this cycle) ──
       SparseRow row {
           .cmap = std::move(flow_coeffs),
+          .scale = inv_row_scale,
+          .post_scale = kvl_factor(max_x_tau),
           .class_name = class_name,
           .constraint_name = constraint_name,
           .variable_uid = Uid {static_cast<int>(cycle_idx)},
@@ -494,21 +691,62 @@ std::size_t add_kvl_rows(const SystemContext& sc,
     }
 
     // ── OTS disjunctive form ──
-    //   −Σ M_C · (1 − u_l)  ≤  LHS − (−rhs)  ≤  +Σ M_C · (1 − u_l)
+    //   −Σ M_l · (1 − u_l)  ≤  LHS − (−rhs)  ≤  +Σ M_l · (1 − u_l)
     //
     // Expanded with `u_l` coefficients on the LHS:
-    //   LHS + Σ M_C · u_l  ≤  −rhs + |sw| · M_C        (upper)
-    //   LHS − Σ M_C · u_l  ≥  −rhs − |sw| · M_C        (lower)
-    const double slack = M_C * static_cast<double>(u_cols.size());
+    //   LHS + Σ M_l · u_l  ≤  −rhs + Σ M_l        (upper)
+    //   LHS − Σ M_l · u_l  ≥  −rhs − Σ M_l        (lower)
+    const auto line_big_m =
+        [&](std::size_t line_index, double cap, double path_m)
+    {
+      double m = M_global;
+      if (per_cycle_big_m && std::isfinite(drop_sum)) {
+        double own = 0.0;
+        for (const auto& [li, d] : edge_drop) {
+          if (li == line_index) {
+            own = d;
+          }
+        }
+        m = drop_sum - own + std::abs(rhs);
+      }
+      if (use_path && path_m < m) {
+        m = path_m;
+      }
+      if (cap > 0.0) {
+        m = std::min(m, cap);
+      }
+      return m;
+    };
+    // (u column, row coefficient, M_l) per open-able line.
+    std::vector<std::tuple<ColIndex, double, double>> u_terms;
+    u_terms.reserve(sw_edges.size() + cand_terms.size());
+    for (const auto& [li, sw] : sw_edges) {
+      const double m_l = line_big_m(li, sw.big_m, sw.path_m);
+      u_terms.emplace_back(sw.u_col, m_l, m_l);
+    }
+    for (const auto& t : cand_terms) {
+      const double m_l = line_big_m(t.line_index, t.big_m, t.path_m);
+      u_terms.emplace_back(t.col, m_l * t.u_coef, m_l);
+    }
+    double slack = 0.0;
+    for (const auto& [col, coef, m_l] : u_terms) {
+      slack += m_l;
+      m_min = std::min(m_min, m_l);
+      m_max = std::max(m_max, m_l);
+      ++m_count;
+    }
+    const double post = kvl_factor(max_x_tau);
 
-    // Upper-side row: LHS + Σ M_C · u_l  ≤  −rhs + slack
+    // Upper-side row: LHS + Σ M_l · u_l  ≤  −rhs + slack
     {
       SparseRow::cmap_t upper_coeffs = flow_coeffs;  // copy
-      for (const auto col : u_cols) {
-        upper_coeffs[col] += M_C;
+      for (const auto& [col, coef, m_l] : u_terms) {
+        upper_coeffs[col] += coef;
       }
       SparseRow upper {
           .cmap = std::move(upper_coeffs),
+          .scale = inv_row_scale,
+          .post_scale = post,
           .class_name = class_name,
           .constraint_name = constraint_name_upper,
           .variable_uid = Uid {static_cast<int>(cycle_idx)},
@@ -519,14 +757,16 @@ std::size_t add_kvl_rows(const SystemContext& sc,
       [[maybe_unused]] const auto upper_idx = lp.add_row(std::move(upper));
       ++total_rows;
     }
-    // Lower-side row: LHS − Σ M_C · u_l  ≥  −rhs − slack
+    // Lower-side row: LHS − Σ M_l · u_l  ≥  −rhs − slack
     {
       SparseRow::cmap_t lower_coeffs = std::move(flow_coeffs);
-      for (const auto col : u_cols) {
-        lower_coeffs[col] -= M_C;
+      for (const auto& [col, coef, m_l] : u_terms) {
+        lower_coeffs[col] -= coef;
       }
       SparseRow lower {
           .cmap = std::move(lower_coeffs),
+          .scale = inv_row_scale,
+          .post_scale = post,
           .class_name = class_name,
           .constraint_name = constraint_name_lower,
           .variable_uid = Uid {static_cast<int>(cycle_idx)},
@@ -564,10 +804,10 @@ std::size_t add_kvl_rows(const SystemContext& sc,
   // Blocks with every edge in service: the stage's fundamental basis.
   std::size_t cycle_idx = 0;
   for (const auto& cycle : cycles) {
-    const double M_C = cycle_big_m(cycle);
+    const double M_global = cycle_big_m(cycle);
     for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
       if (block_out[bi].empty()) {
-        emit_cycle_block(cycle, cycle_idx, M_C, blocks[bi]);
+        emit_cycle_block(cycle, cycle_idx, M_global, blocks[bi]);
       }
     }
     ++cycle_idx;
@@ -592,16 +832,28 @@ std::size_t add_kvl_rows(const SystemContext& sc,
         live.push_back(edges[e]);
       }
     }
-    const auto live_cycles =
-        build_fundamental_cycles(buses.elements().size(), live);
+    const auto live_cycles = build_fundamental_cycles(
+        buses.elements().size(), live, deferred_mask(live));
     std::size_t live_idx = 0;
     for (const auto& cycle : live_cycles) {
-      const double M_C = cycle_big_m(cycle);
+      const double M_global = cycle_big_m(cycle);
       for (const auto bi : group) {
-        emit_cycle_block(cycle, live_idx, M_C, blocks[bi]);
+        emit_cycle_block(cycle, live_idx, M_global, blocks[bi]);
       }
       ++live_idx;
     }
+  }
+
+  if (m_count > 0 && stage.is_horizon_first()) {
+    spdlog::info(
+        "kirchhoff::cycle_basis: {} disjunctive KVL term(s), big-M in "
+        "[{:.4g}, {:.4g}] rad (kvl_big_m_mode={}, scenario={}, stage={})",
+        m_count,
+        m_min,
+        m_max,
+        enum_name(big_m_mode),
+        scenario.uid(),
+        stage.uid());
   }
 
   spdlog::debug(

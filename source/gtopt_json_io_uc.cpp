@@ -11,15 +11,22 @@
  * from_json<Planning>.
  */
 
+#include <algorithm>
 #include <expected>
 #include <filesystem>
+#include <format>
+#include <limits>
 #include <string>
 #include <vector>
 
 #include <daw/daw_read_file.h>
 #include <gtopt/gtopt_json_io.hpp>
+#include <gtopt/json/json_parse_policy.hpp>
+#include <gtopt/json/json_strict.hpp>
 #include <gtopt/json/json_user_constraint.hpp>
 #include <gtopt/pampl_parser.hpp>
+#include <gtopt/path_sandbox.hpp>
+#include <gtopt/run_manifest.hpp>
 #include <spdlog/spdlog.h>
 
 namespace gtopt
@@ -46,6 +53,9 @@ std::expected<void, std::string> load_user_constraints(Planning& planning)
       }
     }
     const auto ext = filepath.extension().string();
+    if (auto ok = sandbox_check(filepath, SandboxAccess::read); !ok) {
+      return std::unexpected(ok.error());
+    }
 
     try {
       // Determine next UID to avoid collisions with inline constraints
@@ -53,13 +63,39 @@ std::expected<void, std::string> load_user_constraints(Planning& planning)
       Uid next_uid = Uid {1};
       for (const auto& uc : existing) {
         if (uc.uid >= next_uid) {
+          // `uid + 1` on the largest uid would overflow (UB).
+          if (uc.uid == std::numeric_limits<Uid>::max()) {
+            return std::unexpected(std::format(
+                "user constraint uid {} is the largest uid: no uid is left "
+                "for the constraints of '{}'",
+                uc.uid,
+                filepath.string()));
+          }
           next_uid = uc.uid + Uid {1};
         }
       }
 
       if (ext == ".pampl") {
+        const auto& limits = planning.options.sanity_options.pampl_limits;
         auto pampl_result =
-            PamplParser::parse_file(filepath.string(), next_uid);
+            PamplParser::parse_file(filepath.string(), next_uid, limits);
+
+        // A param redefined by a second file (or by the JSON
+        // user_param_array) used to be shadowed silently, the LP reading
+        // whichever definition came last.
+        if (limits.effective_enable()) {
+          for (const auto& p : pampl_result.params) {
+            if (std::ranges::contains(
+                    planning.system.user_param_array, p.name, &UserParam::name))
+            {
+              return std::unexpected(std::format(
+                  "PAMPL file '{}': param '{}' is already defined (by an "
+                  "earlier user constraint file or user_param_array)",
+                  filepath.string(),
+                  p.name));
+            }
+          }
+        }
         spdlog::info(
             "Loaded {} constraint(s) and {} param(s) from PAMPL"
             " file '{}'",
@@ -83,8 +119,11 @@ std::expected<void, std::string> load_user_constraints(Planning& planning)
           return std::unexpected(std::format(
               "Cannot read user_constraint_file '{}'", filepath.string()));
         }
-        auto loaded =
-            daw::json::from_json<std::vector<UserConstraint>>(*file_content);
+        record_input_file(manifest_role::pampl, filepath, "json");
+        check_json_strict(
+            *file_content, JsonStrictRoot::user_constraints, filepath.string());
+        auto loaded = daw::json::from_json<std::vector<UserConstraint>>(
+            json_document(*file_content), BoundedParsePolicy);
         spdlog::info("Loaded {} user constraint(s) from JSON file '{}'",
                      loaded.size(),
                      filepath.string());

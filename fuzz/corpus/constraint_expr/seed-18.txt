@@ -1,0 +1,1 @@
+prev(decision_variable("vol").value) + 1 = decision_variable('vol').value

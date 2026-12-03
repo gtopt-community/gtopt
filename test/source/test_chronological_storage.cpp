@@ -228,7 +228,7 @@ TEST_CASE("Battery chronological charge-discharge arbitrage")  // NOLINT
   const auto sol = li.get_col_sol();
 
   for (const auto& [buid, col] : ecols) {
-    const double soc = bat_lp.to_physical(sol[col]);
+    const double soc = sol[col];
     CHECK(soc >= doctest::Approx(0.0));
     CHECK(soc <= doctest::Approx(100.0));
   }

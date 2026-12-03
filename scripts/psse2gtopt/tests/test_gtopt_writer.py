@@ -25,7 +25,8 @@ def test_top_level_schema(synthetic_planning: dict) -> None:
     mo = synthetic_planning["options"]["model_options"]
     assert mo["use_single_bus"] is False
     assert mo["use_kirchhoff"] is True
-    assert mo["demand_fail_cost"] == pytest.approx(1000.0)
+    # No source value: gtopt's default (1000) applies.
+    assert "demand_fail_cost" not in mo
 
 
 def test_simulation_single_snapshot(synthetic_planning: dict) -> None:

@@ -49,10 +49,17 @@ public:
     if (const char* old = std::getenv(name); old != nullptr) {
       m_old_ = std::string {old};
     }
+    set(value);
+  }
+
+  /// Change the value while the guard is alive (`nullopt` unsets); the
+  /// destructor still restores the value seen at construction.
+  void set(const std::optional<std::string>& value) const
+  {
     if (value.has_value()) {
-      ::setenv(name, value->c_str(), 1);
+      ::setenv(m_name_.c_str(), value->c_str(), 1);
     } else {
-      ::unsetenv(name);
+      ::unsetenv(m_name_.c_str());
     }
   }
 

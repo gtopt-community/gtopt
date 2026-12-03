@@ -10,6 +10,7 @@
  */
 
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -20,10 +21,13 @@
 #include <gtopt/json/json_system.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/memory_compress.hpp>
+#include <gtopt/output_context.hpp>
 #include <gtopt/planning_options.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
+
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -370,6 +374,124 @@ TEST_CASE("SystemLP - move-assign rebinds embedded SystemContext")
   CHECK(dst->elements<BusLP>().size() == bus_array.size());
   CHECK(dst->elements<DemandLP>().size() == demand_array.size());
   CHECK(dst->elements<GeneratorLP>().size() == generator_array.size());
+}
+
+TEST_CASE("SystemLP - moves keep the output and release flags")  // NOLINT
+{
+  const Array<Bus> bus_array = {{.uid = Uid {1}, .name = "b1"}};
+  const Array<Demand> demand_array = {
+      {.uid = Uid {10}, .name = "d1", .bus = Uid {1}, .capacity = 100.0},
+  };
+  const Array<Generator> generator_array = {
+      {
+          .uid = Uid {20},
+          .name = "g1",
+          .bus = Uid {1},
+          .gcost = 50.0,
+          .capacity = 1000.0,
+      },
+  };
+  const Simulation simulation = {
+      .block_array = {{.uid = Uid {3}, .duration = 1}},
+      .stage_array = {{.uid = Uid {1}, .first_block = 0, .count_block = 1}},
+      .scenario_array = {{.uid = Uid {0}}},
+  };
+  const System system = {
+      .name = "SEN",
+      .bus_array = bus_array,
+      .demand_array = demand_array,
+      .generator_array = generator_array,
+  };
+  const auto tmp_dir = gtopt::test::unique_test_dir("system_lp_move_flags");
+
+  PlanningOptions popts;
+  popts.model_options.demand_fail_cost = 1000.0;
+  popts.output_directory = tmp_dir.string();
+  const PlanningOptionsLP options(popts);
+  SimulationLP simulation_lp(simulation, options);
+
+  const auto make_flagged = [&]
+  {
+    SystemLP s(system, simulation_lp);
+    REQUIRE(s.linear_interface().resolve({}).has_value());
+    s.write_out();
+    REQUIRE(s.output_written());
+    s.set_output_skipped(/*v=*/true);
+    s.set_drop_collections_on_release(/*enable=*/true);
+    return s;
+  };
+
+  SUBCASE("move construction")
+  {
+    SystemLP src = make_flagged();
+    const SystemLP dst {std::move(src)};
+    CHECK(dst.output_written());
+    CHECK(dst.output_skipped());
+    CHECK(dst.drop_collections_on_release());
+  }
+
+  SUBCASE("move assignment")
+  {
+    std::optional<SystemLP> dst;
+    dst.emplace(system, simulation_lp);
+    CHECK_FALSE(dst->output_written());
+    SystemLP src = make_flagged();
+    *dst = std::move(src);
+    CHECK(dst->output_written());
+    CHECK(dst->output_skipped());
+    CHECK(dst->drop_collections_on_release());
+  }
+
+  std::error_code ec;
+  std::filesystem::remove_all(tmp_dir, ec);
+}
+
+TEST_CASE("OutputContext dual() is bounds-checked")  // NOLINT
+{
+  const Array<Bus> bus_array = {{.uid = Uid {1}, .name = "b1"}};
+  const Array<Demand> demand_array = {
+      {.uid = Uid {10}, .name = "d1", .bus = Uid {1}, .capacity = 100.0},
+  };
+  const Array<Generator> generator_array = {
+      {
+          .uid = Uid {20},
+          .name = "g1",
+          .bus = Uid {1},
+          .gcost = 50.0,
+          .capacity = 1000.0,
+      },
+  };
+  const Simulation simulation = {
+      .block_array = {{.uid = Uid {3}, .duration = 1}},
+      .stage_array = {{.uid = Uid {1}, .first_block = 0, .count_block = 1}},
+      .scenario_array = {{.uid = Uid {0}}},
+  };
+  const System system = {
+      .name = "SEN",
+      .bus_array = bus_array,
+      .demand_array = demand_array,
+      .generator_array = generator_array,
+  };
+  PlanningOptions popts;
+  popts.model_options.demand_fail_cost = 1000.0;
+  const PlanningOptionsLP options(popts);
+  SimulationLP simulation_lp(simulation, options);
+  SystemLP system_lp(system, simulation_lp);
+  REQUIRE(system_lp.linear_interface().resolve({}).has_value());
+
+  const OutputContext out {system_lp.system_context(),
+                           system_lp.linear_interface(),
+                           system_lp.scene().uid(),
+                           system_lp.phase().uid(),
+                           system_lp.phase().is_continuous()};
+  REQUIRE(out.has_row_duals());
+  const auto nrows =
+      static_cast<int>(system_lp.linear_interface().get_numrows());
+  REQUIRE(nrows > 0);
+  CHECK(std::isfinite(out.dual(RowIndex {0})));
+  CHECK(std::isnan(out.dual(RowIndex {nrows})));
+  CHECK(std::isnan(out.dual(RowIndex {nrows + 1000})));
+  CHECK(std::isnan(out.dual(RowIndex {-1})));
 }
 
 // ── Output invariance guard ─────────────────────────────────────────────────

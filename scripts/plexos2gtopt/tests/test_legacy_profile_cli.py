@@ -25,6 +25,7 @@ _CEN = {
     "reserve_surplus_equality": True,
     "no_plp_embalses": True,
     "renewable_floors": "plexos",
+    "plexos_aux_batteries": "keep",
 }
 
 
@@ -51,6 +52,7 @@ def test_default_is_the_clean_formulation() -> None:
     assert args.el0_lines == "enforced"
     assert args.no_plp_embalses is False
     assert args.renewable_floors == "free"
+    assert args.plexos_aux_batteries == "drop"
     assert not getattr(args, "cf_comp_equality", False)
     assert not getattr(args, "reserve_surplus_equality", False)
 
@@ -93,7 +95,10 @@ def test_help_lists_the_cen_toggles() -> None:
 
 @pytest.mark.parametrize(
     ("flags", "profile"),
-    [([], None), (["--legacy-profile", "cen", "--el0-lines", "extended"], "cen")],
+    [
+        (["--source-profile", "none"], None),
+        (["--legacy-profile", "cen", "--el0-lines", "extended"], "cen"),
+    ],
 )
 def test_provenance_records_the_profile(
     tmp_path: Path,

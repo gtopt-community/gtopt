@@ -27,6 +27,7 @@ _J_SCHED = "number | array | filename"
 _J_ISCHED = "integer | array | filename"
 _J_ARR = "JSON array"
 _J_INT_OR_STR = "integer or string"
+_J_STR_OR_ARR = "string | array"
 _J_BIT = "integer (0/1)"
 
 # Each entry: (json_type, required, description, example_value_or_None)
@@ -312,6 +313,22 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "(capacitive > 0; injects shunt_q·|V|²)",
             None,
         ),
+        (
+            "ldf_radial",
+            _J_BOOL,
+            False,
+            "LinDistFlow radial-zone membership for ldf_radiality (default "
+            "true; false: a bus of a meshed sector)",
+            None,
+        ),
+        (
+            "network_model",
+            _J_STR,
+            False,
+            "Mixed per-zone model (ldf_voltage_max set): dc or lindistflow "
+            "for this bus (unset: by the voltage threshold)",
+            None,
+        ),
         ("description", _J_STR, False, "Optional free-text description", None),
     ],
     "line_array": [
@@ -377,6 +394,116 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_NUM,
             False,
             "LinDistFlow optimised-tap upper bound [p.u.] (unset: tap_ratio)",
+            None,
+        ),
+        (
+            "tap_steps",
+            _J_INT,
+            False,
+            "LinDistFlow discrete taps: tap_steps + 1 evenly spaced positions "
+            "of [tap_ratio_min, tap_ratio_max] (unset/0: continuous tap)",
+            None,
+        ),
+        (
+            "ldf_drop_offset",
+            _J_SCHED,
+            False,
+            "LinDistFlow AC correction: drop-row offset [p.u.^2] per (stage, "
+            "block), the full-DistFlow (r^2+x^2)·l term (set by an AC SLP loop)",
+            None,
+        ),
+        (
+            "ldf_ploss_a",
+            _J_SCHED,
+            False,
+            "LinDistFlow AC correction: fixed series loss [MW] withdrawn at bus_a",
+            None,
+        ),
+        (
+            "ldf_ploss_b",
+            _J_SCHED,
+            False,
+            "LinDistFlow AC correction: fixed series loss [MW] withdrawn at bus_b",
+            None,
+        ),
+        (
+            "ldf_qloss_a",
+            _J_SCHED,
+            False,
+            "LinDistFlow AC correction: fixed reactive loss [MVAr] at bus_a",
+            None,
+        ),
+        (
+            "ldf_qloss_b",
+            _J_SCHED,
+            False,
+            "LinDistFlow AC correction: fixed reactive loss [MVAr] at bus_b",
+            None,
+        ),
+        (
+            "shunt_q",
+            _J_NUM,
+            False,
+            "AC: total line charging [MVAr at nominal V], half at each end "
+            "(AC checks; LinDistFlow reactive balance)",
+            None,
+        ),
+        (
+            "smax",
+            _J_NUM,
+            False,
+            "AC: apparent-power rating [MVA] (AC check overloads; LinDistFlow "
+            "MVA polygon with ldf_use_smax)",
+            None,
+        ),
+        (
+            "angle_max_deg",
+            _J_NUM,
+            False,
+            "Max voltage-angle difference |theta_a - theta_b| [deg] (MATPOWER "
+            "ANGMAX): DC flow cap V^2*delta/(x*tap) in both directions",
+            None,
+        ),
+        (
+            "replaces",
+            _J_ID,
+            False,
+            "LinDistFlow replacement alternative: this candidate line swaps "
+            "the impedance and rating of the named existing line when built "
+            "(at most one alternative per line); unset: a parallel line",
+            None,
+        ),
+        (
+            "switchable",
+            _J_BOOL,
+            False,
+            "LinDistFlow reconfiguration: a binary status per stage opens or "
+            "closes this existing line (default false)",
+            None,
+        ),
+        (
+            "ldf_v0_pu",
+            _J_NUM,
+            False,
+            "LinDistFlow loop rows: voltage magnitude [p.u.] of the "
+            "linearisation point of the angle drop (default 1)",
+            None,
+        ),
+        (
+            "kvl_big_m",
+            _J_NUM,
+            False,
+            "Candidate line big-M [rad] of the disjunctive KVL row "
+            "(model_options.candidate_line_kvl_disjunctive); unset = "
+            "existing-path bound",
+            None,
+        ),
+        (
+            "ldf_rating_factor",
+            _J_SCHED,
+            False,
+            "LinDistFlow per-block thermal derate of the MVA rating [p.u.] "
+            "(scales the installed capacity; default 1)",
             None,
         ),
         (
@@ -546,6 +673,41 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         (
+            "ste_rating_ab",
+            _J_SCHED,
+            False,
+            "Short-term emergency (post-contingency) rating A→B [MW]; default contingency rating.",
+            None,
+        ),
+        (
+            "ste_rating_ba",
+            _J_SCHED,
+            False,
+            "Short-term emergency (post-contingency) rating B→A [MW].",
+            None,
+        ),
+        (
+            "lte_rating_ab",
+            _J_SCHED,
+            False,
+            "Long-term emergency (post-contingency) rating A→B [MW]; fallback of ste.",
+            None,
+        ),
+        (
+            "lte_rating_ba",
+            _J_SCHED,
+            False,
+            "Long-term emergency (post-contingency) rating B→A [MW].",
+            None,
+        ),
+        (
+            "monitored",
+            _J_BOOL,
+            False,
+            "Checked by the contingency screening (default true when a finite limit exists).",
+            None,
+        ),
+        (
             "overload_slack_bound",
             _J_STR,
             False,
@@ -664,6 +826,17 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         (
+            "scenario_in_service",
+            _J_SCHED,
+            False,
+            (
+                "Per-(scenario, stage, block) in-service flag: ``0`` opens the line "
+                "in that scenario and block only (true open circuit); investment "
+                "stays shared across scenarios"
+            ),
+            None,
+        ),
+        (
             "enforce_level",
             _J_INT,
             False,
@@ -735,6 +908,31 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         (
+            "line_losses_pwl",
+            _J_STR,
+            False,
+            (
+                "tangent_signed_flow loss-row PWL: 'tangent' (outer approximation, "
+                "K tangents) or 'secant' (inner approximation, ceil(K/2) secants per "
+                "direction, exact at 0, the nodes and the rating) or 'centered' "
+                "(secants lowered by c*w^2/8, error +-c*F^2/(8m^2)); unset inherits "
+                "model_options.  Deprecated alias: line_losses_lower_bound."
+            ),
+            None,
+        ),
+        (
+            "line_losses_tangent_points",
+            _J_STR,
+            False,
+            (
+                "tangent_signed_flow tangent points (only with line_losses_pwl = "
+                "'tangent'): 'midpoint', 'rating' (exact at "
+                "0 and at the rating) or 'minimax' (equi-oscillating error); unset "
+                "inherits model_options."
+            ),
+            None,
+        ),
+        (
             "flow_direction",
             _J_STR,
             False,
@@ -797,7 +995,8 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "gcost",
             _J_SCHED,
             False,
-            "Variable generation cost [$/MWh]",
+            "Variable generation cost [$/MWh] per (stage, block); a "
+            "[scenario][stage][block] array makes it scenario-indexed",
             30.0,
         ),
         (
@@ -871,6 +1070,60 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             "LinDistFlow fixed signed power factor (Q = sign·tan(acos|pf|)·P; "
             "negative = absorbing); ignored when qmin/qmax are set",
+            None,
+        ),
+        (
+            "vset",
+            _J_NUM,
+            False,
+            "AC: voltage set-point [p.u.] (PV bus in ac_check; LinDistFlow w = "
+            "vset^2 with ldf_use_vset)",
+            None,
+        ),
+        (
+            "smax",
+            _J_NUM,
+            False,
+            "AC: apparent-power capability [MVA] (Q range sqrt(smax^2 - P^2) "
+            "without qmin/qmax; LinDistFlow polygon with ldf_use_smax)",
+            None,
+        ),
+        (
+            "vmin_pu",
+            _J_NUM,
+            False,
+            "AC: minimum terminal voltage [p.u.] (ac_check report)",
+            None,
+        ),
+        (
+            "vmax_pu",
+            _J_NUM,
+            False,
+            "AC: maximum terminal voltage [p.u.] (ac_check report)",
+            None,
+        ),
+        (
+            "q_capability_pu",
+            _J_NUM,
+            False,
+            "LinDistFlow inverter reactive capability |Q| <= q * capacity "
+            "(installed + expansion) [p.u.]",
+            None,
+        ),
+        (
+            "s_rating_pu",
+            _J_NUM,
+            False,
+            "LinDistFlow inverter apparent-power rating sqrt(P^2+Q^2) <= "
+            "s * capacity (polygon) [p.u.]",
+            None,
+        ),
+        (
+            "volt_var",
+            "JSON object",
+            False,
+            "LinDistFlow volt-var droop {v_ref, slope [p.u. of capacity per "
+            "p.u. V], deadband [p.u. V]}: Q = -slope*C*(w - v_ref^2)/(2 v_ref)",
             None,
         ),
         ("capacity", _J_SCHED, False, "Initial installed capacity [MW]", None),
@@ -1135,7 +1388,34 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
         ("uid", _J_INT, True, "Unique commitment identifier", 1),
         ("name", _J_STR, True, "Commitment name (e.g. 'thermal1_uc')", "uc1"),
         ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
-        ("generator", _J_ID, True, "Generator uid or name", "g1"),
+        (
+            "generator",
+            _J_ID,
+            False,
+            "Generator uid or name (exactly one of generator / demand / battery)",
+            "g1",
+        ),
+        (
+            "demand",
+            _J_ID,
+            False,
+            "Dispatchable Demand uid or name: the served load is gated by u.",
+            None,
+        ),
+        (
+            "battery",
+            _J_ID,
+            False,
+            "Battery uid or name: commits one operating mode (see ``mode``).",
+            None,
+        ),
+        (
+            "mode",
+            _J_STR,
+            False,
+            "Battery mode with ``battery``: ``discharge`` (default) or ``charge``.",
+            None,
+        ),
         (
             "pmin",
             _J_SCHED,
@@ -1607,6 +1887,30 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         (
+            "qload",
+            _J_SCHED,
+            False,
+            "AC: reactive load [MVAr] at full lmax per (stage, block), scaled "
+            "by the served share; overrides power_factor",
+            None,
+        ),
+        (
+            "sink_price",
+            _J_SCHED,
+            False,
+            "Optional sink [$/MWh]: served load in [lmin, lmax] worth this per "
+            "MWh (negative = a cost), no failure variable or fail_sol",
+            None,
+        ),
+        (
+            "emin_period",
+            _J_STR,
+            False,
+            "Period of emin on the SERVED load: 'stage' or 'day' (MWh/day, "
+            "24 h windows); unset = legacy stage lman",
+            None,
+        ),
+        (
             "capmax",
             _J_SCHED,
             False,
@@ -1891,6 +2195,14 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         (
+            "cycle_close",
+            _J_STR_OR_ARR,
+            False,
+            "Per-stage storage close: equal (default, efin == eini), le "
+            "(efin <= eini) or none; one name or one per active stage",
+            None,
+        ),
+        (
             "storage_integration",
             _J_STR,
             False,
@@ -1972,6 +2284,102 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_NUM,
             False,
             "Fixed duration [h]: installed energy = ratio × installed power",
+            None,
+        ),
+        (
+            "offtake",
+            _J_SCHED,
+            False,
+            "Exogenous energy withdrawn from the state of charge [MW] per "
+            "(stage, block), e.g. EV driving",
+            None,
+        ),
+        (
+            "cost_eps",
+            _J_NUM,
+            False,
+            "Throughput cost [$/MWh] on charge and discharge; unset = "
+            "model_options.battery_cost_eps (default 0, off)",
+            None,
+        ),
+        (
+            "flow_mode",
+            _J_STR,
+            False,
+            "Charge/discharge formulation: `split` or `single` (one signed "
+            "flow, two SoC rows); unset = model_options.battery_flow_mode",
+            None,
+        ),
+    ],
+    "capacitor_array": [
+        ("uid", _J_INT, True, "Unique capacitor identifier", 1),
+        ("name", _J_STR, True, "Capacitor bank name", "cap1"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("bus", _J_ID, True, "Bus the bank is connected to", 1),
+        (
+            "q_step",
+            _J_NUM,
+            False,
+            "Size of one switching step [MVAr at 1 p.u.]; negative = a shunt "
+            "reactor (default: the whole bank as one step)",
+            None,
+        ),
+        (
+            "switched",
+            _J_BOOL,
+            False,
+            "true: steps in service chosen per block; false (default): every "
+            "installed step always in service",
+            None,
+        ),
+        (
+            "integer_steps",
+            _J_BOOL,
+            False,
+            "Integer number of steps in service for a switched bank (default: true)",
+            None,
+        ),
+        (
+            "ldf_vsq",
+            _J_SCHED,
+            False,
+            "LinDistFlow: |V|^2 [p.u.^2] the bank's Q is taken at, per (stage, "
+            "block) (default: vmin_pu^2 of the bus; set by an AC SLP loop)",
+            None,
+        ),
+        (
+            "vmin_pu",
+            _J_NUM,
+            False,
+            "AC check: switch steps to keep the bus |V| above this [p.u.] "
+            "(switched banks)",
+            None,
+        ),
+        (
+            "vmax_pu",
+            _J_NUM,
+            False,
+            "AC check: switch steps to keep the bus |V| below this [p.u.] "
+            "(switched banks)",
+            None,
+        ),
+        ("capacity", _J_SCHED, False, "Installed bank size [MVAr]", None),
+        ("expcap", _J_SCHED, False, "Bank size per expansion module [MVAr]", None),
+        ("expmod", _J_SCHED, False, "Maximum number of expansion modules", None),
+        ("capmax", _J_SCHED, False, "Maximum bank size [MVAr]", None),
+        (
+            "annual_capcost",
+            _J_SCHED,
+            False,
+            "Annualized investment cost [$/MVAr-year]",
+            None,
+        ),
+        ("annual_derating", _J_SCHED, False, "Annual derating factor", None),
+        (
+            "integer_expmod",
+            _J_BOOL,
+            False,
+            "Integer expansion-module count (default: false)",
             None,
         ),
     ],
@@ -3008,6 +3416,92 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "Down surplus penalty of an 'eq' balance [$/MW]",
             None,
         ),
+        (
+            "reactive_req",
+            _J_SCHED,
+            False,
+            "Reactive (injection) reserve requirement [MVAr]",
+            None,
+        ),
+        (
+            "reactive_absorb_req",
+            _J_SCHED,
+            False,
+            "Reactive absorption reserve requirement [MVAr]",
+            None,
+        ),
+        (
+            "reactive_cost",
+            _J_SCHED,
+            False,
+            "Reactive reserve shortage penalty [$/MVAr-h] (both directions)",
+            None,
+        ),
+        (
+            "reactive_kind",
+            _J_STR,
+            False,
+            "'static' (default) or 'dynamic' (capacitor banks do not count)",
+            None,
+        ),
+        (
+            "fault_level_req",
+            _J_SCHED,
+            False,
+            "Minimum fault level (short-circuit MVA) of the zone [MVA]",
+            None,
+        ),
+        (
+            "fault_level_cost",
+            _J_SCHED,
+            False,
+            "Fault-level shortage penalty [$/MVA-h]",
+            None,
+        ),
+        (
+            "scr_min",
+            _J_SCHED,
+            False,
+            "Minimum short-circuit ratio: adds scr_min * installed IBR "
+            "capacity to the fault-level requirement",
+            None,
+        ),
+        (
+            "ibr_generators",
+            _J_ARR,
+            False,
+            "Inverter-based generators of the zone (SCR term)",
+            None,
+        ),
+        (
+            "fault_level_base",
+            _J_SCHED,
+            False,
+            "Fault level S0 from sources outside the provisions [MVA]",
+            None,
+        ),
+        (
+            "buses",
+            _J_ARR,
+            False,
+            "Buses of the zone (AC-check calibration; default: provision buses)",
+            None,
+        ),
+        (
+            "pilot_bus",
+            _J_ID,
+            False,
+            "Pilot bus of the zone (AC-check calibration)",
+            None,
+        ),
+        (
+            "auto_calibrate",
+            _J_BOOL,
+            False,
+            "Let ac_check_calibrate raise the reactive requirement and set "
+            "unset factors (default false)",
+            None,
+        ),
     ],
     "reserve_provision_array": [
         ("uid", _J_INT, True, "Unique reserve provision identifier", 1),
@@ -3016,9 +3510,25 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
         (
             "generator",
             _J_ID,
-            True,
-            "Generator uid or name that provides the reserve",
+            False,
+            "Generator uid or name that provides the reserve "
+            "(one of generator / battery / capacitor)",
             "g1",
+        ),
+        (
+            "capacitor",
+            _J_ID,
+            False,
+            "Capacitor bank providing static reactive reserve (no generator)",
+            None,
+        ),
+        (
+            "battery",
+            _J_ID,
+            False,
+            "Battery providing reactive / fault-level reserve through its "
+            "discharge generator (grid-forming)",
+            None,
         ),
         (
             "reserve_zones",
@@ -3210,6 +3720,64 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "SSCC: degradation cost of deployed down throughput [$/MWh]",
             None,
         ),
+        (
+            "reactive_max",
+            _J_SCHED,
+            False,
+            "Reactive injection capability [MVAr] (default Generator.qmax, "
+            "smax, capacity; capacitor: size at vmin^2)",
+            None,
+        ),
+        (
+            "reactive_absorb_max",
+            _J_SCHED,
+            False,
+            "Reactive absorption capability [MVAr] (default |Generator.qmin|)",
+            None,
+        ),
+        (
+            "reactive_factor",
+            _J_SCHED,
+            False,
+            "Effectiveness w in the reactive rows (default 1; 0 disables)",
+            None,
+        ),
+        (
+            "reactive_cost",
+            _J_SCHED,
+            False,
+            "Reactive provision cost [$/MVAr-h]",
+            None,
+        ),
+        (
+            "fault_level_max",
+            _J_SCHED,
+            False,
+            "Online short-circuit MVA [MVA] (default Generator.smax, capacity)",
+            None,
+        ),
+        (
+            "fault_level_factor",
+            _J_SCHED,
+            False,
+            "Fault-level contribution per MVA online (default 1/xdpp; "
+            "battery 1.5; 0 disables)",
+            None,
+        ),
+        (
+            "xdpp",
+            _J_NUM,
+            False,
+            "Subtransient reactance x''d [p.u. machine base] (default 0.2)",
+            None,
+        ),
+        (
+            "fault_level_cost",
+            _J_SCHED,
+            False,
+            "Fault-level provision cost [$/MVA-h]",
+            None,
+        ),
     ],
     # ------------------------------------------------------------------
     # System — inertia (system-inertia requirements + provision links)
@@ -3374,6 +3942,16 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "Bus scope (uids or names) of the fuel-derived sources: only "
             "generators on these buses get a source in this zone (empty = all).",
             None,
+        ),
+        (
+            "cap_window",
+            _J_ID,
+            False,
+            "Window of a multi-stage cap: annual, monthly, horizon or a stage "
+            "count N. cap then bounds the cumulative emissions of each window "
+            "[CO2-eq t / window] (SDDP state variable; exclusive with "
+            "allowance_pool).",
+            "annual",
         ),
     ],
     # NOTE: `emission_capture` does not have a top-level array — instances
@@ -3681,6 +4259,14 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_BOOL,
             False,
             "Reset reservoir to eini at the start of each day",
+            None,
+        ),
+        (
+            "cycle_close",
+            _J_STR_OR_ARR,
+            False,
+            "Per-stage close without a state variable: equal (default), le "
+            "or none; one name or one per active stage",
             None,
         ),
         (
@@ -4474,7 +5060,8 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "value",
             _J_NUM,
             False,
-            "Scalar parameter value (mutually exclusive with `monthly`).",
+            "Scalar parameter value (mutually exclusive with `monthly`); for a "
+            "stage-indexed parameter, the default for stages without an entry.",
             None,
         ),
         (
@@ -4483,6 +5070,21 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             "Monthly-indexed parameter [jan=0..dec=11]. Must be a 12-element "
             "array. Resolved using the stage's calendar month.",
+            None,
+        ),
+        (
+            "stage_uids",
+            "JSON array",
+            False,
+            "Stage-indexed parameter keys (stage uids), parallel to "
+            "`stage_values` (PAMPL `param p{S} := uid value ...;`).",
+            None,
+        ),
+        (
+            "stage_values",
+            "JSON array",
+            False,
+            "Stage-indexed parameter values, one per `stage_uids` entry.",
             None,
         ),
     ],
@@ -4729,6 +5331,57 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "UID of the user-authored α `DecisionVariable` (piece 5 step 2a).",
             None,
         ),
+        (
+            "cut_splice",
+            _J_STR,
+            False,
+            "Cut splice: `auto` (default; rescale from the cut "
+            "manifest: PV shift, phase, units, states) or `off`.",
+            None,
+        ),
+        (
+            "cut_scale",
+            _J_NUM,
+            False,
+            "Manual factor on every cut rhs/coefficient (replaces the "
+            "automatic PV factor).",
+            None,
+        ),
+        (
+            "cut_phase_map",
+            _J_STR,
+            False,
+            "Source phase whose cuts form the boundary, e.g. `5:2`.",
+            None,
+        ),
+        (
+            "cut_state_map",
+            _J_STR,
+            False,
+            "State renames `src:tgt,...` (src `-` drops a state).",
+            None,
+        ),
+        (
+            "cut_source_discount_rate",
+            _J_NUM,
+            False,
+            "Annual discount rate of the source run (overrides the manifest).",
+            None,
+        ),
+        (
+            "cut_pv_offset_hours",
+            _J_NUM,
+            False,
+            "Hours from the source start to the target start.",
+            None,
+        ),
+        (
+            "cut_missing_state",
+            _J_STR,
+            False,
+            "Unmatched cut state policy: `drop` (default) or `fail`.",
+            None,
+        ),
     ],
     "line_commitment_array": [
         ("uid", _J_INT, True, "Unique identifier", 1),
@@ -4841,6 +5494,49 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "each stage (typical day / week); initial_status ignored",
             None,
         ),
+        (
+            "status_cost",
+            _J_SCHED,
+            False,
+            "Energised-hour cost [$/h] per (scenario, stage, block) while the "
+            "line is closed (PSPS wildfire-ignition-risk price)",
+            None,
+        ),
+    ],
+    "contingency_array": [
+        ("uid", _J_INT, True, "Unique identifier", 1),
+        ("name", _J_STR, True, "Human-readable element name", "elem1"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("type", _J_STR, False, "Optional element type/category tag", None),
+        ("description", _J_STR, False, "Optional free-text description", None),
+        (
+            "lines",
+            _J_ARR,
+            True,
+            "Branches (uid or name) that trip together: one = N-1, several = N-k",
+            None,
+        ),
+        (
+            "generators",
+            _J_ARR,
+            False,
+            "Reserved for generator contingencies (Phase 1); rejected when set",
+            None,
+        ),
+        (
+            "rating",
+            _J_STR,
+            False,
+            "Post-contingency rating `normal`, `lte` or `ste` (default: model option)",
+            None,
+        ),
+        (
+            "penalty",
+            _J_NUM,
+            False,
+            "Soft-row price [$/MWh] (default: contingency_penalty; unset = hard)",
+            None,
+        ),
     ],
     "plant_array": [
         ("uid", _J_INT, True, "Unique identifier", 1),
@@ -4878,7 +5574,8 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "uniq_mutex",
             _J_BOOL,
             False,
-            "When true, the LP emits one ``plant_uniq_<name>`` row per stage: ``Σ status",
+            "When true, at most one configuration is committed: one "
+            "``Σ status ≤ 1`` row per commitment period (default off).",
             None,
         ),
     ],

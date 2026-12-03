@@ -191,6 +191,7 @@ public:
   [[nodiscard]] int get_threads() const override;
   [[nodiscard]] bool get_presolve() const override;
   [[nodiscard]] int get_log_level() const override;
+  [[nodiscard]] std::optional<double> get_mip_gap_abs() const override;
 
   // ---- diagnostics ----
   [[nodiscard]] std::optional<double> get_kappa() const override;
@@ -211,6 +212,14 @@ public:
   [[nodiscard]] std::unique_ptr<SolverBackend> clone() const override;
 
 private:
+  /// Undo CbcModel::branchAndBound's node-bound tightening (see
+  /// `resolve()`): put back @p lb0 / @p ub0 where they changed, keeping
+  /// the incumbent primal.
+  void restore_bounds_after_bnb(const std::vector<double>& lb0,
+                                const std::vector<double>& ub0);
+  /// A CBC branch-and-bound already ran on this model (see `resolve()`).
+  bool m_cbc_bnb_done_ {false};
+
   /// write_lp() helpers: `<filename>.lp` through the Clp interface, and
   /// `<filename>.mps` through CoinMpsIO (uncompressed).
   /// Interface whose names the file writers use (see the definition).

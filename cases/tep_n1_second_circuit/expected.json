@@ -1,0 +1,106 @@
+{
+ "sc_base": {
+  "description": "no N-1: the second circuit is not built",
+  "expect": "optimal",
+  "objective": 157680000.0,
+  "rtol": 1e-06,
+  "atol": 0.0001,
+  "plan_unique": true,
+  "built_per_corridor": {},
+  "checks": [
+   {
+    "file": "Generator/generation_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 900.0
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 0.0
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 843.75
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": 56.25
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 4,
+    "stage": 1,
+    "value": 56.25
+   },
+   {
+    "file": "Line/expmod_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 0.0
+   }
+  ],
+  "binding": [],
+  "cross_checks": [
+   "operation_gap"
+  ]
+ },
+ "sc_n1": {
+  "description": "N-1 (STE): the second circuit is built",
+  "expect": "optimal",
+  "objective": 207680000.0,
+  "rtol": 1e-06,
+  "atol": 0.0001,
+  "plan_unique": true,
+  "built_per_corridor": {
+   "n-s": 1
+  },
+  "checks": [
+   {
+    "file": "Generator/generation_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 900.0
+   },
+   {
+    "file": "Generator/generation_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 0.0
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 1,
+    "stage": 1,
+    "value": 435.483871
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 3,
+    "stage": 1,
+    "value": 29.032258
+   },
+   {
+    "file": "Line/flow_sol",
+    "uid": 4,
+    "stage": 1,
+    "value": 29.032258
+   },
+   {
+    "file": "Line/expmod_sol",
+    "uid": 2,
+    "stage": 1,
+    "value": 1.0
+   }
+  ],
+  "binding": [],
+  "cross_checks": [
+   "operation_gap"
+  ]
+ }
+}

@@ -14,6 +14,8 @@
 #include <gtopt/config_file.hpp>
 #include <gtopt/main_options.hpp>
 
+#include "config_test_helpers.hpp"
+
 using namespace gtopt;
 
 TEST_CASE("parse_ini_file - Basic sections and key-value pairs")
@@ -179,7 +181,7 @@ TEST_CASE("load_gtopt_config - Reads [gtopt] section via GTOPT_CONFIG")
   }
 
   // Point GTOPT_CONFIG to our test file
-  setenv("GTOPT_CONFIG", tmp.c_str(), 1);
+  const test::config::ScopedEnv config_env {"GTOPT_CONFIG", tmp.string()};
 
   const auto opts = load_gtopt_config();
 
@@ -202,7 +204,6 @@ TEST_CASE("load_gtopt_config - Reads [gtopt] section via GTOPT_CONFIG")
   REQUIRE(opts.lp_debug.has_value());
   CHECK_FALSE(opts.lp_debug.value_or(true));
 
-  unsetenv("GTOPT_CONFIG");
   std::filesystem::remove(tmp);
 }
 

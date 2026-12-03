@@ -51,6 +51,7 @@ from gtopt_compare_runs.engine import element_aggregates
 from gtopt_compare_runs.report import render as render_run_diff
 from gtopt_compare_runs.report import write_csv, write_json
 from gtopt_shared import safe_archive
+from gtopt_shared.case_credential import CREDENTIAL_FILE_NAME
 from gtopt_shared.results_writer import load_planning
 from plexos2gtopt._plexos_versions import (
     canonical_property_map,
@@ -255,8 +256,9 @@ def find_plexos_log_in_res_bundle(res_zip: Path) -> Path:
 
         scratch = Path(tempfile.mkdtemp(prefix="plexos_res_"))
         plain_zip = scratch / res_zip.with_suffix("").name
-        with lzma.open(res_zip, "rb") as src, plain_zip.open("wb") as dst:
-            dst.write(src.read())
+        with lzma.open(res_zip, "rb") as src:
+            # Streamed + capped: a .xz bomb must not be read into memory.
+            safe_archive.copy_file_limited(src, plain_zip, what=str(res_zip))
         res_zip = plain_zip
 
     scratch = Path(tempfile.mkdtemp(prefix="plexos_res_inner_"))
@@ -436,12 +438,15 @@ def _find_case_bundle(case_dir: Path) -> Path | None:
     """Return the PLEXOS-source bundle JSON of a gtopt case dir.
 
     The bundle is the first ``*.json`` (sorted) that is neither gtopt's
-    solved ``planning.json`` dump nor the plexos2gtopt
-    ``*.provenance.json`` run-metadata sidecar.  ``None`` when there is
+    solved ``planning.json`` dump, the plexos2gtopt ``*.provenance.json``
+    run-metadata sidecar nor the case credential ``gtopt_case.cred.json``
+    (it sorts before most bundle names).  ``None`` when there is
     no such entry or it is not a regular file.
     """
     for cand in sorted(case_dir.glob("*.json")):
-        if cand.name == "planning.json" or cand.name.endswith(".provenance.json"):
+        if cand.name in ("planning.json", CREDENTIAL_FILE_NAME) or cand.name.endswith(
+            ".provenance.json"
+        ):
             continue
         return cand if cand.is_file() else None
     return None
@@ -510,7 +515,10 @@ def _mdb_dump_raw(accdb_path: Path, table: str) -> list[dict[str, str]]:
     """Live ``mdb-export <accdb> <table>`` parsed into CSV dict rows."""
     import subprocess
 
-    out = subprocess.check_output(["mdb-export", str(accdb_path), table], text=True)
+    out = subprocess.check_output(  # noqa: S603 - argument list, no shell
+        ["mdb-export", "--", str(accdb_path), table],  # noqa: S607 - tool on PATH
+        text=True,
+    )
     return list(csv.DictReader(io.StringIO(out)))
 
 
@@ -565,8 +573,8 @@ def _plexos_block_durations_from_accdb(
     import subprocess
 
     try:
-        result = subprocess.run(
-            ["mdb-export", str(accdb_path), "t_phase_3"],
+        result = subprocess.run(  # noqa: S603 - argument list, no shell
+            ["mdb-export", "--", str(accdb_path), "t_phase_3"],  # noqa: S607 - tool resolved on PATH
             capture_output=True,
             text=True,
             check=True,
@@ -601,8 +609,8 @@ def _extract_accdb_from_res_zip(res_zip: Path, scratch: Path) -> Path:
     outer_zip = res_zip
     if res_zip.suffix == ".xz":
         outer_zip = scratch / res_zip.with_suffix("").name
-        with lzma.open(res_zip, "rb") as fin, outer_zip.open("wb") as fout:
-            fout.write(fin.read())
+        with lzma.open(res_zip, "rb") as fin:
+            safe_archive.copy_file_limited(fin, outer_zip, what=str(res_zip))
 
     with zipfile.ZipFile(outer_zip) as outer:
         nested = find_solution_db(outer.namelist())
@@ -3414,10 +3422,83 @@ def _reservoir_water_cost(
     )
 
 
+#: PLEXOS reported / analytic-from-PLEXOS-flows loss ratio above which the
+#: reported losses exceed the physical ones (PWL losses absorbing surplus).
+NONPHYSICAL_LOSS_RATIO = 1.2
+
+
+def read_plexos_loss_model(*dirs: Path | None) -> dict[str, Any] | None:
+    """The ``plexos_loss_model`` record of the plexos2gtopt provenance
+    sidecar found in ``dirs`` (first match), or ``None``."""
+    for d in dirs:
+        if d is None or not Path(d).is_dir():
+            continue
+        for cand in sorted(Path(d).glob("*.provenance.json")):
+            try:
+                rec = json.loads(cand.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            model = rec.get("plexos_loss_model") if isinstance(rec, dict) else None
+            if isinstance(model, dict) and isinstance(model.get("plexos"), dict):
+                return model
+    return None
+
+
+def loss_method_note(
+    loss_model: dict[str, Any] | None,
+    plexos_reported_mwh: float,
+    plexos_from_flows_mwh: float | None,
+) -> str:
+    """How PLEXOS treated line losses, from its declared loss model, plus
+    the reported / physical loss ratio of the PLEXOS solution."""
+    ratio_txt = ""
+    nonphysical = False
+    if plexos_from_flows_mwh and plexos_from_flows_mwh > 0.0:
+        ratio = plexos_reported_mwh / plexos_from_flows_mwh
+        nonphysical = ratio > NONPHYSICAL_LOSS_RATIO
+        ratio_txt = (
+            f"  PLEXOS reported / physical (R·f² on its own flows) losses = "
+            f"{ratio:.2f}"
+            + (
+                " — ABOVE the physical losses: non-physical (sink) losses "
+                "absorbing surplus energy, typically at zero / negative "
+                "prices."
+                if nonphysical
+                else "."
+            )
+        )
+    plexos = (loss_model or {}).get("plexos") or {}
+    family = plexos.get("family")
+    method = plexos.get("method", "?")
+    if family == "pwl":
+        head = (
+            f"PLEXOS solved with endogenous piecewise-linear losses (Loss "
+            f"Method {method}, {plexos.get('max_loss_tranches', '?')} "
+            "tranches): losses are LP variables in the bus balance, so the "
+            "relaxation can over-state them when energy is in surplus."
+        )
+    elif family == "fixed":
+        head = (
+            f"PLEXOS solved with Loss Method {method}: losses from a first "
+            "pass enter the second pass as fixed loads (no non-physical "
+            "losses); its published prices carry the marginal loss factor "
+            "applied ex post."
+        )
+    elif family == "none":
+        head = "PLEXOS solved WITHOUT transmission losses (Losses Enabled = No)."
+    else:
+        head = (
+            "PLEXOS loss model unknown (no plexos_loss_model in the "
+            "plexos2gtopt provenance sidecar; re-convert to record it)."
+        )
+    return head + ratio_txt
+
+
 def _render_solution_compare(
     plexos_tot: dict[str, float],
     gtopt_tot: dict[str, float],
     console: Console,
+    loss_model: dict[str, Any] | None = None,
 ) -> None:
     """Step 3 table: solution-level MWh + operational $ comparison."""
     table = Table(
@@ -3607,13 +3688,15 @@ def _render_solution_compare(
         "commitment[c].(start|shutdown)_cost." + pid119_note + extra_note + "[/dim]"
     )
     console.print(
-        "[dim]Line losses — methodology differs by side.  PLEXOS computes "
-        "losses POST-SOLVE (R·I² on the optimised flows; not a term in the "
-        "LP objective/balance), so its dispatch is effectively lossless and "
-        "its bus residual is ~0.  gtopt models PWL losses INSIDE the LP "
-        "(priced in the objective, served from generation) — hence the "
-        "'LP-internal' row and the non-zero 'Bus residual' diagnostic, and "
-        "why gtopt generation runs higher to cover modelled loss.  Rows: "
+        "[dim]Line losses — "
+        + loss_method_note(
+            loss_model,
+            plexos_tot.get("losses_mwh", 0.0),
+            plexos_tot.get("losses_analytic_from_flows_mwh"),
+        )
+        + "  gtopt models its losses INSIDE the LP (served from "
+        "generation) — hence the 'LP-internal' row and the non-zero 'Bus "
+        "residual' diagnostic.  Rows: "
         "'analytic' = gtopt Σ(R/V²)|f|²·dt vs PLEXOS reported Region.Losses "
         "(prop 997); 'analytic-from-flows' applies that SAME formula to each "
         "side's own flows (equal R/V²), so its gap is purely flow-driven; "
@@ -4196,8 +4279,8 @@ def _render_report(
 #
 #     python -m plexos2gtopt.compare_with_plexos \
 #         --date 20260422 \
-#         --gtopt-output <workdir>/<run>_out \
-#         --gtopt-bundle <workdir>/<run>
+#         --gtopt-output <work_dir>/<run>_out \
+#         --gtopt-bundle <work_dir>/<run>
 #
 # Resolution rules (see ``_resolve_inputs``):
 #   * ``--gtopt-output`` wins over ``--gtopt-case`` (one-line warning).
@@ -4407,6 +4490,17 @@ def make_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--fail-on-gap",
+        type=float,
+        default=None,
+        metavar="REL",
+        help=(
+            "Exit 3 when |gtopt − PLEXOS| / |PLEXOS| objective exceeds REL "
+            "(a fraction, e.g. 0.02 = 2%%), or when either objective is "
+            "missing.  Default: always exit 0 after a report."
+        ),
+    )
+    parser.add_argument(
         "--gtopt-case",
         type=Path,
         default=None,
@@ -4572,7 +4666,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.plexos_log is not None:
         log_path = args.plexos_log
     else:
-        assert res_zip is not None  # narrowed by the guard above
+        assert res_zip is not None  # narrowed by the guard above  # noqa: S101 - invariant / type narrowing
         log_path = find_plexos_log_in_res_bundle(res_zip)
         console.print(f"[dim]Extracted PLEXOS log: {log_path}[/dim]")
 
@@ -4694,7 +4788,12 @@ def main(argv: list[str] | None = None) -> int:
                     gtopt_tot["water_cost_usd"] = _reservoir_water_cost(
                         gtopt_res, _water_coef, _res_emax
                     )
-                _render_solution_compare(plexos_tot, gtopt_tot, console)
+                _render_solution_compare(
+                    plexos_tot,
+                    gtopt_tot,
+                    console,
+                    loss_model=read_plexos_loss_model(*_search_dirs),
+                )
                 # Step 3b — problem size + total run time, PLEXOS vs gtopt.
                 if case_dir is not None:
                     gtopt_ps = compute_gtopt_problem_stats(case_dir)
@@ -4814,6 +4913,34 @@ def main(argv: list[str] | None = None) -> int:
                         console.print()
                         _render_uc_block_drilldown(drilldown, case_dir, console)
 
+    return objective_gap_exit_code(plexos, gtopt, args.fail_on_gap, console)
+
+
+def objective_gap_exit_code(
+    plexos: dict[str, float],
+    gtopt: dict[str, float] | None,
+    fail_on_gap: float | None,
+    console: Console | None = None,
+) -> int:
+    """``--fail-on-gap`` verdict: 0 within tolerance (or no tolerance), 3 not.
+
+    The relative gap is ``|gtopt sum_obj − PLEXOS MIP objective| /
+    |PLEXOS objective|``; a missing side fails when a tolerance is given.
+    """
+    if fail_on_gap is None:
+        return 0
+    plexos_obj = plexos.get("Best Integer Solution")
+    if not plexos_obj or gtopt is None or "sum_obj" not in gtopt:
+        if console is not None:
+            console.print("[red]--fail-on-gap: an objective is missing[/red]")
+        return 3
+    rel = abs(gtopt["sum_obj"] - plexos_obj) / abs(plexos_obj)
+    if rel > fail_on_gap:
+        if console is not None:
+            console.print(
+                f"[red]--fail-on-gap: objective gap {rel:.4%} > {fail_on_gap:.4%}[/red]"
+            )
+        return 3
     return 0
 
 

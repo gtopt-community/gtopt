@@ -10,6 +10,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.numeric import capital_recovery_factor
+
 from gtopt_pricing_uplift._data import (
     Case,
     Period,
@@ -31,22 +33,6 @@ DEFAULT_DEMAND_FAIL_COST = 1000.0
 
 #: (scenario, stage, uid) -> value of a stage-level stream
 StageMap = dict[tuple[int, int, int], float]
-
-
-def capital_recovery_factor(rate: float, life: float | None) -> float:
-    """CRF(r, n) = r(1+r)^n / ((1+r)^n − 1) — mirrors the C++ helper.
-
-    ``life`` unset or ``<= 0`` → perpetuity (``r``); ``r == 0`` →
-    straight line (``1/n``); ``r <= −1`` → 0.
-    """
-    if rate <= -1.0:
-        return 0.0
-    if life is None or life <= 0.0:
-        return max(rate, 0.0)
-    if abs(rate) < 1e-12:
-        return 1.0 / life
-    g = (1.0 + rate) ** life
-    return rate * g / (g - 1.0)
 
 
 def _stage_value(value: Any, stage_index: int) -> float | None:

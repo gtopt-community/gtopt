@@ -572,6 +572,51 @@ wins, default = `operational`):
 | `terminal_value` | starts with `FCF` or `alpha` | End-of-horizon future-cost (FCF) rows |
 | `operational` | default | Genuine generation/flow floors, ramps, caps |
 
+**Structural reserve family.**  The name rules are a fallback.
+With `--plexos-reserve-classification structural` (default) a row is
+also put in `reserve` when its PLEXOS coefficient memberships are
+reserve modelling (`_reserve_structure.py`): at least one reserve term
+(a `Reserve` object's `Provision Coefficient`, or a `... Reserve
+Provision Coefficient` / `Reserve Units Coefficient` of a Generator or
+Battery) and every other term neutral: `Battery.Energy Coefficient`
+(state-of-charge sufficiency of a battery's reserve), a decision
+variable, unit counts when the row also counts Reserve Units, or any
+term of an auxiliary battery.  A dispatch term of a real element
+(`Generation`, `Load`, `Flow`, `Offtake`, a reservoir `End Volume`, unit
+counts without Reserve Units) keeps the row in its name family: such
+rows only count reserve headroom next to real dispatch (charge-from-plant
+rules, shared-connection switches, export caps, security rows).  The
+converter's Reserve Units linking rows (`reserve_units_*_le_status` /
+`_gate_*`) follow the rows that use their variable and go to `reserve`
+when all of them are reserve.  The families matched before `reserve`
+(`config_exclusivity`, `gas_offtake`, `commitment`) always win.
+`legacy` restores the name-only routing.  The structural family is not
+written to the JSON: `gtopt_check_json` counts the `.pampl` rows by file
+and an inline row by its name.
+
+**Orphan decision variables.**  After `--pampl-uc-mode` /
+`--pampl-uc-only` / `--pampl-uc-off`, a decision variable referenced by
+some user constraint before the selection and by none after it is
+removed (`--[no-]plexos-prune-orphan-dv`, default on; count logged).  A
+variable no row ever referenced is left alone.
+
+**Auxiliary batteries (`--plexos-aux-batteries {drop,keep}`).**  Some
+models pair a battery that offers reserve with a fictitious twin at the
+same node (sentinel capacity, very large power, 100 % efficiency, free
+end), member only of rows `Σ a·r − Gen/Load(twin) = 0` that store the
+expected reserve-deployment energy.  A Battery is auxiliary when its
+category has the word `AUX` or it has the signature: capacity
+≥ 50 000 MWh, at the node of a real battery, member only of rows with a
+reserve term.  The name is never used, so generators, lines or companies
+with `AUX` in the name are untouched.  `drop` (default) removes the
+auxiliary batteries and the constraints whose only element terms are on
+them, warns about rows that mix one with a real element (twin term
+redirected to the main battery) and fails if a written constraint still
+names one.  `keep` (also set by `--legacy-profile cen`) is the old
+behaviour: `*_AUX` name filter, the rows kept with the twin term
+redirected.  The deployment energy of `--bess-reserve native` is read
+from the bundle, so it is the same in both modes.
+
 `gtopt_writer.write_user_constraint_pampl` emits one
 `<output_dir>/uc_<family>.pampl` per non-empty family and wires them
 into the planning JSON via `system.user_constraint_files = [...]`.
@@ -671,7 +716,8 @@ but PLEXOS' `Generation_SEN`/demand reaches 1.044 (2026-11-07) and
 1.052 (2026-10-24), so the default errs on the larger side ("más vale
 que sobre"): every regression coefficient on `D` is negative, so a
 larger `D` gives a slightly *smaller* requirement, and the gap stays a
-few MW.  It moves to the row RHS, so
+few MW.  It
+moves to the row RHS, so
 the requirement no longer credits generation and the bus LMPs stay
 energy-only.  `--reserve-load-term endogenous` reproduces PLEXOS'
 endogenous `Generation_SEN`: every MWh of demand then earns
@@ -803,6 +849,40 @@ column, any other row (`Reserve Units` gates, `CFRS_*`, `Max_Tx_*`) the
 sum of the families, i.e. the old column.  BESS provisions are already
 one per zone (`provision_<bat>_gen__<ZONE>`) and keep their native
 reserve path.
+
+**PLEXOS reserve rows vs native reserves (`--plexos-reserve-ucs
+{auto,drop,keep}`).**  Once the native passes have rebuilt the reserve
+requirements as gtopt elements, the PLEXOS rows of the `reserve`
+user-constraint family (provision coupling, Reserve Units gates,
+state-of-charge and deployment rows, requirement definitions; name or
+structural family, §7) only duplicate them.  `auto` (default) drops the
+whole family when `--reserve-model native` built something for the case
+(new zones, inertia zones or replaced rows); when it built nothing (a
+PLEXOS system whose reserves the native converter does not cover) the
+rows are kept and a warning gives their count, so the reserves are never
+lost.  `drop` / `keep` are explicit; `--reserve-model uc` always keeps
+them, and an explicit `--pampl-uc-only` / `--pampl-uc-off` wins.  The
+native passes read the PLEXOS rows before the write stage, so nothing
+native depends on an emitted reserve row; the rows the native passes
+wrote or rewrote themselves (the `<zone>_RequirementCost` link rows,
+rewritten definitions) are native-owned and always kept.  The decision
+variables only the dropped rows used are pruned
+(`--[no-]plexos-prune-orphan-dv`).  One INFO line gives the rows
+dropped and the zones / replaced rows of the native model.
+
+**Provision-off rows (`--plexos-provision-off {native,uc}`).**  A
+PLEXOS constraint that only forces reserve provisions to zero (for
+example `-1 · Replacement Reserve Provision(G) ≥ 0`: unit `G` may not
+offer that reserve) is, after the per-family split, a bound
+`r ≤ 0` on non-negative columns.  With `native` (default) it becomes
+`urmax = 0` (`drmax = 0` for `.dn`) on those provisions, written as an
+explicit per-block zero, and the row ships as an inactive stub naming
+the cap.  A row is converted only when the rewrite is exact: active,
+hard (no penalty, no directive, so `--soft-unpenalised-constraints`
+rows stay user constraints), one row per block, RHS 0, and every
+non-zero term a provision term on the same side with the same sign
+(zero-coefficient terms of other elements are ignored).  `uc` keeps the
+rows as user constraints (old behaviour; same feasible set).
 
 **Contingency units.**  A `*_Comparison` DV in GW (`1000·C ≥ p`) is
 scaled once: candidates are in MW (`k_C·C`) and the plane multiplies by
@@ -1138,7 +1218,7 @@ scenario_array : 1
 The MIP-vs-LP-relax gap is intentionally small because the same
 soft slacks make the LP-relax already feasible; what MIP recovers
 is the cycling / startup cost that the LP-relaxed commitment
-misses. Empirically (see feedback memory): dropping the LP-relax
+misses. Empirically, dropping the LP-relax
 closed ~7 pp of the PLEXOS-vs-gtopt dispatch-cost gap on CEN PCP,
 moving `NUEVA_RENCA-TG+TV_GN_A` from 19 GWh/week (LP) to 33
 GWh/week (MIP, vs PLEXOS 40 GWh/week).
@@ -1244,6 +1324,74 @@ profile actually applied.  `--plexos-legacy` is a deprecated alias of
 `--legacy-profile cen` (it logs a deprecation warning); plp2gtopt shares
 the flag (`--plp-legacy` is its alias).
 
+### Source profile: `--source-profile {auto,cen,none}`
+
+Three ways to convert a bundle:
+
+| Mode | How to ask for it | What you get | Use it for |
+|---|---|---|---|
+| Clean generic | `--source-profile none` (and the default on a non-CEN bundle) | The clean gtopt formulation with generic PLEXOS semantics; no operator-specific corrections | Any PLEXOS database (AEMO, SEM, test systems), or to see what a CEN bundle gives without the CEN corrections |
+| Clean + CEN corrections | Default on a CEN bundle (`auto` detects it), or `--source-profile cen` | The clean formulation plus the corrections that only make sense for CEN PCP bundles (table below) | Studies and production runs on CEN PCP data |
+| PLEXOS-faithful | `--legacy-profile cen` (alias `--plexos-legacy`) | CEN's PLEXOS model with its quirks, minimum changes; no CEN corrections | Reconciling with the prices the CEN publishes; diagnostics |
+
+`auto` (the default) resolves in this order: `--legacy-profile` active
+-> `none`; `--operator none` / `--operator cen` -> that choice; a
+`gtopt2plexos` export (it carries `gtopt2plexos.json`; it uses the CEN
+layout but holds a gtopt case) -> `none`; CEN detected on the input ->
+`cen`; else `none`.  CEN is detected when the MasterDataSet XML is the
+CEN database `DBSEN_PRGDIARIO.xml` (bare, in the input directory or zip,
+or implied by the CEN archive names `DATOS<date>.zip[.xz]` /
+`PLEXOS<date>.zip`), or when the PLEXOS Model is a `PRGdia_*` model
+(`--plexos-model`, or a Model object in a bare XML).  One INFO line
+states the outcome and the evidence, e.g. `source profile: cen
+(detected: DBSEN_PRGDIARIO.xml in bundle)` or `source profile: none
+(overridden by --legacy-profile cen)`, followed by the options the
+profile set.
+
+The profile only sets defaults of existing options.  A flag typed on the
+command line wins (`--el0-lines enforced` keeps the hard caps under
+`cen`), and every correction stays available on its own through its
+option.  `--legacy-profile cen` wins over the profile; asking for both
+`--source-profile cen` and `--legacy-profile cen` is an error, since one
+corrects the operator's model and the other reproduces it.  The
+provenance sidecar records `source_profile: {requested, profile, reason,
+applied, kept_explicit, line_lifts}`.
+
+| Option | `cen` default | Generic default | Why |
+|---|---|---|---|
+| `--el0-lines` | `extended` | `enforced` | Lines PLEXOS never enforces (`Enforce Limits` = 0 in the XML) get a soft cap, free up to the rating: the operator expands them outside the model.  Hard caps there produced false negative prices at radial buses.  This XML rule is the primary line correction. |
+| `--lift-line-caps` | the shipped CEN line-lift table | the shipped curated list | Secondary, explicit list of the lines PLEXOS runs above their rating (see below). |
+| `--line-losses-mode` | `tangent_signed_flow` | `tangent_signed_flow` | Signed-flow losses: one flow column per line and block, no phantom bidirectional flow and no non-physical losses at zero or negative prices.  Pinned so the profile keeps it if the generic default changes.  `--line-losses-mode piecewise` restores the per-direction PWL family of the PCP runs (the `cen` default before 2026-12). |
+| `--line-losses-pwl` | `centered` | not set (gtopt: `tangent`) | Shape of the signed-flow loss rows: the secants of `c·f²` lowered by `c·w²/8` (`w = F/m`, `m = ⌈K/2⌉` pieces per direction), so the error is `±c·F²/(8m²)` with zero mean and the loss is exact at zero flow — the secant shape without its systematic over-count, half the worst-case error of `tangent` or `secant`.  Same rows as `secant`.  Written only under `tangent_signed_flow`. |
+| `--plexos-reserve-ucs` | `drop` | `auto` | Drops the PLEXOS reserve user constraints (the `reserve` family, found by `--plexos-reserve-classification structural`) and, with `--plexos-prune-orphan-dv`, the decision variables only they used; gtopt's native reserves carry the requirements.  The native model's own `<zone>_RequirementCost` links stay.  On a CEN bundle `auto` gives the same result; `drop` pins it. |
+| `--reserve-model` | `native` | `native` | Reserve requirements as hard native `ReserveZone`s (pinned so the profile keeps them if the generic default changes). |
+| `--bess-reserve` | `native` | `native` | BESS reserve rows as native `Battery` reserve fields (pinned likewise). |
+| `--reserves` | `keep` | `keep` | Set only by a converter version that has the option.  `off` is a diagnostic that removes the reserves; typed with the cen profile it is honoured with a loud warning. |
+
+Under `cen` the PLEXOS reserve rows always go and gtopt's native
+reserves always stay: the CPF regressions become `ReserveZone`
+requirement planes and the CSF / CTF rows fixed-requirement zones.  An
+explicit flag that undoes this (`--reserves off`, `--reserve-model uc`,
+`--plexos-reserve-ucs keep`, or a `--pampl-uc-off` list without
+`reserve`) is honoured with a
+warning, which the provenance also records.
+
+**Line-lift table.**  `scripts/plexos2gtopt/data/cen_line_lifts.json`
+lists the lines whose PLEXOS solution flow exceeds the published rating
+in CEN PCP bundles.  It is derived only from the PCP model bases (input
+database and PLEXOS solution) that the CEN publishes on its Programa de
+Operación portal,
+<https://programa.coordinador.cl/operacion/pcp/bases-modelo>; the file
+lists the source files, the dates it covers and the derivation.  It has
+`common` (over-rated on every catalogued day), `union` (on at least one
+day) and `per_case` (`{date: [line, ...]}`) lists.  Under `cen` the
+converter lifts the list of the bundle date (from `DATOS<date>` /
+`PLEXOS<date>`), or `common` when that date has none.
+`--plexos-line-lifts-key {case,common,union}` picks the list,
+`--plexos-line-lifts FILE` reads another table of the same shape (under
+any profile), and `--plexos-line-lifts none` disables it.  An explicit
+`--lift-line-caps` wins over the table.
+
 ### Horizon
 
 | Flag | Default | Effect |
@@ -1275,6 +1423,9 @@ CEN-style bundle (static XML plus `Nod_Load`, `Gen_Rating`,
 | `--plexos-sample N` | `1` | Data File column (stochastic sample) used for Variables. |
 | `--plexos-data-dir DIR` | input dir | Where the Data File CSVs are searched (repeatable; recursive, case-insensitive, `.xz` accepted). |
 | `--plexos-period-rhs {prorate,drop}` | `prorate` | Constraints with an `RHS Week` / `RHS Month` / `RHS Year` budget: one row summing the LHS over the horizon with the RHS pro-rated (`RHS × horizon h / period h`), or not converted. |
+| `--plexos-rhs-period-resolution {plexos,legacy}` | `plexos` | Scenario / Data File tags of Constraint `RHS Day` / `Hour` / `Custom` / `Week` / `Month` / `Year` rows: rows tagged only with Scenarios outside the Model are dropped; a Data-File-tagged row takes the constraint's value from the file (`NAME` = constraint), and with no row in the file that RHS is not formulated (as PLEXOS; warning).  `legacy` uses every row's static value. |
+| `--plexos-row-resolution {plexos,legacy}` | `plexos` | How `t_data` rows are resolved for static properties, bands, constraint coefficients / Sense / RHS / Penalty Price, `Unit Commitment Optimality`, `Include in ST Schedule` and `Commit` (see [PLEXOS row resolution](#plexos-row-resolution)).  General PLEXOS semantics, the default for every source.  `legacy` reproduces the pre-fix picks (lowest `data_id`, tag-blind coefficients, any tag read as a Scenario). |
+| `--[no-]plexos-drop-empty-uc` | on | Constraints with no element term left on the LHS (constant stubs such as `0 <= 0`: inactive / no-limit rows, a gas max-op with nothing linked) are not written; gtopt rejects constant rows.  One warning per dropped row (name + reason); a row infeasible as a constant (`0 >= 5`) is reported as an error, its limits unchanged.  The count is in the conversion funnel and `dropped_empty_user_constraints` in the provenance.  `--no-plexos-drop-empty-uc` keeps the old emission. |
 
 Conversion rules: active-scenario rows override base rows at the
 same hour; among dated rows the latest `Date From` wins; fuel prices
@@ -1313,6 +1464,41 @@ the "(000)" scaling.  Emission→Fuel `Production Rate` is read
 in kg per fuel unit and written to `Fuel.emission_factors` in t per
 fuel unit.
 
+### PLEXOS row resolution
+
+A PLEXOS property can carry several `t_data` rows for one object
+(membership): a base value, Scenario-tagged variants, dated overrides,
+one row per band.  `--plexos-row-resolution plexos` (default) resolves
+them as PLEXOS does, in one place (`PlexosDb.resolve_rows`):
+
+1. **Band**: each band is resolved on its own (`static_property` reads
+   band 1).
+2. **Scenario tags**: a row tagged only with Scenarios that are not in
+   the run Model (the Model's `Scenarios` collection) does not exist.  A
+   row tagged with an active Scenario **replaces** the base rows where
+   both apply.
+3. **Data File / Variable tags** say where the value comes from; they
+   never deactivate a row (the RHS-period Data File values are read by
+   `--plexos-rhs-period-resolution`).
+4. **Dates**: a dated row applies only while the time lies in
+   `[Date From, Date To]` (a midnight `Date To` covers that whole day);
+   a dated row beats an undated one and the latest `Date From` wins.
+   Ties go to the lowest `data_id`.
+
+Static properties are evaluated at the horizon start; when nothing
+applies the property default is used (e.g. a ramp limit defined only
+under an inactive Scenario).  A dated override covering only part of
+the horizon becomes an hourly schedule where gtopt has one (battery
+`Capacity` -> `emax`); battery `Max Cycles Day` is one scalar in gtopt,
+so a varying value uses its largest daily value (warning).  An
+active-Scenario static `Commit` row overrides the `Commit` Data File
+series on the hours it applies.  Constraint RHS and coefficients keep
+the converter's fallback to an expired / undated row when nothing is in
+force at the horizon start.  Each kind of tie or fallback (live rows
+that tie, `±1e30` sentinels read as the default, expired-window
+fallbacks, properties with no applicable row) is reported in one
+warning at the end of the conversion.
+
 ### User constraints (PAMPL emission)
 
 | Flag | Default | Effect |
@@ -1324,13 +1510,19 @@ fuel unit.
 | `--pampl-uc-only FAM1,FAM2,…` | unset | Emit ONLY these families. |
 | `--pampl-uc-off FAM1,FAM2,…` | unset | Drop these families (leave-one-out diagnostic). |
 | `--lax-uc-refs` | OFF | Downgrade unresolved-ref errors to warnings + silent drop. |
+| `--plexos-reserve-classification {structural,legacy}` | `structural` | Reserve family also by PLEXOS coefficient structure (battery reserve rows, Reserve Units linking rows); `legacy` = names only (§7). |
+| `--[no-]plexos-prune-orphan-dv` | on | Remove the decision variables only the user constraints dropped by `--pampl-uc-mode/-only/-off` referenced. |
+| `--plexos-aux-batteries {drop,keep}` | `drop` | PLEXOS auxiliary batteries (category / signature, never name): `drop` removes them and the rows that only reference them; `keep` = old behaviour (§7). |
+| `--plexos-reserve-ucs {auto,drop,keep}` | `auto` | Drop the PLEXOS `reserve` user-constraint family when native reserves were built (`auto`; else kept with a warning); `--reserve-model uc` keeps them; explicit `--pampl-uc-only/-off` win (§7). |
+| `--plexos-provision-off {native,uc}` | `native` | Rows that only force reserve provisions to 0 become `urmax` / `drmax` = 0 (inactive stubs); `uc` keeps them as user constraints (§7). |
 | `--reserve-model {native,uc}` | `native` | CEN CPF requirement regressions (`CPF_*Calculation*` + `*MinProvision`) → `ReserveZone` requirement planes with inertia / contingency / load terms, dated coefficients as schedules; CSF/CTF provision-sum rows → fixed zones.  `uc`: legacy UserConstraint emulation.  See §7 "Native reserve requirements". |
 | `--reserve-load-term {exogenous,endogenous}` | `exogenous` | Load term `D` of the native planes: parameter on the RHS (no negative LMPs from reserves) or PLEXOS' endogenous `Generation_SEN` (`load_term = endogenous_generation`). |
 | `--reserve-inertia-term {commitment,exogenous,endogenous}` | `commitment` | Inertia term `I` of the native planes: `H·S` times the unit status through the `Inertia_SEN` provisions (`inertia_term = commitment`), the must-run `H·S` per hour as `system_inertia` (data, conservative), or PLEXOS' dispatch-based provisions (`inertia_term = endogenous`, reconciliation only). |
 | `--reserve-load-factor F\|auto` | `1.05` | Exogenous `D = F × Σ demand lmax`.  `auto`: PLEXOS `Generation_SEN` (or Σ Generator `Generation`) / Σ demand over the converted hours when the RES bundle is present, else the monthly table of the PCP history (`_reserve_load.MONTHLY_LOAD_FACTOR`, 1.022–1.046); the factor is logged and stored in the provenance. |
 | `--reserve-north-special` | off | Emit the `SpecialCPF/CSF/CTFNorth(LW)` rows (`Include in ST Schedule = 0` in CEN PCP) as zones with the scheduled, dated requirement (`alpha` only; the corridor-flow coupling is never emitted). |
 | `--reserve-system-load CSV` | unset | Exogenous `D` per hour from a CSV (`system_load`/`value` [MW] or `generation_sen` [GW], optional `hour`). |
-| `--bess-reserve {uc,native}` | `native` | CEN "BESS SSCC Constraints" (`UP/DOWNStorageBound_<bat>`, `<bat>_CF_{GEN,LOAD}_COMP` + `<bat>_AUX`). `uc`: legacy UserConstraint mapping. `native`: set `Battery.reserve_sustain_hours` (recovered from the storage-bound coefficients), make those four rows inactive provenance stubs, keep `CSF_*_MIN_BAT_*`, and count BESS SSCC provisions at gross value.  It also maps the `Reserve → Battery` `Max Response` / `Max Charge Response` (the row in force at the horizon start — dated sets and timesliced scalar rows resolved per hour — or the `CFdata\…\*_MRU/MRD.csv` data file read from the bundle, aligned by `YEAR,MONTH,DAY,PERIOD` and used only when it covers every horizon hour; a path with a drive, root or `..` is never read; `1e30` = no cap, per hour the physical range Pd + Pc) to `{ur,dr}max_response` / `{ur,dr}max_charge_response` (then `urmax`/`drmax` = Pd + Pc), the `Provision Coefficient` of the reserves on `<bat>_CF_LOAD_COMP` / `_CF_GEN_COMP` (0.3 CSF, 0 CPF/CTF) to each provision's `ur_energy_usage` (`_CF_LOAD_COMP`, raise) / `dr_energy_usage` (`_CF_GEN_COMP`, lower); only positive values are emitted (the split discharge / charge columns are reported under `ReserveProvision/reserve_{up,dn}_{discharge,charge}_sol`), and a dated battery `Capacity` to `emax` (scalar, or a per-block schedule); the `<bat>_AUX` battery is not emitted. The native rows never put reserve energy in a bus balance, so they cannot pin a negative CMg; see `test/source/test_bess_reserve_native.cpp`. |
+| `--bess-reserve {uc,native}` | `native` | CEN "BESS SSCC Constraints" (`UP/DOWNStorageBound_<bat>`, `<bat>_CF_{GEN,LOAD}_COMP` + `<bat>_AUX`). `uc`: legacy UserConstraint mapping. `native`: set `Battery.reserve_sustain_hours` (recovered from the storage-bound coefficients), make those four rows inactive provenance stubs, keep `CSF_*_MIN_BAT_*`, and count BESS SSCC provisions at gross value.  It also maps the `Reserve → Battery` `Max Response` / `Max Charge Response` (the row in force at the horizon start — dated sets and timesliced scalar rows resolved per hour — or the `CFdata\…\*_MRU/MRD.csv` data file read from the bundle, aligned by `YEAR,MONTH,DAY,PERIOD` and used only when it covers every horizon hour; a path with a drive, root or `..` is never read; `1e30` = no cap, per hour the physical range Pd + Pc) to `{ur,dr}max_response` / `{ur,dr}max_charge_response` (then `urmax`/`drmax` = Pd + Pc), the `Provision Coefficient` of the reserves on `<bat>_CF_LOAD_COMP` / `_CF_GEN_COMP` (0.3 CSF, 0 CPF/CTF) to each provision's `ur_energy_usage` (`_CF_LOAD_COMP`, raise) / `dr_energy_usage` (`_CF_GEN_COMP`, lower); only positive values are emitted (the split discharge / charge columns are reported under `ReserveProvision/reserve_{up,dn}_{discharge,charge}_sol`), and a dated battery `Capacity` to `emax` (scalar, or a per-block schedule); the `<bat>_AUX` battery is not emitted. The native rows never put reserve energy in a bus balance, so they cannot pin a negative CMg. |
+| `--bess-simultaneous-mode {ignore,commitment,envelope}` | `ignore` | PLEXOS Battery property `Simultaneous Charge and Discharge` (boolean: -1 = yes, 0 = no; CEN PCP: 0 on every real battery, -1 on the dropped `*_AUX` buffers). `ignore` keeps the historical behaviour: not mapped, so under negative prices the LP battery may charge and discharge in the same block and burn energy through its losses. `commitment` sets `Battery.commitment` and `exclusive_charge_discharge` on each battery with 0 (exact, two binaries per block). `envelope` turns on `model_options.battery_energy_envelope` (LP single-period facets, global: applies to every battery; needs a gtopt with `battery_energy_envelope`). Batteries out of service all horizon and the 2024 hydro-emulated BESS are not tagged. The `*_Uniq` constraints of the CEN model are thermal / combined-cycle configuration rows and are not involved. |
 
 ### Soft-penalty policy
 
@@ -1354,6 +1546,10 @@ fuel unit.
 | `--hydro-min-mode {soft,hard}` | `soft` | Single-plant hydro min / max / ramp UserConstraints (`ANTUCOmin`, `COLBUNmax`, …): soft at the $10/MWh tier, or hard (debug only: without commit-gated rows most weekly cases become infeasible). |
 | `--no-reservoir-flow-estimate` | estimate ON | Disable the topology-driven reservoir extraction-flow estimate (`fmin` / `fmax`). |
 | `--plp-embalses PATH` / `--no-plp-embalses` | auto-detect `embalses.csv[.xz]` next to the bundle | Synthesise reservoirs a water-value slope references but the XML omits, from the PLP reservoir table, so the boundary cut keeps their term.  Off under `--plexos-legacy`. |
+| `--cut-sign-key KEY` | unset | Minisign secret key (`gtopt-cuts keygen`): sign the `boundary_cuts.csv` manifest (status `imported`); without it the cuts are written `uncertified`, with a warning.  See [Cut auditing](../cut-auditing.md). |
+| `--cut-validate TAIL_CASE` | unset | Costly opt-in lower-bound check of the boundary cuts on a tail planning JSON; with `--cut-sign-key` the status becomes `validated`. |
+| `--cut-format {text,parquet}` | `text` | `parquet` also writes `boundary_cuts.parquet` with the manifest and signature embedded and points the `FutureCost` at it. |
+| `--no-cut-manifest` | off | Do not write the `boundary_cuts.csv` audit manifest. |
 
 ### Inflexible LNG tanks and 2024 hydro-emulated BESS
 
@@ -1394,6 +1590,33 @@ Both modes emit the tank as a gtopt Reservoir:
 | `--lng-inflexible-diesel-cost USD_PER_MWH` | median diesel SRMC | Reference diesel cost for `--lng-inflexible-value diesel`. |
 
 In both modes, a tank that starts empty sets its units to `pmax = 0`.
+
+**PLEXOS-semantics switches.**
+Each switch defaults to the PLEXOS meaning of the data and keeps the
+historical conversion reachable.  They are general PLEXOS semantics,
+not specific to one operator.
+
+| Flag | Default | Effect |
+|---|---|---|
+| `--[no-]plexos-fuel-caps-from-res` | on | When a RES (PLEXOS solution) is present, read ONLY the `FueMaxOffDay_*` / `FueMaxOffWeek_*` fuel-cap RHS values from it (the `t_data_0` rows of those caps, streamed); nothing else of the solution enters the case unless a `--use-plexos-*` flag asks for it. Without a RES the weekly caps come from `Fuel_MaxOfftakeWeek.csv`, there are no daily caps, and an INFO line says so. `--no-…` ignores the RES caps. |
+| `--plexos-fuel-day-caps {daily,legacy}` | `daily` | How those solution fuel caps are converted. The per-period RHS is a rate (fuel units per hour), so every budget is `Σ dur_p · RHS_p` over the solution periods. A Day cap becomes one soft `daily_sum` energy user constraint per calendar day (`Σ heat_rate · gen · Δt ≤ cap_d`, the RHS on each day's ending block); a Week cap becomes the fuel's `max_offtake`. A fuel with both keeps both. `legacy`: one horizon budget, the tighter of Day / Week by per-hour rate, with the plain `Σ RHS_p` (correct only on 1 h periods). |
+| `--plexos-hard-flow-penalty {hard,legacy}` | `hard` | A Waterway `Max Flow Penalty` of -1 means "no penalty: the Max Flow is a hard limit". A `Vert_<reservoir>` spillway with penalty -1 and Max Flow 0 forbids spilling that reservoir (`spillway_capacity = 0`); a positive hard Max Flow becomes the reservoir's `spillway_capacity`; a collapsed or emitted spill arc gets the same cap. An unset Max Flow (the 1e30 default) is unbounded. `legacy`: -1 is ignored (free, unbounded spill). |
+| `--plexos-never-drain NAMES` | none | Comma-separated reservoirs whose spill is disabled outright, on top of the data-driven rule above (replaces the former built-in name list). |
+| `--plexos-profile-pad {fill,error,legacy}` | `fill` | A time series shorter than the horizon (e.g. `--horizon-days 8` on 168 h data, or a block past the end of the series). `fill`: the last day (or the last value) is carried forward, with one warning per shape. `error`: the conversion stops. `legacy`: zeros, which silently turn a `≤ RHS` into `≤ 0`. Averaging real data into blocks is unchanged. |
+| `--plexos-startup-ramp {duration,legacy}` | `duration` | `Commitment.startup_ramp` is the MW reachable in the start-up block and gtopt applies it as is (unlike `ramp_up`, which gtopt multiplies by the block duration). `Run Up Rate` is MW/min, so a block of `d` hours gets `Run Up Rate × 60 × d` (a per-block schedule on non-hourly layouts). `legacy`: `Run Up Rate × 60` everywhere. |
+| `--plexos-zero-uc-shutoff {cause,shape}` | `cause` | Constraints whose surviving LHS is one battery or generator term `= 0`. `cause`: disabled only for a real cause — excluded from the ST schedule, or absent from the PLEXOS solution (read from the solution cache or the `.accdb`); otherwise kept active, with a warning naming the constraint. `shape`: disabled by shape alone (legacy), with a warning per row. |
+| `--plexos-max-starts {all,first}` | `all` | Generator `Max Starts {Day,Week,Hour,…}`. `all`: the first populated scope stays on `Commitment.max_starts`; every other populated Day / Week / horizon scope adds a start-count user constraint (`daily_sum` for Day, one stage row otherwise). `first`: only the first scope (legacy). |
+| `--plexos-zero-values {explicit,legacy}` | `explicit` | An explicit 0 in `Hydro_InitialVolume.csv` is data (empty reservoir). `legacy`: read as absent, falling back to the static Initial Volume. |
+
+Other fixes in the same pass: soft user-constraint slack names are
+deduplicated on the JSON path as on the PAMPL path (`X+` / `X-` no longer
+share `slack_X_`); `uc_audit` warns about and disambiguates constraint
+names that sanitise to the same identifier; `read_long` / `read_wide`
+warn with a count when rows of another `BAND` are ignored; a timeslice
+range that wraps midnight (`H22-6`) now matches 22–24 and 1–6;
+`extract_case(sense_zero_op=…)` defaults to `=` like the CLI with the
+native reserve model; `compare_with_plexos --fail-on-gap REL` exits 3
+when the objective gap exceeds `REL` (a fraction).
 
 **Gas bands as tanks (`--gas-bands-as-tanks {off,horizon,period}`).**
 By default, each CEN gas band (`Gas_<company>_<band>`) is a priced Fuel
@@ -1566,6 +1789,7 @@ strict unresolved-reference check still reports it.
 | `--nseg-tangent` / `--nseg-uniform` | 6 / 4 | Per-layout segment counts. |
 | `--loss-cost-eps EPS` | not set (GTOpt: `0.1`) | $/MWh on line-loss columns (`model_options.loss_cost_eps`); emitted only when passed, `0` disables. |
 | `--line-losses-mode MODE` | `tangent_signed_flow` | Written to `model_options.line_losses_mode` (`adaptive`, `piecewise`, `bidirectional`, `piecewise_direct`, `tangent_signed_flow`, …).  The `--help` text of this shared flag says "not set", but `plexos2gtopt` passes `tangent_signed_flow`. |
+| `--line-losses-pwl {tangent,secant,centered}` | not set (gtopt: `tangent`; `cen` profile: `centered`) | Written to `model_options.line_losses_pwl`, the PWL shape of the `tangent_signed_flow` loss rows: `tangent` (outer approximation, underestimates `c·f²` by up to `c·(F/K)²`), `secant` (`m = ⌈K/2⌉` secants per direction, overestimates by up to `c·F²/(4m²)`) or `centered` (the secants lowered by `c·w²/8`: error `±c·F²/(8m²)`, zero mean, exact at 0).  Emitted only when set and the mode is `tangent_signed_flow`; the provenance `plexos_loss_model` record carries it as `gtopt_line_losses_pwl`. |
 | `--loss-secant-segments S` | unset | L-secant chord segments of the `tangent_signed_flow` upper bracket (`model_options.loss_secant_segments`); also the SOS2 λ-form resolution. |
 | `--loss-sos2-lines NAME,…` | unset | Lines that get the L-secant chord plus SOS2 fill-order enforcement (`loss_use_sos2 = true`); only effective under `tangent_signed_flow`. |
 | `--loss-sos2-auto {off,heavy,all-lossy}` | `off` | Auto-pick SOS2 lines: top quartile by peak loss `R·envelope²` (`heavy`) or every lossy line (`all-lossy`, MIP-heavy).  Union with `--loss-sos2-lines`. |
@@ -1627,10 +1851,17 @@ sources are always written (the default factor file is the bundled
 | `--emissions` | — | Deprecated no-op (emission data are always written). |
 | `--no-emissions` | OFF | Strip emission-only fields (`Fuel.emission_factors`, `EmissionZone`, `EmissionSource`, `Generator.emission_rate`); keeps `Fuel.heat_content`. |
 | `--only-emissions` | OFF | Emissions objective: `model_options.objective_mode = "emissions"` and the zone `price` set to `--carbon-price`. |
-| `--carbon-price USD_PER_TCO2EQ` | 35.0 | Zone price under `--only-emissions`; ignored otherwise. |
+| `--carbon-price USD_PER_TCO2EQ` | 35.0 | Zone price under `--only-emissions` and of `--carbon-price-schedule constant`. |
+| `--carbon-price-schedule {off,constant,psc-cl}` | `off` | Price of `global_ghg` in cost and emissions mode: unchanged; `--carbon-price` in every stage; or the Chilean social price of carbon of each stage's year (SNI/CEPAL, 71.1 USD/tCO2e in 2025 to 264.2 in 2050). See [Social costs](../emissions.md#social-costs) |
+| `--pollutant-prices {gwp100,epa2023-ratio}` | `gwp100` | CH4/N2O under a carbon price: GWP-100 basket, or one zone per gas at the US EPA 2023 SC-gas/SC-CO2 ratio |
+| `--local-pollutants {off,green-tax}` | `off` | MP/NOx/SO2 of every fuel unit at the green-tax rate of its commune (Ley 20.780 art. 8 / Ley 21.210; EMEP/EEA 2023 Tier 1 factors) |
+| `--commune-map CSV` | — | `generator,commune` map of `green-tax` (`tools/build_commune_map.py`) |
+| `--price-start-year YEAR` | — | Calendar year of the first stage (`psc-cl`, `green-tax`) |
+| `--social-costs-file PATH` | bundled Chile tables | Social-price tables |
 | `--emissions-file PATH` | bundled file (above) | Custom emission-factor JSON. |
+| `--ghg-weights {gwp100,unit}` | `gwp100` | Weights of the synthesised `global_ghg` zone: AR6 GWP-100 (CO2 1, CH4 27.9, N2O 273), so emissions and carbon duals are tCO2-eq; `unit` = mass sum (the earlier behaviour). Also re-weights unit-weight entries of a carried `global_ghg` zone |
 | `--emissions-report FILE` | `<output-dir>/plexos_emissions_report.json` | JSON report of the factor fill-in. |
-| `--emissions-discount-rate RATE` / `--emissions-horizon-years Y` | 0.05 / perpetuity | Parameters of the synthetic emissions ray that replaces the cost FCF under `--only-emissions`. |
+| `--emissions-ray-mode MODE`, `--emissions-discount-rate RATE` / `--emissions-horizon-years Y` | `volume`, 0.05 / perpetuity | Shared with `plp2gtopt`, which writes the synthetic emissions ray that replaces the cost FCF under `--only-emissions` (see its page); `plexos2gtopt` accepts and ignores them. |
 | `--emission-import-buses BUS,…` | unset | Generators on these buses are import proxies: their emissions go to a separate `<zone>_imports` zone (tracking only). |
 
 ### Run control and provenance
@@ -1741,6 +1972,13 @@ python -m plexos2gtopt.aemo_isp "2026 ISP Step Change Model.xml" \
   -t "<extracted>" -t "<extracted>/2026 ISP Timeslice traces" \
   -s 2027-01-18 -d 7 -o case -n isp2026_sc_2027w03
 ```
+
+Besides `<name>.json`, the Parquet schedules and `<name>.stats.json`, it
+writes `<name>.provenance.json`: the AEMO source it was built from (ISP
+page and copyright terms from `gtopt_operators/aemo/sources.toml`, the
+scenario XML name and sha256, the trace files read), the converter
+revision and arguments (paths reduced to basenames) and the window.  It
+cites the source only; the ISP model and traces are not redistributable.
 
 | ISP / PLEXOS | gtopt |
 |---|---|

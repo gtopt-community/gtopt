@@ -26,11 +26,18 @@ struct json_data_contract<UserParam>
                        json_number_null<"value", gtopt::OptReal>,
                        json_array_null<"monthly",
                                        std::optional<std::vector<Real>>,
+                                       json_number_no_name<Real>>,
+                       json_array_null<"stage_uids",
+                                       std::optional<std::vector<gtopt::Uid>>,
+                                       json_number_no_name<gtopt::Uid>>,
+                       json_array_null<"stage_values",
+                                       std::optional<std::vector<Real>>,
                                        json_number_no_name<Real>>>;
 
   [[nodiscard]] constexpr static auto to_json_data(UserParam const& p)
   {
-    return std::forward_as_tuple(p.name, p.value, p.monthly);
+    return std::forward_as_tuple(
+        p.name, p.value, p.monthly, p.stage_uids, p.stage_values);
   }
 };
 

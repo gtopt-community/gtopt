@@ -1,0 +1,1 @@
+battery('B').energy >= 0.2 * battery('B').capacity, for(scenario = 1, stage = 2, block in all)

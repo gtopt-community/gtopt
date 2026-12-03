@@ -12,8 +12,10 @@ from pathlib import Path
 import pytest
 
 from plp2gtopt._emissions_ray import (
+    HM3_IN_CUMEC_HOURS,
     build_emissions_ray,
     npv_factor,
+    reference_volumes,
     stamp_boundary_cuts_file_ref,
     write_emissions_ray_csv,
 )
@@ -54,12 +56,14 @@ class TestNpvFactor:
 # ---------------------------------------------------------------------------
 
 
-class TestBuildEmissionsRay:
+class TestBuildEmissionsRayLegacy:
+    """``mode="legacy"``: the first perpetual-flow form, kept reachable."""
+
     def test_l_maule_slope_at_5pct_perpetuity(self) -> None:
         """L_Maule (EPF=9.34) at 5 % perpetuity:
         slope = 9.34 × 0.5 × 0.95 × 8760 × 20
               ≈ 776,635 tCO2eq per cumec"""
-        rhs, slopes = build_emissions_ray({"L_Maule": 9.34})
+        rhs, slopes = build_emissions_ray({"L_Maule": 9.34}, mode="legacy")
         assert rhs == 0.0
         expected = 9.34 * 0.5 * 0.95 * 8760 * 20.0
         assert slopes["L_Maule"] == pytest.approx(expected, rel=1e-4)
@@ -68,38 +72,84 @@ class TestBuildEmissionsRay:
     def test_zero_epf_omitted_from_slopes(self) -> None:
         """Reservoirs with EPF=0 (terminal hydros) drop out."""
         _rhs, slopes = build_emissions_ray(
-            {
-                "L_Maule": 9.34,
-                "TERMINAL_HYDRO": 0.0,
-            }
+            {"L_Maule": 9.34, "TERMINAL_HYDRO": 0.0}, mode="legacy"
         )
         assert "L_Maule" in slopes
         assert "TERMINAL_HYDRO" not in slopes
 
-    def test_custom_gas_em_scales_linearly(self) -> None:
-        """Doubling gas_em doubles every slope."""
-        _, base = build_emissions_ray({"X": 5.0})
-        _, high = build_emissions_ray({"X": 5.0}, gas_em=1.0)  # 2× default
-        assert high["X"] == pytest.approx(2.0 * base["X"], rel=1e-9)
-
     def test_custom_discount_changes_slopes(self) -> None:
         """Higher discount rate → smaller slope (less future value)."""
-        _, low_r = build_emissions_ray({"X": 5.0}, discount_rate=0.05)
-        _, high_r = build_emissions_ray({"X": 5.0}, discount_rate=0.10)
-        assert high_r["X"] < low_r["X"]
-        # 10 % perpetuity = 1/0.10 = 10 yr (half of 20 yr at 5 %)
+        _, low_r = build_emissions_ray({"X": 5.0}, mode="legacy", discount_rate=0.05)
+        _, high_r = build_emissions_ray({"X": 5.0}, mode="legacy", discount_rate=0.10)
         assert high_r["X"] == pytest.approx(low_r["X"] / 2.0, rel=1e-4)
 
     def test_finite_horizon_smaller_than_perpetuity(self) -> None:
         """20-yr annuity < perpetuity at the same rate."""
-        _, perp = build_emissions_ray({"X": 5.0}, discount_rate=0.05)
-        _, ann = build_emissions_ray({"X": 5.0}, discount_rate=0.05, horizon_years=20)
+        _, perp = build_emissions_ray({"X": 5.0}, mode="legacy")
+        _, ann = build_emissions_ray({"X": 5.0}, mode="legacy", horizon_years=20)
         assert ann["X"] < perp["X"]
 
-    def test_empty_input_produces_empty_slopes(self) -> None:
-        rhs, slopes = build_emissions_ray({})
+
+class TestBuildEmissionsRayVolume:
+    """Default ``mode="volume"``: α ≥ Σ value_r (V_r − v_r)."""
+
+    def test_l_maule_value_per_hm3(self) -> None:
+        """L_Maule (EPF=9.34): value = 9.34 × 0.5 × 0.95 × 277.78
+        ≈ 1232.4 tCO2eq per hm³ kept, the overlay's water_value."""
+        rhs, coeffs = build_emissions_ray(
+            {"L_Maule": 9.34}, reference_volume={"L_Maule": 1000.0}
+        )
+        value = 9.34 * 0.5 * 0.95 * HM3_IN_CUMEC_HOURS
+        assert value == pytest.approx(1232.43, rel=1e-4)
+        # Storing water LOWERS the future emissions: negative coefficient.
+        assert coeffs["L_Maule"] == pytest.approx(-value)
+        # The cut is the emissions of refilling to V_ref: α(V_ref) = 0.
+        assert rhs == pytest.approx(value * 1000.0)
+        assert rhs + coeffs["L_Maule"] * 1000.0 == pytest.approx(0.0, abs=1e-6)
+
+    def test_scales_linearly_and_ignores_discounting(self) -> None:
+        vref = {"X": 10.0}
+        _, base = build_emissions_ray({"X": 5.0}, reference_volume=vref)
+        _, high = build_emissions_ray({"X": 5.0}, reference_volume=vref, gas_em=1.0)
+        _, disc = build_emissions_ray(
+            {"X": 5.0}, reference_volume=vref, discount_rate=0.5, horizon_years=3
+        )
+        assert high["X"] == pytest.approx(2.0 * base["X"], rel=1e-9)
+        assert disc == base
+
+    def test_reservoir_without_reference_volume_left_out(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        rhs, coeffs = build_emissions_ray(
+            {"A": 1.0, "B": 2.0, "C": 0.0}, reference_volume={"A": 4.0}
+        )
+        assert set(coeffs) == {"A"}
+        assert rhs == pytest.approx(-coeffs["A"] * 4.0)
+        assert "B has no numeric emax/capacity" in caplog.text
+
+    def test_empty_input_produces_empty_cut(self) -> None:
+        rhs, coeffs = build_emissions_ray({})
         assert rhs == 0.0
-        assert not slopes
+        assert not coeffs
+
+    def test_unknown_mode_rejected(self) -> None:
+        with pytest.raises(ValueError, match="not one of"):
+            build_emissions_ray({"X": 1.0}, mode="flow")
+
+
+class TestReferenceVolumes:
+    def test_emax_then_capacity_numeric_only(self) -> None:
+        system = {
+            "reservoir_array": [
+                {"name": "a", "emax": 100.0, "capacity": 120.0},
+                {"name": "b", "emax": "emax.parquet", "capacity": 50},
+                {"name": "c", "emax": "emax.parquet"},
+                {"name": "d", "emax": True},
+                {"emax": 3.0},
+            ]
+        }
+        assert reference_volumes(system) == {"a": 100.0, "b": 50.0}
+        assert not reference_volumes({})
 
 
 # ---------------------------------------------------------------------------
@@ -115,6 +165,7 @@ class TestWriteEmissionsRayCsv:
         write_emissions_ray_csv(
             p,
             {"L_Maule": 9.34, "COLBUN": 1.42},
+            reference_volume={"L_Maule": 1.0, "COLBUN": 1.0},
             reservoir_order=["L_Maule", "COLBUN"],
         )
         with open(p, encoding="utf-8") as f:
@@ -123,10 +174,13 @@ class TestWriteEmissionsRayCsv:
         assert rows[0] == ["iteration", "scene", "rhs", "L_Maule", "COLBUN"]
         # Arrow CSV writes shortest round-trip floats, so 0.0 -> "0".
         # Compare on numeric equivalence, not textual form.
-        assert [float(x) for x in rows[1][:3]] == [1.0, 0.0, 0.0]
-        # Slopes are non-zero floats
-        assert float(rows[1][3]) > 0
-        assert float(rows[1][4]) > 0
+        assert [float(x) for x in rows[1][:2]] == [1.0, 0.0]
+        # rhs = the refill emissions; coefficients are negative values
+        assert float(rows[1][2]) == pytest.approx(
+            -(float(rows[1][3]) + float(rows[1][4])), rel=1e-9
+        )
+        assert float(rows[1][3]) < 0
+        assert float(rows[1][4]) < 0
         # L_Maule has 6.6× the EPF of COLBUN → 6.6× the slope
         ratio = float(rows[1][3]) / float(rows[1][4])
         assert ratio == pytest.approx(9.34 / 1.42, rel=1e-5)
@@ -137,6 +191,7 @@ class TestWriteEmissionsRayCsv:
         write_emissions_ray_csv(
             p,
             {"L_Maule": 9.34},  # only one EPF
+            mode="legacy",
             reservoir_order=["L_Maule", "TERMINAL"],
         )
         with open(p, encoding="utf-8") as f:

@@ -130,6 +130,8 @@ struct Result
   REQUIRE(res.has_value());
   const auto& sys = plp.systems().front().front();
   const auto& li = sys.linear_interface();
+  // get_col_sol() is already physical (col scale applied): no
+  // to_physical() on top, or an energy-scaled battery is off by its scale.
   const auto sol = li.get_col_sol();
   const auto& scen = sys.scene().scenarios().front();
   const auto& stage = sys.phase().stages().front();
@@ -139,11 +141,11 @@ struct Result
   REQUIRE(ucols != nullptr);
   r.ucells = ucols->size();
   for (const auto& bat : sys.elements<BatteryLP>()) {
-    const double s = bat.to_physical(sol[bat.eini_col_at(scen, stage)]);
-    const double efin = bat.to_physical(sol[bat.efin_col_at(scen, stage)]);
+    const double s = sol[bat.eini_col_at(scen, stage)];
+    const double efin = sol[bat.efin_col_at(scen, stage)];
     double last = s;
     for (const auto& [buid, col] : bat.energy_cols_at(scen, stage)) {
-      last = bat.to_physical(sol[col]);
+      last = sol[col];
     }
     if (bat.object().name == "bess") {
       r.bess_s = s;

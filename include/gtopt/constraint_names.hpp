@@ -92,6 +92,17 @@ inline constexpr std::string_view loss_lambda_convex_constraint_name =
 inline constexpr std::string_view loss_lambda_flow_constraint_name =
     "loss_lambda_flow";
 
+/// Binary SOS2 encoding (``sos2_fallback = binary``): one segment of the
+/// λ ladder is selected, `Σ z_s = 1`.
+inline constexpr std::string_view loss_lambda_select_constraint_name =
+    "loss_lambda_select";
+
+/// Binary SOS2 encoding (``sos2_fallback = binary``): breakpoint weight
+/// `λ_l` may be non-zero only next to the selected segment,
+/// `λ_l − z_{l−1} − z_l ≤ 0`.
+inline constexpr std::string_view loss_lambda_adj_constraint_name =
+    "loss_lambda_adj";
+
 /// Kirchhoff Voltage Law cycle constraint (Σ X·P = 0 around a loop).
 inline constexpr std::string_view kirchhoff_cycle_constraint_name = "cycle";
 

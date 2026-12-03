@@ -9,9 +9,11 @@ algorithm thresholds.
 
 from __future__ import annotations
 
+import atexit
 import base64
 import hashlib
 import os
+import shutil
 import tempfile
 from typing import Optional
 
@@ -427,9 +429,24 @@ def _gen_type_icon_svg(gen_type: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+#: Per-process icon directory (see :func:`_icon_cache_dir`).
+_ICON_DIR: dict[str, str] = {}
+
+
 def _icon_cache_dir() -> str:
-    d = os.path.join(tempfile.gettempdir(), "gtopt_icons")
-    os.makedirs(d, exist_ok=True)
+    """Private icon directory of this process (mode 0700, random name).
+
+    A fixed, shared ``$TMPDIR/gtopt_icons`` let another local user plant
+    PNGs (embedded into every diagram) or symlinks (followed by the PNG
+    write).  ``mkdtemp`` creates a fresh directory only this user can
+    enter; it is removed when the process exits.
+    """
+    d = _ICON_DIR.get("path")
+    if d is None or not os.path.isdir(d):
+        d = tempfile.mkdtemp(prefix="gtopt_icons_")
+        atexit.register(shutil.rmtree, d, True)
+        _ICON_DIR["path"] = d
+        _ICON_CACHE.clear()
     return d
 
 
@@ -452,8 +469,9 @@ def _icon_png_path(kind: str) -> Optional[str]:
     if svg_src is None:
         return None
     cache_key = f"{kind}_{_ICON_CACHE_VER}"
-    if cache_key in _ICON_CACHE:
-        return _ICON_CACHE[cache_key]
+    cached = _ICON_CACHE.get(cache_key)
+    if cached is not None and os.path.exists(cached):
+        return cached
     try:
         import cairosvg  # noqa: PLC0415
     except ImportError:

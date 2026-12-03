@@ -9,6 +9,10 @@
 
 #pragma once
 
+#include <tuple>
+#include <utility>
+#include <variant>
+
 #include <gtopt/commitment.hpp>
 #include <gtopt/json/json_field_sched.hpp>
 #include <gtopt/json/json_single_id.hpp>
@@ -33,16 +37,50 @@ using jvtl_BoolOrName =
     json_variant_type_list<json_bool_no_name<bool>,
                            json_string_no_name<gtopt::Name>>;
 
+/// Builds a Commitment from the parsed members.  Only purpose: the
+/// `generator` FK is nullable in JSON (a commitment may instead target a
+/// `demand` or a `battery` mode) while the struct keeps a
+/// plain `SingleId` (unset = `unknown_uid`).  Every other member is
+/// forwarded positionally, so the member list order below MUST follow the
+/// declaration order of `Commitment`.
+struct CommitmentConstructor
+{
+  template<typename... Rest>
+  [[nodiscard]] Commitment operator()(Uid uid,
+                                      Name name,
+                                      gtopt::OptActive active,
+                                      OptName type,
+                                      OptName description,
+                                      const gtopt::OptSingleId& generator,
+                                      Rest&&... rest) const
+  {
+    return Commitment {
+        uid,
+        std::move(name),
+        std::move(active),
+        std::move(type),
+        std::move(description),
+        generator.value_or(gtopt::SingleId {gtopt::unknown_uid}),
+        std::forward<Rest>(rest)...,
+    };
+  }
+};
+
 template<>
 struct json_data_contract<Commitment>
 {
+  using constructor_t = CommitmentConstructor;
+
   using type = json_member_list<
       json_number<"uid", Uid>,
       json_string<"name", Name>,
       json_variant_null<"active", OptActive, jvtl_Active>,
       json_string_null<"type", OptName>,
       json_string_null<"description", OptName>,
-      json_variant<"generator", SingleId>,
+      json_variant_null<"generator", gtopt::OptSingleId, jvtl_SingleId>,
+      json_variant_null<"demand", gtopt::OptSingleId, jvtl_SingleId>,
+      json_variant_null<"battery", gtopt::OptSingleId, jvtl_SingleId>,
+      json_string_null<"mode", OptName>,
       json_variant_null<"startup_cost",
                         OptTBRealFieldSched,
                         jvtl_TBRealFieldSched>,
@@ -119,59 +157,65 @@ struct json_data_contract<Commitment>
                         OptTBRealFieldSched,
                         jvtl_TBRealFieldSched>>;
 
-  constexpr static auto to_json_data(Commitment const& obj)
+  static auto to_json_data(Commitment const& obj)
   {
-    return std::forward_as_tuple(obj.uid,
-                                 obj.name,
-                                 obj.active,
-                                 obj.type,
-                                 obj.description,
-                                 obj.generator,
-                                 obj.startup_cost,
-                                 obj.shutdown_cost,
-                                 obj.noload_cost,
-                                 obj.noload_fuel,
-                                 obj.pmin,
-                                 obj.min_up_time,
-                                 obj.min_down_time,
-                                 obj.ramp_up,
-                                 obj.ramp_down,
-                                 obj.startup_ramp,
-                                 obj.shutdown_ramp,
-                                 obj.initial_status,
-                                 obj.initial_hours,
-                                 obj.ini_hours_up,
-                                 obj.ini_hours_down,
-                                 obj.initial_power,
-                                 obj.relax,
-                                 obj.must_run,
-                                 obj.fast_start,
-                                 obj.transition_integrality,
-                                 obj.transition_status_rows,
-                                 obj.startup_tier_integrality,
-                                 obj.fixed_status,
-                                 obj.commitment_period,
-                                 obj.commitment_grid,
-                                 obj.ramp_allowance,
-                                 obj.commitment_breaks,
-                                 obj.cycle,
-                                 obj.long_transition,
-                                 obj.long_transition_schedule,
-                                 obj.hot_start_cost,
-                                 obj.warm_start_cost,
-                                 obj.cold_start_cost,
-                                 obj.hot_start_time,
-                                 obj.cold_start_time,
-                                 obj.max_starts,
-                                 obj.min_starts,
-                                 obj.starts_scope,
-                                 obj.uc_formulation,
-                                 obj.startup_trajectory,
-                                 obj.shutdown_trajectory,
-                                 obj.trajectory_step,
-                                 obj.startup_wear_cost,
-                                 obj.wear_hour_cost,
-                                 obj.wear_load_cost);
+    // `generator` is written only for generator-target commitments (a
+    // demand / battery target leaves it unset = unknown_uid).
+    const bool has_gen = !std::holds_alternative<Uid>(obj.generator)
+        || std::get<Uid>(obj.generator) != gtopt::unknown_uid;
+    return std::tuple_cat(
+        std::forward_as_tuple(
+            obj.uid, obj.name, obj.active, obj.type, obj.description),
+        std::make_tuple(has_gen ? gtopt::OptSingleId {obj.generator}
+                                : gtopt::OptSingleId {}),
+        std::forward_as_tuple(obj.demand,
+                              obj.battery,
+                              obj.mode,
+                              obj.startup_cost,
+                              obj.shutdown_cost,
+                              obj.noload_cost,
+                              obj.noload_fuel,
+                              obj.pmin,
+                              obj.min_up_time,
+                              obj.min_down_time,
+                              obj.ramp_up,
+                              obj.ramp_down,
+                              obj.startup_ramp,
+                              obj.shutdown_ramp,
+                              obj.initial_status,
+                              obj.initial_hours,
+                              obj.ini_hours_up,
+                              obj.ini_hours_down,
+                              obj.initial_power,
+                              obj.relax,
+                              obj.must_run,
+                              obj.fast_start,
+                              obj.transition_integrality,
+                              obj.transition_status_rows,
+                              obj.startup_tier_integrality,
+                              obj.fixed_status,
+                              obj.commitment_period,
+                              obj.commitment_grid,
+                              obj.ramp_allowance,
+                              obj.commitment_breaks,
+                              obj.cycle,
+                              obj.long_transition,
+                              obj.long_transition_schedule,
+                              obj.hot_start_cost,
+                              obj.warm_start_cost,
+                              obj.cold_start_cost,
+                              obj.hot_start_time,
+                              obj.cold_start_time,
+                              obj.max_starts,
+                              obj.min_starts,
+                              obj.starts_scope,
+                              obj.uc_formulation,
+                              obj.startup_trajectory,
+                              obj.shutdown_trajectory,
+                              obj.trajectory_step,
+                              obj.startup_wear_cost,
+                              obj.wear_hour_cost,
+                              obj.wear_load_cost));
   }
 };
 

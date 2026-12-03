@@ -53,6 +53,11 @@ Component options (all ON by default except docs)
   (self-contained, recommended) or ``latexmk`` + TeX Live.  Disabled
   by default.
 
+``GTOPT_BUILD_FUZZERS``
+  Build the libFuzzer targets in ``fuzz/`` (clang only; pair with
+  ``-DUSE_SANITIZER='Address;Undefined'``).  Disabled by default; see
+  ``fuzz/README.md`` and ``tools/run_fuzzers.sh``.
+
 ``ENABLE_TEST_COVERAGE``
   Instrument all C++ targets (unit tests, gtopt library, standalone binary)
   with ``-fprofile-arcs -ftest-coverage`` so that ``lcov --capture
@@ -99,6 +104,7 @@ option(GTOPT_BUILD_GUISERVICE  "Install the Flask GUI service (requires Python 3
 option(GTOPT_BUILD_DOCS        "Build Doxygen documentation (needs internet)"        OFF)
 option(GTOPT_BUILD_WHITE_PAPER "Build white paper PDF (tectonic or latexmk + TeX)"  OFF)
 option(ENABLE_TEST_COVERAGE    "Enable coverage instrumentation (unit + e2e tests)"  OFF)
+option(GTOPT_BUILD_FUZZERS     "Build the libFuzzer parser targets (clang only)"     OFF)
 
 # ---- ccache ----
 # Must be configured before tools.cmake and before CPMAddPackage(gtopt) so
@@ -154,6 +160,10 @@ endif()
 
 if(GTOPT_BUILD_TESTS)
   add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../test" test)
+endif()
+
+if(GTOPT_BUILD_FUZZERS)
+  add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../fuzz" fuzz)
 endif()
 
 if(GTOPT_BUILD_INTEGRATION_TESTS)

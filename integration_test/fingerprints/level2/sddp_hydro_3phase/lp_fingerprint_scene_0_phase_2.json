@@ -1,0 +1,94 @@
+{
+  "version": 2,
+  "level": 2,
+  "scene_uid": 0,
+  "phase_uid": 2,
+  "structural": {
+    "columns": {
+      "template": [
+        {"class": "Demand", "variable": "load", "context_type": "BlockContext"},
+        {"class": "Flow", "variable": "flow", "context_type": "BlockContext"},
+        {"class": "Generator", "variable": "generation", "context_type": "BlockContext"},
+        {"class": "Junction", "variable": "drain", "context_type": "BlockContext"},
+        {"class": "Reservoir", "variable": "energy", "context_type": "BlockContext"},
+        {"class": "Reservoir", "variable": "extraction", "context_type": "BlockContext"},
+        {"class": "Reservoir", "variable": "sini", "context_type": "StageContext"},
+        {"class": "Waterway", "variable": "flow", "context_type": "BlockContext"}
+      ],
+      "untracked_count": 0,
+      "hash": "2f599fb8e9e2966cf8ca9719e41001e835c50705ff9c5d019cd2f208ea4d6bf6"
+    },
+    "rows": {
+      "template": [
+        {"class": "Bus", "constraint": "balance", "context_type": "BlockContext"},
+        {"class": "Junction", "constraint": "balance", "context_type": "BlockContext"},
+        {"class": "Reservoir", "constraint": "energy_balance", "context_type": "BlockContext"},
+        {"class": "Turbine", "constraint": "conversion", "context_type": "BlockContext"}
+      ],
+      "untracked_count": 0,
+      "hash": "61d0f20f9ebb02ce02ce99bde1cce24f62a7cde1887bcacd1600e7a20e060cc4"
+    },
+    "hash": "bdcdd9d3338c708c6f3dc929fb2bef953fd6a7852070a4f9a2d37b5c510eff2b"
+  },
+  "stats": {
+    "total_cols": 193,
+    "total_rows": 120,
+    "cols_by_class": {
+      "Demand": 24,
+      "Flow": 24,
+      "Generator": 48,
+      "Junction": 24,
+      "Reservoir": 49,
+      "Waterway": 24
+    },
+    "rows_by_class": {
+      "Bus": 24,
+      "Junction": 48,
+      "Reservoir": 24,
+      "Turbine": 24
+    }
+  },
+  "incidence": [
+    {"row_class": "Bus", "col_class": "Demand", "nnz": 24},
+    {"row_class": "Bus", "col_class": "Generator", "nnz": 48},
+    {"row_class": "Junction", "col_class": "Flow", "nnz": 24},
+    {"row_class": "Junction", "col_class": "Junction", "nnz": 24},
+    {"row_class": "Junction", "col_class": "Reservoir", "nnz": 24},
+    {"row_class": "Junction", "col_class": "Waterway", "nnz": 48},
+    {"row_class": "Reservoir", "col_class": "Reservoir", "nnz": 72},
+    {"row_class": "Turbine", "col_class": "Generator", "nnz": 24},
+    {"row_class": "Turbine", "col_class": "Waterway", "nnz": 24}
+  ],
+  "values": {
+    "exact": "c8c37966458a74e5c8261b04ee23115f98b51c745feef1ed534ef61fe4b90cd1",
+    "rounded": "e3fd12c9db8404d48b2001687f572d2e847c8dac5f4323d683583b7416cc5b9b",
+    "classes": [
+      {"class": "Bus", "exact": "c3cd9762bbb608e88129e189574fb34c85e5dd679fa00b36b2a9495798cdd2e9", "rounded": "68c9fb476d9ee10bb24fde1ef57de8062089d97872557b4b32486250ade53ad5", "elements": [
+        {"uid": 1, "cols": 0, "rows": 24, "exact": "f1f447f8ec6815c7767aaa51630751ecc23befdb842abfc35422374545b20e82", "rounded": "418de02c41037fcafd9cc7a40fef078943d8aa4271b644155001419704592fc2"}
+      ]},
+      {"class": "Demand", "exact": "e4d0ca1baa27cee506e4f0a60e2686b5e4083d0f34dcc84b5385107b3f66fa46", "rounded": "41c4d77a535b9b5589e528622dae1623101044fea4d4f9adba7af005cd83a244", "elements": [
+        {"uid": 1, "cols": 24, "rows": 0, "exact": "fcf2aa1f6acf4c74c25f686f9117d0f6f0334c1e0b1d8fa1cd49a6c16b0d41ff", "rounded": "87a18647dfe84b378727c2c90b976a65874dc87c6edd2f34474f02cb0a25b8b2"}
+      ]},
+      {"class": "Flow", "exact": "e8e5618f071ec9d5270605295dbefb7ac47b52e839d0bf648749eae1d3198858", "rounded": "0e6ef1114e087ab80ac42fce205df6bd43ecf08c8a957e59040028d0479786c1", "elements": [
+        {"uid": 1, "cols": 24, "rows": 0, "exact": "4c799674b7b131db84e57e0bffb330d263973e9da8c87238d291f1f7d33a4bc2", "rounded": "c56c90ce9356d092f930c33bc7f9433a52865551ee77247d3734c1262aba9a8d"}
+      ]},
+      {"class": "Generator", "exact": "4d2e2a044ad60b4a882214eb2d2d67086d6017def508641123bcda00815c9c62", "rounded": "ceca1fa6735ec4ec169d8d0c8ea1c79f0ab4f0fd4034c76156626a9eb04955a6", "elements": [
+        {"uid": 1, "cols": 24, "rows": 0, "exact": "6ac78b3634248c0caf509bd7a0157854f62cd657be397c2911938a31db6be455", "rounded": "a5a218544d7fa3b7ea46c4c832eee7827a53e5bb52915e22eca7e5e1cbfade01"},
+        {"uid": 2, "cols": 24, "rows": 0, "exact": "10e2c10d40e32bbad91905440987308009d80ded6e4ee327be7e7fb9d6949aea", "rounded": "f34ca3eba1ad669982cd8092419ddd8f317dea64d305e3ed2afc0ba093b1e8e7"}
+      ]},
+      {"class": "Junction", "exact": "7c130238ae7f11a10cde889d488c21c8e81934bb8f80e15c2e3fbad92d776765", "rounded": "eb72f48ab1a7708859728329e01a578fb1596c28f061a64197380ef24255385a", "elements": [
+        {"uid": 1, "cols": 0, "rows": 24, "exact": "257a597ab9185ed19c1975e8e2db638948e0516cb7da96d94085a9f9716601be", "rounded": "7a038a7abcc11f491050fb332ce41881134204b42da9d242d240eea9ff14130b"},
+        {"uid": 2, "cols": 24, "rows": 24, "exact": "2485fd606ee6de11e45642f02922f6dfd8e0c10a6201bb592744f18a4178685e", "rounded": "c833c77da09b7c76cb37e9977418aad74e62aa046cd405d27b74754b16eadfeb"}
+      ]},
+      {"class": "Reservoir", "exact": "9d67cfbe1671f39310fe5edf7ad5d8e00be458f50a7c6c31bbe2633a87b1f8bc", "rounded": "f849c52dd21e2dbf6416a8ac7ab8dfbdd2b0922c69be13a3f1d64f84156e2789", "elements": [
+        {"uid": 1, "cols": 49, "rows": 24, "exact": "8a640a98065374e5037fd48cdd0a3e53f633ca14c597040e1427e805135d6e9e", "rounded": "2d5829804947c53db76acfe23e30d594840003cfc86670e2b25c4710e16ac5d6"}
+      ]},
+      {"class": "Turbine", "exact": "4b9cf60de16795b27f5a23c103605cc9304b174bfefd432189180df6e1671726", "rounded": "1327210760889eabfad16d3d27522f703300a88479c75faa6e7922620826f407", "elements": [
+        {"uid": 1, "cols": 0, "rows": 24, "exact": "1a2974bcc612ae81c97dad249c24a103376e41f08d88fba4dd4015e6440c29a1", "rounded": "14741b2d26e99c149c6778fb45df401da5dc4e27ed00698717f43c867dcc9e5c"}
+      ]},
+      {"class": "Waterway", "exact": "da201ee0462e72f52b7412c5a312afcaeec5e4c98eeb144fe8d5e2b3b619edf4", "rounded": "6e59a8c9ab2e6088d990d86937a6c49b29485f8c09faf358c9a7a8ad0e53742b", "elements": [
+        {"uid": 1, "cols": 24, "rows": 0, "exact": "a5323873f1a1dfb13d21339958912fd0e69f07087f0b03558a88fb2370970ab6", "rounded": "2bb8ff6f0612afd16ed33bac94ad141d8cba7516dfc3010caa0a03b69f74253f"}
+      ]}
+    ]
+  }
+}

@@ -190,32 +190,52 @@ TEST_CASE(
     "PlanningOptions defaults: scale_objective default is 1000 for "
     "monolithic")  // NOLINT
 {
-  // Method-dependent default: `1000` for monolithic, `1.0` for SDDP /
-  // cascade.  Pinning both branches because the comment on
-  // `default_scale_objective` documents both as load-bearing for
-  // kappa conditioning (CEN-scale runs).
+  // `1000` for every method since 2026-11-29; the SDDP /
+  // cascade cases below pin that the old method-aware `1.0` is gone.
   const PlanningOptions opts;
   const PlanningOptionsLP wrapper(opts);
   CHECK(wrapper.scale_objective() == doctest::Approx(1'000.0));
 }
 
-TEST_CASE("PlanningOptions defaults: scale_objective default is 1.0 for sddp")
-// NOLINT
+TEST_CASE(
+    "PlanningOptions defaults: scale_objective default is 1000 for sddp "
+    "and cascade")  // NOLINT
 {
-  PlanningOptions opts;
-  opts.method = MethodType::sddp;
-  const PlanningOptionsLP wrapper(opts);
-  CHECK(wrapper.scale_objective() == doctest::Approx(1.0));
+  for (const auto method :
+       {
+           MethodType::monolithic,
+           MethodType::sddp,
+           MethodType::cascade,
+       })
+  {
+    PlanningOptions opts;
+    opts.method = method;
+    const PlanningOptionsLP wrapper(opts);
+    CHECK(wrapper.scale_objective() == doctest::Approx(1'000.0));
+  }
 }
 
 TEST_CASE(
     "PlanningOptions defaults: scale_objective explicit overrides "
-    "method-derived default")  // NOLINT
+    "the default for every method")  // NOLINT
 {
-  PlanningOptions opts;
-  opts.model_options.scale_objective = 42.0;
-  const PlanningOptionsLP wrapper(opts);
-  CHECK(wrapper.scale_objective() == doctest::Approx(42.0));
+  for (const auto method :
+       {
+           MethodType::monolithic,
+           MethodType::sddp,
+           MethodType::cascade,
+       })
+  {
+    PlanningOptions opts;
+    opts.method = method;
+    opts.model_options.scale_objective = 42.0;
+    const PlanningOptionsLP wrapper(opts);
+    CHECK(wrapper.scale_objective() == doctest::Approx(42.0));
+    // scale_objective = 1 keeps the May-2026 SDDP behaviour reachable.
+    opts.model_options.scale_objective = 1.0;
+    const PlanningOptionsLP unscaled(opts);
+    CHECK(unscaled.scale_objective() == doctest::Approx(1.0));
+  }
 }
 
 // ─── demand_fail_cost ───────────────────────────────────────────────────────

@@ -1,19 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
-"""Integration test against the prebuilt IEEE 57-bus benchmark — the
+"""Integration test on the IEEE 57-bus benchmark — the
 largest IEEE case in the integration suite (57 buses, 80 lines, 7
 generators). The case is pandapower-derived (per the dependencies
 declared in scripts/pyproject.toml) and serves as the v1 stress
 test for the BFS connected-components + PTDF path.
 
-Skip-if-output-absent: we don't fail CI on a clean checkout, but
-when the gtopt integration suite has produced the output we
-exercise the end-to-end pipeline at scale.
+The ``solved_case`` fixture (``conftest.py``) solves ``cases/ieee_57b``
+with the compiled gtopt; skips only when no compiled gtopt exists.
 """
 
 from __future__ import annotations
-
-import os
-from pathlib import Path
 
 import pytest
 
@@ -22,27 +18,14 @@ from gtopt_marginal_units.consumer import MarginalUnitDataset
 from gtopt_marginal_units.main import cli
 
 
-# Prebuilt e2e outputs from the gtopt integration suite; override the
-# location with GTOPT_TEST_OUTPUT_DIR=<build>/integration_test/test_output.
-_OUTPUT_ROOT = Path(
-    os.environ.get(
-        "GTOPT_TEST_OUTPUT_DIR",
-        Path(__file__).resolve().parents[4]
-        / "build"
-        / "integration_test"
-        / "test_output",
-    )
-)
-_OUTPUT_DIR = _OUTPUT_ROOT / "ieee_57b"
-_PLANNING = _OUTPUT_DIR / "planning.json"
+pytestmark = pytest.mark.integration
+
+_CASE = "ieee_57b"
 
 
-@pytest.mark.skipif(
-    not (_OUTPUT_DIR / "Bus/balance_dual.csv").exists() or not _PLANNING.exists(),
-    reason="ieee_57b prebuilt output not available; run the gtopt integration suite first",
-)
-def test_ieee_57b_end_to_end(tmp_path):
+def test_ieee_57b_end_to_end(tmp_path, solved_case):
     """Stress test on the largest IEEE case — 57 buses, 80 lines."""
+    output_dir = solved_case(_CASE)
     out = tmp_path / "ieee_57b_marginals.parquet"
     code = cli(
         [
@@ -51,9 +34,9 @@ def test_ieee_57b_end_to_end(tmp_path):
             "--mode",
             "simulated",
             "--planning",
-            str(_PLANNING),
+            str(output_dir / "planning.json"),
             "--output",
-            str(_OUTPUT_DIR),
+            str(output_dir),
             "--out",
             str(out),
         ]
@@ -83,12 +66,9 @@ def test_ieee_57b_end_to_end(tmp_path):
     assert mf["row_counts"]["attribution/per_bus"] >= 57
 
 
-@pytest.mark.skipif(
-    not (_OUTPUT_DIR / "Bus/balance_dual.csv").exists() or not _PLANNING.exists(),
-    reason="ieee_57b prebuilt output not available",
-)
-def test_ieee_57b_consumer_api_at_scale(tmp_path):
+def test_ieee_57b_consumer_api_at_scale(tmp_path, solved_case):
     """Confirm the consumer-API methods scale to a 57-bus dataset."""
+    output_dir = solved_case(_CASE)
     out = tmp_path / "ieee_57b.parquet"
     cli(
         [
@@ -97,9 +77,9 @@ def test_ieee_57b_consumer_api_at_scale(tmp_path):
             "--mode",
             "simulated",
             "--planning",
-            str(_PLANNING),
+            str(output_dir / "planning.json"),
             "--output",
-            str(_OUTPUT_DIR),
+            str(output_dir),
             "--out",
             str(out),
         ]

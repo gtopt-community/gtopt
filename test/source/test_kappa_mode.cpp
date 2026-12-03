@@ -36,6 +36,7 @@
 #include <gtopt/solver_registry.hpp>
 #include <unistd.h>
 
+#include "config_test_helpers.hpp"
 #include "log_capture.hpp"
 #include "sddp_helpers.hpp"
 
@@ -92,29 +93,14 @@ class KappaEnvGuard
 {
 public:
   explicit KappaEnvGuard(const char* value)
+      : m_env_ {"GTOPT_KAPPA_MODE",
+                value != nullptr ? std::optional<std::string> {value}
+                                 : std::nullopt}
   {
-    // NOLINTNEXTLINE(concurrency-mt-unsafe)
-    if (const char* old = std::getenv("GTOPT_KAPPA_MODE")) {
-      m_old_ = old;
-    }
-    set(value);
   }
-  KappaEnvGuard(const KappaEnvGuard&) = delete;
-  KappaEnvGuard& operator=(const KappaEnvGuard&) = delete;
-  KappaEnvGuard(KappaEnvGuard&&) = delete;
-  KappaEnvGuard& operator=(KappaEnvGuard&&) = delete;
-  ~KappaEnvGuard() { set(m_old_ ? m_old_->c_str() : nullptr); }
 
 private:
-  static void set(const char* value)
-  {
-    if (value == nullptr) {
-      ::unsetenv("GTOPT_KAPPA_MODE");  // NOLINT(concurrency-mt-unsafe)
-    } else {
-      ::setenv("GTOPT_KAPPA_MODE", value, 1);  // NOLINT(concurrency-mt-unsafe)
-    }
-  }
-  std::optional<std::string> m_old_;
+  test::config::ScopedEnv m_env_;
 };
 
 [[nodiscard]] bool mentions_kappa(std::string text)
@@ -301,10 +287,10 @@ TEST_CASE("solution.csv kappa columns only when kappa is on")  // NOLINT
         == std::string {solution_csv_header()});
   CHECK_FALSE(mentions_kappa(std::string {solution_csv_header(false)}));
   const SolutionRow row {};
-  CHECK(std::ranges::count(solution_csv_line(row, false), ',')
-        == std::ranges::count(solution_csv_header(false), ','));
-  CHECK(std::ranges::count(solution_csv_line(row, true), ',')
-        == std::ranges::count(solution_csv_header(true), ','));
+  CHECK(solution_csv_cells(row, /*with_kappa=*/false).size()
+        == solution_csv_columns(/*with_kappa=*/false).size());
+  CHECK(solution_csv_cells(row, /*with_kappa=*/true).size()
+        == solution_csv_columns(/*with_kappa=*/true).size());
 }
 
 TEST_CASE("PlanningOptionsLP::kappa_enabled follows every pass")  // NOLINT

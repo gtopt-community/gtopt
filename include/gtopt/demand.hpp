@@ -177,6 +177,35 @@ struct Demand
   /// (negative = leading / capacitive).  Unset → unity.
   OptReal power_factor {};
 
+  /// Reactive load schedule [MVAr] per (stage, block), at full `lmax`:
+  /// the reactive load is `qload · served / lmax` (scaled by the served
+  /// share; `qload` itself when `lmax` is 0).  Overrides `power_factor`
+  /// in the AC check and under LinDistFlow.  Unset → `power_factor`.
+  OptTBRealFieldSched qload {};
+
+  /// Optional sink [$/MWh]: when set, the served load is a free
+  /// variable in `[lmin, lmax]` worth `sink_price` per MWh (a negative
+  /// price is a cost), with NO failure variable — unused `lmax` is not
+  /// unserved energy and never reaches `fail_sol`.  `fcost`,
+  /// `fail_segments` and `demand_fail_cost` do not apply.  Models a
+  /// feeder's export through the substation, a dump load or a
+  /// price-taking buyer.  Unset (default) → an ordinary demand.
+  OptTBRealFieldSched sink_price {};
+
+  /// Period of the `emin` energy requirement on the SERVED load
+  /// (opt-in; unset keeps the legacy stage-level `lman` extra load):
+  ///  - `"stage"`: `Σ_b Δt_b·load_b = emin` over the stage,
+  ///  - `"day"`:   the same per calendar day, `emin` in MWh/day; days
+  ///    are the 24 h windows of the stage's real block hours (as
+  ///    `Battery.max_cycles_day`; a partial last day gets the pro-rata
+  ///    share).
+  /// The load stays within `[lmin, lmax]` (a flexible load, e.g. a
+  /// managed EV fleet: lmax = available charging power).  Hard
+  /// (equality) unless `ecost` is set: then a shortfall column priced
+  /// at `ecost` [$/MWh] relaxes it.  Set `fcost: 0` so unserved
+  /// `lmax` headroom carries no curtailment cost.
+  OptName emin_period {};
+
   /**
    * @brief Sets the demand attributes from a DemandAttrs object
    *

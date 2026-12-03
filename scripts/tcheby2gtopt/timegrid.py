@@ -8,7 +8,7 @@
 (``"sampling": "point"``) on the ``N + 1`` Chebyshev–Lobatto nodes of
 ``[0, H]`` (``t_0`` = stage start, ``t_N`` = stage end; ``Block.time`` =
 ``t_k``, ``Block.duration`` = the Clenshaw–Curtis weight ``w_k``, Σ w = H).
-The grid comes from :class:`plexos2gtopt.week_sampler.ChebyshevSampler`
+The grid comes from :class:`gtopt_shared.week_sampler.ChebyshevSampler`
 (``kind="lobatto"``, ``durations="quadrature"``).  Node values of an
 hourly series use one of:
 
@@ -33,7 +33,7 @@ from typing import Any, Literal
 import numpy as np
 from numpy.typing import ArrayLike
 
-from plexos2gtopt.week_sampler import BlockGrid, ChebyshevSampler
+from gtopt_shared.week_sampler import BlockGrid, ChebyshevSampler
 
 Mode = Literal["block", "point"]
 PointValues = Literal["wcell", "interp"]
@@ -137,7 +137,7 @@ class TimeGrid:
         if np.all(y == y[0]):
             return np.full(st.n, y[0])
         sampler = _sampler(self.nodes, st.hours, self.periodic, self.point_values)
-        assert st.times is not None
+        assert st.times is not None  # noqa: S101 - invariant / type narrowing
         return np.asarray(
             sampler.sample(y, 1.0, BlockGrid(st.durations, st.times)), dtype=float
         )
@@ -149,7 +149,7 @@ class TimeGrid:
         hourly cell means (block) or values at the nodes (point)."""
         st = self.stages[stage]
         if self.mode == "point":
-            assert st.times is not None
+            assert st.times is not None  # noqa: S101 - invariant / type narrowing
             return np.asarray(func(st.times), dtype=float)
         xg, wg = np.polynomial.legendre.leggauss(8)
         starts = np.arange(st.n, dtype=float)

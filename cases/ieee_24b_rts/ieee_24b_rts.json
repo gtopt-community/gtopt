@@ -30,7 +30,8 @@
           "name": "full_network",
           "model_options": {
             "use_single_bus": false,
-            "use_kirchhoff": true
+            "use_kirchhoff": true,
+            "use_line_losses": true
           },
           "transition": {
             "inherit_optimality_cuts": -1

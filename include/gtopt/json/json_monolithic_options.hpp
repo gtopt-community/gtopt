@@ -28,7 +28,9 @@ using gtopt::MipStartPeakInjection;
 using gtopt::MipStartRelax;
 using gtopt::MipStartRound;
 using gtopt::MipStartScipRepair;
+using gtopt::MipStartUnservedGuard;
 using gtopt::MipStartWindow;
+using gtopt::MipUnservedCheck;
 using gtopt::MonolithicOptions;
 using gtopt::RelaxInfeasibleAction;
 using gtopt::SolveMode;
@@ -242,6 +244,48 @@ struct json_data_contract<MipStartScipRepair>
   }
 };
 
+// ── MipStartUnservedGuard ───────────────────────────────────────────────────
+
+template<>
+struct json_data_contract<MipStartUnservedGuard>
+{
+  using type = json_member_list<json_bool_null<"enabled", OptBool>,
+                                json_bool_null<"drop_on_fail", OptBool>,
+                                json_number_null<"tolerance", OptReal>,
+                                json_number_null<"repair_rounds", OptInt>>;
+
+  static auto to_json_data(MipStartUnservedGuard const& opt)
+  {
+    return std::make_tuple(
+        opt.enabled, opt.drop_on_fail, opt.tolerance, opt.repair_rounds);
+  }
+};
+
+// ── MipUnservedCheck ────────────────────────────────────────────────────────
+
+template<>
+struct json_data_contract<MipUnservedCheck>
+{
+  using type = json_member_list<json_bool_null<"enabled", OptBool>,
+                                json_bool_null<"tighten", OptBool>,
+                                json_number_null<"max_rounds", OptInt>,
+                                json_number_null<"gap_fraction", OptReal>,
+                                json_number_null<"min_gap", OptReal>,
+                                json_number_null<"min_unserved", OptReal>,
+                                json_number_null<"tolerance", OptReal>>;
+
+  static auto to_json_data(MipUnservedCheck const& opt)
+  {
+    return std::make_tuple(opt.enabled,
+                           opt.tighten,
+                           opt.max_rounds,
+                           opt.gap_fraction,
+                           opt.min_gap,
+                           opt.min_unserved,
+                           opt.tolerance);
+  }
+};
+
 // ── MipStartInject ──────────────────────────────────────────────────────────
 
 struct MipStartInjectConstructor
@@ -280,12 +324,16 @@ struct MipStartOptionsConstructor
       std::optional<MipStartDomainRules> domain_rules,
       std::optional<MipStartDive> dive,
       std::optional<MipStartScipRepair> scip_repair,
+      std::optional<MipStartUnservedGuard> unserved_guard,
+      std::optional<MipUnservedCheck> unserved_check,
       std::optional<MipStartInject> inject,
       OptName from_file,
       OptName dump_file,
       OptName seed_solution_file,
       OptBool skip_relaxation,
-      OptName root_basis_cache_file) const
+      OptName root_basis_cache_file,
+      OptBool root_basis_cache_refresh,
+      OptName root_basis_cache_algorithm) const
   {
     return MipStartOptions {
         .enabled = enabled,
@@ -294,12 +342,16 @@ struct MipStartOptionsConstructor
         .domain_rules = domain_rules.value_or(MipStartDomainRules {}),
         .dive = dive.value_or(MipStartDive {}),
         .scip_repair = scip_repair.value_or(MipStartScipRepair {}),
+        .unserved_guard = unserved_guard.value_or(MipStartUnservedGuard {}),
+        .unserved_check = unserved_check.value_or(MipUnservedCheck {}),
         .inject = inject.value_or(MipStartInject {}),
         .from_file = std::move(from_file),
         .dump_file = std::move(dump_file),
         .seed_solution_file = std::move(seed_solution_file),
         .skip_relaxation = skip_relaxation,
         .root_basis_cache_file = std::move(root_basis_cache_file),
+        .root_basis_cache_refresh = root_basis_cache_refresh,
+        .root_basis_cache_algorithm = std::move(root_basis_cache_algorithm),
     };
   }
 };
@@ -316,12 +368,16 @@ struct json_data_contract<MipStartOptions>
                        json_class_null<"domain_rules", MipStartDomainRules>,
                        json_class_null<"dive", MipStartDive>,
                        json_class_null<"scip_repair", MipStartScipRepair>,
+                       json_class_null<"unserved_guard", MipStartUnservedGuard>,
+                       json_class_null<"unserved_check", MipUnservedCheck>,
                        json_class_null<"inject", MipStartInject>,
                        json_string_null<"from_file", OptName>,
                        json_string_null<"dump_file", OptName>,
                        json_string_null<"seed_solution_file", OptName>,
                        json_bool_null<"skip_relaxation", OptBool>,
-                       json_string_null<"root_basis_cache_file", OptName>>;
+                       json_string_null<"root_basis_cache_file", OptName>,
+                       json_bool_null<"root_basis_cache_refresh", OptBool>,
+                       json_string_null<"root_basis_cache_algorithm", OptName>>;
 
   static auto to_json_data(MipStartOptions const& opt)
   {
@@ -332,12 +388,16 @@ struct json_data_contract<MipStartOptions>
         std::optional<MipStartDomainRules> {opt.domain_rules},
         std::optional<MipStartDive> {opt.dive},
         std::optional<MipStartScipRepair> {opt.scip_repair},
+        std::optional<MipStartUnservedGuard> {opt.unserved_guard},
+        std::optional<MipUnservedCheck> {opt.unserved_check},
         std::optional<MipStartInject> {opt.inject},
         opt.from_file,
         opt.dump_file,
         opt.seed_solution_file,
         opt.skip_relaxation,
-        opt.root_basis_cache_file);
+        opt.root_basis_cache_file,
+        opt.root_basis_cache_refresh,
+        opt.root_basis_cache_algorithm);
   }
 };
 

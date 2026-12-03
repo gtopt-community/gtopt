@@ -228,3 +228,18 @@ def test_main_debug_refused_on_non_loopback_host(capsys):
 
     assert exc_info.value.code == 2
     assert "--debug is refused" in capsys.readouterr().err
+
+
+def test_main_server_flag_sets_env(tmp_path, monkeypatch):
+    """--server selects the WSGI server through GTOPT_GUI_SERVER."""
+    monkeypatch.setenv("GTOPT_GUI_SERVER", "auto")
+    (tmp_path / "app.py").touch()
+    mock_app_module = MagicMock()
+    with patch("sys.argv", ["gtopt_guisrv", "--server", "gunicorn"]):
+        with patch("guiservice.gtopt_guisrv.get_guiservice_dir", return_value=tmp_path):
+            with patch("guiservice.gtopt_guisrv.check_dependencies", return_value=True):
+                with patch.dict("sys.modules", {"app": mock_app_module}):
+                    guisrv.main()
+    import os  # pylint: disable=import-outside-toplevel
+
+    assert os.environ["GTOPT_GUI_SERVER"] == "gunicorn"

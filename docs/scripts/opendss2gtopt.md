@@ -36,6 +36,9 @@ opendss2gtopt IEEE13Nodeckt.dss -o ieee13 \
 
 | Option | Default | Effect |
 |--------|---------|--------|
+| `-i`, `--input` / positional | — | OpenDSS master `.dss` script |
+| `-o`, `--output-dir` | circuit name | output directory |
+| `--name` | circuit name | planning name |
 | `--network-model` | `dc` | `lindistflow` adds bus voltage limits, reactive power, taps, capacitor banks and line charging (see the formulation's distribution section) |
 | `--scaling` | `phase-count` | n-phase branch impedance: `phase-count` = 3/n × Z1, `pos-seq` = Z1 |
 | `--time-mode` | `snapshot` | `daily` = 24 hourly blocks from the elements' `daily` (else `yearly`) LoadShapes |
@@ -43,22 +46,38 @@ opendss2gtopt IEEE13Nodeckt.dss -o ieee13 \
 | `--fixed-taps` | off | keep regulator taps fixed (no tap variables) |
 | `--vmin` / `--vmax` | circuit `normvminpu`/`normvmaxpu`, else 0.95 / 1.05 | bus voltage limits [pu] |
 | `--import-cost` | 50 | substation energy price [$/MWh] |
+| `--export-sink` | off | add the `source_export` sink at the slack bus, so surplus DER can leave the feeder; implied by `--export-cap` > 0 or `--export-price` |
+| `--export-cap` | feeder-head rating | reverse-flow (export) cap of the substation [MW]; 0 = no export |
+| `--export-price` | `--import-cost` | value of an exported MWh [$/MWh]; 0 = worthless surplus (the losses then curtail it), < 0 = reverse-flow penalty |
 | `--der-cost` | 0 | generator / PV energy cost [$/MWh] |
-| `--demand-fail-cost` | 1000 | unserved-energy penalty [$/MWh] |
+| `--demand-fail-cost` | unset | unserved-energy penalty [$/MWh]; unset, gtopt's default (1000) applies |
 | `--loss-segments` | 16 with `lindistflow` | piecewise segments of the quadratic line losses (one segment, gtopt's default, is the secant at the full rating and overstates the losses of long rural feeders several-fold) |
+| `--tie-switches` | `drop` | normally-open lines (`enabled=no`, or opened by an `Open Line.X` command): `drop` them, keep them as `switchable` ties (lindistflow; rated at the feeder-head rating), or convert them `closed` (in service; they may close loops) |
+| `--ldf-loop-rows` | unset | lindistflow: write `model_options.ldf_loop_rows` (`off` / `auto`); unset on a meshed network, the converter warns that the loop flow split is undetermined |
 | `--no-line-charging` | off | drop the line shunt capacitance |
 | `--no-source-impedance` | off | slack directly on the source bus |
+| `--reduce-series` | off | merge series line sections through buses with nothing attached (exact series impedance; fewer LinDistFlow buses) |
 | `--study` | `none` | `vad` = VAD sizing study, `hosting` = PV hosting capacity ([expansion studies](#expansion-studies)) |
 | `--growth` | 1.5 | `vad`: demand growth of the dimensioning year |
+| `--vad-time` | `peak` | `vad`: peak day (USD/day), `typical` days of the dimensioning year (USD/yr) or `multiyear` (one stage per year and typical day, discounted; `--years`, `--growth-rate`) |
+| `--typical-days CSV` | built-in | `vad`: `name,weight,load,flatten,pv` of the typical days |
 | `--mip` | off | integer expansion modules |
 | `--bess-usd-kwh` | 400 | `vad`: BESS overnight cost (assumption) |
 | `--hosting-buses` | feeder end | `hosting`: PV candidate buses |
+| `--line-candidates` | `parallel` | `vad`: a parallel circuit per section, or `replace`: a heavier conductor (impedance x0.5, rating x2; an assumption) that replaces the section (`Line.replaces`) |
+| `--conductors R:Z:C[,...]` | `2:0.5:1` | vad, with `--line-candidates replace`: one alternative per entry (rating, impedance and cost factors on the default conductor cost per km), mutually exclusive per section (gtopt keeps Σα ≤ 1); the first keeps the `<line>_rc` name, the others `<line>_rc2`, ... |
+| `--regulators K` | 0 | `vad`: line-regulator alternatives (+/-10 % tap, NREL unit cost) on K sections of the path to the feeder end |
+| `--discrete-taps` | off | `vad`: the regulator candidates take 33 discrete tap positions (`Line.tap_steps = 32`) |
+| `--capacitors K` | 0 | `vad`: switched capacitor banks (0.3 MVAr modules, NREL unit cost) at the K buses farthest from the source |
+| `--serve-all-demand` | off | `vad`: hard demand (`Demand.forced`): the plan serves the whole load instead of shedding at CFLD; the case is infeasible when the candidates cannot hold the voltage band |
+| `--shortlist-from DIR` | — | LP pre-screening: keep only the candidates the LP solution in `DIR` builds to at least `--shortlist-threshold` (0.05) of their size, plus line candidates within `--shortlist-hops` (1) sections of them; run it before the MIP |
+| `--shortlist-keep-reactive` | off | pre-screening: keep every capacitor and regulator candidate whatever its LP fraction.  The LP relaxation of the replacement / candidate drop rows (big-M) can hold the voltage band with fractional builds and no reactive support, so a shortlist from LP fractions alone can be infeasible as a MIP even with all its candidates built.  From Python, `expansion.feasible_shortlist` checks the shortlist with every candidate built (`build_all_candidates`, an integer point of the MIP) and widens it hop by hop, up to the full set, until it is feasible |
 
 ## Element mapping
 
 | OpenDSS | gtopt | Notes |
 |---------|-------|-------|
-| `Circuit` / `Vsource` | slack bus (`reference_voltage` = `pu`, `reference_theta` = 0) + `source` Generator | Thevenin impedance from `R1`/`X1` or `MVAsc3`/`x1r1` as a `source_impedance` line from `<bus>_src` |
+| `Circuit` / `Vsource` | slack bus (`reference_voltage` = `pu`, `reference_theta` = 0) + `source` import Generator (`pmin` = 0) + with `--export-sink` the `source_export` Demand (`type` = `export`, `lmax` = `--export-cap`, `sink_price` = `--export-price`) | Thevenin impedance from `R1`/`X1` or `MVAsc3`/`x1r1` as a `source_impedance` line from `<bus>_src` |
 | `Line` + `LineCode` | `Line` (`resistance`/`reactance` Ω at `voltage` kV) | sequence data, `rmatrix`/`xmatrix`/`cmatrix`, `kron=y`, units conversion between line and code; rating `√3·kV·normamps` |
 | `Line` + `LineGeometry` + `WireData` | `Line` | modified Carson impedances and potential coefficients (Kersting ch. 4-5) with Kron reduction of the neutrals |
 | `Line switch=y` | `Line type=switch` | the OpenDSS 1 mΩ switch model, no rating |
@@ -74,6 +93,16 @@ opendss2gtopt IEEE13Nodeckt.dss -o ieee13 \
 | `Capacitor` | Bus `shunt_q` (lindistflow) | rating at 1 pu of the bus base; switched banks at their present state |
 | `LoadShape` | per-block `lmax` / `generator_profile` | in-line `mult`/`pmult` arrays |
 | Fuse, Relay, Recloser, SwtControl, InvControl, monitors, meters | — | ignored (control loops are replaced by optimisation) |
+
+The substation imports through the `source` Generator and, with
+`--export-sink`, exports through the `source_export` Demand.  Without
+it (the default) the feeder only imports and surplus DER is curtailed.
+A gtopt Generator cannot absorb
+power (a negative `pmin` is clamped to 0, with a warning), so reverse
+flow needs its own sink: surplus DER leaves the feeder at
+`--export-price` instead of being curtailed.  The sink (`sink_price`)
+has no failure variable, so unused export headroom never shows as
+unserved energy.
 
 ## Expansion studies
 
@@ -92,6 +121,38 @@ public sources with URLs).  `--study hosting` adds zero-cost PV
 candidates; the LP builds PV until a voltage or thermal limit binds.
 `--mip` makes every module integer.  See
 [distribution expansion](../methods/distribution-expansion.md).
+
+`opendss2gtopt-vad-cascade PEAK.json -o case.json` turns a peak-day VAD
+case into a multi-year one: `--years` (5) × typical days (a peak and a
+normal day, `--blocks-per-day` 12), demand growing `--growth-rate`
+(3 %) per year, each year discounted at the case's rate.  `--method
+monolithic` writes one phase; `sddp` and `cascade` one phase per year
+(installed capacity is the state between years).  `--cascade` picks the
+levels: `lossless-mip` (LinDistFlow LP without losses → MIP, default),
+`lp-mip`, `transport-mip`, `three` (transport LP → lossless LP → MIP) or
+`reduced-mip` (a lossless LP on the trunk only, laterals with less than
+`--keep-fraction` of the feeder load merged into their trunk bus, written
+to `case_reduced.json`).  Cuts are inherited forever; every coarser
+level is a relaxation of the next (see
+[multi-year VAD](../methods/distribution-expansion.md#multi-year-vad-sddp-and-the-cascade)).
+
+### Study drivers
+
+The package installs further console scripts that build and run the
+distribution studies and literature benchmarks of
+[distribution expansion](../methods/distribution-expansion.md).  Each
+prints its full option list with `--help`; the named section of that
+page explains the study.
+
+| Command | Purpose | Section |
+|---------|---------|---------|
+| `opendss2gtopt-vad-cascade` | Multi-year (phase = year) VAD case for monolithic, SDDP or cascade runs, from a peak-day `--study vad` case (above) | Multi-year VAD: SDDP and the cascade |
+| `opendss2gtopt-vad-days` | Representative days matching the duration curves (Poncelet et al. 2017), peak day forced: `SERIES.csv -n DAYS -o OUT [--bins N] [--no-force-peak]` | Decomposed VAD study |
+| `opendss2gtopt-vad-decomp` | Decomposed VAD study: feeders, substation, monolithic reference, two-pass and Benders (`FEEDERS... -w WORKDIR`; feeder specs `ieee123`, `ieee34`, `synth251@2` or a `.dss` path) | Decomposed VAD study |
+| `opendss2gtopt-vad-stochastic` | Two-stage stochastic VAD on the LMP scenarios of a gtopt transmission run (mean-price and stochastic cases, VSS, EVPI): `VAD.json TRANSMISSION_OUT -o OUT` | Stochastic VAD: transmission prices and climate |
+| `opendss2gtopt-atd` | Synthetic área-típica feeders, VAD study and comparison with the regulator's published VAD 2020-2024 results; sub-commands `fetch`, `params`, `build`, `run`, `compare`, `bench`, `design`, `stack`.  The public CNE / SEC files are downloaded at run time into `--data-dir` (never committed) | Synthetic área-típica feeders vs RE 908 |
+| `opendss2gtopt-bench-itdep` | Integrated T&D expansion benchmark, 36-node system (Muñoz-Delgado et al. 2021); data downloaded at run time | Benchmark: integrated T&D expansion |
+| `opendss2gtopt-bench-tsodso` | Coordinated T&D expansion benchmark (Moradi-Sepahvand et al.); data downloaded at run time | Benchmark: coordinated T&D expansion |
 
 ## Balanced equivalent
 
@@ -124,6 +185,65 @@ for a LinDistFlow run, prints gtopt's voltage error against OpenDSS.
 gtopt2opendss ieee13/ieee13.json -o ieee13.dss
 gtopt2opendss ieee13/ieee13.json -r ieee13/out --block 1 --solve
 ```
+
+A built replacement alternative (`replaces`) takes the place of its
+line in the image, and a `capacitor_array` bank enters with its solved
+steps.  `--tighten OUT.json` (with `--results` and `--solve`) writes the
+planning with `vmin_pu` raised, at every bus where the AC voltage is
+below LinDistFlow's, by that gap (plus `--tighten-extra`): re-solving
+gtopt with `OUT.json` removes the far-end optimism of the lossless
+voltage drop (see [Distribution expansion](../methods/distribution-expansion.md)).
+
+### Sequential LP against OpenDSS (`gtopt2opendss slp`)
+
+`gtopt2opendss slp CASE.json -w WORKDIR` runs the sequential LP with
+OpenDSS as the AC oracle: solve gtopt, AC power flow of every block
+(`--blocks all|peak|1,5,12`; unsolved blocks reuse the nearest-load
+solved block scaled by the load ratio²), write the AC terms LinDistFlow
+neglects into the case (`Line.ldf_drop_offset` = ±|z|²ℓ/V²,
+`Line.ldf_ploss_*` / `ldf_qloss_*` = rℓ / xℓ at the receiving end,
+`Capacitor.ldf_vsq` = |V_AC|²) and re-solve, until max \|V_LDF − V_AC\|
+< `--tol-v` (1e-4 p.u.) and the objective moves less than `--tol-obj`.
+A MIP is solved once; its plan is then fixed (built candidates become
+existing lines, unbuilt ones are dropped; `--operational relax` also
+relaxes switches / discrete taps / capacitor steps) and the loop runs on
+the LP (`--resolve-mip` re-solves the MIP instead).  `--loss-mode ac`
+(default) books the AC loss as a constant and turns the PWL loss model
+off; `model` keeps the PWL and books only the difference.  `--damping`
+under-relaxes the AC terms.  Writes `slp_report.json` (per iteration:
+objective, max / mean \|ΔV\|, worst bus, time, whether the plan
+changed) and `-o` the corrected case.  Exit 0 converged, 2 not
+converged.
+
+| `gtopt2opendss` option | Meaning |
+|------------------------|---------|
+| `-o`, `--output FILE` | output `.dss` (default `<planning stem>.dss`) |
+| `-r`, `--results DIR`, `-b`, `--block N` | solved dispatch and the 1-based block to export (default 1) |
+| `--frequency HZ` | base frequency (default 60) |
+| `--solve` | AC power flow with `opendssdirect.py` |
+| `--tighten OUT.json` | with `--solve` and `--results`: raise `vmin_pu` by the LinDistFlow-minus-AC voltage gap where AC is lower (`--tighten-extra` adds a margin; `--tighten-vmax` also lowers `vmax_pu` where AC is higher) |
+| `-l`, `--log-level`, `--no-color`, `-V`, `--version` | logging and version |
+
+| `gtopt2opendss slp` option | Meaning |
+|----------------------------|---------|
+| `-w`, `--workdir DIR` | directory of the runs |
+| `--gtopt BIN`, `--solver NAME`, `--mip-gap X`, `--gtopt-arg ARG` | gtopt binary and arguments |
+| `--max-iter N`, `--tol-v X`, `--tol-obj X`, `--damping X` | loop control (8, 1e-4, 1e-4, 1) |
+| `--blocks {all,peak,LIST}` | AC-checked blocks |
+| `--loss-mode {ac,model}` | AC losses replace the loss PWL, or book the difference |
+| `--no-q-loss`, `--no-drop-offset`, `--no-capacitor-vsq` | drop one AC correction term |
+| `--resolve-mip`, `--operational {relax,keep}` | MIP handling (above) |
+| `-o FILE`, `--report FILE` | corrected case and iteration report |
+
+```bash
+gtopt2opendss slp ieee13/ieee13.json -w /tmp/slp13 --solver cplex \
+    --blocks peak --max-iter 8 -o ieee13_ac.json
+```
+
+The same loop runs inside gtopt, with the in-process AC power flow as
+the oracle, under `model_options.ldf_ac_check = "slp"`
+([§5.6 bis](../formulation/mathematical-formulation.md#56-bis-lindistflow-distribution-network));
+the OpenDSS path is its external reference.
 
 ## Validation results
 

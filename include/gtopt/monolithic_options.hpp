@@ -220,6 +220,106 @@ struct MipStartDive
   }
 };
 
+/// STAGE 3b: unserved-energy guard.
+///
+/// Rounding the relaxation can switch off units the relaxation needs, and a
+/// start whose commitment is short of capacity is still FEASIBLE: the
+/// shortfall lands on the demand-failure (unserved-load) variables.  Its
+/// failure cost may be well inside the MIP gap, so the solver accepts that
+/// incumbent at the root and the run reports load shedding (and VoLL prices)
+/// that a feasible commitment avoids.
+///
+/// With the guard on, the generator runs with every penalised served-load
+/// column floored at its LP-relaxation value (minus `tolerance`): the start
+/// may not shed more than the relaxation does.  The dive's verify/repair (or,
+/// for the legacy `warmstart` candidate, a fixed-LP check plus elastic
+/// repair rounds) then turns units on until the commitment covers the load.
+/// The floors are lifted again before injection, so the MIP itself is
+/// unchanged.  When no such start is found the guard falls back to the
+/// unguarded start (`drop_on_fail=false`, default) or injects nothing
+/// (`drop_on_fail=true`).  Coupled loads (battery charge, pump) and demands
+/// without a failure cost are never floored.  A `from_file` replay is never
+/// guarded (the dump is the user's explicit start).
+struct MipStartUnservedGuard
+{
+  /** @brief Master switch (default true).  false restores the earlier
+   * behaviour: the start may shed load the relaxation serves. */
+  OptBool enabled {};
+  /** @brief When no start serving the relaxation's load is found: false
+   * (default) injects the unguarded start, true injects nothing. */
+  OptBool drop_on_fail {};
+  /** @brief Shedding allowed above the relaxation's, per served-load column,
+   * in raw LP units (default 1e-6). */
+  OptReal tolerance {};
+  /** @brief Elastic repair rounds of the `warmstart` guard (default 3). */
+  OptInt repair_rounds {};
+
+  void merge(MipStartUnservedGuard&& opts)
+  {
+    merge_opt(enabled, opts.enabled);
+    merge_opt(drop_on_fail, opts.drop_on_fail);
+    merge_opt(tolerance, opts.tolerance);
+    merge_opt(repair_rounds, opts.repair_rounds);
+    auto _ = std::move(opts);
+  }
+};
+
+/// Post-MIP unserved-energy check.
+///
+/// The start-side guard (`MipStartUnservedGuard`) only controls the injected
+/// start; the solver's own heuristics can still find an incumbent that sheds
+/// load, and a relative MIP gap accepts it whenever the shedding costs less
+/// than the gap's absolute slack (`mip_gap × |objective|`).  On a weekly UC
+/// with a 500 EUR/MWh VoLL a 1 % gap is ~1 MEUR, so several hundred MWh of
+/// avoidable unserved energy fit inside it.
+///
+/// With the check on, every MIP solve that ends optimal (within its gap) is
+/// measured: the unserved energy in excess of the LP relaxation (when the
+/// MIP-start pipeline solved one; otherwise all unserved energy) and its
+/// objective cost `C`.  When `C` could hide inside the gap, the MIP is
+/// re-solved with the relative gap tightened to
+/// `gap_fraction × C / |objective|` (the absolute gap, if set, to
+/// `gap_fraction × C`) and the previous incumbent injected as the start, so
+/// the result is within `gap_fraction × C` of the optimum: shedding that a
+/// commitment avoids for less is removed.  Up to `max_rounds` re-solves;
+/// unserved energy that remains is reported (a warning while the gap could
+/// still hide it).  Shedding that costs more than the gap slack divided by
+/// `gap_fraction` (genuine scarcity) never triggers a re-solve.  The MIP
+/// itself is never modified.
+struct MipUnservedCheck
+{
+  /** @brief Master switch (default true).  false restores the pre-check
+   * behaviour: the MIP result is accepted as the solver returns it. */
+  OptBool enabled {};
+  /** @brief true (default) re-solves with a tightened gap; false only
+   * reports (logs a warning) the unserved energy the gap accepted. */
+  OptBool tighten {};
+  /** @brief Maximum tightened re-solves (default 3). */
+  OptInt max_rounds {};
+  /** @brief Target absolute gap as a fraction of the unserved-energy cost
+   * (default 0.5). */
+  OptReal gap_fraction {};
+  /** @brief Floor of the tightened relative gap (default 1e-6). */
+  OptReal min_gap {};
+  /** @brief Unserved energy below this many MWh is ignored (default 1e-3). */
+  OptReal min_unserved {};
+  /** @brief Shedding below the reference per served-load column, in raw LP
+   * units, that is ignored (default 1e-6). */
+  OptReal tolerance {};
+
+  void merge(MipUnservedCheck&& opts)
+  {
+    merge_opt(enabled, opts.enabled);
+    merge_opt(tighten, opts.tighten);
+    merge_opt(max_rounds, opts.max_rounds);
+    merge_opt(gap_fraction, opts.gap_fraction);
+    merge_opt(min_gap, opts.min_gap);
+    merge_opt(min_unserved, opts.min_unserved);
+    merge_opt(tolerance, opts.tolerance);
+    auto _ = std::move(opts);
+  }
+};
+
 /// STAGE 5: inject the candidate as a backend MIP start.
 struct MipStartInject
 {
@@ -254,6 +354,13 @@ struct MipStartOptions
   MipStartDive dive {};
   /** @brief STAGE 4 (optional) — SCIP feasibility repair. */
   MipStartScipRepair scip_repair {};
+  /** @brief STAGE 3b — keep the start from shedding load the relaxation
+   * serves. */
+  MipStartUnservedGuard unserved_guard {};
+  /** @brief Post-MIP unserved-energy check: re-solve with a tighter gap when
+   * the MIP gap hides avoidable load shedding.  Runs after every MIP
+   * solve, with or without an injected start. */
+  MipUnservedCheck unserved_check {};
   /** @brief STAGE 5 — inject the candidate as a backend MIP start. */
   MipStartInject inject {};
   /** @brief Optional path to an externally-computed start to REPLAY instead of
@@ -304,6 +411,30 @@ struct MipStartOptions
    * Only honored by the CPLEX backend; other backends ignore it (no basis I/O
    * path).  Default unset (no caching; legacy behaviour). */
   OptName root_basis_cache_file {};
+  /** @brief Re-save the basis after a solve that LOADED one (rolling use).
+   *
+   * Default false: a present cache file is only read, so every later run
+   * starts from the FIRST run's basis.  `true`: the basis of every
+   * successful solve overwrites the file, so a chain of runs of the same
+   * LP structure (the windows of a rolling sub-hourly re-dispatch, where
+   * only bounds / RHS / costs change) warm-starts each run from the
+   * previous one.  CPLEX only, like the cache itself. */
+  OptBool root_basis_cache_refresh {};
+  /** @brief Simplex used on a loaded basis: `"primal"` (default) or
+   * `"dual"`.
+   *
+   * `primal` suits the identical-LP use (the cached vertex is optimal).
+   * When only the RHS / bounds changed since the basis was saved (the next
+   * window of a rolling re-dispatch: new demand, ramp windows, initial
+   * state) the old basis stays DUAL feasible, so `dual` re-optimises in a
+   * few pivots — the aperture warm-start argument. */
+  OptName root_basis_cache_algorithm {};
+
+  /// True when the loaded basis is to be solved with the dual simplex.
+  [[nodiscard]] bool root_basis_cache_dual() const noexcept
+  {
+    return root_basis_cache_algorithm.value_or("primal") == "dual";
+  }
 
   void merge(MipStartOptions&& opts)
   {
@@ -313,12 +444,17 @@ struct MipStartOptions
     domain_rules.merge(std::move(opts.domain_rules));
     dive.merge(std::move(opts.dive));
     scip_repair.merge(std::move(opts.scip_repair));
+    unserved_guard.merge(std::move(opts.unserved_guard));
+    unserved_check.merge(std::move(opts.unserved_check));
     inject.merge(std::move(opts.inject));
     merge_opt(from_file, std::move(opts.from_file));
     merge_opt(dump_file, std::move(opts.dump_file));
     merge_opt(seed_solution_file, std::move(opts.seed_solution_file));
     merge_opt(skip_relaxation, opts.skip_relaxation);
     merge_opt(root_basis_cache_file, std::move(opts.root_basis_cache_file));
+    merge_opt(root_basis_cache_refresh, opts.root_basis_cache_refresh);
+    merge_opt(root_basis_cache_algorithm,
+              std::move(opts.root_basis_cache_algorithm));
 
     auto _ = std::move(opts);
   }

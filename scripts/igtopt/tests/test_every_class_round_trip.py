@@ -112,6 +112,7 @@ KITCHEN_SINK: dict[str, list[dict[str, Any]]] = {
             "profile": 1.0,
         }
     ],
+    "capacitor_array": [{"uid": 1, "name": "cap1", "bus": "b2", "capacity": 0.5}],
     "battery_array": [
         {
             "uid": 1,
@@ -229,7 +230,19 @@ KITCHEN_SINK: dict[str, list[dict[str, Any]]] = {
         }
     ],
     # ── reserves, commitment, inertia ───────────────────────────────────
-    "reserve_zone_array": [{"uid": 1, "name": "rz1", "urreq": 5, "urcost": 100}],
+    "reserve_zone_array": [
+        {
+            "uid": 1,
+            "name": "rz1",
+            "urreq": 5,
+            "urcost": 100,
+            "reactive_req": 3,
+            "reactive_cost": 200,
+            "reactive_kind": "static",
+            "fault_level_req": 50,
+            "fault_level_cost": 300,
+        }
+    ],
     "reserve_provision_array": [
         {
             "uid": 1,
@@ -237,7 +250,16 @@ KITCHEN_SINK: dict[str, list[dict[str, Any]]] = {
             "generator": "g1",
             "reserve_zones": _J(["rz1"]),
             "urmax": 10,
-        }
+            "reactive_max": 5,
+            "xdpp": 0.25,
+        },
+        {
+            "uid": 2,
+            "name": "rp_cap",
+            "capacitor": "cap1",
+            "reserve_zones": _J(["rz1"]),
+            "reactive_factor": 0.8,
+        },
     ],
     "commitment_array": [{"uid": 1, "name": "cm1", "generator": "g1", "relax": True}],
     "simple_commitment_array": [

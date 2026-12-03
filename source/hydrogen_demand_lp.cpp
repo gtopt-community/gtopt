@@ -18,12 +18,14 @@
  */
 
 #include <algorithm>
+#include <format>
 
 #include <gtopt/active_ref.hpp>
 #include <gtopt/cost_helper.hpp>
 #include <gtopt/hydrogen_demand_lp.hpp>
 #include <gtopt/hydrogen_node_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/sparse_col.hpp>
 #include <gtopt/sparse_row.hpp>
@@ -83,6 +85,10 @@ bool HydrogenDemandLP::add_to_lp(SystemContext& sc,
     }
   }
 
+  // A free-standing demand (no node balance) with a positive price is
+  // a reward per MWh: without a finite lmax (or a max_energy row) the
+  // LP is unbounded.  validate_planning rejects it; guarded here too.
+  const bool energy_capped = max_energy_.at(stage_uid).has_value();
   BIndexHolder<ColIndex> cols;
   map_reserve(cols, blocks.size());
   for (const auto& block : blocks) {
@@ -90,6 +96,23 @@ bool HydrogenDemandLP::add_to_lp(SystemContext& sc,
     const double lo = std::max(0.0, lmin_.at(stage_uid, buid).value_or(0.0));
     const double hi = lmax_.at(stage_uid, buid).value_or(LinearProblem::DblMax);
     const double price = price_.at(stage_uid, buid).value_or(0.0);
+    if (brows == nullptr && price > 0.0 && !energy_capped
+        && !(hi < LinearProblem::DblMax))
+    {
+      fail_lp(*this,
+              scenario,
+              stage,
+              {
+                  .field = "lmax",
+                  .value = "unbounded",
+                  .expected = "a finite lmax, a max_energy or a "
+                              "hydrogen_node when price > 0",
+                  .detail = std::format("price {} rewards every MWh: the LP "
+                                        "is unbounded",
+                                        price),
+                  .block = static_cast<Uid>(buid),
+              });
+    }
     const auto col = lp.add_col(SparseCol {
         .lowb = lo,
         .uppb = std::max(lo, hi),

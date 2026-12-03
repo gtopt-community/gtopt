@@ -28,7 +28,17 @@ from gtopt_marginal_units._lp_duals import (
     GtoptLpDuals,
     check_write_out_flags,
 )
-from gtopt_marginal_units._recipes import build_recipes_for_cell
+from gtopt_marginal_units._lme import (
+    LME_METHOD_DEFAULT,
+    LME_METHODS,
+    LME_STATUS_FALLBACK,
+    LmeCellInputs,
+)
+from gtopt_marginal_units._recipes import (
+    NEG_LMP_EMISSIONS_DEFAULT,
+    NEG_LMP_EMISSIONS_MODES,
+    build_recipes_for_cell,
+)
 from gtopt_marginal_units._reconstruct import reconstruct_all_zones
 from gtopt_marginal_units._report import write_report
 from gtopt_marginal_units._zones import partition_zones
@@ -73,6 +83,8 @@ def _build_parser() -> argparse.ArgumentParser:
             "\n"
             "Subcommand: `gtopt-marginal-units storage-impact --help` values "
             "storage dispatch at the marginal emission rate (CO2 impact).\n"
+            "Subcommand: `gtopt-marginal-units bess-screen --help` ranks buses "
+            "for batteries (price spreads, arbitrage value, network context).\n"
             "\n"
             "Recommended `gtopt` write_out for the source run:\n"
             "    --write-out 'sol,dual,rc:Generator,Line'\n"
@@ -195,6 +207,48 @@ def _build_parser() -> argparse.ArgumentParser:
             "bus_lmp_and_emission); does NOT alter the saved recipes."
         ),
     )
+    p.add_argument(
+        "--clamp-negative-lmp",
+        action="store_true",
+        help=(
+            "Floor negative zone/bus LMPs at 0 in the reconstructed "
+            "lambda_z and the recipe rows (r_lmp and r_em set to 0). "
+            "Default off: negative LMPs are real signals (KVL coupling, "
+            "penalties in soft constraints) and are written as they are; "
+            "negative_lmp_kind still labels the cells."
+        ),
+    )
+    p.add_argument(
+        "--neg-lmp-emissions",
+        choices=NEG_LMP_EMISSIONS_MODES,
+        default=NEG_LMP_EMISSIONS_DEFAULT,
+        help=(
+            "Emission factor of a negative-LMP cell (independent of "
+            "--clamp-negative-lmp). walk_up (default): normal "
+            "attribution, a storage marginal walks up to the backfill "
+            "thermal. zero: a negative LMP is spilled renewable at the "
+            "margin, emission factor 0 (emission_zero_reason == "
+            "'neg_lmp_renewable_spill'). sensitivity: PTDF "
+            "participation-factor LME on the negative-LMP buses, "
+            "signed, falls back to walk_up (lme_fallback_reason)."
+        ),
+    )
+    p.add_argument(
+        "--lme-method",
+        choices=LME_METHODS,
+        default=LME_METHOD_DEFAULT,
+        help=(
+            "Marginal emission method on every bus. zone (default): "
+            "zone marginal unit(s), walk-up for storage. sensitivity: "
+            "PTDF participation-factor LME, LME_i = sum_m alpha_im e_m "
+            "with [1; PTDF_K,M] alpha_i = [1; PTDF_K,i] over the "
+            "binding lines K and marginal units M; checked against "
+            "the bus dual, falls back to zone (lme_status, "
+            "lme_fallback_reason). --neg-lmp-emissions zero still "
+            "wins on negative-LMP cells. Needs Line/flow_cost and "
+            "Generator/generation_cost (--write-out sol,dual,rc)."
+        ),
+    )
     p.add_argument("--report", type=Path, help="Path to write a Markdown report.")
     p.add_argument(
         "--report-top-marginal",
@@ -257,6 +311,11 @@ def cli(argv: Optional[list[str]] = None) -> int:
         from gtopt_marginal_units.storage_impact import main as storage_main
 
         return storage_main(argv[1:])
+    if argv and argv[0] == "bess-screen":
+        # pylint: disable=import-outside-toplevel
+        from gtopt_marginal_units.bess_screen import main as bess_main
+
+        return bess_main(argv[1:])
     parser = _build_parser()
     args = parser.parse_args(argv)
     _setup_logging(args.verbose, args.quiet)
@@ -366,10 +425,12 @@ def _run(args: argparse.Namespace) -> int:
         tol=tol,
         merit_ladder_depth=max(0, int(args.merit_ladder_depth)),
         single_bus=args.single_bus,
-        zone_mode=args.zone_mode,
         demand_fail_cost=dfc_arg,
         out_root=args.out,
         carbon_price=float(args.carbon_price),
+        clamp_negative_lmp=bool(args.clamp_negative_lmp),
+        neg_lmp_emissions=str(args.neg_lmp_emissions),
+        lme_method=str(args.lme_method),
     )
 
     # 5. Optional Markdown report.
@@ -441,10 +502,12 @@ def _process_cells(
     tol: Tolerances,
     merit_ladder_depth: int,
     single_bus: bool,
-    zone_mode: str,
     demand_fail_cost: float | dict[int, float],
     out_root: Path,
     carbon_price: float = 0.0,
+    clamp_negative_lmp: bool = False,
+    neg_lmp_emissions: str = NEG_LMP_EMISSIONS_DEFAULT,
+    lme_method: str = LME_METHOD_DEFAULT,
 ):
     """Execute the per-cell loop and write the dataset.
 
@@ -610,6 +673,7 @@ def _process_cells(
                 demand_fail_cost=dfc_scalar,
                 tol=tol,
                 merit_eligible_by_uid=merit_eligible,
+                clamp_negative_lmp=clamp_negative_lmp,
             )
 
         # Per-bus rows.
@@ -725,6 +789,14 @@ def _process_cells(
             srmc_by_uid=gen_srmc_by_uid,
             demand_fail_cost=demand_fail_cost,
             tol=tol,
+            clamp_negative_lmp=clamp_negative_lmp,
+            neg_lmp_emissions=neg_lmp_emissions,
+            lme=LmeCellInputs(
+                method=lme_method,
+                line_rc_by_uid=flow_cost_by_cell.get(cell_key, {}),
+                gen_rc_by_uid=gen_rc_by_uid if gen_rc_by_cell else None,
+                line_flow_by_uid=flow_by_cell.get(cell_key, {}),
+            ),
         )
         price_recipe.extend(p_rows)
         emission_recipe.extend(e_rows)
@@ -751,6 +823,12 @@ def _process_cells(
     extras: dict[str, object] = {}
     if carbon_price > 0.0:
         extras["carbon_price_usd_per_ton"] = float(carbon_price)
+    if clamp_negative_lmp:
+        extras["clamp_negative_lmp"] = True
+    if neg_lmp_emissions != NEG_LMP_EMISSIONS_DEFAULT:
+        extras["neg_lmp_emissions"] = neg_lmp_emissions
+    if lme_method != LME_METHOD_DEFAULT:
+        extras["lme_method"] = lme_method
     summary = write_dataset(
         out_root,
         per_bus=pd.DataFrame(per_bus_rows),
@@ -775,7 +853,8 @@ def _process_cells(
     # cells were scaled but flagged; ``negative`` and ``missing`` cells
     # had scale=1.0; ``error`` cells would have aborted the run earlier.
     # ``negative_lmp_kind`` is tracked separately so the two regimes
-    # (no_marginal vs storage_clamped) get distinct warnings.
+    # (no_marginal vs storage_marginal / storage_clamped) get distinct
+    # warnings.
     status_counts: dict[str, int] = {}
     neg_lmp_counts: dict[str, int] = {}
     raw_max = float("-inf")
@@ -908,22 +987,39 @@ def _process_cells(
                 "(oversupply / negative LMP); scale=1.0 applied.",
                 n_neg,
             )
-    # Negative-LMP regime summary (two distinct cases) — both clamped
-    # the recipe's r_lmp and r_em to 0, but for different physical
-    # reasons.  Downstream consumers (arbitrage / battery balance)
-    # should filter the cells out.
+    # Negative-LMP regime summary (two distinct cases).  By default the
+    # negative values are written as they are (they are real signals:
+    # KVL coupling, penalties in soft constraints); with
+    # ``--clamp-negative-lmp`` the recipe's r_lmp and r_em are floored
+    # at 0.  Either way ``negative_lmp_kind`` labels the cells so
+    # downstream consumers (arbitrage / battery balance) can filter them.
     n_neg_no_marg = neg_lmp_counts.get("no_marginal", 0)
-    n_neg_storage = neg_lmp_counts.get("storage_clamped", 0)
+    n_neg_storage = neg_lmp_counts.get("storage_marginal", 0) + neg_lmp_counts.get(
+        "storage_clamped", 0
+    )
+    treatment = (
+        "the LMP is clamped to 0 (--clamp-negative-lmp)"
+        if clamp_negative_lmp
+        else "the negative LMP is kept as it is (not clipped)"
+    ) + (
+        "; emission factor 0 (surplus / spilled renewable at the margin, "
+        "emission_zero_reason == 'neg_lmp_renewable_spill')"
+        if neg_lmp_emissions == "zero"
+        else "; emission factor from the normal attribution (walk_up)"
+    )
+    storage_label = "storage_clamped" if clamp_negative_lmp else "storage_marginal"
+    if "sensitivity" in (lme_method, neg_lmp_emissions):
+        _log_lme_summary(emission_recipe)
     if n_neg_no_marg:
         _LOG.warning(
             "negative-LMP: %d cells had zone lambda_z < 0 with NO "
-            "storage marginal (reactance loop, energy constraint, "
-            "spillover penalty — no real marginal unit). Recipe rows "
-            "carry formula_kind == 'no_marginal_neg_lmp' and "
-            "negative_lmp_kind == 'no_marginal'; both LMP and "
-            "emission factor are clamped to 0. Downstream arbitrage "
-            "MUST filter these cells (no guaranteed payment).",
+            "storage marginal (KVL coupling, energy constraint, "
+            "penalty in a soft constraint — no real marginal unit). "
+            "Recipe rows carry formula_kind == 'no_marginal_neg_lmp' and "
+            "negative_lmp_kind == 'no_marginal'; %s. Downstream "
+            "arbitrage should filter these cells (no marginal unit).",
             n_neg_no_marg,
+            treatment,
         )
     if n_neg_storage:
         _LOG.warning(
@@ -931,12 +1027,37 @@ def _process_cells(
             "STORAGE marginal (spillover / regulation / energy-"
             "constraint binding on the battery / reservoir itself). "
             "Recipe rows keep their formula_kind but carry "
-            "negative_lmp_kind == 'storage_clamped'; both LMP and "
-            "emission factor are clamped to 0. The storage IS a real "
-            "marginal at zero price for this block.",
+            "negative_lmp_kind == '%s'; %s.",
             n_neg_storage,
+            storage_label,
+            treatment,
         )
     return summary
+
+
+def _log_lme_summary(emission_recipe: list) -> None:
+    """One INFO line on the sensitivity-LME outcome (opt-in modes only)."""
+    tried = [r for r in emission_recipe if r.lme_method == "sensitivity"]
+    if not tried:
+        return
+    reasons: dict[str, int] = {}
+    used = []
+    for r in tried:
+        if r.lme_status == LME_STATUS_FALLBACK:
+            reasons[r.lme_fallback_reason] = reasons.get(r.lme_fallback_reason, 0) + 1
+        else:
+            used.append(float(r.lme_value))
+    n_fb = len(tried) - len(used)
+    _LOG.info(
+        "sensitivity LME: %d bus-cells, %d used (range [%s, %s] t/MWh), "
+        "%d fell back to the zone / walk-up value %s",
+        len(tried),
+        len(used),
+        f"{min(used):.4f}" if used else "n/a",
+        f"{max(used):.4f}" if used else "n/a",
+        n_fb,
+        dict(sorted(reasons.items())),
+    )
 
 
 def _matches_any_demand_fail_cost(

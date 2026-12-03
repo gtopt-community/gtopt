@@ -177,6 +177,8 @@ private:
   OptTRealSched spot_cargo_max;
   OptTRealSched spot_cost;
   STBIndexHolder<ColIndex> delivery_cols;
+  /// Folded delivery rates (`lp_reduction`), written as `delivery_sol`.
+  STBIndexHolder<double> m_delivery_fixed_;
   STIndexHolder<ColIndex> m_spot_cols_;
   STIndexHolder<RowIndex> m_spot_annual_rows_;
   STBIndexHolder<RowIndex> m_sendout_rows_;

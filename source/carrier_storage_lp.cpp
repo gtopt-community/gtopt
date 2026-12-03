@@ -63,19 +63,22 @@ bool CarrierStorageLP<Storage, NodeLP, NodeRef, Defaults>::add_to_lp(
     return false;
   }
 
+  // Register filter metadata for sum(...) predicates.  Mirrors Battery:
+  // only the ``type`` tag is registered (the node reference is optional).
+  // Registered BEFORE the activity check, like Battery / Bus / Generator:
+  // a filtered `sum(...(all : type=...))` must see an inactive storage and
+  // count its term as an inactive drop, not silently filter it out.
+  if (const auto& t = data.type) {
+    AmplElementMetadata metadata;
+    metadata.emplace_back(TypeKey, *t);
+    sc.register_ampl_element_metadata(ampl_name, uid, std::move(metadata));
+  }
+
   // Out of service: no flow columns and nothing stamped into the node balance.
   // Before this gate the flow columns were created and `fout` injected
   // into an active node with no energy balance behind it (free carrier).
   if (!this->is_active(stage)) {
     return true;
-  }
-
-  // Register filter metadata for sum(...) predicates.  Mirrors Battery:
-  // only the ``type`` tag is registered (the node reference is optional).
-  if (const auto& t = data.type) {
-    AmplElementMetadata metadata;
-    metadata.emplace_back(TypeKey, *t);
-    sc.register_ampl_element_metadata(ampl_name, uid, std::move(metadata));
   }
 
   auto&& [opt_capacity, capacity_col] = this->capacity_and_col(stage, lp);

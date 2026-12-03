@@ -12,6 +12,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <format>
+#include <numeric>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -101,6 +103,11 @@ void apply_options_to_env(GRBenv* env, const SolverOptions& opts)
   if (const auto gap = opts.mip_gap; gap && *gap > 0) {
     GRBsetdblparam(env, GRB_DBL_PAR_MIPGAP, *gap);
   }
+  // Target absolute MIP gap (`MIPGapAbs`), already in raw (scaled)
+  // objective units — LinearInterface divides by `scale_objective`.
+  if (const auto gap_abs = opts.mip_gap_abs; gap_abs && *gap_abs > 0.0) {
+    GRBsetdblparam(env, GRB_DBL_PAR_MIPGAPABS, *gap_abs);
+  }
   if (const auto sols = opts.mip_solution_limit; sols && *sols > 0) {
     GRBsetintparam(env, GRB_INT_PAR_SOLUTIONLIMIT, *sols);
   }
@@ -169,6 +176,9 @@ void apply_options_to_env(GRBenv* env, const SolverOptions& opts)
     if (const auto* warm =
             cached_sibling_param_file(opts.param_file, "gurobi_warmstart.prm"))
     {
+      // A pinned method overrides the typed algorithm: say so.
+      warn_warm_start_method_conflict_once(
+          "gurobi", *warm, opts.algorithm, "gurobi_warmstart.prm");
       for (const auto& [name, value] : *warm) {
         GRBsetparam(env, name.c_str(), value.c_str());
       }
@@ -302,6 +312,8 @@ void GurobiSolverBackend::reset_model_()
   GRBsetintattr(m_model_, GRB_INT_ATTR_MODELSENSE, GRB_MINIMIZE);
   m_rowlb_local_.clear();
   m_rowub_local_.clear();
+  m_sos2_sets_.clear();
+  m_sos_relaxed_ = false;
   invalidate_problem_data();
   m_dirty_ = true;
 }
@@ -805,6 +817,19 @@ int GurobiSolverBackend::relax_all_integers()
   // vector to count how many columns were integer so the caller has
   // an accurate relaxation count; the bulk write itself is one call.
   ensure_updated_();
+
+  // Gurobi keeps a model with ANY SOS constraint a MIP (no Pi / RC
+  // attributes), so a true LP relaxation must drop the SOS2 sets too.
+  // Saved in `m_sos2_sets_`; `restore_integers` re-adds them.  Done
+  // before the integer scan: an SOS-only model has no integer column.
+  if (!m_sos2_sets_.empty() && !m_sos_relaxed_) {
+    std::vector<int> idx(m_sos2_sets_.size());
+    std::iota(idx.begin(), idx.end(), 0);
+    check_error(GRBdelsos(m_model_, static_cast<int>(idx.size()), idx.data()),
+                "GRBdelsos");
+    m_sos_relaxed_ = true;
+    m_dirty_ = true;
+  }
   const int ncols = get_num_cols();
   if (ncols == 0) {
     return 0;
@@ -828,6 +853,75 @@ int GurobiSolverBackend::relax_all_integers()
   GRBsetcharattrarray(m_model_, GRB_CHAR_ATTR_VTYPE, 0, ncols, all_cont.data());
   m_dirty_ = true;
   return relaxed;
+}
+
+int GurobiSolverBackend::restore_integers(std::span<const int> integer_cols)
+{
+  if (m_sos_relaxed_) {
+    // Clear the flag only once the native sets are back: if GRBaddsos
+    // throws, the backend still knows they are absent (a later relax must
+    // not GRBdelsos sets the model does not have).
+    add_native_sos2_(0);
+    m_sos_relaxed_ = false;
+  }
+  for (const int c : integer_cols) {
+    set_integer(c);
+  }
+  return static_cast<int>(integer_cols.size());
+}
+
+void GurobiSolverBackend::add_native_sos2_(std::size_t first)
+{
+  if (first >= m_sos2_sets_.size()) {
+    return;
+  }
+  const auto sets = std::span {m_sos2_sets_}.subspan(first);
+  std::vector<int> types;
+  std::vector<int> beg;
+  std::vector<int> ind;
+  std::vector<double> wt;
+  types.reserve(sets.size());
+  beg.reserve(sets.size());
+  for (const auto& set : sets) {
+    types.push_back(GRB_SOS_TYPE2);
+    beg.push_back(static_cast<int>(ind.size()));
+    for (std::size_t i = 0; i < set.size(); ++i) {
+      ind.push_back(set[i]);
+      // Weights 1..N: geometric breakpoint order (gtopt exposes no
+      // custom SOS weights — see SolverBackend::add_sos2).
+      wt.push_back(static_cast<double>(i + 1));
+    }
+  }
+  const int rc = GRBaddsos(m_model_,
+                           static_cast<int>(sets.size()),
+                           static_cast<int>(ind.size()),
+                           types.data(),
+                           beg.data(),
+                           ind.data(),
+                           wt.data());
+  check_error(rc, "GRBaddsos");
+  m_dirty_ = true;
+}
+
+void GurobiSolverBackend::add_sos2(std::span<const int> columns)
+{
+  if (columns.size() < 2) {
+    return;  // SOS2 over < 2 columns is vacuous (base contract)
+  }
+  invalidate_problem_data();
+  m_sos2_sets_.emplace_back(columns.begin(), columns.end());
+  // While relaxed (between relax_all_integers and restore_integers) the
+  // native sets are absent; the new set is re-added with the others.
+  if (!m_sos_relaxed_) {
+    try {
+      add_native_sos2_(m_sos2_sets_.size() - 1);
+    } catch (...) {
+      // Keep the bookkeeping equal to the model: the set was not added,
+      // so a later relax must not GRBdelsos it.
+      m_sos2_sets_.pop_back();
+      throw;
+    }
+  }
 }
 
 // ── cache helpers ────────────────────────────────────────────────────────
@@ -1373,6 +1467,17 @@ int GurobiSolverBackend::get_log_level() const
   return m_log_level_;
 }
 
+std::optional<double> GurobiSolverBackend::get_mip_gap_abs() const
+{
+  double value = 0.0;
+  if (m_env_ == nullptr
+      || GRBgetdblparam(m_env_, GRB_DBL_PAR_MIPGAPABS, &value) != 0)
+  {
+    return std::nullopt;
+  }
+  return value;
+}
+
 // ── diagnostics ──────────────────────────────────────────────────────────
 
 std::optional<double> GurobiSolverBackend::get_kappa() const
@@ -1498,6 +1603,10 @@ std::unique_ptr<SolverBackend> GurobiSolverBackend::clone() const
   // GRBcopymodeltoenv deep-copies GRB_DBL_ATTR_OBJCON natively; mirror the
   // cached scalar so a later set_obj_offset/reload on the clone is consistent.
   cloned->m_obj_offset_ = m_obj_offset_;
+  // GRBcopymodeltoenv copies the native SOS sets (or their absence while
+  // relaxed); mirror the bookkeeping so relax/restore keep working.
+  cloned->m_sos2_sets_ = m_sos2_sets_;
+  cloned->m_sos_relaxed_ = m_sos_relaxed_;
 
   if (cloned->m_prep_.options.has_value()) {
     apply_options_to_env(cloned->m_env_, *cloned->m_prep_.options);

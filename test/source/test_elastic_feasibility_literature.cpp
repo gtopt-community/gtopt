@@ -666,20 +666,19 @@ TEST_CASE(  // NOLINT
 }
 
 TEST_CASE(  // NOLINT
-    "elastic literature — Diniz two-area coupling facet x1 + x2 >= 95"
-    * doctest::may_fail())
+    "elastic literature — Diniz two-area coupling facet x1 + x2 >= 95")
 {
-  // FIXME(coupling-facet over-cut): the probe (46, 48) violates ONLY
-  // the coupling facet x1 + x2 >= 95 (sum = 94).  The elastic optimum
-  // is degenerate — any split sdn1 + sdn2 = 1 is optimal — and the
-  // vertex the solver picks turns the aggregated cut into a
-  // single-variable projection (e.g. x2 >= 49) after the PLP dx filter
-  // drops the zero-movement link.  Such a projection cuts off feasible
-  // interior points like (60, 40): the single-variable PLP cut family
-  // cannot represent a coupling facet (Diniz's core observation).  The
-  // correct behavior asserted here is a valid cut that separates the
-  // probe WITHOUT excluding any feasible point; gtopt may currently
-  // fail the keeps() checks depending on the solver's vertex choice.
+  // The probe (46, 48) violates ONLY the coupling facet x1 + x2 >= 95
+  // (sum = 94).  The elastic optimum is degenerate — any split
+  // sdn1 + sdn2 = 1 is optimal.  Under the PLP dx filter
+  // (`feasibility_cut_links = plp`) the zero-movement link is dropped
+  // and the cut collapses to a single-variable projection (e.g.
+  // x2 >= 49) that removes feasible points like (60, 40) — Diniz's
+  // core observation.  The default `all` rule keeps every
+  // priced link, so the cut is the coupling facet itself whatever
+  // vertex the solver returns: it separates the probe and keeps every
+  // feasible point (checked with CPLEX, HiGHS and CLP).  This test was
+  // may_fail until the cut-link fix.
   DinizTwoAreaFixture fx {46.0, 48.0};
   auto elastic =
       elastic_filter_solve(fx.li, fx.links, kUnitPenalty, SolverOptions {});

@@ -27,8 +27,13 @@
 #include <arrow/io/api.h>
 #include <arrow/io/compressed.h>
 #include <arrow/util/compression.h>
+#include <arrow/util/key_value_metadata.h>
+#include <gtopt/confidential_mode.hpp>
 #include <gtopt/map_reserve.hpp>
+#include <gtopt/output_cert.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/path_sandbox_arrow.hpp>
+#include <gtopt/run_manifest.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_context.hpp>
 #include <parquet/arrow/writer.h>
@@ -390,18 +395,22 @@ auto make_table(const FieldVector& field_vector,
   return parquet::Compression::UNCOMPRESSED;
 }
 
-auto parquet_write_table(const auto& fpath, const auto& table, const auto& zfmt)
-    -> arrow::Status
+auto parquet_write_table(const auto& fpath,
+                         const auto& table,
+                         const auto& zfmt,
+                         bool confidential = false) -> arrow::Status
 {
-  const auto filename = std::format("{}.parquet", fpath.string());
-  auto maybe_output = arrow::io::FileOutputStream::Open(filename);
-  if (!maybe_output.ok()) {
+  auto filename = std::format("{}.parquet", fpath.string());
+  // Output certificate: hash the bytes while they are written (the
+  // ciphertext when every output is sealed, confidential_mode.hpp).
+  auto maybe_output = gtopt::open_output_stream(filename, confidential);
+  if (!maybe_output) {
     SPDLOG_CRITICAL("Cannot open Parquet output file '{}': {}",
                     filename,
-                    maybe_output.status().ToString());
-    return maybe_output.status();
+                    maybe_output.error());
+    return arrow::Status::IOError(maybe_output.error());
   }
-  auto& output = maybe_output.ValueUnsafe();
+  const auto output = std::move(*maybe_output);
 
   parquet::WriterProperties::Builder props_builder;
   props_builder.compression(resolve_parquet_codec(zfmt));
@@ -445,11 +454,29 @@ auto parquet_write_table(const auto& fpath, const auto& table, const auto& zfmt)
 
   const auto props = props_builder.build();
 
-  auto status = parquet::arrow::WriteTable(*table.get(),
-                                           arrow::default_memory_pool(),
-                                           output,
-                                           4 * 1024 * 1024,
-                                           props);
+  // Run manifest: tag the file with the run that wrote it
+  // (`gtopt.manifest_id` footer key-value metadata).  parquet::arrow
+  // drops Arrow schema metadata unless `store_schema` is set, so the key
+  // goes into the footer via `FileWriter::AddKeyValueMetadata`.  With
+  // the manifest off the original one-call `WriteTable` path runs.
+  arrow::Status status;
+  if (const auto id = active_manifest_id(); id.empty()) {
+    status = parquet::arrow::WriteTable(
+        *table, arrow::default_memory_pool(), output, 4 * 1024 * 1024, props);
+  } else {
+    status = [&]() -> arrow::Status
+    {
+      ARROW_ASSIGN_OR_RAISE(
+          auto writer,
+          parquet::arrow::FileWriter::Open(
+              *table->schema(), arrow::default_memory_pool(), output, props));
+      ARROW_RETURN_NOT_OK(writer->WriteTable(*table, 4 * 1024 * 1024));
+      ARROW_RETURN_NOT_OK(
+          writer->AddKeyValueMetadata(arrow::KeyValueMetadata::Make(
+              {std::string {RunManifest::metadata_key}}, {id})));
+      return writer->Close();
+    }();
+  }
   if (!status.ok()) {
     SPDLOG_CRITICAL(
         "Parquet file write failed for '{}': {}", filename, status.ToString());
@@ -457,14 +484,22 @@ auto parquet_write_table(const auto& fpath, const auto& table, const auto& zfmt)
   return status;
 }
 
-auto csv_write_table_plain(const auto& fpath, const auto& table)
+auto csv_write_table_plain(const auto& fpath,
+                           const auto& table,
+                           bool confidential = false)
 {
-  const auto filename = std::format("{}.csv", fpath.string());
-  ARROW_ASSIGN_OR_RAISE(auto output,
-                        arrow::io::FileOutputStream::Open(filename));
+  auto filename = std::format("{}.csv", fpath.string());
+  auto maybe_output = gtopt::open_output_stream(filename, confidential);
+  if (!maybe_output) {
+    return arrow::Status::IOError(maybe_output.error());
+  }
+  const auto output = std::move(*maybe_output);
 
   const auto write_options = arrow::csv::WriteOptions::Defaults();
   auto status = WriteCSV(*table.get(), write_options, output.get());
+  if (status.ok()) {
+    status = output->Close();
+  }
   if (!status.ok()) {
     SPDLOG_CRITICAL(
         "CSV file write failed for '{}': {}", filename, status.ToString());
@@ -475,11 +510,15 @@ auto csv_write_table_plain(const auto& fpath, const auto& table)
 auto csv_write_table_compressed(const auto& fpath,
                                 const auto& table,
                                 arrow::Compression::type compression,
-                                const std::string& ext)
+                                const std::string& ext,
+                                bool confidential = false)
 {
-  const auto filename = std::format("{}.csv.{}", fpath.string(), ext);
-  ARROW_ASSIGN_OR_RAISE(auto file_output,
-                        arrow::io::FileOutputStream::Open(filename));
+  auto filename = std::format("{}.csv.{}", fpath.string(), ext);
+  auto maybe_output = gtopt::open_output_stream(filename, confidential);
+  if (!maybe_output) {
+    return arrow::Status::IOError(maybe_output.error());
+  }
+  const auto file_output = std::move(*maybe_output);
   ARROW_ASSIGN_OR_RAISE(auto codec, arrow::util::Codec::Create(compression));
   ARROW_ASSIGN_OR_RAISE(
       auto compressed_output,
@@ -492,36 +531,40 @@ auto csv_write_table_compressed(const auto& fpath,
   return file_output->Close();
 }
 
-auto csv_write_table(const auto& fpath, const auto& table, const auto& zfmt)
+auto csv_write_table(const auto& fpath,
+                     const auto& table,
+                     const auto& zfmt,
+                     bool confidential = false)
 {
   // The codec has already been validated by probe_parquet_codec() at startup.
   if (zfmt.empty() || zfmt == "none" || zfmt == "uncompressed") {
-    return csv_write_table_plain(fpath, table);
+    return csv_write_table_plain(fpath, table, confidential);
   }
   if (zfmt == "zstd") {
     return csv_write_table_compressed(
-        fpath, table, arrow::Compression::ZSTD, "zst");
+        fpath, table, arrow::Compression::ZSTD, "zst", confidential);
   }
   if (zfmt == "gzip") {
     return csv_write_table_compressed(
-        fpath, table, arrow::Compression::GZIP, "gz");
+        fpath, table, arrow::Compression::GZIP, "gz", confidential);
   }
   // Unknown codec — should not reach here after probe_parquet_codec().
   SPDLOG_WARN("CSV compression '{}' is not recognised; writing uncompressed",
               zfmt);
-  return csv_write_table_plain(fpath, table);
+  return csv_write_table_plain(fpath, table, confidential);
 }
 
 auto write_table(std::string_view fmt,
                  const auto& fpath,
                  const auto& table,
-                 std::string_view zfmt)
+                 std::string_view zfmt,
+                 bool confidential = false)
 {
   arrow::Status status;
   if (fmt == "parquet") {
-    status = parquet_write_table(fpath, table, zfmt);
+    status = parquet_write_table(fpath, table, zfmt, confidential);
   } else {
-    status = csv_write_table(fpath, table, zfmt);
+    status = csv_write_table(fpath, table, zfmt, confidential);
   }
 
   return status;
@@ -581,7 +624,7 @@ auto create_tables(std::string_view fmt,
     }
 
     std::error_code ec;
-    std::filesystem::create_directories(dir_to_create, ec);
+    sandbox_create_directories(dir_to_create, ec);
     if (ec) {
       SPDLOG_CRITICAL("Cannot create output directory '{}': {}",
                       dir_to_create.string(),
@@ -606,6 +649,22 @@ auto create_tables(std::string_view fmt,
 
 namespace gtopt
 {
+
+arrow::Status write_output_table(std::string_view format,
+                                 const std::filesystem::path& stem,
+                                 const ArrowTable& table,
+                                 std::string_view compression,
+                                 bool confidential)
+{
+  std::error_code ec;
+  // false also means "already there": only the error code tells a failure.
+  (void)sandbox_create_directories(stem.parent_path(), ec);
+  if (ec) {
+    return arrow::Status::IOError(
+        std::format("cannot create '{}'", stem.parent_path().string()));
+  }
+  return write_table(format, stem, table, compression, confidential);
+}
 
 std::string probe_parquet_codec(std::string_view requested)
 {

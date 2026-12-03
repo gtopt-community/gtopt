@@ -431,8 +431,8 @@ def _stub_mdbtools(bin_dir: Path, tables: dict[str, str]) -> None:
         (data_dir / f"{name}.csv").write_text(csv_text, encoding="utf-8")
     scripts = {
         "mdb-tables": f'#!/bin/sh\nls "{data_dir}" | sed "s/\\.csv$//"\n',
-        # mdb-export -D <fmt> <accdb> <table>
-        "mdb-export": f'#!/bin/sh\nf="{data_dir}/$4.csv"\n[ -f "$f" ] && cat "$f"\n',
+        # mdb-export -D <fmt> -- <accdb> <table>
+        "mdb-export": f'#!/bin/sh\nf="{data_dir}/$5.csv"\n[ -f "$f" ] && cat "$f"\n',
     }
     for name, body in scripts.items():
         path = bin_dir / name
@@ -519,3 +519,43 @@ def case_select_plan_and_resume(ctx: CliRun) -> None:
     assert "skipped:       2" in res.stdout
     manifests = list(out_root.rglob("*manifest*.json"))
     assert manifests, sorted(p.name for p in out_root.rglob("*"))
+
+
+@e2e("gtopt-daily")
+def case_daily_build_synthetic(ctx: CliRun) -> None:
+    """Build a daily case from the synthetic PLP base + PCP week (offline)."""
+    from gtopt_daily.tests.synth import (  # pylint: disable=import-outside-toplevel
+        write_base,
+        write_pcp,
+    )
+
+    _offline(ctx)
+    day = date(2026, 1, 5)
+    write_base(ctx.tmp_path / "base")
+    write_pcp(ctx.tmp_path / "pcp", day)
+    out = ctx.tmp_path / "daily"
+    res = ctx.run(
+        [
+            "build",
+            "--date",
+            day.isoformat(),
+            "--plp-case",
+            ctx.tmp_path / "base",
+            "--pcp-case",
+            ctx.tmp_path / "pcp",
+            "-o",
+            out,
+        ]
+    )
+    assert "phase  0 phase0" in res.stdout or "phase  0" in res.stdout, res.stdout
+    report = json.loads((out / "daily_build_report.json").read_text(encoding="utf-8"))
+    assert report["day"] == day.isoformat()
+    data = json.loads((out / "daily_20260105.json").read_text(encoding="utf-8"))
+    assert data["simulation"]["phase_array"][0]["count_stage"] == 7
+
+
+@e2e("cen2gtopt-heat-rate")
+def case_cen2gtopt_heat_rate_help(ctx: CliRun) -> None:
+    """``--help`` lists the options and exits 0 (no network, no data)."""
+    res = ctx.run(["--help"])
+    assert "usage" in res.stdout.lower()

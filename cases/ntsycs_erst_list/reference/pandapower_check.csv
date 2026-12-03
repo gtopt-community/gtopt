@@ -1,0 +1,4 @@
+variant,max_abs_flow_diff_mw,within_1e-6
+erst_base,1.8e-14,1
+erst_list,2.8e-14,1
+erst_auto_lines,5.7e-14,1

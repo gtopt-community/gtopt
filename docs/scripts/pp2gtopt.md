@@ -99,7 +99,7 @@ pp2gtopt -f network.xlsx -o network.json
 | `-V, --version` | — | Print version and exit |
 | `--check` / `--no-check` | on | Post-conversion validation through `gtopt_check_json` (element counts, basic consistency) |
 | `--scale-objective FACTOR` | `1000` | `model_options.scale_objective` |
-| `--demand-fail-cost COST` | `1000` | Unserved-demand penalty [$/MWh] (`model_options.demand_fail_cost`) |
+| `--demand-fail-cost COST` | unset | Unserved-demand penalty [$/MWh] (`model_options.demand_fail_cost`); unset, gtopt's default (1000) applies |
 | `-k, --use-kirchhoff` / `--no-use-kirchhoff` | on | DC Kirchhoff (voltage-angle) constraints |
 | `-b, --use-single-bus` / `--no-use-single-bus` | off | Copper-plate single-bus case (no lines); pp2gtopt never switches it on by itself |
 | `-l, --log-level LEVEL` | `INFO` | Logging verbosity |

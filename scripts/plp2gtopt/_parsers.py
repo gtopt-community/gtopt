@@ -35,14 +35,28 @@ from gtopt_shared.cli_flags import (
     add_use_single_bus_argument,
     add_write_out_argument,
 )
+from gtopt_shared.case_credential import add_case_credential_arguments
 from gtopt_shared.resources import package_data_path
 
+from .line_repair import (
+    DEFAULT_TRAFO_XPU_MIN,
+    DEFAULT_TRAFO_XPU_TARGET,
+    TRAFO_REPAIR_MODES,
+    line_override_type,
+)
 from .falla_segments import (
     DEFAULT_FALLA_SEGMENTS,
     DEFAULT_GLOBAL_DEMAND_FAIL_COST,
     DEFAULT_REAL_DEMAND_FAIL_COST_FALLBACK,
 )
-from .line_writer import DEFAULT_LOSS_TANGENTS, parse_loss_tangents
+from .line_writer import (
+    DEFAULT_LINE_LOSSES_PWL,
+    DEFAULT_LOSS_TANGENTS,
+    LINE_LOSSES_PWL_CHOICES,
+    DEFAULT_SINGLE_TRAMO_SEGMENTS,
+    parse_loss_tangents,
+    parse_single_tramo_segments,
+)
 
 #: Default ``--method`` (also the ``[plp2gtopt] method`` conf default).
 DEFAULT_METHOD = "cascade"
@@ -97,6 +111,18 @@ PLP_LEGACY_PROFILES: dict[str, tuple[LegacyToggle, ...]] = {
             False,
             "hard EmbVMin / EmbVFin as in PLP",
             ("--soft-storage-bounds", "--no-soft-storage-bounds"),
+        ),
+        LegacyToggle(
+            "seepage_fix",
+            "raw",
+            "raw PLP seepage segments (no v0 correction)",
+            ("--seepage-fix",),
+        ),
+        LegacyToggle(
+            "seepage_mode",
+            "segment_at_start",
+            "seepage segment selected at the start-of-stage volume (PLP)",
+            ("--seepage-mode",),
         ),
         LegacyToggle(
             "plp_legacy",
@@ -303,6 +329,21 @@ def add_io_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -> N
             "for generators matched by name.  Pass the literal "
             "'latest' to auto-pick the most recent plexos2gtopt run "
             "(see _plexos_overlay._PLEXOS_RUN_REGISTRY)."
+        ),
+    )
+    parser.add_argument(
+        "--plexos-overlay-mode",
+        dest="plexos_overlay_mode",
+        choices=("full", "emissions"),
+        default="full",
+        help=(
+            "What --plexos-overlay adopts.  'full' (default): heat rates, "
+            "fuels with their PLEXOS prices and offtake limits, VO&M "
+            "gcost, lossfactor and cogen_mode.  'emissions': only the "
+            "emission accounting (heat_rate, fuel, Fuel.heat_content / "
+            "emission_factors) — the PLP costs stay as they are; use it "
+            "for long-term cases, where one PLEXOS week of fuel prices "
+            "and offtake limits does not apply."
         ),
     )
     parser.add_argument(
@@ -639,6 +680,50 @@ def add_solver_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) 
         ),
     )
     parser.add_argument(
+        "--cut-sign-key",
+        dest="cut_sign_key",
+        metavar="PATH",
+        default=None,
+        help=(
+            "Unencrypted minisign secret key (gtopt-cuts keygen): sign the "
+            "boundary_cuts.csv manifest, status 'imported'). "
+            "Without it the cuts are written unsigned ('uncertified') with "
+            "a warning.  Never commit the key."
+        ),
+    )
+    parser.add_argument(
+        "--cut-validate",
+        dest="cut_validate",
+        metavar="TAIL_CASE",
+        default=None,
+        help=(
+            "Costly opt-in lower-bound check of the boundary cuts: solve "
+            "TAIL_CASE (planning JSON of the system after the horizon) at "
+            "sampled reservoir states with $GTOPT_BIN and refuse invalid "
+            "cuts; with --cut-sign-key the status becomes 'validated'."
+        ),
+    )
+    parser.add_argument(
+        "--cut-format",
+        dest="cut_format",
+        choices=("text", "parquet"),
+        default="text",
+        help=(
+            "Certified boundary-cut file format: 'text' "
+            "(boundary_cuts.csv + manifest sidecars, default) or 'parquet' "
+            "(boundary_cuts.parquet with the same manifest and signature "
+            "embedded; the case loads it, the CSV stays for reference)."
+        ),
+    )
+    parser.add_argument(
+        "--no-cut-manifest",
+        dest="cut_manifest",
+        action="store_false",
+        default=True,
+        help="Do not write the boundary_cuts.csv audit manifest.",
+    )
+    add_case_credential_arguments(parser)
+    parser.add_argument(
         "--boundary-max-iterations",
         dest="boundary_max_iterations",
         metavar="N",
@@ -668,6 +753,26 @@ def add_solver_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) 
             "penalty that over-hoards reservoirs with unreachable "
             "EmbVFin targets.  ON by default (plp2gtopt replicates PLP); "
             "--no-cuts-govern-terminal restores the legacy soft slack."
+        ),
+    )
+    parser.add_argument(
+        "--terminal-volume-policy",
+        dest="terminal_volume_policy",
+        choices=("clamp", "plp", "legacy"),
+        default="clamp",
+        help=(
+            "End-of-horizon reservoir volume (PLP VolFin -> efin).  'clamp': "
+            "the previous behaviour, except that an efin above the "
+            "last-stage emax is clamped to it (warned); CFUE reservoirs "
+            "without boundary cuts keep VolFin as a hard floor (warned).  "
+            "'plp': PLP's rules -- CFUE reservoirs that no loaded boundary "
+            "cut governs get no efin floor (volfinem.f pins only non-CFUE "
+            "reservoirs; with --no-boundary-cuts this drops every CFUE "
+            "VolFin, warned), the plpmanem last-stage override applies "
+            "with or without cuts, plus the clamp.  Use 'plp' for "
+            "monolithic runs without cuts whose VolFin is unreachable "
+            "(e.g. a CEN 2-year PLP case).  'legacy': the previous behaviour "
+            "exactly.  (default: clamp)"
         ),
     )
     parser.add_argument(
@@ -1147,7 +1252,7 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
         ),
     )
     add_scale_objective_argument(
-        parser, default=float(conf.get("scale_objective", "1.0"))
+        parser, default=float(conf.get("scale_objective", "1000.0"))
     )
     add_scale_theta_argument(parser)
     add_use_single_bus_argument(parser)
@@ -1184,8 +1289,8 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
     # outer approximation): one signed-flow column + K tangents + an |f|-aux
     # chord upper bracket — the strongest LP relaxation with no
     # bidirectional-flow degeneracy by construction; K per line follows
-    # --loss-tangents (default: 2 x the line's PLP Num.Tramos, i.e. one
-    # tangent per PLP tramo per flow direction).  The
+    # --loss-tangents (default: K = 8 (4 per direction), with the
+    # centered shape of --line-losses-pwl).  The
     # PLP-faithful ``piecewise_direct`` (PLP ``genpdlin.f``) remains
     # available via --line-losses-mode (and is bundled by --plp-legacy)
     # for PLP-replication / LP-diff runs ONLY: it has no loss rows, so a
@@ -1205,15 +1310,50 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
         type=parse_loss_tangents,
         default=DEFAULT_LOSS_TANGENTS,
         help=(
-            "tangent count K per lossy line for "
-            "--line-losses-mode tangent_signed_flow (the default mode). "
+            "piece count K per lossy line for "
+            "--line-losses-mode tangent_signed_flow (the default mode), "
+            "TOTAL over the signed flow range: K = 8 (4 per direction) "
+            "(gtopt loss_segments). "
             "'double' = K = 2*Num.Tramos (plpcnfli.dat Num.Tramos counts "
             "tramos per flow direction), i.e. one tangent per PLP tramo "
             "per direction (PLP-equal worst-case error); "
             "'tramos' = K = Num.Tramos (smallest LP, half the loss rows, "
             "max loss under-estimate R*fmax^2/(V^2*K^2)); "
             "an integer K >= 2 = that count on every piecewise "
-            "lossy line.  Other modes keep Num.Tramos verbatim.  "
+            "lossy line.  Other modes keep Num.Tramos verbatim, which "
+            "counts PER DIRECTION, as gtopt's loss_segments does there.  "
+            "(default: %(default)s; the previous default was 'double' "
+            "with --line-losses-pwl tangent)"
+        ),
+    )
+    parser.add_argument(
+        "--line-losses-pwl",
+        dest="line_losses_pwl",
+        choices=LINE_LOSSES_PWL_CHOICES,
+        default=DEFAULT_LINE_LOSSES_PWL,
+        help=(
+            "model_options.line_losses_pwl of the tangent_signed_flow loss "
+            "rows: 'tangent' (outer approximation, underestimates c*f^2), "
+            "'secant' (inner approximation, overestimates) or 'centered' "
+            "(secants lowered by c*w^2/8: error +-c*F^2/(8m^2), exact at 0, "
+            "same rows as secant).  Emitted only under tangent_signed_flow.  "
+            "(default: %(default)s)"
+        ),
+    )
+    parser.add_argument(
+        "--single-tramo-segments",
+        dest="single_tramo_segments",
+        metavar="K",
+        type=parse_single_tramo_segments,
+        default=DEFAULT_SINGLE_TRAMO_SEGMENTS,
+        help=(
+            "piece count K for a lossy line with Num.Tramos = 1 (PLP's "
+            "single secant R*tmax*|f|/V^2, which books 2-3x the AC loss at "
+            "usual loadings), TOTAL over the signed flow range like "
+            "--loss-tangents: K = 8 (4 per direction).  Written as "
+            "loss_segments = K under tangent_signed_flow and ceil(K/2) under "
+            "the per-direction modes (piecewise, bidirectional, adaptive).  "
+            "1 keeps PLP's secant; piecewise_direct always keeps 1.  "
             "(default: %(default)s)"
         ),
     )
@@ -1226,6 +1366,59 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
     # corridors where the SOS2 exact bracket is wanted (MIP runs).
     add_loss_secant_segments_argument(parser, default=None)
     add_lift_line_caps_argument(parser, dialect="plp")
+    parser.add_argument(
+        "--line-override",
+        dest="line_override",
+        metavar="SPEC",
+        action="append",
+        type=line_override_type,
+        default=None,
+        help=(
+            "replace plpcnfli.dat data of one line before conversion "
+            "(repeatable): NAME:field=value[,field=value...] or a CSV "
+            "file with a 'name' column plus any of tmax, tmax_ab, "
+            "tmax_ba, x (Ohm), r (Ohm), voltage (kV); empty cells keep "
+            "the PLP value.  Use it to correct a bad impedance or rating "
+            "from a better source (a newer PLP base, the CEN "
+            "Infotecnica).  A name that matches no line is an error.  "
+            "plpmanli.dat schedules still apply on top.  Default: none."
+        ),
+    )
+    parser.add_argument(
+        "--trafo-rating-repair",
+        dest="trafo_rating_repair",
+        choices=TRAFO_REPAIR_MODES,
+        default="off",
+        help=(
+            "transformers whose short-circuit impedance on their own "
+            "rating, x_pu = X/V^2 * max(tmax), is below --trafo-xpu-min "
+            "have an understated rating for their impedance (power "
+            "transformers are built to >= 4-12.5%% x_pu, IEC 60076-5).  "
+            "'raise' lifts such a rating to --trafo-xpu-target / (X/V^2) "
+            "(never lowers it; X is kept, so the loop-flow split does not "
+            "change); 'off' keeps the PLP rating.  The sanity report flags "
+            "them either way.  (default: %(default)s)"
+        ),
+    )
+    parser.add_argument(
+        "--trafo-xpu-min",
+        dest="trafo_xpu_min",
+        type=float,
+        metavar="PU",
+        default=DEFAULT_TRAFO_XPU_MIN,
+        help="x_pu below which --trafo-rating-repair acts (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--trafo-xpu-target",
+        dest="trafo_xpu_target",
+        type=float,
+        metavar="PU",
+        default=DEFAULT_TRAFO_XPU_TARGET,
+        help=(
+            "x_pu a repaired transformer rating is raised to meet "
+            "(default: %(default)s)"
+        ),
+    )
     add_legacy_profile_argument(
         parser,
         profiles=PLP_LEGACY_PROFILES,
@@ -1367,6 +1560,35 @@ def add_reservoir_battery_arguments(
             "'plp': compute from PLP FEscala field (= EmbFEsc / 1E6) "
             "and set explicit energy_scale per reservoir. "
             "(default: %(default)s)"
+        ),
+    )
+    parser.add_argument(
+        "--seepage-fix",
+        dest="seepage_fix",
+        choices=["adjust", "raw"],
+        default=conf.get("seepage_fix", "adjust"),
+        help=(
+            "Reservoir seepage segments (plpfilemb.dat) whose line is "
+            "negative at their own start volume v0 (zero crossing above v0, "
+            "'adjust' (default): move that segment's v0 up to "
+            "its zero crossing, slope and constant kept, every other "
+            "segment untouched (a WARNING per corrected segment). 'raw': "
+            "PLP segments verbatim (--legacy-profile cen). "
+            "(default: %(default)s)"
+        ),
+    )
+    parser.add_argument(
+        "--seepage-mode",
+        dest="seepage_mode",
+        choices=["max_of_lines", "segment_at_start"],
+        default=conf.get("seepage_mode"),
+        help=(
+            "model_options.seepage_mode for piecewise seepage. "
+            "'max_of_lines': q >= c_k + s_k*efin for every segment (curve "
+            "at the end-of-stage volume, no per-stage floor; gtopt "
+            "default). 'segment_at_start': PLP form, the segment selected "
+            "at the start-of-stage volume (--legacy-profile cen). Unset: "
+            "not written, gtopt's default applies. (default: %(default)s)"
         ),
     )
     parser.add_argument(
@@ -1662,6 +1884,33 @@ def add_tech_arguments(parser: argparse.ArgumentParser, _conf: dict[str, str]) -
         ),
     )
     parser.add_argument(
+        "--pmin-clamp",
+        "--hydro-pmin",
+        dest="pmin_clamp",
+        choices=("clamp", "raw"),
+        default="clamp",
+        help=(
+            "PLP Pmin is an always-on Generator.pmin (PLP has no unit "
+            "commitment: hydro minimum downstream flow, thermal forced "
+            "consumption).  'clamp' caps it per block at the available "
+            "Pmax (plpmance maintenance, entry, retirement; Pmax 0 -> 0) "
+            "for every central type and reports each clamped unit; 'raw' "
+            "writes the PLP values unchanged. (default: %(default)s)"
+        ),
+    )
+    parser.add_argument(
+        "--thermal-pmin",
+        dest="thermal_pmin",
+        choices=("keep", "drop"),
+        default="keep",
+        help=(
+            "Pmin of non-hydro (PLP 'termica') centrals: 'keep' writes it "
+            "as PLP does (forced minimum, e.g. inflexible / take-or-pay "
+            "gas); 'drop' (opt-in) omits the positive floor and reports "
+            "each unit. Hydro Pmin is never dropped. (default: %(default)s)"
+        ),
+    )
+    parser.add_argument(
         "--mance-xlsm",
         dest="mance_xlsm",
         metavar="FILE",
@@ -1803,6 +2052,21 @@ def add_general_arguments(
             "its richer embalse template variant.  A no-op when the PLP "
             "case has no plplajam.dat / plpmaulen.dat. (default: "
             "%(default)s)"
+        ),
+    )
+    parser.add_argument(
+        "--maule-agreements",
+        dest="maule_agreements",
+        metavar="FILE",
+        default=None,
+        help=(
+            "JSON file with the Maule 2025 agreements that run alongside "
+            "the 1947 Convenio + Res. 105 (the Colbun-Pehuenche-JVRM "
+            "savings/return account, Volumen Pehuenche, deficit caps, "
+            "Colbun 422.3 m target; the DOH-Enel upper-portion seasonal "
+            "agreement).  Needs --expand-water-rights.  Off when not "
+            "given.  Format: docs/irrigation/analysis/"
+            "maule_savings_2025_design.md section 6"
         ),
     )
     parser.add_argument(

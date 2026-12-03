@@ -1,0 +1,78 @@
+{
+  "options": {
+    "annual_discount_rate": 0.0,
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "model_options": {
+      "use_single_bus": true,
+      "use_kirchhoff": false,
+      "demand_fail_cost": 10000
+    }
+  },
+  "simulation": {
+    "block_array": [
+      {
+        "uid": 1,
+        "duration": 4
+      }
+    ],
+    "stage_array": [
+      {
+        "uid": 1,
+        "first_block": 0,
+        "count_block": 1,
+        "active": 1
+      }
+    ],
+    "scenario_array": [
+      {
+        "uid": 1,
+        "probability_factor": 1
+      }
+    ]
+  },
+  "system": {
+    "name": "bat_negative_price",
+    "bus_array": [
+      {
+        "uid": 1,
+        "name": "b1"
+      }
+    ],
+    "generator_array": [
+      {
+        "uid": 1,
+        "name": "g_neg",
+        "bus": "b1",
+        "gcost": -10,
+        "capacity": 1000
+      }
+    ],
+    "demand_array": [
+      {
+        "uid": 1,
+        "name": "load",
+        "bus": "b1",
+        "lmax": 50
+      }
+    ],
+    "battery_array": [
+      {
+        "uid": 1,
+        "name": "bess",
+        "bus": "b1",
+        "input_efficiency": 0.9,
+        "output_efficiency": 0.9,
+        "annual_standing_loss": 0,
+        "emin": 0,
+        "emax": 20,
+        "eini": 0,
+        "pmax_charge": 10,
+        "pmax_discharge": 10,
+        "capacity": 20,
+        "use_state_variable": true,
+        "daily_cycle": false
+      }
+    ]
+  }
+}

@@ -72,6 +72,8 @@ MipStartOptions full_overlay()
       .seed_solution_file = "seed.sol",
       .skip_relaxation = true,
       .root_basis_cache_file = "root.bas",
+      .root_basis_cache_refresh = true,
+      .root_basis_cache_algorithm = "dual",
   };
 }
 
@@ -110,6 +112,8 @@ TEST_CASE("MipStartOptions merge copies every overlay field")  // NOLINT
   CHECK(base.seed_solution_file.value_or("") == "seed.sol");
   CHECK(base.skip_relaxation.value_or(false));
   CHECK(base.root_basis_cache_file.value_or("") == "root.bas");
+  CHECK(base.root_basis_cache_refresh.value_or(false));
+  CHECK(base.root_basis_cache_algorithm.value_or("") == "dual");
 }
 
 TEST_CASE(

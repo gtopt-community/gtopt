@@ -46,10 +46,9 @@ SCALE_OBJECTIVE = "scale_objective"
 #: after the switch to physical ``obj_value``.
 _PHYSICAL_ERA_MARKER = "solve_ticks"
 
-#: C++ defaults (``PlanningOptionsLP``): monolithic LPs are scaled by 1000,
-#: SDDP / cascade cells by 1.
-DEFAULT_SCALE_OBJECTIVE_MONOLITHIC = 1000.0
-DEFAULT_SCALE_OBJECTIVE_DECOMPOSED = 1.0
+#: C++ default (``PlanningOptionsLP::default_scale_objective``): 1000 for
+#: every method (monolithic, SDDP, cascade) since 2026-11-29.
+DEFAULT_SCALE_OBJECTIVE = 1000.0
 
 #: How the objective was interpreted (``SolutionObjective.convention``).
 CONVENTION_COLUMN = "column"
@@ -129,7 +128,8 @@ def default_scale_objective(options: Mapping[str, Any] | None) -> float | None:
     """``scale_objective`` a case was solved with, from its planning options.
 
     Reads ``model_options.scale_objective`` (or the legacy flat
-    ``scale_objective``); otherwise returns the C++ per-method default.
+    ``scale_objective``); otherwise returns the C++ default (1000, the
+    same for every method).
     Returns ``None`` when *options* is ``None``.
     """
     if options is None:
@@ -139,10 +139,7 @@ def default_scale_objective(options: Mapping[str, Any] | None) -> float | None:
         value = src.get(SCALE_OBJECTIVE)
         if value is not None:
             return float(value)
-    method = str(options.get("method", "monolithic")).lower()
-    if method in ("sddp", "cascade"):
-        return DEFAULT_SCALE_OBJECTIVE_DECOMPOSED
-    return DEFAULT_SCALE_OBJECTIVE_MONOLITHIC
+    return DEFAULT_SCALE_OBJECTIVE
 
 
 def _to_float(value: Any) -> float | None:
@@ -200,5 +197,5 @@ def resolve_objective(
 
     # Legacy layout: obj_value assumed LP-raw (module docstring).
     if scale is None:
-        scale = DEFAULT_SCALE_OBJECTIVE_MONOLITHIC
+        scale = DEFAULT_SCALE_OBJECTIVE
     return SolutionObjective(obj * scale, obj, scale, CONVENTION_LEGACY_RAW)

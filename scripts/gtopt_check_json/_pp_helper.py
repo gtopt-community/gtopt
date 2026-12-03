@@ -36,8 +36,8 @@ def get_pandapower_diagnostics(planning: dict[str, Any]) -> str:
             tmp_path = tmp.name
 
         out_path = tmp_path + ".pp.json"
-        result = subprocess.run(
-            [
+        result = subprocess.run(  # noqa: S603 - argument list, no shell
+            [  # noqa: S607 - tool resolved on PATH
                 "gtopt2pp",
                 tmp_path,
                 "--scenario",

@@ -628,6 +628,9 @@ TEST_CASE("SddpOptions JSON - full-population round-trip")  // NOLINT
   opts.aperture_solve_mode = ApertureSolveMode::screened;
   opts.aperture_screen_count = 5;
   opts.aperture_seed_basis = true;
+  opts.aperture_infeasibility = ApertureInfeasibilityMode::feasibility_cut;
+  opts.aperture_fcut_sharing = true;
+  opts.aperture_fcut_after_drops = 5;
   opts.basis_cross_mode = BasisCrossMode::forward_to_backward;
   opts.boundary_cuts_file = "bcuts.csv";
   opts.boundary_cuts_mode = BoundaryCutsMode::combined;
@@ -650,6 +653,7 @@ TEST_CASE("SddpOptions JSON - full-population round-trip")  // NOLINT
   opts.stationary_window = 5;
   opts.convergence_confidence = 0.75;
   opts.stationary_gap_ceiling = 0.125;
+  opts.stationary_gap_floor = -0.25;
   opts.terminal_failure_threshold = 11;
   opts.forward_max_fallbacks = 21;
   opts.forward_fail_stop = true;
@@ -710,6 +714,9 @@ TEST_CASE("SddpOptions JSON - full-population round-trip")  // NOLINT
   CHECK(rt.aperture_solve_mode == opts.aperture_solve_mode);
   CHECK(rt.aperture_screen_count == opts.aperture_screen_count);
   CHECK(rt.aperture_seed_basis == opts.aperture_seed_basis);
+  CHECK(rt.aperture_infeasibility == opts.aperture_infeasibility);
+  CHECK(rt.aperture_fcut_sharing == opts.aperture_fcut_sharing);
+  CHECK(rt.aperture_fcut_after_drops == opts.aperture_fcut_after_drops);
   CHECK(rt.basis_cross_mode == opts.basis_cross_mode);
   CHECK(rt.boundary_cuts_file == opts.boundary_cuts_file);
   CHECK(rt.boundary_cuts_mode == opts.boundary_cuts_mode);
@@ -732,6 +739,7 @@ TEST_CASE("SddpOptions JSON - full-population round-trip")  // NOLINT
   CHECK(rt.stationary_window == opts.stationary_window);
   CHECK(rt.convergence_confidence == opts.convergence_confidence);
   CHECK(rt.stationary_gap_ceiling == opts.stationary_gap_ceiling);
+  CHECK(rt.stationary_gap_floor == opts.stationary_gap_floor);
   CHECK(rt.terminal_failure_threshold == opts.terminal_failure_threshold);
   CHECK(rt.forward_max_fallbacks == opts.forward_max_fallbacks);
   CHECK(rt.forward_fail_stop == opts.forward_fail_stop);

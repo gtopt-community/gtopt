@@ -23,6 +23,7 @@
 #include <vector>
 
 #include <gtopt/cascade_progress.hpp>
+#include <gtopt/path_sandbox.hpp>
 
 namespace gtopt
 {
@@ -372,7 +373,7 @@ private:
   namespace fs = std::filesystem;
   std::error_code ec;
   if (path.has_parent_path()) {
-    fs::create_directories(path.parent_path(), ec);
+    sandbox_create_directories(path.parent_path(), ec);
     // create_directories returns false if the dir already exists; only
     // an `ec` set to a real error indicates failure.
     if (ec) {
@@ -386,7 +387,7 @@ private:
   }
   const auto tmp = path.string() + ".tmp";
   {
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    auto out = sandbox_ofstream(tmp, std::ios::binary | std::ios::trunc);
     if (!out) {
       return std::unexpected(Error {
           .code = ErrorCode::FileIOError,
@@ -428,7 +429,7 @@ private:
 [[nodiscard]] auto read_file(const std::filesystem::path& path)
     -> std::expected<std::string, Error>
 {
-  const std::ifstream in(path, std::ios::binary);
+  const auto in = sandbox_ifstream(path, std::ios::binary);
   if (!in) {
     return std::unexpected(Error {
         .code = ErrorCode::FileIOError,

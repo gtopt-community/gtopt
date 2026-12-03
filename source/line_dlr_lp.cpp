@@ -72,7 +72,17 @@ LineDlrLP::LineDlrLP(LineDlr dlr,
   int position = 0;
   for (auto& cs : dlr.critical_spans) {
     ++position;
-    const Uid suid = cs.uid.value_or(dlr_default_span_uid(line_uid, position));
+    const auto default_uid = dlr_default_span_uid(line_uid, position);
+    if (!cs.uid.has_value() && !default_uid.has_value()) {
+      throw std::invalid_argument(std::format(
+          "Line '{}' (uid {}): critical span {} has no uid and the default "
+          "1000 * line_uid + position does not fit a unique uid (line uid "
+          "too large, or more than 999 spans); set critical_spans[].uid",
+          line_name,
+          line_uid,
+          position));
+    }
+    const Uid suid = cs.uid.value_or(default_uid.value_or(unknown_uid));
     Name sname = cs.name.value_or(std::format("{}_s{}", line_name, position));
     const Id sid {suid, sname};
     const auto tmax_e = cs.tmax_conductor_emergency

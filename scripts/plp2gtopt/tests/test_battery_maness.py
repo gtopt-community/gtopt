@@ -120,7 +120,13 @@ def test_regulation_tank_maness_goes_to_its_reservoir(tmp_path, caplog):
         (),
         {
             "centrals": [
-                {"name": "HYD", "number": 7, "type": "serie", "pmax": 300.0},
+                {
+                    "name": "HYD",
+                    "number": 7,
+                    "type": "serie",
+                    "pmax": 300.0,
+                    "efficiency": 0.5,
+                },
                 {"name": "TANK_ERD", "number": 9, "type": "bateria", "pmax": 300.0},
             ]
         },
@@ -135,8 +141,10 @@ def test_regulation_tank_maness_goes_to_its_reservoir(tmp_path, caplog):
     (rsv,) = res["regulation_reservoirs"]
     assert rsv["emin"] == "ess_emin" and rsv["emax"] == "ess_emax"
     rdir = tmp_path / "o" / "Reservoir"
-    assert _sched(rdir / "ess_emax.parquet") == {2: 400.0}
-    assert _sched(rdir / "ess_emin.parquet") == {2: 10.0}
+    # MWh → hm3 at Rendi 0.5: x · 0.0036 / 0.5
+    assert _sched(rdir / "ess_emax.parquet") == {2: pytest.approx(400.0 * 0.0072)}
+    assert _sched(rdir / "ess_emin.parquet") == {2: pytest.approx(10.0 * 0.0072)}
+    assert rsv["capacity"] == pytest.approx(800.0 * 0.0072)
     # Reservoir/emin|emax stay the plpmanem.dat writer's files
     assert not (rdir / "emax.parquet").exists()
     assert "DCMin / DCMax not mapped" in caplog.text
@@ -150,7 +158,11 @@ def test_regulation_tank_without_maness_rows(tmp_path):
     cp = type(
         "Cp",
         (),
-        {"centrals": [{"name": "HYD", "number": 7, "type": "serie"}]},
+        {
+            "centrals": [
+                {"name": "HYD", "number": 7, "type": "serie", "efficiency": 0.5}
+            ]
+        },
     )()
     writer = BatteryWriter(
         ess_parser=_parse(EssParser, ess),
@@ -159,7 +171,7 @@ def test_regulation_tank_without_maness_rows(tmp_path):
     )
     res = writer.process([], [], tmp_path / "o")
     (rsv,) = res["regulation_reservoirs"]
-    assert rsv["emax"] == pytest.approx(800.0)
+    assert rsv["emax"] == pytest.approx(800.0 * 0.0072)
     assert not (tmp_path / "o" / "Reservoir").exists()
 
 

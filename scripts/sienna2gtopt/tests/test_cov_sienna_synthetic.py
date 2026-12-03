@@ -7,6 +7,8 @@ hand-built ``SiennaCase`` objects to reach their validation errors.
 
 from __future__ import annotations
 
+import urllib.request
+
 import importlib.util
 import io
 import json
@@ -243,7 +245,7 @@ def test_download_reads_url(monkeypatch: pytest.MonkeyPatch) -> None:
         seen.append((url, timeout))
         return _Resp(b"data")
 
-    monkeypatch.setattr(_bundle.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     assert _bundle._download("http://example.invalid/x") == b"data"
     assert seen[0][0] == "http://example.invalid/x"
 

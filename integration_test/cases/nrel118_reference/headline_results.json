@@ -38,7 +38,7 @@
     "value_max": 22.0,
     "units": "percent",
     "scope": "annual",
-    "source": "paper abstract (as cited by scripts/nrel118_to_gtopt/README.md)",
+    "source": "paper abstract (as cited by scripts/nrel2gtopt/README.md)",
     "regression_window_for_single_block_test": null,
     "note": "Not enforced yet — gtopt fuel model does not emit per-pollutant NOx; reserved for the future multi-pollutant feature."
   },
@@ -48,13 +48,13 @@
     "value_max": 24.0,
     "units": "percent",
     "scope": "annual",
-    "source": "paper abstract (as cited by scripts/nrel118_to_gtopt/README.md)",
+    "source": "paper abstract (as cited by scripts/nrel2gtopt/README.md)",
     "regression_window_for_single_block_test": null,
     "note": "Not enforced yet — gtopt fuel model does not emit per-pollutant SO2; reserved for the future multi-pollutant feature."
   },
 
   "ipcc_combustion_factors_used_by_converter": {
-    "_source": "IPCC AR6 WG3 Annex III Table A.III.2, mirrored in scripts/nrel118_to_gtopt/_converter.py and test/source/test_emission_nrel118_port.cpp",
+    "_source": "IPCC AR6 WG3 Annex III Table A.III.2, mirrored in scripts/nrel2gtopt/_converter.py and test/source/test_emission_nrel118_port.cpp",
     "_units": "tCO2 per GJ of fuel energy",
     "coal_subcritical_supercritical": 0.0946,
     "natural_gas_cc_ct": 0.0561,

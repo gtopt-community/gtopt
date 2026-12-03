@@ -61,8 +61,16 @@ public:
   }
 
   /// Record that @p scene completed iteration @p iteration_index with
-  /// the given bounds.  Maintains a ring buffer of depth max_spread + 1
-  /// per scene.
+  /// the given bounds.  The bounds are kept until the iteration is
+  /// aggregated and released with `release_through()`.
+  ///
+  /// The history used to be a ring buffer of depth max_spread + 2.
+  /// That silently evicted bounds still waiting for aggregation whenever
+  /// a scene ran more than max_spread iterations ahead of the slowest
+  /// one (e.g. before any scene had completed an iteration, when the
+  /// spread gate did not apply yet): `bounds_for_iteration()` then
+  /// returned an empty, infeasible entry for that scene, and the
+  /// aggregate UB/LB of the iteration dropped the scene (a flake).
   void report_complete(SceneIndex scene_index,
                        IterationIndex iteration_index,
                        double ub,
@@ -75,13 +83,33 @@ public:
         .feasible = feasible,
         .iteration_index = iteration_index,
     });
-    // Keep ring buffer bounded
-    const auto max_depth = static_cast<std::size_t>(m_max_spread_) + 2;
-    while (m_history_[scene_index].size() > max_depth) {
-      m_history_[scene_index].pop_front();
-    }
     m_scene_completed_iter_[scene_index] = iteration_index;
     m_completion_counts_[iteration_index]++;
+  }
+
+  /// Forget the bounds of every iteration <= @p iteration_index, once
+  /// the caller has aggregated them.  Each scene reports its iterations
+  /// in increasing order, so the history is trimmed from the front.
+  void release_through(IterationIndex iteration_index)
+  {
+    for (auto& hist : m_history_) {
+      while (!hist.empty() && hist.front().iteration_index <= iteration_index) {
+        hist.pop_front();
+      }
+    }
+    m_completion_counts_.erase(
+        m_completion_counts_.begin(),
+        m_completion_counts_.upper_bound(iteration_index));
+  }
+
+  /// Number of per-scene bounds currently held (all scenes).
+  [[nodiscard]] auto held_bounds() const noexcept -> std::size_t
+  {
+    std::size_t n = 0;
+    for (const auto& hist : m_history_) {
+      n += hist.size();
+    }
+    return n;
   }
 
   /// True when ALL scenes have completed at least iteration
@@ -220,7 +248,7 @@ public:
   [[nodiscard]] auto max_spread() const -> int { return m_max_spread_; }
 
 private:
-  /// Per-scene bounds history (ring buffer, depth = max_spread + 2).
+  /// Per-scene bounds history, kept until `release_through()`.
   StrongIndexVector<SceneIndex, std::deque<SceneBounds>> m_history_;
 
   /// Per-scene last completed iteration (-1 = none).

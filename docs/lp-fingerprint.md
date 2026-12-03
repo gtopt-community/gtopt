@@ -337,6 +337,30 @@ rejects (exit 2) a file whose hash is empty (the run did not compute the
 fingerprint), whose template is empty, or whose stored hashes do not match
 its templates (an edited or corrupt file).
 
+### Committed goldens
+
+`integration_test/fingerprints/` holds the goldens of a fixed case list
+(`cases.json`: `ieee_4b_ori`, `ieee_9b`, `ieee_14b`, `c0`, `bat_4b_24`,
+the SDDP case `sddp_hydro_3phase` and the unit-commitment case
+`uc_small`), one file per (scene, phase), built with `gtopt --lp-only`
+(no solve, so no solver dependence; `uc_small` passes `--solver highs`
+only because a problem with integer columns needs a MIP-capable backend
+to be built at all; its goldens match a CPLEX build too):
+
+| Level | Where | Checks |
+|-------|-------|--------|
+| 1 | CTest `fingerprint_golden_<case>` (label `fingerprint`) | structural template of every cell |
+| 2 | nightly (`tools/nightly_full.sh`), cases listed under `level2` | also the value digests; a mismatch prints `values-diff`, naming the class and element that changed |
+
+A missing or extra (scene, phase) cell fails too.  After an intended
+formulation or data change, regenerate with one command and commit the
+goldens with the change:
+
+```bash
+python tools/fingerprint_goldens.py update [CASE ...] [--level 2] [--gtopt BIN]
+python tools/fingerprint_goldens.py check  [CASE ...] [--level 2]
+```
+
 ---
 
 ## Where Fingerprinting Fits in the LP Pipeline
@@ -360,6 +384,25 @@ flowchart TD
 ```
 
 ---
+
+## Fingerprint levels (v2)
+
+`options.integrity_options.fingerprint_level` deepens the fingerprint
+(level 1 is the structural template described above, unchanged):
+
+| Level | Adds to `lp_fingerprint_*.json` |
+|---|---|
+| 2 | `"version": 2`, `incidence` (nonzeros per row class x column class) and `values`: per class and element uid, SHA-256 digests of the values (bounds, costs, coefficients, RHS), `exact` (IEEE bits) and `rounded` (12 significant digits), Merkle class nodes and roots |
+| 3 | `flat.sha256`: exact hash of the flat LP handed to the solver |
+
+```bash
+gtopt_check_fingerprint values-check lp_fingerprint_scene_1_phase_1.json
+gtopt_check_fingerprint values-diff runA/lp_fingerprint_scene_1_phase_1.json \
+    runB/lp_fingerprint_scene_1_phase_1.json        # names the changed element
+```
+
+The run manifest that records these hashes per run:
+[IntegrityOptions](planning-options.md#integrityoptions-fields).
 
 ## Untracked Entries
 

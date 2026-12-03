@@ -186,6 +186,10 @@ def test_extract_accdb_paths(tmp_path: Path) -> None:
         fh.write(z.read_bytes())
     got = pbl.extract_accdb_from_res_zip(xz)
     assert got is not None and got.name == "M Solution.accdb"
+    # Decompressed size above $GTOPT_MAX_EXTRACT_BYTES: refused, no crash.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("GTOPT_MAX_EXTRACT_BYTES", "8")
+        assert pbl.extract_accdb_from_res_zip(xz) is None
     bad_xz = tmp_path / "RES3.zip.xz"
     bad_xz.write_bytes(b"garbage")
     assert pbl.extract_accdb_from_res_zip(bad_xz) is None
@@ -231,7 +235,7 @@ def test_cache_tables(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
     def _handler(cmd: list[str], kw: Any) -> Any:
         if cmd[0] == "mdb-export":
-            if cmd[2] == "t_bad_export":
+            if cmd[-1] == "t_bad_export":
                 raise subprocess.TimeoutExpired(cmd, 1)
             return subprocess.CompletedProcess(cmd, 0, b"a,b\n1,2\n", b"")
         if "t_bad_zstd" in cmd[-1]:
@@ -245,7 +249,7 @@ def test_cache_tables(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     )
     assert cache == out / "plexos_cache"
     assert (cache / "t_object.csv.zst").read_bytes() == b"a,b\n1,2\n"
-    assert not any(c[0] == "mdb-export" and c[2] == "t_key" for c in cmds)
+    assert not any(c[0] == "mdb-export" and c[-1] == "t_key" for c in cmds)
 
 
 def test_read_cached_csv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -361,7 +365,10 @@ def test_readers(monkeypatch: pytest.MonkeyPatch) -> None:
     caps = pbl.extract_fuel_offtake_caps(d)
     # Week: 84+84 = 168 over 168 h (1/h); Day: 48 over 24 h (2/h) -> Week wins.
     assert caps == {"GasA": (168.0, 168.0), "GasZ": (1.0, 168.0)}
-    assert pbl.extract_fuel_offtake_caps.rhs_per_period["GasA"] == {1: 84.0, 2: 84.0}  # type: ignore[attr-defined]
+    assert not hasattr(pbl.extract_fuel_offtake_caps, "rhs_per_period")
+    recs = {r.name: r for r in pbl.extract_fuel_offtake_constraints(d) or []}
+    assert recs["FueMaxOffWeek_GasA"].day_totals == (168.0,)
+    assert recs["FueMaxOffDay_GasA"].scope_hours == 24.0
 
 
 def test_fuel_caps_day_tighter(monkeypatch: pytest.MonkeyPatch) -> None:

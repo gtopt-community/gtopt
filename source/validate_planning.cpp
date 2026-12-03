@@ -20,6 +20,7 @@
 #include <map>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -30,16 +31,25 @@
 #include <variant>
 #include <vector>
 
+#include <gtopt/cascade_model_options.hpp>
+#include <gtopt/confidential_mode.hpp>
+#include <gtopt/contingency_check.hpp>
+#include <gtopt/cycle_close.hpp>
 #include <gtopt/enum_option.hpp>
 #include <gtopt/field_sched.hpp>
 #include <gtopt/gas_enums.hpp>
 #include <gtopt/generator_enums.hpp>
 #include <gtopt/line_enums.hpp>
+#include <gtopt/planning_options_lp.hpp>
 #include <gtopt/pricing_mode.hpp>
+#include <gtopt/reserve_market_book.hpp>
+#include <gtopt/reservoir_seepage_check.hpp>
+#include <gtopt/resource_limits.hpp>
 #include <gtopt/risk_measure.hpp>
 #include <gtopt/storage_integration.hpp>
 #include <gtopt/storage_state_defaults.hpp>
 #include <gtopt/transition_integrality.hpp>
+#include <gtopt/units.hpp>
 #include <gtopt/user_constraint_enums.hpp>
 #include <gtopt/utils.hpp>
 #include <gtopt/validate_planning.hpp>
@@ -50,6 +60,23 @@ namespace gtopt
 
 namespace
 {
+
+/// `[first, last)` block range of @p stg clamped to @p nblocks.
+///
+/// `count_block` defaults to `std::dynamic_extent` ("every remaining
+/// block"): `first_block + count_block` would then wrap around to
+/// `first_block - 1` and silently skip the stage, so the unset count is
+/// mapped to the end explicitly (same rule as the bounds Resolver).
+[[nodiscard]] constexpr auto stage_block_range(const Stage& stg,
+                                               std::size_t nblocks) noexcept
+    -> std::pair<std::size_t, std::size_t>
+{
+  const std::size_t first = std::min<std::size_t>(stg.first_block, nblocks);
+  const std::size_t last = (stg.count_block == std::dynamic_extent)
+      ? nblocks
+      : first + std::min<std::size_t>(stg.count_block, nblocks - first);
+  return {first, last};
+}
 
 /// Helper: format a SingleId for error messages.
 [[nodiscard]] auto format_single_id(const SingleId& sid) -> std::string
@@ -203,6 +230,13 @@ void check_referential_integrity(ValidationResult& result, const System& sys)
         result, line.bus_a, sys.bus_array, "Line", line.name, "bus_a", "Bus");
     check_ref(
         result, line.bus_b, sys.bus_array, "Line", line.name, "bus_b", "Bus");
+    if (line.kvl_big_m.has_value() && *line.kvl_big_m <= 0.0) {
+      result.errors.push_back(std::format(
+          "Line '{}': kvl_big_m must be > 0 when set (got {}); it bounds "
+          "|θ_a − θ_b| across the unbuilt candidate line",
+          line.name,
+          *line.kvl_big_m));
+    }
   }
 
   // Turbine.waterway -> Waterway, Turbine.flow -> Flow (alternative),
@@ -452,14 +486,44 @@ void check_referential_integrity(ValidationResult& result, const System& sys)
     // Accept both real generators and the synthetic ``<battery>_gen``
     // discharge generators created by ``expand_batteries`` (BESS reserve
     // provision from ``SSCC_Activation_BESS.csv`` targets these).
-    if (!cache.index_for(sys.generator_array).contains(rp.generator)
-        && !synthetic_battery_gen_exists(rp.generator, sys.battery_array))
+    // Exactly one source: a generator (or a battery, resolved to its
+    // `<battery>_gen` by expand_batteries) or a capacitor bank.
+    const int sources = (rp.generator.has_value() ? 1 : 0)
+        + (rp.capacitor.has_value() ? 1 : 0)
+        + (rp.battery.has_value() && !rp.generator.has_value() ? 1 : 0);
+    if (sources != 1) {
+      result.errors.push_back(std::format(
+          "ReserveProvision '{}': needs exactly one of generator, battery "
+          "or capacitor",
+          rp.name));
+    }
+    if (rp.generator
+        && !cache.index_for(sys.generator_array).contains(*rp.generator)
+        && !synthetic_battery_gen_exists(*rp.generator, sys.battery_array))
     {
       result.errors.push_back(
           std::format("ReserveProvision '{}': generator references "
                       "non-existent Generator ({})",
                       rp.name,
-                      format_single_id(rp.generator)));
+                      format_single_id(*rp.generator)));
+    }
+    if (rp.capacitor) {
+      check_ref(result,
+                *rp.capacitor,
+                sys.capacitor_array,
+                "ReserveProvision",
+                rp.name,
+                "capacitor",
+                "Capacitor");
+    }
+    if (rp.battery && !rp.generator) {
+      check_ref(result,
+                *rp.battery,
+                sys.battery_array,
+                "ReserveProvision",
+                rp.name,
+                "battery",
+                "Battery");
     }
     for (const auto& rz_id : rp.reserve_zones) {
       check_ref(result,
@@ -889,11 +953,112 @@ void check_storage_cycle_flags(ValidationResult& result,
         storage_state_defaults::allowance_pool);
 }
 
+/// `cycle_close` of Battery / Reservoir: the names must be valid
+/// (error); a value on a storage with a state variable has no effect, and
+/// a relaxed close (`le` / `none`) on the first stage of a later phase
+/// acts on a free start level (unless the previous stage is `none`,
+/// which carries its end level into the phase), so the storage may
+/// start full and create energy (warnings).
+void check_storage_cycle_close(ValidationResult& result,
+                               const Planning& planning)
+{
+  const auto& sim = planning.simulation;
+  // Active stages in order; true for the first stage of a phase other
+  // than the first (its start level is free without a state variable).
+  std::vector<bool> later_phase_start;
+  {
+    std::vector<bool> starts(sim.stage_array.size(), false);
+    bool first = true;
+    for (const auto& ph : sim.phase_array) {
+      if (!ph.is_active()) {
+        continue;
+      }
+      if (!first && ph.first_stage < starts.size()) {
+        starts[ph.first_stage] = true;
+      }
+      first = false;
+    }
+    for (std::size_t i = 0; i < sim.stage_array.size(); ++i) {
+      if (sim.stage_array[i].is_active()) {
+        later_phase_start.push_back(starts[i]);
+      }
+    }
+  }
+  const auto& first_phase = later_phase_start;  // active-stage count
+  const auto check =
+      [&](std::string_view cls, const auto& arr, StorageStateDefaults dflt)
+  {
+    for (const auto& st : arr) {
+      if (!st.cycle_close) {
+        continue;
+      }
+      if (const auto bad = first_invalid_cycle_close(st.cycle_close);
+          !bad.empty())
+      {
+        result.errors.push_back(
+            std::format("{} '{}': invalid cycle_close '{}' (expected: "
+                        "equal, le, none)",
+                        cls,
+                        st.name,
+                        bad));
+        continue;
+      }
+      if (const auto* per_stage =
+              std::get_if<std::vector<Name>>(&*st.cycle_close);
+          per_stage != nullptr && per_stage->size() > first_phase.size())
+      {
+        result.warnings.push_back(std::format(
+            "{} '{}': cycle_close has {} entries for {} active stage(s); "
+            "the extra entries are ignored",
+            cls,
+            st.name,
+            per_stage->size(),
+            first_phase.size()));
+      }
+      if (storage_carries_state(st, dflt)) {
+        result.warnings.push_back(std::format(
+            "{} '{}': cycle_close has no effect on a storage with a state "
+            "variable (no close row); it applies with daily_cycle = true "
+            "or use_state_variable = false",
+            cls,
+            st.name));
+        continue;
+      }
+      for (std::size_t t = 1; t < later_phase_start.size(); ++t) {
+        const auto mode = cycle_close_at(st.cycle_close, t);
+        if (later_phase_start[t] && mode && *mode != CycleClose::equal
+            && cycle_close_at(st.cycle_close, t - 1) != CycleClose::none)
+        {
+          result.warnings.push_back(std::format(
+              "{} '{}': cycle_close '{}' at active stage {} (first stage of "
+              "a later phase): the start level there is free (no state "
+              "variable, previous stage not 'none'), so a relaxed close "
+              "lets the storage start full and discharge energy it never "
+              "stored",
+              cls,
+              st.name,
+              enum_name(*mode),
+              t));
+          break;
+        }
+      }
+    }
+  };
+  check("Battery",
+        planning.system.battery_array,
+        storage_state_defaults::battery);
+  check("Reservoir",
+        planning.system.reservoir_array,
+        storage_state_defaults::reservoir);
+}
+
 /// `model_options.periodic_storage`: guard rails for the periodic-stage
 /// storage rules (see ModelOptions::periodic_storage).
 void check_periodic_storage(ValidationResult& result, const Planning& planning)
 {
-  if (!planning.options.model_options.periodic_storage.value_or(false)) {
+  if (!planning.options.model_options.periodic_storage.value_or(
+          PlanningOptionsLP::default_periodic_storage))
+  {
     return;
   }
   const auto& stages = planning.simulation.stage_array;
@@ -939,7 +1104,8 @@ void check_reserve_planes(ValidationResult& result, const Planning& planning)
       planning.options.constraint_mode.value_or(ConstraintMode::strict);
   const bool strict = cmode != ConstraintMode::normal;
   const auto coupling =
-      planning.options.model_options.reserve_coupling.value_or("warn");
+      planning.options.model_options.reserve_coupling.value_or(
+          PlanningOptionsLP::default_reserve_coupling);
   if (coupling != "warn" && coupling != "error" && coupling != "off") {
     result.errors.push_back(
         std::format("model_options.reserve_coupling '{}' must be 'warn', "
@@ -1169,7 +1335,7 @@ void check_offline_provisions(ValidationResult& result,
           "while the unit is off, but urmin > 0 forces it on — infeasible",
           rp.name));
     }
-    const auto gu = gen_uid(rp.generator);
+    const auto gu = gen_uid(rp.generator_id());
     if (!gu) {
       continue;  // dangling reference: reported elsewhere
     }
@@ -1694,6 +1860,18 @@ void check_positivity(ValidationResult& result, const System& sys)
              std::tuple {&line.security_limit_ba,
                          "security_limit_ba",
                          Positivity::limit_non_negative},
+             std::tuple {&line.ste_rating_ab,
+                         "ste_rating_ab",
+                         Positivity::limit_non_negative},
+             std::tuple {&line.ste_rating_ba,
+                         "ste_rating_ba",
+                         Positivity::limit_non_negative},
+             std::tuple {&line.lte_rating_ab,
+                         "lte_rating_ab",
+                         Positivity::limit_non_negative},
+             std::tuple {&line.lte_rating_ba,
+                         "lte_rating_ba",
+                         Positivity::limit_non_negative},
          })
     {
       check_opt_field_positive(result, *f, p, "Line", line.name, name);
@@ -1745,6 +1923,18 @@ void check_positivity(ValidationResult& result, const System& sys)
                              "Commitment",
                              cm.name,
                              "wear_hour_cost");
+  }
+
+  // LineCommitment energised-hour cost (PSPS ignition-risk price): a
+  // negative value would PAY the LP to keep a line closed — no
+  // physical meaning, and it would mask a sign error in the risk feed.
+  for (const auto& lc : sys.line_commitment_array) {
+    check_opt_field_positive(result,
+                             lc.status_cost,
+                             Positivity::non_negative,
+                             "LineCommitment",
+                             lc.name,
+                             "status_cost");
   }
 
   // ReserveProvision: `urcost` / `drcost` are the DIRECT provision
@@ -2387,6 +2577,37 @@ void check_piecewise_feasibility(ValidationResult& result,
   }
 }
 
+/// Structural check of the piecewise seepage curves:
+/// strictly increasing break-points, continuity at the break-points
+/// (within `sanity_options.seepage_tolerance`, m³/s) and non-negative
+/// slopes.  O(segments).  The volume bands (hidden vmin / vmax, empty
+/// band) need the resolved stage bounds and are checked at LP build
+/// (`ReservoirSeepageLP::add_to_lp`).  Findings are warnings under
+/// `seepage_check = warn` and errors under `strict`; `off` skips it.
+void check_seepage_structure(ValidationResult& result, const Planning& planning)
+{
+  const auto& sopts = planning.options.sanity_options;
+  const auto mode = sopts.effective_seepage_check();
+  if (mode == SeepageCheckMode::off) {
+    return;
+  }
+  const auto tol = sopts.effective_seepage_tolerance();
+  for (const auto& seep : planning.system.reservoir_seepage_array) {
+    for (const auto& f : check_seepage_segments_structure(seep.segments, tol)) {
+      auto msg = std::format(
+          "ReservoirSeepage '{}': {} (sanity_options.seepage_check = {})",
+          seep.name,
+          describe_seepage_finding(f),
+          enum_name(mode));
+      if (mode == SeepageCheckMode::strict) {
+        result.errors.push_back(std::move(msg));
+      } else {
+        result.warnings.push_back(std::move(msg));
+      }
+    }
+  }
+}
+
 /// Validate range constraints on simulation parameters.
 [[nodiscard]] std::optional<double> scalar_segment_cost(
     const FailSegment& seg) noexcept
@@ -2488,6 +2709,12 @@ void check_fail_segments(ValidationResult& result, const Planning& planning)
   std::unordered_set<Uid> seg_uids;
   std::unordered_set<std::string_view> seg_names;
   for (const auto& dem : sys.demand_array) {
+    if (dem.sink_price && (dem.fcost || !dem.fail_segments.empty())) {
+      result.warnings.push_back(std::format(
+          "Demand '{}': sink_price set; fcost / fail_segments are ignored "
+          "(a sink has no failure variable)",
+          dem.name));
+    }
     if (dem.fail_segments.empty()) {
       continue;
     }
@@ -2550,8 +2777,17 @@ void check_ranges(ValidationResult& result, const Planning& planning)
 
   // Stage count_block > 0 and [first_block, first_block + count_block)
   // inside block_array (count_block unset = every remaining block).
+  // period_hours (the real length of the sampled period) > 0 and finite:
+  // it rescales every block to its real time step, so 0 / < 0 would
+  // zero / flip ramps, min up / down times and the daily cycles.
   const auto n_blocks = sim.block_array.size();
   for (const auto& stg : sim.stage_array) {
+    if (const auto ph = stg.period_hours; ph && !is_finite_positive(*ph)) {
+      result.errors.push_back(
+          std::format("Stage uid={}: period_hours ({}) must be finite and > 0",
+                      stg.uid,
+                      *ph));
+    }
     if (stg.count_block == 0) {
       result.errors.push_back(
           std::format("Stage uid={}: count_block must be > 0", stg.uid));
@@ -2639,11 +2875,9 @@ void check_ranges(ValidationResult& result, const Planning& planning)
     if (*stg.sampling != "point") {
       continue;
     }
+    const auto [first, last] = stage_block_range(stg, sim.block_array.size());
     double prev = -std::numeric_limits<double>::infinity();
-    for (std::size_t b = stg.first_block;
-         b < stg.first_block + stg.count_block && b < sim.block_array.size();
-         ++b)
-    {
+    for (std::size_t b = first; b < last; ++b) {
       const auto& t = sim.block_array[b].time;
       if (!t || *t <= prev || *t < 0.0) {
         result.errors.push_back(std::format(
@@ -2659,10 +2893,6 @@ void check_ranges(ValidationResult& result, const Planning& planning)
     // w_j (real durations: scaled to `period_hours` when set) — the
     // durations are the quadrature weights of the node set and all
     // duration logic (UC periods, days, windows) groups these cells.
-    const auto first = static_cast<std::size_t>(stg.first_block);
-    const auto last =
-        std::min<std::size_t>(first + static_cast<std::size_t>(stg.count_block),
-                              sim.block_array.size());
     double wsum = 0.0;
     for (std::size_t b = first; b < last; ++b) {
       wsum += sim.block_array[b].duration;
@@ -2728,7 +2958,8 @@ void check_ranges(ValidationResult& result, const Planning& planning)
     // `periodic_storage`: the start level of a periodic stage is free
     // (no chain), so those stages are not checked.
     const bool periodic_storage =
-        planning.options.model_options.periodic_storage.value_or(false);
+        planning.options.model_options.periodic_storage.value_or(
+            PlanningOptionsLP::default_periodic_storage);
     for (const auto& bat : planning.system.battery_array) {
       if (any_group || !bat.daily_cycle.value_or(true) || !bat.eini
           || !bat.emax)
@@ -3150,11 +3381,28 @@ void check_model_option_names(ValidationResult& result,
         *mo.tiny_reactance_mode,
         names(std::type_identity<TinyReactanceMode> {}));
   }
+  if (mo.kvl_big_m_mode && !enum_from_name<KvlBigMMode>(*mo.kvl_big_m_mode)) {
+    bad("kvl_big_m_mode",
+        *mo.kvl_big_m_mode,
+        names(std::type_identity<KvlBigMMode> {}));
+  }
+  if (mo.power_scale_mode
+      && !enum_from_name<PowerScaleMode>(*mo.power_scale_mode))
+  {
+    bad("power_scale_mode",
+        *mo.power_scale_mode,
+        names(std::type_identity<PowerScaleMode> {}));
+  }
   if (const auto& rel = mo.tiny_reactance_rel_threshold;
       rel && (!std::isfinite(*rel) || *rel < 0.0 || *rel >= 1.0))
   {
     result.errors.push_back(std::format(
         "{}.tiny_reactance_rel_threshold: {} must be in [0, 1)", where, *rel));
+  }
+  if (const auto& um = mo.units_mode;
+      um && !units::parse_unit_mode(*um).has_value())
+  {
+    bad("units_mode", *um, "strict, lenient");
   }
   if (const auto& om = mo.objective_mode;
       om && *om != "cost" && *om != "emissions" && *om != "emission")
@@ -3269,6 +3517,10 @@ void check_model_options(ValidationResult& result, const Planning& planning)
           *level.model_options,
           std::format("cascade_options.level_array[{}].model_options", i));
     }
+    if (auto err = cascade_level_name_error(level, static_cast<std::size_t>(i)))
+    {
+      result.errors.push_back(std::move(*err));
+    }
   }
   // Risk-averse objective (`risk_measure = cvar`): the end-of-horizon
   // CVaR couples the scenarios of a scene in one LP row set.  SDDP and
@@ -3303,7 +3555,9 @@ void check_model_options(ValidationResult& result, const Planning& planning)
           enum_name(method)));
     }
     if (is_cvar(opts.model_options)
-        && opts.model_options.risk_rank_by.value_or("cost") == "index")
+        && opts.model_options.risk_rank_by.value_or(std::string {
+               enum_name(PlanningOptionsLP::default_risk_rank_by.value())})
+            == "index")
     {
       for (const auto& sc : planning.simulation.scenario_array) {
         if (sc.is_active() && !sc.risk_index.has_value()) {
@@ -3419,6 +3673,75 @@ void check_element_enum(ValidationResult& result,
   }
 }
 
+/// `Generator.gcost` given as a 3-D `[scenario][stage][block]` inline array
+/// must match the simulation exactly: one row per scenario, one per stage,
+/// and the stage's block count.  The 2-D / scalar / file forms are not
+/// touched here (unchanged TB semantics).
+void check_gcost_scenario_shape(ValidationResult& result,
+                                const Planning& planning)
+{
+  const auto& sim = planning.simulation;
+  const auto n_scen = sim.scenario_array.size();
+  const auto n_stage = sim.stage_array.size();
+  std::vector<std::size_t> stage_blocks;
+  stage_blocks.reserve(n_stage);
+  for (const auto& stg : sim.stage_array) {
+    const auto first = std::min(stg.first_block, sim.block_array.size());
+    stage_blocks.push_back(stg.count_block == std::dynamic_extent
+                               ? sim.block_array.size() - first
+                               : stg.count_block);
+  }
+  for (const auto& gen : planning.system.generator_array) {
+    if (!gen.gcost.has_value()) {
+      continue;
+    }
+    const auto* vecp =
+        std::get_if<std::vector<std::vector<std::vector<Real>>>>(&*gen.gcost);
+    if (vecp == nullptr) {
+      continue;
+    }
+    const auto& vec = *vecp;
+    std::string detail;
+    if (vec.size() != n_scen) {
+      detail = std::format("{} scenario rows, expected {}", vec.size(), n_scen);
+    }
+    for (const auto& [si, per_stage] : enumerate(vec)) {
+      if (!detail.empty()) {
+        break;
+      }
+      if (per_stage.size() != n_stage) {
+        detail = std::format("scenario row {} has {} stages, expected {}",
+                             si,
+                             per_stage.size(),
+                             n_stage);
+        break;
+      }
+      for (const auto& [ti, blocks] : enumerate(per_stage)) {
+        const auto want = stage_blocks[static_cast<std::size_t>(ti)];
+        if (blocks.size() != want) {
+          detail =
+              std::format("scenario row {} stage {} has {} blocks, expected {}",
+                          si,
+                          ti,
+                          blocks.size(),
+                          want);
+          break;
+        }
+      }
+    }
+    if (!detail.empty()) {
+      result.errors.push_back(std::format(
+          "Generator '{}' (uid {}): gcost inline array must be "
+          "[scenario][stage][block] = [{}][{}][blocks per stage]: {}",
+          gen.name,
+          gen.uid,
+          n_scen,
+          n_stage,
+          detail));
+    }
+  }
+}
+
 /// Dynamic line rating (`Line.dlr`): everything that depends only on the
 /// input data — parameter ranges, missing weather, empty span list,
 /// inline-array dimensions, duplicate span uids — is rejected here, all
@@ -3461,6 +3784,37 @@ void check_line_dlr(ValidationResult& result, const Planning& planning)
     check_slack_opts(std::format("Line '{}'", line.name),
                      line.overload_slack_bound,
                      line.max_overload_ratio);
+  }
+
+  if (const auto& m =
+          planning.options.model_options.candidate_line_kvl_indicator;
+      m && !enum_from_name<CandidateKvlIndicator>(*m))
+  {
+    result.errors.push_back(
+        std::format("model_options: unknown candidate_line_kvl_indicator '{}' "
+                    "(expected: {})",
+                    *m,
+                    enum_names_list<CandidateKvlIndicator>()));
+  }
+
+  if (const auto& m =
+          planning.options.model_options.expansion_capacity_bound_mode;
+      m && !enum_from_name<ExpansionCapacityBoundMode>(*m))
+  {
+    result.errors.push_back(
+        std::format("model_options: unknown expansion_capacity_bound_mode "
+                    "'{}' (expected: {})",
+                    *m,
+                    enum_names_list<ExpansionCapacityBoundMode>()));
+  }
+  if (const auto& b =
+          planning.options.model_options.default_expansion_capacity_bound;
+      b && !(*b > 0.0))
+  {
+    result.errors.push_back(
+        std::format("model_options: default_expansion_capacity_bound must be "
+                    "> 0 MW (got {})",
+                    *b));
   }
 
   if (const auto& m = planning.options.model_options.dlr_limit_mode;
@@ -3810,7 +4164,9 @@ namespace
 /// is rejected here, all errors together, instead of one at a time from
 /// inside `add_to_lp` (or, worse, as a silent clamp / an `inf` matrix
 /// coefficient).
-void check_gas_elements(ValidationResult& result, const System& sys)
+void check_gas_elements(ValidationResult& result,
+                        const System& sys,
+                        const GasOptions& gas_options)
 {
   const auto err = [&](std::string_view cls,
                        const auto& elem,
@@ -3820,6 +4176,34 @@ void check_gas_elements(ValidationResult& result, const System& sys)
     result.errors.push_back(std::format(
         "{} '{}' (uid {}): {}: {}", cls, elem.name, elem.uid, field, what));
   };
+  // A physical constant the gas physics divides by: finite and > 0.
+  const auto divisor = [&](std::string_view cls,
+                           const auto& elem,
+                           std::string_view field,
+                           const OptReal& v)
+  {
+    if (v && !is_finite_positive(*v)) {
+      err(cls,
+          elem,
+          field,
+          std::format("{} (expected finite and > 0: the gas physics divides "
+                      "by it)",
+                      *v));
+    }
+  };
+
+  {
+    const auto check_option = [&](std::string_view field, const OptReal& v)
+    {
+      if (v && !is_finite_positive(*v)) {
+        result.errors.push_back(std::format(
+            "gas_options.{} ({}) must be finite and > 0", field, *v));
+      }
+    };
+    check_option("gas_specific_gravity", gas_options.gas_specific_gravity);
+    check_option("gas_temperature", gas_options.gas_temperature);
+    check_option("compressibility", gas_options.compressibility);
+  }
 
   for (const auto& pipe : sys.gas_pipe_array) {
     static constexpr std::string_view cls = "GasPipe";
@@ -3833,6 +4217,42 @@ void check_gas_elements(ValidationResult& result, const System& sys)
       err(cls, pipe, "fmax", "is required (the pipe capacity)");
     } else if (const auto v = try_scalar_value(pipe.fmax); v && *v < 0.0) {
       err(cls, pipe, "fmax", std::format("{} < 0 (expected >= 0)", *v));
+    }
+    // Weymouth constant K: explicit `weymouth_k`, or from length and
+    // diameter (K ∝ G T L Z / (E² D^5.33)).  Unset diameter / length
+    // default to 0 and give K = inf / NaN in every Weymouth row.
+    divisor(cls, pipe, "efficiency", pipe.efficiency);
+    divisor(cls, pipe, "gravity", pipe.gravity);
+    divisor(cls, pipe, "temperature", pipe.temperature);
+    divisor(cls, pipe, "z", pipe.z);
+    if (pipe.weymouth_mode_enum().value_or(GasWeymouthMode::radial)
+        != GasWeymouthMode::none)
+    {
+      if (pipe.weymouth_k) {
+        divisor(cls, pipe, "weymouth_k", pipe.weymouth_k);
+      } else {
+        for (const auto& [field, v] :
+             {std::pair {std::string_view {"diameter"}, pipe.diameter},
+              std::pair {std::string_view {"length"}, pipe.length}})
+        {
+          if (!v || !is_finite_positive(*v)) {
+            err(cls,
+                pipe,
+                field,
+                std::format("{} (expected finite and > 0, or set weymouth_k: "
+                            "the Weymouth constant K must be finite and > 0)",
+                            v ? std::format("{}", *v) : std::string {"unset"}));
+          }
+        }
+      }
+    }
+    if (const int nseg = pipe.segments.value_or(0);
+        nseg > GasPipe::max_segments)
+    {
+      err(cls,
+          pipe,
+          "segments",
+          std::format("{} (expected <= {})", nseg, GasPipe::max_segments));
     }
     if (pipe.linepack.value_or(false)) {
       if (const auto pr = pipe.linepack_pressure_ref; pr && !(*pr > 0.0)) {
@@ -3869,6 +4289,46 @@ void check_gas_elements(ValidationResult& result, const System& sys)
         && model != GasCompressorFuelModel::none && !cs.bus.has_value())
     {
       err(cls, cs, "bus", "drive 'electric' needs a bus");
+    }
+    divisor(cls, cs, "efficiency", cs.efficiency);
+    divisor(cls, cs, "driver_efficiency", cs.driver_efficiency);
+    divisor(cls, cs, "motor_efficiency", cs.motor_efficiency);
+    divisor(cls, cs, "op_suction_pressure", cs.op_suction_pressure);
+    for (const auto& [k, b] : std::views::enumerate(cs.op_ratio)) {
+      if (!is_finite_positive(b)) {
+        err(cls,
+            cs,
+            std::format("op_ratio[{}]", k),
+            std::format("{} (expected finite and > 0)", b));
+      }
+    }
+  }
+
+  for (const auto& gt : sys.gas_turbine_array) {
+    static constexpr std::string_view cls = "GasTurbine";
+    if (!gt.min_pressure) {
+      continue;  // no pressure gate
+    }
+    const double p_min = *gt.min_pressure;
+    if (!is_finite_positive(p_min)) {
+      err(cls,
+          gt,
+          "min_pressure",
+          std::format("{} (expected finite and > 0)", p_min));
+      continue;
+    }
+    // The capability slope divides by band (2 p_min − band).
+    if (const double band =
+            gt.pressure_band.value_or(GasTurbine::default_pressure_band);
+        !is_finite_positive(band) || band >= 2.0 * p_min)
+    {
+      err(cls,
+          gt,
+          "pressure_band",
+          std::format("{}{} (expected in (0, 2 min_pressure) = (0, {}))",
+                      band,
+                      gt.pressure_band ? "" : " (default)",
+                      2.0 * p_min));
     }
   }
 }
@@ -4017,15 +4477,303 @@ void check_state_storage_activation(ValidationResult& result,
 void check_battery_exclusive_modes(ValidationResult& result,
                                    const Planning& planning)
 {
+  // A charge-mode Commitment also provides the mode
+  // binaries the exclusivity row acts on.
+  const auto has_charge_commitment = [&](const Battery& bat)
+  {
+    return std::ranges::any_of(
+        planning.system.commitment_array,
+        [&](const Commitment& c)
+        {
+          return c.is_charge_mode()
+              && std::visit(
+                     [&](const auto& v)
+                     {
+                       if constexpr (std::is_same_v<std::decay_t<decltype(v)>,
+                                                    Uid>) {
+                         return v == bat.uid;
+                       } else {
+                         return v == bat.name;
+                       }
+                     },
+                     *c.battery);
+        });
+  };
   for (const auto& bat : planning.system.battery_array) {
     if (bat.exclusive_charge_discharge.value_or(false)
-        && !bat.commitment.value_or(false))
+        && !bat.commitment.value_or(false) && !has_charge_commitment(bat))
     {
       result.warnings.push_back(std::format(
           "Battery '{}': exclusive_charge_discharge = true is ignored "
           "without commitment = true (no u_charge / u_discharge mode "
           "binaries to exclude).",
           bat.name));
+    }
+  }
+}
+
+/// `battery_flow_mode` / `Battery.flow_mode` / `battery_spill_check`
+/// names, and the features a `single`-flow battery cannot represent with
+/// one signed column (battery_flow_mode.hpp): rejected with an error, never
+/// silently degraded.
+void check_battery_flow_mode(ValidationResult& result, const Planning& planning)
+{
+  const auto& mo = planning.options.model_options;
+  if (mo.battery_flow_mode && !parse_battery_flow_mode(*mo.battery_flow_mode)) {
+    result.errors.push_back(
+        std::format("model_options.battery_flow_mode '{}' must be 'split' or "
+                    "'single'",
+                    *mo.battery_flow_mode));
+  }
+  if (mo.battery_spill_check
+      && !parse_battery_spill_check(*mo.battery_spill_check))
+  {
+    result.errors.push_back(
+        std::format("model_options.battery_spill_check '{}' must be 'warn', "
+                    "'error' or 'off'",
+                    *mo.battery_spill_check));
+  }
+  if (mo.battery_spill_tol && *mo.battery_spill_tol < 0.0) {
+    result.errors.push_back(
+        std::format("model_options.battery_spill_tol must be >= 0 (got {})",
+                    *mo.battery_spill_tol));
+  }
+  const PlanningOptionsLP options(planning.options);
+  const auto& sys = planning.system;
+  for (const auto& bat : sys.battery_array) {
+    if (bat.flow_mode && !parse_battery_flow_mode(*bat.flow_mode)) {
+      result.errors.push_back(
+          std::format("Battery '{}': flow_mode '{}' must be 'split' or "
+                      "'single'",
+                      bat.name,
+                      *bat.flow_mode));
+      continue;
+    }
+    if (options.battery_flow_mode(bat.flow_mode) != BatteryFlowMode::single) {
+      continue;
+    }
+    const auto reject = [&](std::string_view what)
+    {
+      result.errors.push_back(
+          std::format("Battery '{}': flow_mode = single does not support {} "
+                      "(one signed flow column has no separate charge / "
+                      "discharge); use flow_mode = split "
+                      "(battery_flow_mode=split)",
+                      bat.name,
+                      what));
+    };
+    if (!bat.bus) {
+      reject("the multi-element definition (set `bus`)");
+    }
+    if (bat.source_generator) {
+      reject("`source_generator` (generation-coupled internal bus)");
+    }
+    if (bat.commitment.value_or(false)) {
+      reject("`commitment` (charge / discharge mode binaries)");
+    }
+    // A scalar 0 (e.g. `discharge_cost: 0` from a converter) is the
+    // feature switched off.
+    const auto nonzero = [](const OptTBRealFieldSched& f)
+    {
+      if (!f) {
+        return false;
+      }
+      const auto* v = std::get_if<double>(&*f);
+      return v == nullptr || *v != 0.0;
+    };
+    if (nonzero(bat.pmin_charge) || nonzero(bat.pmin_discharge)) {
+      reject("`pmin_charge` / `pmin_discharge` floors");
+    }
+    if (nonzero(bat.charge_cost) || nonzero(bat.discharge_cost)) {
+      reject("`charge_cost` / `discharge_cost` (a cost on |p|)");
+    }
+    if (bat.max_cycles_day) {
+      reject("`max_cycles_day` (discharge throughput)");
+    }
+    if (bat.reserve_sustain_hours || bat.reserve_energy_usage_up
+        || bat.reserve_energy_usage_down || bat.reserve_discharge_credit)
+    {
+      reject("native BESS reserve rows (`reserve_*`)");
+    }
+    if (bat.power_capacity || bat.power_expcap || bat.power_expmod
+        || bat.power_capmax || bat.power_annual_capcost
+        || bat.power_overnight_capcost || bat.power_fixed_om_cost
+        || bat.energy_power_ratio)
+    {
+      reject("power-axis expansion (`power_*`, `energy_power_ratio`)");
+    }
+    if (options
+            .storage_integration(bat.storage_integration,
+                                 /*reservoir=*/false)
+            .banded())
+    {
+      reject("banded storage_integration (use `block`)");
+    }
+    const auto gen_name = bat.name + "_gen";
+    const auto dem_name = bat.name + "_dem";
+    const auto names_synthetic = [&](const SingleId& sid)
+    {
+      const auto* n = std::get_if<Name>(&sid);
+      return n != nullptr && (*n == gen_name || *n == dem_name);
+    };
+    for (const auto& rz : sys.reserve_zone_array) {
+      bool hit = std::ranges::any_of(rz.contingency_generators, names_synthetic)
+          || std::ranges::any_of(rz.contingency_demands, names_synthetic)
+          || std::ranges::any_of(rz.demands, names_synthetic);
+      for (const auto* groups : {&rz.urcontingencies, &rz.drcontingencies}) {
+        for (const auto& cg : *groups) {
+          hit = hit || std::ranges::any_of(cg.generators, names_synthetic)
+              || std::ranges::any_of(cg.demands, names_synthetic);
+        }
+      }
+      if (hit) {
+        reject(
+            std::format("ReserveZone '{}' referencing {} / {} (these "
+                        "synthetic elements do not exist)",
+                        rz.name,
+                        gen_name,
+                        dem_name));
+      }
+    }
+    for (const auto& cm : sys.commitment_array) {
+      if (names_synthetic(cm.generator)
+          || (cm.demand && names_synthetic(*cm.demand)))
+      {
+        reject(std::format("Commitment '{}' on {}", cm.name, gen_name));
+      }
+    }
+    for (const auto& rp : sys.reserve_provision_array) {
+      if (const auto* n =
+              rp.generator ? std::get_if<Name>(&*rp.generator) : nullptr;
+          n != nullptr && *n == gen_name)
+      {
+        reject(std::format("ReserveProvision '{}' on its discharge generator",
+                           rp.name));
+      }
+    }
+    for (const auto& cm : sys.commitment_array) {
+      if (!cm.battery) {
+        continue;
+      }
+      const bool hit = std::visit(
+          [&](const auto& v)
+          {
+            if constexpr (std::is_same_v<std::decay_t<decltype(v)>, Uid>) {
+              return v == bat.uid;
+            } else {
+              return v == bat.name;
+            }
+          },
+          *cm.battery);
+      if (hit) {
+        reject(std::format("battery-mode Commitment '{}'", cm.name));
+      }
+    }
+    if (bat.cost_eps.value_or(mo.battery_cost_eps.value_or(0.0)) > 0.0) {
+      result.warnings.push_back(std::format(
+          "Battery '{}': battery_cost_eps / cost_eps is not applicable under "
+          "flow_mode = single (no |p| column) and is ignored",
+          bat.name));
+    }
+  }
+}
+
+/// Commitment targets: exactly one of `generator`,
+/// `demand`, `battery`; `mode` only with `battery`; one commitment per
+/// battery mode; generator-only fields rejected on a demand / charge
+/// target; `model_options.battery_commitment_model` name.
+void check_commitment_targets(ValidationResult& result,
+                              const Planning& planning)
+{
+  const auto& sys = planning.system;
+  if (const auto& m = planning.options.model_options.battery_commitment_model;
+      m && *m != "converter" && *m != "commitment")
+  {
+    result.errors.push_back(
+        std::format("model_options.battery_commitment_model '{}' must be "
+                    "'converter' or 'commitment'",
+                    *m));
+  }
+  const auto matches = [](const SingleId& sid, Uid uid, const Name& name)
+  {
+    if (const auto* u = std::get_if<Uid>(&sid)) {
+      return *u == uid;
+    }
+    const auto* n = std::get_if<Name>(&sid);
+    return n != nullptr && *n == name;
+  };
+  std::set<std::pair<Uid, bool>> battery_modes;
+  for (const auto& cm : sys.commitment_array) {
+    const bool has_gen = !std::holds_alternative<Uid>(cm.generator)
+        || std::get<Uid>(cm.generator) != unknown_uid;
+    const int ntargets = static_cast<int>(has_gen)
+        + static_cast<int>(cm.demand.has_value())
+        + static_cast<int>(cm.battery.has_value());
+    if (ntargets != 1) {
+      result.errors.push_back(std::format(
+          "Commitment uid={} '{}': set exactly one of generator, demand or "
+          "battery (got {})",
+          cm.uid,
+          cm.name,
+          ntargets));
+      continue;
+    }
+    if (cm.mode && !cm.battery) {
+      result.errors.push_back(
+          std::format("Commitment uid={} '{}': mode is only valid with "
+                      "battery",
+                      cm.uid,
+                      cm.name));
+    }
+    if (cm.mode && *cm.mode != "charge" && *cm.mode != "discharge") {
+      result.errors.push_back(
+          std::format("Commitment uid={} '{}': mode '{}' must be 'charge' "
+                      "or 'discharge'",
+                      cm.uid,
+                      cm.name,
+                      *cm.mode));
+    }
+    if (cm.demand
+        && std::ranges::none_of(sys.demand_array,
+                                [&](const Demand& d)
+                                { return matches(*cm.demand, d.uid, d.name); })
+        && !synthetic_battery_member_exists(
+            *cm.demand, sys.battery_array, "_dem"))
+    {
+      result.errors.push_back(std::format(
+          "Commitment uid={} '{}': demand not found", cm.uid, cm.name));
+    }
+    if (cm.battery) {
+      const auto bat =
+          std::ranges::find_if(sys.battery_array,
+                               [&](const Battery& b)
+                               { return matches(*cm.battery, b.uid, b.name); });
+      if (bat == sys.battery_array.end()) {
+        result.errors.push_back(std::format(
+            "Commitment uid={} '{}': battery not found", cm.uid, cm.name));
+      } else if (!battery_modes.emplace(bat->uid, cm.is_charge_mode()).second) {
+        result.errors.push_back(
+            std::format("Commitment uid={} '{}': battery '{}' already has a {} "
+                        "commitment (one per mode)",
+                        cm.uid,
+                        cm.name,
+                        bat->name,
+                        cm.is_charge_mode() ? "charge" : "discharge"));
+      }
+    }
+    // Demand-side targets: the gated column is a load, not a generator.
+    if (cm.demand || cm.is_charge_mode()) {
+      const bool gen_only = cm.noload_fuel.value_or(0.0) != 0.0
+          || cm.uc_formulation.value_or("") == "power_based"
+          || !cm.startup_trajectory.empty() || !cm.shutdown_trajectory.empty();
+      if (gen_only) {
+        result.errors.push_back(std::format(
+            "Commitment uid={} '{}': noload_fuel, uc_formulation = "
+            "power_based and start-up / shut-down trajectories apply to "
+            "generator (or battery discharge) commitments only",
+            cm.uid,
+            cm.name));
+      }
     }
   }
 }
@@ -4110,6 +4858,90 @@ template<typename Element>
     }
   }
   return nullptr;
+}
+
+/// Security-constrained dispatch (`model_options.contingency_*` and
+/// `contingency_array`): option names and ranges, the monolithic-only
+/// method gate, and the contingency elements (branches exist, no
+/// generator contingencies yet, valid rating / penalty).  The
+/// contingency elements are checked even with `contingency_mode = off`
+/// (inert, but a typo should not wait for the first N-1 run).
+void check_contingencies(ValidationResult& result, const Planning& planning)
+{
+  const auto& sys = planning.system;
+  const auto cfg = ContingencyConfig::from(planning.options.model_options);
+  if (!cfg) {
+    result.errors.push_back(std::format("model_options: {}", cfg.error()));
+  }
+  const bool on = cfg && cfg->mode != ContingencyMode::off;
+  if (on) {
+    const auto method =
+        planning.options.method.value_or(MethodType::monolithic);
+    if (method != MethodType::monolithic) {
+      result.errors.emplace_back(
+          "contingency_mode is supported on method = 'monolithic' only "
+          "(the SDDP / cascade row pool is Phase 1 of "
+          "docs/analysis/security_constrained_dispatch.md); set "
+          "contingency_mode = 'off' or method = 'monolithic'");
+    }
+    if (planning.options.model_options.use_single_bus.value_or(false)) {
+      result.warnings.emplace_back(
+          "contingency_mode is set but use_single_bus = true: no network, "
+          "the contingency check is skipped");
+    }
+    for (const auto& line : sys.line_array) {
+      if (line.expcap.has_value() || line.expmod.has_value()) {
+        result.errors.push_back(std::format(
+            "Line '{}': expansion candidates are not supported with "
+            "contingency_mode (N-1 in expansion is Phase 3); remove "
+            "expcap / expmod or set contingency_mode = 'off'",
+            line.name));
+      }
+    }
+  }
+  std::set<Uid> uids;
+  for (const auto& c : sys.contingency_array) {
+    if (!uids.insert(c.uid).second) {
+      result.errors.push_back(
+          std::format("Contingency '{}': duplicate uid {}", c.name, c.uid));
+    }
+    if (!c.generators.empty()) {
+      result.errors.push_back(std::format(
+          "Contingency '{}': generator contingencies ('generators') are "
+          "not implemented yet (Phase 1); list branches in 'lines' only",
+          c.name));
+    }
+    if (c.lines.empty()) {
+      result.errors.push_back(std::format(
+          "Contingency '{}': 'lines' is empty (give the branches that "
+          "trip together)",
+          c.name));
+    }
+    for (const auto& sid : c.lines) {
+      if (find_by_sid(sys.line_array, sid) == nullptr) {
+        result.errors.push_back(
+            std::format("Contingency '{}': unknown line {}",
+                        c.name,
+                        std::holds_alternative<Uid>(sid)
+                            ? std::format("uid {}", std::get<Uid>(sid))
+                            : std::format("'{}'", std::get<Name>(sid))));
+      }
+    }
+    if (ContingencyRating r {};
+        c.rating.has_value() && !parse_rating(c.rating.value_or(""), r))
+    {
+      result.errors.push_back(std::format(
+          "Contingency '{}': rating must be normal, lte or ste (got '{}')",
+          c.name,
+          c.rating.value_or("")));
+    }
+    if (const double pen = c.penalty.value_or(0.0);
+        !std::isfinite(pen) || pen < 0.0)
+    {
+      result.errors.push_back(std::format(
+          "Contingency '{}': penalty must be finite and >= 0", c.name));
+    }
+  }
 }
 
 /// Water rights must not draw on a water source that is not in the
@@ -4560,6 +5392,353 @@ void check_uc_formulation(ValidationResult& result, const Planning& planning)
   }
 }
 
+/// `Generator.emission_captures[].rate/cost` given as a file schedule: the
+/// LP layer cannot read it (no InputContext there) and used to treat it
+/// as 0 (overstated emissions); reject it with the element named.
+void check_emission_captures(ValidationResult& result, const Planning& planning)
+{
+  const auto is_file = [](const OptTRealFieldSched& f)
+  { return f.has_value() && std::holds_alternative<FileSched>(*f); };
+  for (const auto& gen : planning.system.generator_array) {
+    for (const auto& cap : gen.emission_captures) {
+      for (const auto& [field, sched] :
+           {std::pair {"rate", &cap.rate}, std::pair {"cost", &cap.cost}})
+      {
+        if (is_file(*sched)) {
+          result.errors.push_back(std::format(
+              "Generator '{}': emission_captures[].{} as a file schedule "
+              "is not supported (use a scalar or a per-stage array)",
+              gen.name,
+              field));
+        }
+      }
+    }
+  }
+}
+
+/// `EmissionZone.cap_window` and
+/// `model_options.emission_slack_zone`.
+void check_emission_zones(ValidationResult& result, const Planning& planning)
+{
+  const auto& zones = planning.system.emission_zone_array;
+  for (const auto& z : zones) {
+    if (!z.cap_window.has_value()) {
+      continue;
+    }
+    if (const auto spec = parse_cap_window(*z.cap_window); !spec) {
+      result.errors.push_back(
+          std::format("EmissionZone '{}': {}", z.name, spec.error()));
+    }
+    if (z.allowance_pool.has_value()) {
+      result.errors.push_back(std::format(
+          "EmissionZone '{}': cap_window and allowance_pool are exclusive "
+          "(the pool's bank already carries the multi-stage budget)",
+          z.name));
+    }
+    if (!z.cap.has_value()) {
+      result.warnings.push_back(std::format(
+          "EmissionZone '{}': cap_window without cap only tracks the "
+          "cumulative emissions (no budget row)",
+          z.name));
+    }
+  }
+  const auto check_ref = [&](const ModelOptions& mo, std::string_view where)
+  {
+    const auto& ref = mo.emission_slack_zone;
+    if (!ref.has_value() || *ref == "none") {
+      return;
+    }
+    if (std::ranges::none_of(
+            zones, [&](const EmissionZone& z) { return z.name == *ref; }))
+    {
+      result.errors.push_back(
+          std::format("{}.emission_slack_zone: '{}' is not an EmissionZone "
+                      "name (or \"none\")",
+                      where,
+                      *ref));
+    }
+  };
+  const auto& opts = planning.options;
+  check_ref(opts.model_options, "model_options");
+  check_ref(opts.cascade_options.model_options,
+            "cascade_options.model_options");
+  for (const auto& [i, level] :
+       std::views::enumerate(opts.cascade_options.level_array))
+  {
+    if (level.model_options) {
+      check_ref(
+          *level.model_options,
+          std::format("cascade_options.level_array[{}].model_options", i));
+    }
+  }
+}
+
+/// Reserve markets: the offer-book content (index_reserve_market_book),
+/// its references into the system and the engine options.
+void check_reserve_markets(ValidationResult& result, const Planning& planning)
+{
+  const auto& sys = planning.system;
+  const auto& rmo = planning.options.reserve_market_options;
+
+  const auto one_of = [&](const OptName& value,
+                          std::string_view field,
+                          std::initializer_list<std::string_view> names)
+  {
+    if (value && !std::ranges::contains(names, std::string_view {*value})) {
+      std::string allowed;
+      for (const auto n : names) {
+        allowed += allowed.empty() ? std::string {n} : std::format(", {}", n);
+      }
+      result.errors.push_back(
+          std::format("reserve_market_options.{} = '{}' must be one of: {}",
+                      field,
+                      *value,
+                      allowed));
+    }
+  };
+  one_of(rmo.clearing_rule,
+         "clearing_rule",
+         {kClearingRuleHardPriority, kClearingRuleCapPenalty});
+  one_of(rmo.priority_rhs,
+         "priority_rhs",
+         {kPriorityRhsCommitted, kPriorityRhsConstant});
+  one_of(rmo.bid_cost, "bid_cost", {kBidCostScaled, kBidCostPrice});
+  one_of(rmo.offer_quantity_source,
+         "offer_quantity_source",
+         {"availability", "offer"});
+  one_of(rmo.raw_bands, "raw_bands", {"first", "error"});
+  one_of(rmo.raw_zero_price, "raw_zero_price", {"keep", "drop"});
+  one_of(rmo.raw_invalid_rows, "raw_invalid_rows", {"error", "discard"});
+  const auto non_negative = [&](const OptReal& v, std::string_view field)
+  {
+    if (v && (!std::isfinite(*v) || *v < 0.0)) {
+      result.errors.push_back(std::format(
+          "reserve_market_options.{} = {} must be finite and >= 0", field, *v));
+    }
+  };
+  non_negative(rmo.epsilon, "epsilon");
+  non_negative(rmo.settlement_nonbidder_cost, "settlement_nonbidder_cost");
+  non_negative(rmo.cap_margin, "cap_margin");
+  for (const auto& d : rmo.delta_array) {
+    if (!std::isfinite(d.delta) || d.delta < 0.0) {
+      result.errors.push_back(std::format(
+          "reserve_market_options.delta_array ({}, {}): delta {} must be "
+          "finite and >= 0",
+          d.service,
+          d.block,
+          confidential_value(d.delta)));
+    }
+  }
+  if (sys.reserve_market_array.empty()) {
+    return;
+  }
+  if (rmo.cap_penalty() && rmo.priority_rhs) {
+    result.warnings.emplace_back(
+        "reserve_market_options.priority_rhs does not apply under "
+        "clearing_rule 'cap_penalty' (no priority cut); ignored");
+  }
+  if (rmo.cap_penalty() && rmo.bid_cost) {
+    result.warnings.emplace_back(
+        "reserve_market_options.bid_cost does not apply under clearing_rule "
+        "'cap_penalty' (bidders cost their offer price); ignored");
+  }
+  if (rmo.run_settlement() && !sys.reserve_market_array.empty()
+      && planning.options.method.value_or(MethodType::monolithic)
+          != MethodType::monolithic)
+  {
+    result.warnings.emplace_back(
+        "reserve_market_options.settlement runs with the monolithic method "
+        "only; skipped (the SDDP / cascade passes report stage-1 awards)");
+  }
+
+  const auto generator_exists = [&](const SingleId& id)
+  {
+    return std::ranges::any_of(sys.generator_array,
+                               [&](const auto& g)
+                               {
+                                 const auto* u = std::get_if<Uid>(&id);
+                                 return u != nullptr
+                                     ? g.uid == *u
+                                     : g.name == std::get<Name>(id);
+                               })
+        || synthetic_battery_gen_exists(id, sys.battery_array);
+  };
+  const auto find_zone = [&](const SingleId& id) -> const ReserveZone*
+  {
+    for (const auto& z : sys.reserve_zone_array) {
+      const auto* u = std::get_if<Uid>(&id);
+      if (u != nullptr ? z.uid == *u : z.name == std::get<Name>(id)) {
+        return &z;
+      }
+    }
+    return nullptr;
+  };
+
+  // Auction days of the horizon (day = floor(clock hour / 24)) of the
+  // blocks of every stage, as ReserveMarketLP partitions them.
+  const auto horizon_days = [&](double start_hour)
+  {
+    const auto& blocks = planning.simulation.block_array;
+    std::vector<double> t0(blocks.size() + 1, 0.0);
+    for (std::size_t b = 0; b < blocks.size(); ++b) {
+      t0[b + 1] = t0[b] + blocks[b].duration;
+    }
+    std::set<int> days;
+    for (const auto& stage : planning.simulation.stage_array) {
+      const auto first =
+          std::min<std::size_t>(stage.first_block, blocks.size());
+      const auto last = stage.count_block == std::dynamic_extent
+          ? blocks.size()
+          : std::min<std::size_t>(first + stage.count_block, blocks.size());
+      for (auto b = first; b < last; ++b) {
+        days.insert(reserve_market_day(start_hour + t0[b]));
+      }
+    }
+    return days;
+  };
+  const bool time_scope = rmo.use_offer_time_scope();
+  for (const auto& market : sys.reserve_market_array) {
+    const auto res =
+        index_reserve_market_book(market, time_scope, rmo.use_offer_quantity());
+    result.errors.insert(
+        result.errors.end(), res.errors.begin(), res.errors.end());
+    if (!res.book.scope_days.empty()
+        && !planning.simulation.block_array.empty())
+    {
+      const auto errs = check_reserve_market_scope(
+          res.book, horizon_days(market.start_hour.value_or(0.0)));
+      result.errors.insert(result.errors.end(), errs.begin(), errs.end());
+    }
+    result.warnings.insert(
+        result.warnings.end(), res.warnings.begin(), res.warnings.end());
+    for (const auto& svc : res.book.services) {
+      const auto* zone = find_zone(svc.reserve_zone);
+      if (zone == nullptr) {
+        result.errors.push_back(
+            std::format("ReserveMarket '{}': service '{}' references a "
+                        "non-existent ReserveZone ({})",
+                        market.name,
+                        svc.name,
+                        format_single_id(svc.reserve_zone)));
+        continue;
+      }
+      if (svc.up ? !zone->urreq_planes.empty() : !zone->drreq_planes.empty()) {
+        result.errors.push_back(std::format(
+            "ReserveMarket '{}': service '{}' needs a fixed requirement; "
+            "ReserveZone '{}' uses a plane-based (dynamic) requirement",
+            market.name,
+            svc.name,
+            zone->name));
+      }
+    }
+    for (const auto& cfg : res.book.configs) {
+      if (!generator_exists(cfg.generator)) {
+        result.errors.push_back(
+            std::format("ReserveMarket '{}': configuration '{}' references a "
+                        "non-existent Generator ({})",
+                        market.name,
+                        cfg.name,
+                        format_single_id(cfg.generator)));
+      }
+      if (cfg.reserve_provision
+          && !std::ranges::any_of(sys.reserve_provision_array,
+                                  [&](const auto& rp)
+                                  {
+                                    const auto& id = *cfg.reserve_provision;
+                                    const auto* u = std::get_if<Uid>(&id);
+                                    return u != nullptr
+                                        ? rp.uid == *u
+                                        : rp.name == std::get<Name>(id);
+                                  }))
+      {
+        result.errors.push_back(
+            std::format("ReserveMarket '{}': configuration '{}' references a "
+                        "non-existent ReserveProvision ({})",
+                        market.name,
+                        cfg.name,
+                        format_single_id(*cfg.reserve_provision)));
+      }
+    }
+  }
+}
+
+/// `lp_matrix_options.water_dual_clamp` / `kvl_row_clamp`: the
+/// symmetric clamp `k` of a post-equilibration row factor
+/// `c = clamp(x, 1/k, k)`.  `k < 1` violates `std::clamp`'s `lo <= hi`
+/// precondition and `k = 0` scales the row by inf.
+void check_lp_matrix_options(ValidationResult& result, const Planning& planning)
+{
+  const auto& lm = planning.options.lp_matrix_options;
+  const auto check = [&](std::string_view field, const OptReal& v)
+  {
+    if (v && !is_finite_at_least(*v, 1.0)) {
+      result.errors.push_back(
+          std::format("lp_matrix_options.{} ({}) must be finite and >= 1 (the "
+                      "row factor is clamped to [1/k, k])",
+                      field,
+                      *v));
+    }
+  };
+  check("water_dual_clamp", lm.water_dual_clamp);
+  check("kvl_row_clamp", lm.kvl_row_clamp);
+}
+
+/// Bus voltage band `vmin_pu` / `vmax_pu` (LinDistFlow squares them into
+/// the bounds of w = |V|^2, which inverts a negative limit).
+void check_bus_voltage_band(ValidationResult& result, const System& sys)
+{
+  for (const auto& bus : sys.bus_array) {
+    const auto& lo = bus.vmin_pu;
+    const auto& hi = bus.vmax_pu;
+    if (lo && !is_finite_at_least(*lo, 0.0)) {
+      result.errors.push_back(
+          std::format("Bus '{}' (uid {}): vmin_pu ({}) must be finite and >= 0",
+                      bus.name,
+                      bus.uid,
+                      *lo));
+    }
+    if (hi && !is_finite_positive(*hi)) {
+      result.errors.push_back(
+          std::format("Bus '{}' (uid {}): vmax_pu ({}) must be finite and > 0",
+                      bus.name,
+                      bus.uid,
+                      *hi));
+    }
+    if (lo && hi && *lo > *hi) {
+      result.errors.push_back(
+          std::format("Bus '{}' (uid {}): vmin_pu ({}) > vmax_pu ({})",
+                      bus.name,
+                      bus.uid,
+                      *lo,
+                      *hi));
+    }
+  }
+}
+
+/// A HydrogenDemand without a node is a free-standing offtake: a positive
+/// `price` rewards every MWh, so it needs a finite bound (`lmax` or
+/// `max_energy`), else the LP is unbounded.
+void check_hydrogen_demand_bounds(ValidationResult& result, const System& sys)
+{
+  for (const auto& hd : sys.hydrogen_demand_array) {
+    if (hd.hydrogen_node || !hd.price || !field_has_positive(*hd.price)
+        || hd.max_energy)
+    {
+      continue;
+    }
+    const auto lmax = try_scalar_value(hd.lmax);
+    const bool bounded = hd.lmax.has_value()
+        && (!lmax || (std::isfinite(*lmax) && *lmax < DblMax));
+    if (!bounded) {
+      result.errors.push_back(std::format(
+          "HydrogenDemand '{}' (uid {}): price > 0 without a hydrogen_node "
+          "needs a finite lmax (or max_energy): the LP would be unbounded",
+          hd.name,
+          hd.uid));
+    }
+  }
+}
+
 }  // namespace
 
 [[nodiscard]] ValidationResult validate_planning(Planning& planning)
@@ -4571,8 +5750,12 @@ void check_uc_formulation(ValidationResult& result, const Planning& planning)
   check_model_options(result, planning);
   check_element_mode_names(result, planning.system);
   check_line_dlr(result, planning);
-  check_gas_elements(result, planning.system);
+  check_gcost_scenario_shape(result, planning);
+  check_gas_elements(result, planning.system, planning.options.gas_options);
   check_gas_linepack_horizon(result, planning);
+  check_lp_matrix_options(result, planning);
+  check_bus_voltage_band(result, planning.system);
+  check_hydrogen_demand_bounds(result, planning.system);
   if (planning.options.sddp_options.aperture_drop_fcuts.has_value()) {
     result.warnings.emplace_back(
         "sddp_options.aperture_drop_fcuts is deprecated and ignored (no "
@@ -4587,18 +5770,37 @@ void check_uc_formulation(ValidationResult& result, const Planning& planning)
   check_prev_stage_link(result, planning);
   check_periodic_storage(result, planning);
   check_storage_cycle_flags(result, planning);
+  check_storage_cycle_close(result, planning);
   check_offline_provisions(result, planning);
   check_storage_activation(result, planning);
   check_battery_exclusive_modes(result, planning);
+  check_battery_flow_mode(result, planning);
+  check_commitment_targets(result, planning);
   check_water_right_sources(result, planning);
   check_coupler_activation(result, planning);
   check_fail_segments(result, planning);
   check_piecewise_feasibility(result, planning);
+  check_seepage_structure(result, planning);
   check_aperture_references(result, planning);
   check_completeness(result, planning);
   check_scenario_probabilities(result, planning);
   check_model_sanity(result, planning);
   check_uc_formulation(result, planning);
+  check_emission_captures(result, planning);
+  check_emission_zones(result, planning);
+  check_reserve_markets(result, planning);
+  check_contingencies(result, planning);
+
+  // Opt-in simulation size limits (options.resource_limits; unset =
+  // unlimited).
+  if (auto err =
+          check_simulation_limits(planning.options.resource_limits,
+                                  planning.simulation.scenario_array.size(),
+                                  planning.simulation.stage_array.size(),
+                                  planning.simulation.block_array.size()))
+  {
+    result.errors.push_back(std::move(*err));
+  }
 
   // Daily commitment grid (`commitment_breaks`): hours of the day in
   // [0, 24), strictly increasing, at least one.
@@ -4792,12 +5994,9 @@ void check_uc_formulation(ValidationResult& result, const Planning& planning)
           continue;
         }
         double cycle = 0.0;
-        const auto first = static_cast<std::size_t>(stg.first_block);
-        for (std::size_t b = first;
-             b < first + static_cast<std::size_t>(stg.count_block)
-             && b < sim.block_array.size();
-             ++b)
-        {
+        const auto [first, last] =
+            stage_block_range(stg, sim.block_array.size());
+        for (std::size_t b = first; b < last; ++b) {
           cycle += sim.block_array[b].duration;
         }
         if (stg.period_hours) {

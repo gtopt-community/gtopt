@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from gtopt_shared.testing.roundtrip import gtopt_binary, solve_cost
 from psse2gtopt.gtopt_writer import build_planning
 from psse2gtopt.raw_parser import parse_raw
 
@@ -82,3 +83,29 @@ def test_real_case_solves(
     load = pd.read_csv(out_dir / "Demand" / "load_sol_s0_p0.csv")
     served = load[load.columns[-1]].sum()
     assert served == pytest.approx(expected_served, abs=1.0)
+
+
+@pytest.mark.parametrize(
+    ("fixture_name", "total_load_mw"),
+    [("ieee14.raw", 259.0), ("ieee39.raw", 6254.23)],
+)
+@pytest.mark.integration
+def test_real_case_objective_by_hand(
+    data_dir: Path, tmp_path: Path, fixture_name: str, total_load_mw: float
+) -> None:
+    """Objective = 10 $/MWh x total load x 1 h.
+
+    PSS/E RAW carries no costs, so every unit gets the converter's
+    uniform 10 $/MWh; the case has no line resistance (no losses) and
+    enough capacity, so any feasible dispatch costs 10 x the load of the
+    single one-hour block.
+    """
+    gtopt = gtopt_binary()
+    if gtopt is None:
+        pytest.skip("gtopt binary not found (set GTOPT_BIN)")
+    planning = _planning_for(data_dir / fixture_name)
+    assert {g["gcost"] for g in planning["system"]["generator_array"]} == {10.0}
+    case_json = tmp_path / "case.json"
+    case_json.write_text(json.dumps(planning), encoding="utf-8")
+    cost = solve_cost(gtopt, case_json, tmp_path / "out")
+    assert cost == pytest.approx(10.0 * total_load_mw, rel=1e-6)

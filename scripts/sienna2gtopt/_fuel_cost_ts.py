@@ -46,6 +46,7 @@ from sienna2gtopt._common import (
     make_bus_array,
     make_demand_array,
     make_planning_options,
+    make_simulation,
 )
 from sienna2gtopt._reader import SiennaCase
 
@@ -136,11 +137,7 @@ def build_fuel_cost_ts(
         }
     ]
 
-    simulation = {
-        "block_array": [{"uid": i + 1, "duration": 1.0} for i in range(n_blocks)],
-        "stage_array": [{"uid": 1, "first_block": 0, "count_block": n_blocks}],
-        "scenario_array": [{"uid": 0, "probability_factor": 1.0}],
-    }
+    simulation = make_simulation(n_blocks)
     system: dict[str, Any] = {
         "name": "SiennaC5ReFuelCostTs",
         "bus_array": bus_array,

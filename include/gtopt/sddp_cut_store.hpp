@@ -56,6 +56,49 @@ struct CutLoadResult
   /// back to the algebraically-original (pre-shift) physical
   /// objective.  Empty when no offsets were applied.
   StrongIndexVector<SceneIndex, double> alpha_offsets_per_scene {};
+  /// Cuts with at least one coefficient whose state key
+  /// `(class, var, uid)` did not resolve in the target LP.
+  int cuts_with_missing_keys {};
+  /// Unresolved coefficients dropped from cuts that were kept
+  /// (`CutMissingKeyMode::drop`).
+  int coeffs_dropped {};
+  /// Cuts left out because a key did not resolve
+  /// (`CutMissingKeyMode::skip_cut`).
+  int cuts_skipped {};
+  /// First distinct unresolved keys, `"class:var:uid"` (at most
+  /// `max_reported_missing_keys`).
+  std::vector<std::string> missing_keys {};
+  static constexpr std::size_t max_reported_missing_keys = 5;
+
+  // ── Transfer accounting (see `format_cut_transfer_report`) ──
+  int rows_read {};  ///< Unique cut rows read from the file(s)
+  int cuts_phase_lost {};  ///< Rows on a phase uid this LP lacks
+  int cuts_scene_lost {};  ///< Rows on a scene uid this LP lacks
+  int cuts_transformed {};  ///< Installed cuts with a by-name / mapped coeff
+  int coeffs_total {};  ///< Non-zero coefficients read
+  int coeffs_identity {};  ///< Resolved by uid (same element)
+  int coeffs_by_name {};  ///< Resolved by element name (renumbered)
+  int coeffs_mapped {};  ///< Resolved through the state map (Mᵀb)
+  int coeffs_unmapped {};  ///< Not resolved
+  int alpha_remapped {};  ///< Multicut α re-routed by scene uid
+  /// Coefficients whose uid resolves to an element of another name
+  /// (a reused uid), and the first of them.
+  int key_mismatches {};
+  std::vector<std::string> mismatch_keys {};
+  std::vector<PhaseUid> lost_phase_uids {};
+  int legacy_files {};  ///< Files without a fingerprint
+  bool fingerprinted {false};  ///< At least one file had a fingerprint
+
+  /// Cut rows read but not installed.
+  [[nodiscard]] constexpr auto cuts_lost() const noexcept -> int
+  {
+    return cuts_skipped + cuts_phase_lost + cuts_scene_lost;
+  }
+  /// `cuts_lost() / rows_read` (0 when nothing was read).
+  [[nodiscard]] constexpr auto lost_fraction() const noexcept -> double
+  {
+    return rows_read > 0 ? static_cast<double>(cuts_lost()) / rows_read : 0.0;
+  }
 };
 
 /// Unique identifier of a Benders cut across save / load / dedup

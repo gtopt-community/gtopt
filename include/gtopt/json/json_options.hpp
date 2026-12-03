@@ -15,9 +15,12 @@
 #include <gtopt/json/json_enum_option.hpp>
 #include <gtopt/json/json_field_sched.hpp>
 #include <gtopt/json/json_gas_options.hpp>
+#include <gtopt/json/json_integrity_options.hpp>
 #include <gtopt/json/json_lp_matrix_options.hpp>
 #include <gtopt/json/json_model_options.hpp>
 #include <gtopt/json/json_monolithic_options.hpp>
+#include <gtopt/json/json_reserve_market_options.hpp>
+#include <gtopt/json/json_resource_limits.hpp>
 #include <gtopt/json/json_sanity_options.hpp>
 #include <gtopt/json/json_sddp_options.hpp>
 #include <gtopt/json/json_solver_options.hpp>
@@ -31,6 +34,7 @@ using gtopt::BuildMode;
 using gtopt::CompressionCodec;
 using gtopt::ConstraintMode;
 using gtopt::DataFormat;
+using gtopt::IntegrityOptions;
 using gtopt::LpMatrixOptions;
 using gtopt::MethodType;
 using gtopt::PlanningOptions;
@@ -78,7 +82,10 @@ struct PlanningOptionsConstructor
       SolverOptions solver_options,
       LpMatrixOptions lp_matrix_options,
       GasOptions gas_options,
+      ReserveMarketOptions reserve_market_options,
       SanityOptions sanity_options,
+      ResourceLimits resource_limits,
+      IntegrityOptions integrity_options,
       gtopt::Array<VariableScale> variable_scales,
       OptName constraint_mode_str,
       OptName write_out_str) const
@@ -141,10 +148,13 @@ struct PlanningOptionsConstructor
     opts.monolithic_options = std::move(monolithic_options);
     opts.sddp_options = std::move(sddp_options);
     opts.cascade_options = std::move(cascade_options);
-    opts.solver_options = solver_options;
+    opts.solver_options = std::move(solver_options);
     opts.lp_matrix_options = std::move(lp_matrix_options);
     opts.gas_options = gas_options;
+    opts.reserve_market_options = std::move(reserve_market_options);
     opts.sanity_options = sanity_options;
+    opts.resource_limits = resource_limits;
+    opts.integrity_options = integrity_options;
     opts.variable_scales = std::move(variable_scales);
     if (constraint_mode_str) {
       opts.constraint_mode = gtopt::require_enum<ConstraintMode>(
@@ -168,45 +178,48 @@ struct json_data_contract<PlanningOptions>
   // `use_kirchhoff`, `use_single_bus`, `kirchhoff_threshold`,
   // `scale_objective`, `scale_theta`) were removed from the contract
   // 2026-05-17 per §11.  Place them inside `options.model_options.*`.
-  using type =
-      json_member_list<json_string_null<"input_directory", OptName>,
-                       json_string_null<"input_format", OptName>,
-                       json_number_null<"annual_discount_rate", OptReal>,
+  using type = json_member_list<
+      json_string_null<"input_directory", OptName>,
+      json_string_null<"input_format", OptName>,
+      json_number_null<"annual_discount_rate", OptReal>,
 
-                       json_string_null<"output_directory", OptName>,
-                       json_string_null<"output_format", OptName>,
-                       json_string_null<"output_compression", OptName>,
-                       json_number_null<"output_round_decimals", OptInt>,
-                       json_bool_null<"output_usage_metrics", OptBool>,
-                       json_bool_null<"use_uid_fname", OptBool>,
+      json_string_null<"output_directory", OptName>,
+      json_string_null<"output_format", OptName>,
+      json_string_null<"output_compression", OptName>,
+      json_number_null<"output_round_decimals", OptInt>,
+      json_bool_null<"output_usage_metrics", OptBool>,
+      json_bool_null<"use_uid_fname", OptBool>,
 
-                       json_string_null<"method", OptName>,
-                       json_string_null<"build_mode", OptName>,
-                       json_string_null<"log_directory", OptName>,
-                       json_bool_null<"lp_debug", OptBool>,
-                       json_bool_null<"lp_error", OptBool>,
-                       json_string_null<"lp_compression", OptName>,
-                       json_bool_null<"lp_only", OptBool>,
-                       json_bool_null<"lp_fingerprint", OptBool>,
-                       json_string_null<"lp_scales", OptName>,
-                       json_number_null<"lp_debug_scene_min", OptInt>,
-                       json_number_null<"lp_debug_scene_max", OptInt>,
-                       json_number_null<"lp_debug_phase_min", OptInt>,
-                       json_number_null<"lp_debug_phase_max", OptInt>,
+      json_string_null<"method", OptName>,
+      json_string_null<"build_mode", OptName>,
+      json_string_null<"log_directory", OptName>,
+      json_bool_null<"lp_debug", OptBool>,
+      json_bool_null<"lp_error", OptBool>,
+      json_string_null<"lp_compression", OptName>,
+      json_bool_null<"lp_only", OptBool>,
+      json_bool_null<"lp_fingerprint", OptBool>,
+      json_string_null<"lp_scales", OptName>,
+      json_number_null<"lp_debug_scene_min", OptInt>,
+      json_number_null<"lp_debug_scene_max", OptInt>,
+      json_number_null<"lp_debug_phase_min", OptInt>,
+      json_number_null<"lp_debug_phase_max", OptInt>,
 
-                       json_class_null<"model_options", ModelOptions>,
-                       json_class_null<"monolithic_options", MonolithicOptions>,
-                       json_class_null<"sddp_options", SddpOptions>,
-                       json_class_null<"cascade_options", CascadeOptions>,
-                       json_class_null<"solver_options", SolverOptions>,
-                       json_class_null<"lp_matrix_options", LpMatrixOptions>,
-                       json_class_null<"gas_options", GasOptions>,
-                       json_class_null<"sanity_options", SanityOptions>,
-                       json_array_null<"variable_scales",
-                                       gtopt::Array<VariableScale>,
-                                       VariableScale>,
-                       json_string_null<"constraint_mode", OptName>,
-                       json_string_null<"write_out", OptName>>;
+      json_class_null<"model_options", ModelOptions>,
+      json_class_null<"monolithic_options", MonolithicOptions>,
+      json_class_null<"sddp_options", SddpOptions>,
+      json_class_null<"cascade_options", CascadeOptions>,
+      json_class_null<"solver_options", SolverOptions>,
+      json_class_null<"lp_matrix_options", LpMatrixOptions>,
+      json_class_null<"gas_options", GasOptions>,
+      json_class_null<"reserve_market_options", ReserveMarketOptions>,
+      json_class_null<"sanity_options", SanityOptions>,
+      json_class_null<"resource_limits", ResourceLimits>,
+      json_class_null<"integrity_options", IntegrityOptions>,
+      json_array_null<"variable_scales",
+                      gtopt::Array<VariableScale>,
+                      VariableScale>,
+      json_string_null<"constraint_mode", OptName>,
+      json_string_null<"write_out", OptName>>;
 
   static auto to_json_data(PlanningOptions const& opt)
   {
@@ -243,7 +256,10 @@ struct json_data_contract<PlanningOptions>
         opt.solver_options,
         opt.lp_matrix_options,
         opt.gas_options,
+        opt.reserve_market_options,
         opt.sanity_options,
+        opt.resource_limits,
+        opt.integrity_options,
         opt.variable_scales,
         detail::enum_to_opt_name(opt.constraint_mode),
         opt.write_out.has_value()

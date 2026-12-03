@@ -1213,8 +1213,8 @@ BlockEnergyMin min_block_energy_bounds(bool strict)
       .lowb = std::numeric_limits<double>::infinity(),
   };
   for ([[maybe_unused]] const auto& [buid, col] : ecols) {
-    out.sol = std::min(out.sol, bat_lp.to_physical(sol[col]));
-    out.lowb = std::min(out.lowb, bat_lp.to_physical(low[col]));
+    out.sol = std::min(out.sol, sol[col]);
+    out.lowb = std::min(out.lowb, low[col]);
   }
   return out;
 }

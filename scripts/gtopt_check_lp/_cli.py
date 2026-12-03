@@ -5,12 +5,33 @@ from __future__ import annotations
 
 import argparse
 
+from gtopt_shared.parallel import workers_arg
+
 from gtopt_config import get_version
 
 from ._ai import _AI_DEFAULT_PROVIDER, _AI_PROVIDERS
 from ._neos import _NEOS_DEFAULT_URL
+from ._timeout import (
+    DEFAULT_SOLVER_TIMEOUT,
+    EXIT_SOLVER_TIMEOUT,
+    MAX_SOLVER_TIMEOUT,
+    parse_timeout_arg,
+)
 
 __version__ = get_version()
+
+
+def _non_negative_int(value: str) -> int:
+    """``argparse`` type: an integer >= 0."""
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"invalid value {value!r}: expected an integer >= 0"
+        ) from None
+    if number < 0:
+        raise argparse.ArgumentTypeError(f"invalid value {number}: must be >= 0")
+    return number
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -36,10 +57,17 @@ def _build_parser() -> argparse.ArgumentParser:
             "  email        E-mail for NEOS submissions (default: empty)\n"
             "  solver       Solver strategy: all, auto, cplex, highs, coinor,\n"
             "               neos (default: all)\n"
-            "  timeout      Max seconds to wait for any solver (default: 5)\n"
+            "  timeout      Max seconds each solver may run (default: 7200)\n"
             "  neos_url     NEOS XML-RPC endpoint\n"
             "               (default: https://neos-server.org:3333)\n\n"
-            "CLI flags override config-file values for the current run."
+            "CLI flags override config-file values for the current run.\n\n"
+            "Exit codes\n"
+            "----------\n"
+            "  0  analysis done (always 0 with --quiet)\n"
+            "  1  fatal error (LP file missing, static analysis failed)\n"
+            "  2  invalid command line\n"
+            f"  {EXIT_SOLVER_TIMEOUT}  a solver stopped by timeout (--timeout); its\n"
+            "     conflict/IIS is missing -- re-run with a larger --timeout"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
@@ -62,11 +90,25 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "lp_file",
         metavar="LP_FILE",
-        nargs="?",
+        nargs="*",
         default=None,
         help=(
-            "Path to the LP file.  Omit when using --last to auto-detect "
-            "the newest error*.lp file in the current directory."
+            "Path to the LP file (several files are checked one by one, or "
+            "in parallel with --workers).  Omit when using --last to "
+            "auto-detect the newest error*.lp file in the current directory."
+        ),
+    )
+    parser.add_argument(
+        "--workers",
+        type=workers_arg,
+        default=None,
+        metavar="N",
+        help=(
+            "check several LP_FILEs on N worker processes (each report is "
+            "printed whole, in argument order; exit code as for the serial "
+            "run; solver --threads 0 becomes cores/N per file); 1 = one "
+            "after the other.  Default: auto = $GTOPT_CHECK_WORKERS, else "
+            "every core gtopt would use.  No effect with one file"
         ),
     )
     parser.add_argument(
@@ -130,8 +172,10 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=["default", "primal", "dual", "barrier"],
         help=(
             "LP algorithm to request when running COIN-OR (CLP/CBC) or CPLEX.\n"
-            "When omitted, 'barrier' is used for COIN-OR and CPLEX.  Passed\n"
-            "automatically by the gtopt binary to match its own solver settings."
+            "When omitted, 'barrier' is used for COIN-OR and CPLEX (CPLEX also\n"
+            "uses it for a MIP root relaxation: mip strategy startalgorithm).\n"
+            "Passed automatically by the gtopt binary to match its own solver\n"
+            "settings."
         ),
     )
     parser.add_argument(
@@ -185,12 +229,16 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--timeout",
-        type=int,
+        type=parse_timeout_arg,
         default=None,
         metavar="SECONDS",
         help=(
-            "Maximum time in seconds to wait for a solver result.\n"
-            "Overrides the 'timeout' value in the config file (default: 5)."
+            "Maximum time in seconds each solver may run (>= 1; values above\n"
+            f"{MAX_SOLVER_TIMEOUT} s = 7 days are clamped with a warning).\n"
+            "Overrides the 'timeout' value in the config file "
+            f"(default: {DEFAULT_SOLVER_TIMEOUT}).\n"
+            "A solver that hits it is reported as 'stopped by timeout' and\n"
+            f"the exit code is {EXIT_SOLVER_TIMEOUT} (0 with --quiet)."
         ),
     )
     parser.add_argument(
@@ -204,6 +252,30 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help="Disable ANSI color codes in terminal output.",
+    )
+    parser.add_argument(
+        "--threads",
+        type=_non_negative_int,
+        default=0,
+        metavar="N",
+        help=(
+            "Solver threads for the IIS / conflict run (default: 0 = solver\n"
+            "automatic, all cores, so the CPLEX barrier runs in parallel).\n"
+            "CPLEX: 'set threads N'; highspy: option threads (when N > 0).\n"
+            "Not applied to the HiGHS binary, CLP/CBC or NEOS."
+        ),
+    )
+    parser.add_argument(
+        "--no-presolve",
+        action="store_true",
+        default=False,
+        help=(
+            "Disable presolve in the solvers before the IIS / conflict run\n"
+            "(CPLEX 'set preprocessing presolve n', HiGHS presolve=off,\n"
+            "CLP/CBC 'presolve off').  Default: presolve ON -- CPLEX detects\n"
+            "the infeasibility fast and the conflict refiner still reports\n"
+            "rows of the original model."
+        ),
     )
     parser.add_argument(
         "--full",

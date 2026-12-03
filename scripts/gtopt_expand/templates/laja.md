@@ -44,7 +44,9 @@ volume zones with different allocation factors for three rights categories
 (irrigation, electric, mixed).  Rights are a **piecewise-linear function**
 of reservoir volume:
 
-$$R(V) = R_{\text{base}} + \sum_{i=1}^{N} f_i \cdot \min(V_i,\; W_i)$$
+```math
+R(V) = R_{\text{base}} + \sum_{i=1}^{N} f_i \cdot \min(V_i,\; W_i)
+```
 
 where $R_{\text{base}}$ is the base right at dead volume, $f_i$ is the
 allocation factor for zone $i$, $V_i$ is the volume in zone $i$, and
@@ -58,6 +60,14 @@ current reservoir volume via the `bound_rule`.
 
 - [Irrigation Agreements — Modeling Guide](../../../docs/irrigation-agreements.md) —
   Architecture overview, LP formulation, and PLP comparison
+- [Irrigation Sources and Analysis](../../../docs/irrigation/README.md) —
+  Laja agreement texts (public acts) and official URLs
+- [Laja Agreement Research](../../../docs/irrigation/analysis/laja_agreement_research.md) —
+  Historical and legal context
+- [Right Junctions Analysis](../../../docs/irrigation/analysis/right_junctions_analysis.md) —
+  Flow partition and district allocation details
+- [Seepage and Colchones Analysis](../../../docs/irrigation/analysis/seepage_and_colchones_analysis.md) —
+  Volume zone model and filtration curves
 
 ### Key Design Difference: PLP vs gtopt
 
@@ -323,11 +333,13 @@ $$c_3 = (570 + 0 + 68 + 212) - 0.25 \times 1900 = 850 - 475 = 375$$
 
 The full piecewise-linear irrigation rights function:
 
-$$R_{\text{irr}}(V) = \begin{cases}
+```math
+R_{\text{irr}}(V) = \begin{cases}
 570 & 0 \leq V < 1200 \\
 90 + 0.40\,V & 1200 \leq V < 1900 \\
 375 + 0.25\,V & V \geq 1900
-\end{cases}$$
+\end{cases}
+```
 
 capped at $R_{\max} = 5000$ hm3/year.
 
@@ -673,7 +685,7 @@ the StorageLP energy balance pattern:
 
 $$E_{\text{fin}} = E_{\text{ini}} - f_{\text{cr}} \cdot \frac{\sum_{b} \text{dur}(b) \cdot q(b)}{E_{\text{scale}}}$$
 
-where $f_{\text{cr}} = 0.0036\;\text{hm}^3/(\text{m}^3/\text{s} \cdot \text{h})$
+where $`f_{\text{cr}} = 0.0036\;\text{hm}^3/(\text{m}^3/\text{s} \cdot \text{h})`$
 is the flow-to-volume conversion rate.
 
 At `reset_month=december` (season start), the VolumeRight is re-provisioned from the

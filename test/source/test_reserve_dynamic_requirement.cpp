@@ -1998,3 +1998,32 @@ TEST_CASE("Review: offline reserve with an unbounded ceiling is rejected")
   CHECK_THROWS_WITH(PlanningLP(parse_planning_json(c.str())),
                     doctest::Contains("finite ceiling"));
 }
+
+TEST_CASE("Review: a member repeated in one contingency accumulates")
+// NOLINT
+{
+  // `big` listed twice in one candidate with coefficient 0.5 each:
+  // C ≥ 0.5·p + 0.5·p = p.  The row coefficient used to be ASSIGNED, so
+  // only the last 0.5·p survived and the requirement halved (40, not 80).
+  RdrCase c;
+  c.demands = R"({"uid": 1, "name": "d1", "bus": 1, "capacity": 100})";
+  c.generators = R"(
+      {"uid": 1, "name": "big", "bus": 1, "gcost": 0, "pmin": 80,
+       "pmax": 80, "capacity": 80},
+      {"uid": 2, "name": "res", "bus": 1, "gcost": 10, "capacity": 500})";
+  c.reserve_provisions =
+      R"({"uid": 1, "name": "rp_res", "generator": "res",
+          "reserve_zones": [1], "urmax": 500, "urcost": 1,
+          "ur_provision_factor": 1})";
+  c.reserve_zones =
+      R"({"uid": 1, "name": "cpf", "urcost": 5000,
+          "urreq_planes": [{"contingency_coef": 1}],
+          "urcontingencies": [
+            {"name": "twice", "generators": ["big", "big"],
+             "generator_coefs": [0.5, 0.5]}]})";
+  const RdrSolved s(c);
+  CHECK(s.col(s.zone("cpf").lookup_urcontingency_col(
+            s.scenario(), s.stage(), s.buid(0)))
+        == doctest::Approx(80.0));
+  CHECK(s.ureq("cpf") == doctest::Approx(80.0));
+}

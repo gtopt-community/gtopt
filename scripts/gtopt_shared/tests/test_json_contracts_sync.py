@@ -43,6 +43,8 @@ TEMPLATE_EXCLUDED_ARRAYS = frozenset(
     {
         # Nested variable_array / constraint_array blocks — JSON only.
         "user_model_array",
+        # Offer book: nested service / offer / ... tables — JSON only.
+        "reserve_market_array",
     }
 )
 
@@ -252,6 +254,7 @@ _KIND_TYPES = {
         "integer | array | filename",
         "integer or string (uid or name)",
         "integer or string",
+        "string | array",
         "JSON array",
         "JSON object",
     },
@@ -352,6 +355,9 @@ _PARTITIONS = (
     ("GAS_OPTION_KEYS", "GasOptions", frozenset()),
     ("SANITY_OPTION_KEYS", "SanityOptions", frozenset()),
     ("CASCADE_OPTION_KEYS", "CascadeOptions", frozenset()),
+    ("RESOURCE_LIMIT_OPTION_KEYS", "ResourceLimits", frozenset()),
+    ("INTEGRITY_OPTION_KEYS", "IntegrityOptions", frozenset()),
+    ("RESERVE_MARKET_OPTION_KEYS", "ReserveMarketOptions", frozenset()),
 )
 
 
@@ -412,7 +418,10 @@ _OPTION_SECTIONS = {
     "solver_options": "solver_",
     "monolithic_options": "monolithic_",
     "sanity_options": "sanity_",
+    "integrity_options": "integrity_",
+    "reserve_market_options": "reserve_market_",
     "cascade_options": "cascade_",
+    "resource_limits": "resource_limits_",
 }
 
 #: Contract option fields with no options-sheet row on purpose.
@@ -479,6 +488,9 @@ def test_every_partition_key_routes_to_its_contract(
         "SOLVER_OPTION_KEYS": "solver_",
         "SANITY_OPTION_KEYS": "sanity_",
         "CASCADE_OPTION_KEYS": "cascade_",
+        "RESOURCE_LIMIT_OPTION_KEYS": "resource_limits_",
+        "INTEGRITY_OPTION_KEYS": "integrity_",
+        "RESERVE_MARKET_OPTION_KEYS": "reserve_market_",
     }.get(name, "")
     keys = set(getattr(options_meta, name)) - waived
     keys -= set(options_meta.INTENTIONAL_OPTION_KEY_OVERLAPS)

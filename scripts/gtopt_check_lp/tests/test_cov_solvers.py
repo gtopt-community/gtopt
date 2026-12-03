@@ -245,12 +245,13 @@ class TestHighsPython:
     def test_timeout(self, lp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         gate = threading.Event()
         _install_highspy(monkeypatch, block=gate)
+        monkeypatch.setattr(sv, "_HIGHSPY_CANCEL_GRACE", 0.01)
         try:
             ok, out = sv.run_local_highs_python(lp, timeout=0)
         finally:
             gate.set()
         assert not ok
-        assert "timed out after 0s" in out
+        assert out == sv.timeout_message("HiGHS (highspy)", 0)
 
 
 # ---------------------------------------------------------------------------
@@ -347,7 +348,11 @@ def test_run_local_cplex_success_and_errors(
         raise subprocess.TimeoutExpired("cplex", 3)
 
     monkeypatch.setattr(sv.subprocess, "run", _timeout)
-    assert sv.run_local_cplex(lp, timeout=3) == (False, "CPLEX timed out after 3s.")
+    assert sv.run_local_cplex(lp, timeout=3) == (
+        False,
+        "CPLEX stopped by timeout after 3 s (--timeout); no conflict/IIS "
+        "obtained. Re-run with a larger --timeout.",
+    )
 
     def _oserror(*_a: Any, **_k: Any) -> Any:
         raise OSError("exec format error")
@@ -417,10 +422,13 @@ def _stub_runners(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(sv, "run_local_coinor", _mk("coinor", False))
 
     class _Neos:
-        def __init__(self, url: str, timeout: int) -> None:
+        def __init__(
+            self, url: str, timeout: int, request_timeout: int | None = None
+        ) -> None:
             called.append(f"neos:{url}:{timeout}")
+            called.append(f"neos-request:{request_timeout}")
 
-        def submit_and_wait(self, *_a: Any) -> tuple[bool, str]:
+        def submit_and_wait(self, *_a: Any, **_k: Any) -> tuple[bool, str]:
             return True, "neos-out"
 
     monkeypatch.setattr(sv, "NeosClient", _Neos)
@@ -460,6 +468,7 @@ def test_dispatch_with_highs_binary_and_neos(
     assert "HiGHS (binary)" in out
     assert "NEOS (CPLEX)" in out
     assert any(c.startswith("neos:") and c.endswith(":120") for c in called)
+    assert "neos-request:120" in called
 
 
 def test_dispatch_auto_nothing_available(
@@ -500,7 +509,7 @@ def test_run_local_coinor_cbc_timeout(
     monkeypatch.setattr(sv.subprocess, "run", _timeout)
     ok, out = sv.run_local_coinor(lp, timeout=4)
     assert ok
-    assert out == "--- CBC ---\nCBC timed out after 4s."
+    assert out == "--- CBC ---\n" + sv.timeout_message("CBC", 4)
 
 
 def test_run_local_coinor_reports_findings(

@@ -398,7 +398,7 @@ constraint dist_anclaje_{{ fr_name }} "{{ fr_name }}: physical offtake = deliver
 {% set _hoya = namespace(t="") %}
 {% for ref in hoya_flow_refs | default([]) %}{% set _hoya.t = _hoya.t ~ " + " ~ S("flow('" ~ ref ~ "').flow") %}{% endfor %}
 constraint maule_armerillo_105 "IQA105: qa105 <= qarmr (Armerillo = hoya + Invernada + Maule{{ ' - qmne - qmoe' if descuenta_elec_armerillo | default(false) }})":
-  {{ S("flow_right('maule_resolucion_105').flow") }} <= {{ S(anchor_gen_ref_invernada) }}{% if seepage_ref_invernada is defined %} + {{ S("seepage('" ~ seepage_ref_invernada ~ "').flow") }}{% endif %} + {{ S(anchor_gen_ref_maule) }}{{ _hoya.t }}{% if descuenta_elec_armerillo | default(false) %} - {{ S("flow_right('maule_gasto_normal_elec').flow") }} - {{ S("flow_right('maule_gasto_ordinario_elec').flow") }}{% endif %};
+  {{ S("flow_right('maule_resolucion_105').flow") }}{{ savings_armerillo_lhs | default('') }} <= {{ S(anchor_gen_ref_invernada) }}{% if seepage_ref_invernada is defined %} + {{ S("seepage('" ~ seepage_ref_invernada ~ "').flow") }}{% endif %} + {{ S(anchor_gen_ref_maule) }}{{ _hoya.t }}{% if descuenta_elec_armerillo | default(false) %} - {{ S("flow_right('maule_gasto_normal_elec').flow") }} - {{ S("flow_right('maule_gasto_ordinario_elec').flow") }}{% endif %}{{ savings_armerillo_rhs | default('') }};
 {% endif %}
 constraint maule_riego_cargado "IQDRAH: Maule irrigation qmnr + qmor <= qdrah":
   {{ S("flow_right('maule_gasto_normal_riego').flow") }} + {{ S("flow_right('maule_gasto_ordinario_riego').flow") }} <= {{ S("flow_right('maule_deficit_riego').flow") }};
@@ -438,3 +438,4 @@ param vol_acum_riego_temp[month] = [{{ (vol_acum_riego_temp | default([0,0,0,0,0
 # =============================================================================
 # End of Maule Agreement
 # =============================================================================
+{% if maule_savings is defined and maule_savings %}{% include 'maule_savings.tampl' %}{% endif %}

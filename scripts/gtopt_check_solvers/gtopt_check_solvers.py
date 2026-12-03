@@ -41,8 +41,9 @@ from gtopt_shared.gtopt_binary import find_gtopt_binary
 
 from ._solver_tests import (
     BUILTIN_TESTS,
+    SolverListing,
     SolverTestReport,
-    list_available_solvers,
+    probe_available_solvers,
     run_solver_tests,
 )
 
@@ -179,6 +180,26 @@ def _print_solver_list(solvers: list[str], gtopt_bin: str) -> None:
     con.print()
 
 
+def _print_problems(problems: list[str]) -> None:
+    """Print why solvers are missing (gtopt's load errors / probe log)."""
+    if not problems:
+        return
+    con = console()
+    con.print("  Why solvers may be missing (reported by gtopt):")
+    for line in problems:
+        con.print(f"    {line}", style="dim", markup=False, highlight=False)
+    con.print()
+
+
+def _relist(gtopt_bin: str, first: SolverListing) -> SolverListing:
+    """List the solvers once more, keeping the first run's problems."""
+    second = probe_available_solvers(gtopt_bin)
+    for line in first.problems:
+        if line not in second.problems:
+            second.problems.append(f"(first listing) {line}")
+    return second
+
+
 def _print_test_result(result, verbose: bool) -> None:
     """Print a single test result line."""
     con = console()
@@ -311,15 +332,23 @@ def main(argv: list[str] | None = None) -> int:
         gtopt_bin = found
 
     # Discover available solvers
-    available = list_available_solvers(gtopt_bin)
+    listing = probe_available_solvers(gtopt_bin)
+    available = listing.solvers
 
     if args.list_solvers:
         print_section("gtopt_check_solvers — available solvers")
         _print_solver_list(available, gtopt_bin)
+        _print_problems(listing.problems)
         return 0
 
     # Resolve which solvers to test
     if args.solvers:
+        if any(s not in available for s in args.solvers):
+            # gtopt drops a solver whose validation probe failed; on a
+            # loaded host that can be transient: list once more
+            # before reporting it, and then say why it is missing.
+            listing = _relist(gtopt_bin, listing)
+            available = listing.solvers
         solvers_to_test: list[str] = []
         for s in args.solvers:
             if s not in available:
@@ -327,6 +356,7 @@ def main(argv: list[str] | None = None) -> int:
                     f"[warn]Warning:[/warn] solver '{s}' not available "
                     f"(available: {', '.join(available) or 'none'})"
                 )
+                _print_problems(listing.reasons_for(s))
             else:
                 solvers_to_test.append(s)
     else:

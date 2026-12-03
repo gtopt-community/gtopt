@@ -13,12 +13,15 @@
 #include <fstream>
 #include <limits>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
 #include <arrow/api.h>
 #include <gtopt/aperture_data_cache.hpp>
 #include <gtopt/array_index_traits.hpp>
+#include <gtopt/arrow_input_guards.hpp>
+#include <gtopt/run_manifest.hpp>
 #include <gtopt/utils.hpp>
 #include <spdlog/spdlog.h>
 
@@ -74,11 +77,20 @@ auto load_one_file(const FileInfo& info) -> std::optional<FileResult>
   // parquet_read_table expects a stem (no .parquet extension)
   auto stem_path = info.path;
   stem_path.replace_extension();
-  auto table_result = parquet_read_table(stem_path);
+  auto table_result =
+      parquet_read_table(stem_path, manifest_role::aperture_table);
   if (!table_result.has_value()) {
     spdlog::warn("ApertureDataCache: failed to read {}: {}",
                  info.path.string(),
                  table_result.error());
+    return std::nullopt;
+  }
+  // INT64 / UINT32 / UINT64 columns (pandas default) become int32 here,
+  // range-checked, so the readers below only handle int32.
+  try {
+    table_result = narrow_wide_int_columns(*table_result, info.path.string());
+  } catch (const std::runtime_error& e) {
+    spdlog::warn("ApertureDataCache: {}", e.what());
     return std::nullopt;
   }
   // Long-layout aperture files (`[stage, block, uid, value]`, the format
@@ -103,7 +115,9 @@ auto load_one_file(const FileInfo& info) -> std::optional<FileResult>
         && ls_stage->type()->id() == arrow::Type::INT32
         && ls_block->type()->id() == arrow::Type::INT32
         && ls_uid->type()->id() == arrow::Type::INT32
-        && ls_value->type()->id() == arrow::Type::DOUBLE;
+        && ls_value->type()->id() == arrow::Type::DOUBLE
+        && ls_stage->num_chunks() == 1 && ls_block->num_chunks() == 1
+        && ls_uid->num_chunks() == 1 && ls_value->num_chunks() == 1;
     if (direct_ok) {
       const auto n_rows = lt->num_rows();
       auto stage_a =
@@ -138,9 +152,33 @@ auto load_one_file(const FileInfo& info) -> std::optional<FileResult>
 
   // Wide-layout (or non-standard long) files: use as-is, or pivot the rare
   // non-Int32/Double long file to the wide shape the loop below expects.
-  const ArrowTable table = is_long_layout(*table_result)
+  ArrowTable table = is_long_layout(*table_result)
       ? pivot_long_to_wide(*table_result)
       : *table_result;
+
+  // Input files are external: never trust the chunking or the column
+  // types.  A multi-row-group Parquet file yields several chunks per
+  // column (chunk(0) is shorter than num_rows), and a `uid:N` column may be
+  // int / float32 / string.  Collapse the chunks and convert every column
+  // through the type-checked casts; anything else is rejected.
+  if (auto combined = table->CombineChunks(); combined.ok()) {
+    table = *combined;
+  } else {
+    spdlog::warn("ApertureDataCache: {}: cannot combine chunks: {}",
+                 info.path.string(),
+                 combined.status().ToString());
+    return std::nullopt;
+  }
+
+  const auto num_rows = table->num_rows();
+  const auto single_chunk =
+      [num_rows](const ArrowChunkedArray& col) -> std::shared_ptr<arrow::Array>
+  {
+    if (!col || col->num_chunks() != 1 || col->chunk(0)->length() != num_rows) {
+      return nullptr;
+    }
+    return col->chunk(0);
+  };
 
   auto stage_col = table->GetColumnByName("stage");
   auto block_col = table->GetColumnByName("block");
@@ -149,12 +187,28 @@ auto load_one_file(const FileInfo& info) -> std::optional<FileResult>
                  info.path.string());
     return std::nullopt;
   }
+  if (num_rows == 0) {
+    return FileResult {
+        .key =
+            {
+                .class_name = info.class_name,
+                .element_name = info.element_name,
+            },
+        .data = {},
+    };
+  }
 
-  const auto num_rows = table->num_rows();
-  auto stage_arr =
-      std::static_pointer_cast<arrow::Int32Array>(stage_col->chunk(0));
-  auto block_arr =
-      std::static_pointer_cast<arrow::Int32Array>(block_col->chunk(0));
+  auto stage_arr = cast_to_int32_array(single_chunk(stage_col));
+  auto block_arr = cast_to_int32_array(single_chunk(block_col));
+  if (!stage_arr || !block_arr) {
+    spdlog::warn(
+        "ApertureDataCache: {}: stage/block columns must be integer "
+        "(got {} / {})",
+        info.path.string(),
+        stage_col->type()->ToString(),
+        block_col->type()->ToString());
+    return std::nullopt;
+  }
 
   // Count uid: columns to reserve capacity
   int uid_col_count = 0;
@@ -186,18 +240,30 @@ auto load_one_file(const FileInfo& info) -> std::optional<FileResult>
     }
     const ScenarioUid scen_uid = make_uid<Scenario>(raw_uid);
 
-    auto val_col = table->column(c);
-    auto val_arr =
-        std::static_pointer_cast<arrow::DoubleArray>(val_col->chunk(0));
+    const auto val_chunk = single_chunk(table->column(c));
+    auto val_arr = cast_to_double_array(val_chunk);
+    std::shared_ptr<arrow::Int32Array> ival_arr;
+    if (!val_arr) {
+      ival_arr = cast_to_int32_array(val_chunk);
+    }
+    if (!val_arr && !ival_arr) {
+      spdlog::warn("ApertureDataCache: {}: column '{}' has non-numeric type {}",
+                   info.path.string(),
+                   col_name,
+                   table->column(c)->type()->ToString());
+      return std::nullopt;
+    }
 
     for (int64_t row = 0; row < num_rows; ++row) {
+      const double value = val_arr ? val_arr->Value(row)
+                                   : static_cast<double>(ival_arr->Value(row));
       data.try_emplace(
           ApertureDataCache::InnerKey {
               .scenario_uid = scen_uid,
               .stage_uid = make_uid<Stage>(stage_arr->Value(row)),
               .block_uid = make_uid<Block>(block_arr->Value(row)),
           },
-          val_arr->Value(row));
+          value);
     }
   }
 
@@ -304,6 +370,7 @@ ApertureDataCache::ApertureDataCache(const std::filesystem::path& aperture_dir)
     auto [it, inserted] = m_elements_.try_emplace(key, std::move(data));
     if (!inserted) {
       // Multiple files for the same element: merge
+      // cppcheck-suppress accessMoved ; try_emplace: no move on a hit
       for (const auto& [k, v] : data) {
         it->second.try_emplace(k, v);
       }

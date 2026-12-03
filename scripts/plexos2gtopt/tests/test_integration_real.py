@@ -220,22 +220,23 @@ def test_real_bundle_unresolved_uc_refs_all_resolved() -> None:
     The fail-hard contract still applies — any reference NOT covered by
     one of these four leniency layers WILL raise.  This test pins the
     success behaviour on the CEN PCP weekly bundle and spot-checks the
-    canonical ``CSF_MinUnits`` constraint emits with the expected
-    renewable-shifted RHS.
+    canonical ``CSF_MinUnits`` constraint (Reserve Units terms, RHS 3).
     """
     with locate_bundle(REAL_BUNDLE) as bundle:
         case = extract_case(bundle)
     assert len(case.user_constraints) > 0
-    # Spot-check ``CSF_MinUnits``: always-on renewables (each
-    # ``coeff = 1``) get absorbed into the RHS rather than appearing
-    # as LHS commitment terms.  The original PLEXOS ``RHS = 3`` shifts
-    # DOWNWARD by the number of absorbed gens.  The exact count
-    # depends on which gens lack a CommitmentSpec (a moving target as
-    # converter fixes land — e.g. the 2026-05-31 CFdata/MRU/MRD ramp-
-    # misuse fix dropped 2 more renewables from the Commitment set,
-    # shifting RHS from -8 to -10).  Robust test: assert RHS is
-    # NEGATIVE (absorption happened) and a sample of known always-on
-    # renewables truly absent from the LHS.
+    # Spot-check ``CSF_MinUnits``.  Its members carry the PLEXOS
+    # ``Reserve Units Coefficient`` (units PROVIDING reserve), not
+    # ``Units Generating``.  Since 849338b934 (2026-11-22) that kind maps
+    # to a ``reserve_units_<gen>`` DecisionVariable (``_reserve_units_ref``)
+    # instead of ``commitment.status``, so the always-on renewable
+    # absorption (``rhs_val -= coeff``, which still applies to
+    # ``Units Generating`` terms) no longer touches this row.  A wind / solar
+    # plant with no usable reserve provision has Reserve Units identically 0
+    # (it never provides reserve), so its term is dropped with NO RHS shift
+    # and the RHS stays at the PLEXOS original 3.  The old expectation
+    # (RHS < 0 after absorbing ~11 renewables as units generating) counted
+    # them as reserve-providing units, which PLEXOS does not.
     csf = next(
         (c for c in case.user_constraints if c.name == "CSF_MinUnits"),
         None,
@@ -249,10 +250,12 @@ def test_real_bundle_unresolved_uc_refs_all_resolved() -> None:
             f"CSF_MinUnits RHS not parsable; tail: ...{csf.expression[-80:]}"
         )
         rhs_val = float(m.group(1))
-        assert rhs_val < 0, (
-            f"CSF_MinUnits RHS should be NEGATIVE after always-on renewable "
-            f"absorption (PLEXOS original = 3, absorbed shifts down); got {rhs_val}"
+        assert rhs_val == pytest.approx(3.0), (
+            f"CSF_MinUnits RHS should stay the PLEXOS original 3 (Reserve "
+            f"Units of non-providing renewables are 0, no RHS shift); "
+            f"got {rhs_val}"
         )
+        assert "reserve_units_" in csf.expression
         for renewable in (
             "ATACAMA_SOLAR_2_FV",
             "CABO_LEONES_2_EO",
@@ -261,8 +264,8 @@ def test_real_bundle_unresolved_uc_refs_all_resolved() -> None:
             "TCHAMMA_EO",
         ):
             assert f"uc_{renewable}" not in csf.expression, (
-                f"always-on renewable {renewable} must be absorbed into "
-                f"RHS, not appear as a LHS term"
+                f"always-on renewable {renewable} has no commitment; it "
+                f"must not appear as a uc_ term"
             )
 
 

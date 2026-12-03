@@ -47,7 +47,14 @@ struct FutureCostConstructor
                                       OptName missing_cut_var_mode_str,
                                       OptName valuation_str,
                                       OptBool use_user_alpha,
-                                      OptUid user_alpha_uid) const
+                                      OptUid user_alpha_uid,
+                                      OptName cut_splice,
+                                      OptReal cut_scale,
+                                      OptName cut_phase_map,
+                                      OptName cut_state_map,
+                                      OptReal cut_source_discount_rate,
+                                      OptReal cut_pv_offset_hours,
+                                      OptName cut_missing_state) const
   {
     FutureCost fc {
         .uid = uid,
@@ -61,6 +68,13 @@ struct FutureCostConstructor
         .iteration_limit = iteration_limit,
         .use_user_alpha = use_user_alpha,
         .user_alpha_uid = user_alpha_uid,
+        .cut_splice = std::move(cut_splice),
+        .cut_scale = cut_scale,
+        .cut_phase_map = std::move(cut_phase_map),
+        .cut_state_map = std::move(cut_state_map),
+        .cut_source_discount_rate = cut_source_discount_rate,
+        .cut_pv_offset_hours = cut_pv_offset_hours,
+        .cut_missing_state = std::move(cut_missing_state),
     };
     if (sharing_str) {
       fc.sharing =
@@ -101,7 +115,14 @@ struct json_data_contract<FutureCost>
                        json_string_null<"missing_cut_var_mode", OptName>,
                        json_string_null<"valuation", OptName>,
                        json_bool_null<"use_user_alpha", OptBool>,
-                       json_number_null<"user_alpha_uid", OptUid>>;
+                       json_number_null<"user_alpha_uid", OptUid>,
+                       json_string_null<"cut_splice", OptName>,
+                       json_number_null<"cut_scale", OptReal>,
+                       json_string_null<"cut_phase_map", OptName>,
+                       json_string_null<"cut_state_map", OptName>,
+                       json_number_null<"cut_source_discount_rate", OptReal>,
+                       json_number_null<"cut_pv_offset_hours", OptReal>,
+                       json_string_null<"cut_missing_state", OptName>>;
 
   static auto to_json_data(FutureCost const& fc)
   {
@@ -119,7 +140,14 @@ struct json_data_contract<FutureCost>
                            detail::enum_to_opt_name(fc.missing_cut_var_mode),
                            detail::enum_to_opt_name(fc.valuation),
                            fc.use_user_alpha,
-                           fc.user_alpha_uid);
+                           fc.user_alpha_uid,
+                           fc.cut_splice,
+                           fc.cut_scale,
+                           fc.cut_phase_map,
+                           fc.cut_state_map,
+                           fc.cut_source_discount_rate,
+                           fc.cut_pv_offset_hours,
+                           fc.cut_missing_state);
   }
 };
 

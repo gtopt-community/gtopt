@@ -133,6 +133,61 @@ TEST_CASE("apply_cli_options - SDDP recovery flags")  // NOLINT
           == RecoveryMode::full);
   }
 
+  SUBCASE("--hot-start without --recover enables cut-only recovery")
+  {
+    const auto p = apply(MainOptions {.sddp_hot_start = true});
+    CHECK(p.options.sddp_options.cut_recovery_mode == HotStartMode::replace);
+    CHECK(p.options.sddp_options.recovery_mode == RecoveryMode::cuts);
+  }
+
+  SUBCASE("--hot-start keeps a JSON / --set cut_recovery_mode")
+  {
+    Planning base;
+    base.options.sddp_options.cut_recovery_mode = HotStartMode::keep;
+    base.options.sddp_options.cuts_input_file = "base/cuts/sddp_cuts.parquet";
+    const auto p = apply(MainOptions {.sddp_hot_start = true}, base);
+    CHECK(p.options.sddp_options.cut_recovery_mode == HotStartMode::keep);
+    CHECK(p.options.sddp_options.recovery_mode == RecoveryMode::cuts);
+    CHECK(p.options.sddp_options.cuts_input_file.value_or("")
+          == "base/cuts/sddp_cuts.parquet");
+  }
+
+  SUBCASE("--hot-start --recover=false keeps the old no-load behaviour")
+  {
+    const auto p =
+        apply(MainOptions {.sddp_hot_start = true, .recover = false});
+    CHECK(p.options.sddp_options.cut_recovery_mode == HotStartMode::replace);
+    CHECK(p.options.sddp_options.recovery_mode == RecoveryMode::none);
+  }
+
+  SUBCASE("--hot-start with --recover keeps the JSON recovery_mode")
+  {
+    Planning base;
+    base.options.sddp_options.recovery_mode = RecoveryMode::full;
+    const auto p =
+        apply(MainOptions {.sddp_hot_start = true, .recover = true}, base);
+    CHECK(p.options.sddp_options.recovery_mode == RecoveryMode::full);
+  }
+
+  SUBCASE("JSON cut_recovery_mode alone still loads nothing (warned)")
+  {
+    Planning base;
+    base.options.sddp_options.cut_recovery_mode = HotStartMode::keep;
+    base.options.sddp_options.recovery_mode = RecoveryMode::full;
+    const auto p = apply(MainOptions {}, base);
+    CHECK(p.options.sddp_options.cut_recovery_mode == HotStartMode::keep);
+    CHECK(p.options.sddp_options.recovery_mode == RecoveryMode::none);
+  }
+
+  SUBCASE("--hot-start=false turns a JSON hot start off")
+  {
+    Planning base;
+    base.options.sddp_options.cut_recovery_mode = HotStartMode::append;
+    const auto p = apply(MainOptions {.sddp_hot_start = false}, base);
+    CHECK(p.options.sddp_options.cut_recovery_mode == HotStartMode::none);
+    CHECK(p.options.sddp_options.recovery_mode == RecoveryMode::none);
+  }
+
   SUBCASE("--fcut-log and --sddp-aperture-chunk-size / min iterations")
   {
     const auto p = apply(MainOptions {
@@ -239,12 +294,12 @@ TEST_CASE("apply_cli_options - MIP-start flags")  // NOLINT
 
 TEST_CASE("apply_cli_options - memory and pool limits")  // NOLINT
 {
-  SUBCASE("--memory-saving compress implies memory_emphasis")
+  SUBCASE("--memory-saving compress does not set memory_emphasis")
   {
     const auto p = apply(MainOptions {.memory_saving = "compress"});
     CHECK(p.options.sddp_options.low_memory_mode.value_or(LowMemoryMode::off)
           == LowMemoryMode::compress);
-    CHECK(p.options.solver_options.memory_emphasis.value_or(false) == true);
+    CHECK_FALSE(p.options.solver_options.memory_emphasis.has_value());
   }
 
   SUBCASE("--memory-saving off does not set memory_emphasis")
@@ -256,12 +311,15 @@ TEST_CASE("apply_cli_options - memory and pool limits")  // NOLINT
     CHECK_FALSE(p.options.solver_options.memory_emphasis.has_value());
   }
 
-  SUBCASE("explicit JSON memory_emphasis wins")
+  SUBCASE("explicit JSON memory_emphasis is kept as is")
   {
     Planning base;
-    base.options.solver_options.memory_emphasis = false;
+    base.options.solver_options.memory_emphasis = true;
     const auto p = apply(MainOptions {.memory_saving = "compress"}, base);
-    CHECK(p.options.solver_options.memory_emphasis.value_or(true) == false);
+    CHECK(p.options.solver_options.memory_emphasis.value_or(false) == true);
+    base.options.solver_options.memory_emphasis = false;
+    const auto q = apply(MainOptions {.memory_saving = "compress"}, base);
+    CHECK(q.options.solver_options.memory_emphasis.value_or(true) == false);
   }
 
   SUBCASE("invalid --memory-saving throws")

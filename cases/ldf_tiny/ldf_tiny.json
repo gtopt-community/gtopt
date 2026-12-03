@@ -409,7 +409,8 @@
     "bus_b": "src",
     "voltage": 12.47,
     "resistance": 0.018857254,
-    "reactance": 0.075429016
+    "reactance": 0.075429016,
+    "loss_envelope": 6.479602
    },
    {
     "uid": 2,
@@ -452,7 +453,8 @@
     "voltage": 12.47,
     "resistance": 1e-07,
     "reactance": 0.0,
-    "type": "switch"
+    "type": "switch",
+    "loss_envelope": 6.479602
    },
    {
     "uid": 6,

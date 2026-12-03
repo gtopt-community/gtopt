@@ -19,14 +19,14 @@ using gtopt::LpValidationOptions;
 
 struct LpValidationOptionsConstructor
 {
-  [[nodiscard]] LpValidationOptions operator()(
-      OptBool enable,
-      OptReal coeff_warn_max,
-      OptReal coeff_warn_min,
-      OptReal bound_warn_max,
-      OptReal rhs_warn_max,
-      OptReal obj_warn_max,
-      OptInt max_warnings_per_kind) const
+  [[nodiscard]] LpValidationOptions operator()(OptBool enable,
+                                               OptReal coeff_warn_max,
+                                               OptReal coeff_warn_min,
+                                               OptReal bound_warn_max,
+                                               OptReal rhs_warn_max,
+                                               OptReal obj_warn_max,
+                                               OptInt max_warnings_per_kind,
+                                               OptBool non_finite_fatal) const
   {
     LpValidationOptions opts;
     opts.enable = enable;
@@ -36,6 +36,7 @@ struct LpValidationOptionsConstructor
     opts.rhs_warn_max = rhs_warn_max;
     opts.obj_warn_max = obj_warn_max;
     opts.max_warnings_per_kind = max_warnings_per_kind;
+    opts.non_finite_fatal = non_finite_fatal;
     return opts;
   }
 };
@@ -52,7 +53,8 @@ struct json_data_contract<LpValidationOptions>
                        json_number_null<"bound_warn_max", OptReal>,
                        json_number_null<"rhs_warn_max", OptReal>,
                        json_number_null<"obj_warn_max", OptReal>,
-                       json_number_null<"max_warnings_per_kind", OptInt>>;
+                       json_number_null<"max_warnings_per_kind", OptInt>,
+                       json_bool_null<"non_finite_fatal", OptBool>>;
 
   static auto to_json_data(LpValidationOptions const& opt)
   {
@@ -62,7 +64,8 @@ struct json_data_contract<LpValidationOptions>
                            opt.bound_warn_max,
                            opt.rhs_warn_max,
                            opt.obj_warn_max,
-                           opt.max_warnings_per_kind);
+                           opt.max_warnings_per_kind,
+                           opt.non_finite_fatal);
   }
 };
 

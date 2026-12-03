@@ -21,7 +21,7 @@ Tests must write only under ``$TMPDIR`` / ``tmp_path``.  Several tools
 keep per-user state under the home directory and some resolve it at
 *import* time (``plexos2gtopt.PLEXOS_RUN_REGISTRY``,
 ``gtopt_config.DEFAULT_CONFIG_PATH``, the ``cen2gtopt`` cache roots,
-``nrel118_to_gtopt`` data cache, ...).  pytest imports this conftest
+``nrel2gtopt`` data cache, ...).  pytest imports this conftest
 before any test module, so pointing ``HOME`` and ``XDG_*`` at a
 throw-away per-process directory here makes every such constant, every
 runtime ``Path.home()`` / ``expanduser`` lookup and every subprocess a
@@ -53,6 +53,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from gtopt_shared.testing.built_gtopt import install_built_gtopt
 
 for _var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_var, "1")
@@ -99,7 +100,9 @@ def _guarded_roots(home: Path) -> list[Path]:
 
 def _snapshot(home: Path) -> dict[str, tuple[int, int]]:
     """Map every guarded file to ``(mtime_ns, size)`` (dirs to ``(0, 0)``)."""
-    skip = home / ".cache" / "gtopt" / "runs"
+    # runs/: run history; src/: install.sh's source clone, refreshed by a
+    # concurrent install on another host sharing this home (not a test).
+    skip = {home / ".cache" / "gtopt" / d for d in ("runs", "src")}
     snap: dict[str, tuple[int, int]] = {}
     for root in _guarded_roots(home):
         if root.is_file():
@@ -107,7 +110,7 @@ def _snapshot(home: Path) -> dict[str, tuple[int, int]]:
             snap[str(root)] = (st.st_mtime_ns, st.st_size)
             continue
         for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = [d for d in dirnames if Path(dirpath, d) != skip]
+            dirnames[:] = [d for d in dirnames if Path(dirpath, d) not in skip]
             snap[dirpath] = (0, 0)
             for name in filenames:
                 path = os.path.join(dirpath, name)
@@ -120,6 +123,11 @@ def _snapshot(home: Path) -> dict[str, tuple[int, int]]:
 
 
 _REAL_HOME, _FAKE_HOME = _install_fake_home()
+
+# Solver tests run the gtopt compiled from this checkout (GTOPT_BIN or the
+# in-tree build), never an installed ~/.local/bin/gtopt: see
+# gtopt_shared/testing/built_gtopt.py.
+install_built_gtopt()
 _GUARD_STASH = pytest.StashKey[dict[str, tuple[int, int]]]()
 
 
@@ -148,9 +156,11 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         return
     reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     lines = [
-        f"HOME sandbox guard: tests modified the real home {_REAL_HOME} "
-        f"(tests must write only under $TMPDIR / tmp_path; "
-        f"set {_GUARD_ENV}=0 to skip):",
+        (
+            f"HOME sandbox guard: tests modified the real home {_REAL_HOME} "
+            f"(tests must write only under $TMPDIR / tmp_path; "
+            f"set {_GUARD_ENV}=0 to skip):"
+        ),
         *(f"  {p}" for p in changed[:50]),
     ]
     if reporter is not None:

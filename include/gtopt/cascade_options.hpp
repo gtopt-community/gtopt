@@ -28,10 +28,50 @@ struct CascadeTransition
   ///   - N > 0:       inherit but forget after N training iterations,
   ///                  then re-solve with only self-generated cuts
   OptInt inherit_optimality_cuts {};
+  /// What to do with an inherited cut whose state key does not resolve
+  /// in this level's LP (a renumbered, aggregated or dropped element):
+  /// `"skip_cut"` (default) drops the whole cut, which keeps the
+  /// inherited set a valid relaxation; `"drop"` (the behaviour before
+  /// 2026-11) drops only the coefficient and keeps the cut — it is then
+  /// evaluated at a zero state and can over-tighten; `"error"` fails the
+  /// level.  See `CutMissingKeyMode`.
+  OptName inherit_cuts_missing_key {};
+  /// How an inherited cut's state key is matched in this level:
+  /// `"uid_or_name"` (default) by uid, then by the element name recorded
+  /// in the cut file (a renumbered element keeps its cuts); `"uid"` by
+  /// uid only (the behaviour before 2026-11).  See `CutKeyMatchMode`.
+  OptName inherit_cuts_key_match {};
+  /// A key whose uid resolves but names a DIFFERENT element than the
+  /// cut was written on (a reused uid): `"error"` (default) fails the
+  /// level, `"warn"` re-resolves it by name.  See `CutKeyMismatchMode`.
+  OptName inherit_cuts_key_mismatch {};
+  /// CSV state map of this transition (relative paths resolve against
+  /// the input directory): rows
+  /// `from_class,from_var,from_uid,to_class,to_var,to_uid,coeff` meaning
+  /// `x_prev[from] = Σ coeff · x_this[to]` (a `*` var maps every var).
+  /// An inherited cut `α ≥ a + bᵀx_prev` is installed as
+  /// `α ≥ a + (Mᵀb)ᵀx_this`.  `gtopt-net reduce` writes one
+  /// (`state_map.csv`) for its aggregated corridors.
+  OptName inherit_cuts_state_map_file {};
+  /// Fraction of the inherited cuts that may be lost (unresolved keys,
+  /// unknown phases or scenes) before the load logs at ERROR level
+  /// (default 0.10).
+  OptReal inherit_cuts_max_loss {};
+  /// Relative tolerance of the inherited-bound check: after the level's
+  /// first iteration, an inherited lower bound above the upper bound by
+  /// more than this (relative to |UB|) is reported as an ERROR naming the
+  /// transition (default 1e-4; negative disables the check).
+  OptReal inherit_cuts_lb_tol {};
 
   void merge(const CascadeTransition& opts)
   {
     merge_opt(inherit_optimality_cuts, opts.inherit_optimality_cuts);
+    merge_opt(inherit_cuts_missing_key, opts.inherit_cuts_missing_key);
+    merge_opt(inherit_cuts_key_match, opts.inherit_cuts_key_match);
+    merge_opt(inherit_cuts_key_mismatch, opts.inherit_cuts_key_mismatch);
+    merge_opt(inherit_cuts_state_map_file, opts.inherit_cuts_state_map_file);
+    merge_opt(inherit_cuts_max_loss, opts.inherit_cuts_max_loss);
+    merge_opt(inherit_cuts_lb_tol, opts.inherit_cuts_lb_tol);
   }
 };
 
@@ -103,6 +143,18 @@ struct CascadeLevelMethod
   /// basis-capable (vertex) mode, i.e. all modes except
   /// ``reduced_cost``.
   OptBool aperture_seed_basis {};
+  /// Handling of proven-infeasible apertures for this level (nullopt =
+  /// inherit base ``SDDPOptions::aperture_infeasibility``):
+  /// ``"drop"`` or ``"feasibility_cut"`` (alias ``"fcut"``).
+  OptName aperture_infeasibility {};
+  /// Share aperture feasibility cuts across scenes for this level
+  /// (nullopt = inherit base ``SDDPOptions::aperture_fcut_sharing``).
+  OptBool aperture_fcut_sharing {};
+  /// Proven-infeasible drops per (scene, phase, aperture) before the
+  /// aperture switches to feasibility cuts on this level (nullopt =
+  /// inherit base ``SDDPOptions::aperture_fcut_after_drops``).  The
+  /// counters restart at every level.
+  OptInt aperture_fcut_after_drops {};
   /// Convergence tolerance for this level.
   OptReal convergence_tol {};
   /// Stationary-gap tolerance for this level (nullopt = inherit base).
@@ -126,6 +178,11 @@ struct CascadeLevelMethod
   /// shallow plateau; the tail level may want a stricter window (e.g.
   /// 8) to filter sampling noise.
   OptInt stationary_window {};
+  /// Bound(s) the stationary stop watches at this level (nullopt =
+  /// inherit base ``SDDPOptions::stationary_bound``): ``"ub_best"``,
+  /// ``"ub"``, ``"lb"``, ``"either"``, ``"both"`` or ``"off"``
+  /// (``StationaryBound``).
+  OptName stationary_bound {};
   /// Elastic-cut mode override for this level (nullopt = inherit base
   /// ``SDDPOptions::elastic_mode``).  Warmup is typically fine with
   /// ``single_cut`` while ``full_network`` benefits from ``multi_cut``
@@ -161,12 +218,16 @@ struct CascadeLevelMethod
     merge_opt(aperture_chunk_size, opts.aperture_chunk_size);
     merge_opt(aperture_screen_count, opts.aperture_screen_count);
     merge_opt(aperture_seed_basis, opts.aperture_seed_basis);
+    merge_opt(aperture_infeasibility, opts.aperture_infeasibility);
+    merge_opt(aperture_fcut_sharing, opts.aperture_fcut_sharing);
+    merge_opt(aperture_fcut_after_drops, opts.aperture_fcut_after_drops);
     merge_opt(convergence_tol, opts.convergence_tol);
     merge_solver_opts(forward_solver_options, opts.forward_solver_options);
     merge_solver_opts(backward_solver_options, opts.backward_solver_options);
     merge_opt(stationary_tol, opts.stationary_tol);
     merge_opt(stationary_gap_ceiling, opts.stationary_gap_ceiling);
     merge_opt(stationary_window, opts.stationary_window);
+    merge_opt(stationary_bound, opts.stationary_bound);
     merge_opt(elastic_mode, opts.elastic_mode);
     merge_opt(elastic_penalty, opts.elastic_penalty);
   }
@@ -192,6 +253,11 @@ struct CascadeLevel
   OptBool active {};
   /// Model overrides for this level (absent → reuse previous LP).
   std::optional<ModelOptions> model_options {};
+  /// How `model_options` resolve for this level: `"cumulative"` merges
+  /// onto the previous level's effective options, `"base"` onto the
+  /// cascade base only.  Unset → `CascadeOptions::model_options_inherit`
+  /// (default `"cumulative"`).  See `ModelOptionsInherit`.
+  OptName model_options_inherit {};
   /// Optional path to a Planning JSON whose ``system`` (bus_array,
   /// line_array, component bus refs) replaces the parent planning's
   /// system for this level only.  Used by the cascade-reduced mode: the
@@ -240,6 +306,7 @@ struct CascadeLevel
       }
     }
 
+    merge_opt(model_options_inherit, std::move(opts.model_options_inherit));
     merge_opt(system_file, std::move(opts.system_file));
     merge_opt(aperture_system_file, std::move(opts.aperture_system_file));
 
@@ -297,6 +364,11 @@ struct CascadeOptions
   /// `<output_directory>` regardless of this flag.  Default: `false`
   /// (intermediate levels skip the simulation pass — cheaper).
   OptBool write_level_outputs {};
+  /// Default `model_options_inherit` for every level: `"cumulative"`
+  /// (default, historical) or `"base"`.  In cumulative mode the cascade
+  /// logs a warning naming every option a level inherits from an
+  /// earlier level's override.
+  OptName model_options_inherit {};
 
   void merge(
       CascadeOptions&&
@@ -305,6 +377,7 @@ struct CascadeOptions
     model_options.merge(opts.model_options);
     sddp_options.merge(std::move(opts.sddp_options));
     merge_opt(write_level_outputs, opts.write_level_outputs);
+    merge_opt(model_options_inherit, std::move(opts.model_options_inherit));
 
     // level_array merge rules:
     //  - overlay empty                 → keep base (no change)

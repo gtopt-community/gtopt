@@ -24,6 +24,8 @@
 #include <gtopt/unit_registry.hpp>
 #include <gtopt/units_builtin.hpp>
 
+#include "config_test_helpers.hpp"
+
 using namespace gtopt;
 
 namespace dialects_resolution_test
@@ -33,42 +35,8 @@ namespace
 
 namespace fs = std::filesystem;
 
-/// Set (or unset, with `nullopt`) an environment variable for the
-/// lifetime of the guard; restores the previous value on destruction.
-class ScopedEnv
-{
-public:
-  ScopedEnv(const char* name, const std::optional<std::string>& value)
-      : m_name_ {name}
-  {
-    if (const char* old = std::getenv(name); old != nullptr) {
-      m_old_ = std::string {old};
-    }
-    if (value.has_value()) {
-      ::setenv(name, value->c_str(), 1);
-    } else {
-      ::unsetenv(name);
-    }
-  }
-
-  ~ScopedEnv()
-  {
-    if (m_old_.has_value()) {
-      ::setenv(m_name_.c_str(), m_old_->c_str(), 1);
-    } else {
-      ::unsetenv(m_name_.c_str());
-    }
-  }
-
-  ScopedEnv(const ScopedEnv&) = delete;
-  ScopedEnv(ScopedEnv&&) = delete;
-  auto operator=(const ScopedEnv&) -> ScopedEnv& = delete;
-  auto operator=(ScopedEnv&&) -> ScopedEnv& = delete;
-
-private:
-  std::string m_name_;
-  std::optional<std::string> m_old_;
-};
+/// Scoped set / unset of an environment variable (shared test helper).
+using gtopt::test::config::ScopedEnv;
 
 /// Fake HOME holding stale dictionaries in every generic share dir
 /// (`$HOME/.local/share/gtopt`, `$XDG_DATA_HOME/gtopt`).

@@ -6,9 +6,10 @@
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
  *            see LICENSING.md
  *
- * Emits Σ-capacity (per-block), Σ-commit (per-stage), and Σ-status ≤ 1
- * (per-stage) rows for each `Plant` element.  Reuses already-built
- * `GeneratorLP.generation_cols` and `CommitmentLP.find_status_cols` —
+ * Emits Σ-capacity (per-block), Σ-commit and Σ-status ≤ 1 (per
+ * commitment period: per block, deduplicated across blocks sharing one
+ * status column) rows for each `Plant` element.  Reuses already-built
+ * `GeneratorLP.generation_cols` and `CommitmentLP.lookup_status_col` —
  * no new LP columns are introduced.
  *
  * Wired into `SystemLP::collections_t` AFTER `CommitmentLP` so the
@@ -18,6 +19,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
+#include <vector>
 
 #include <gtopt/commitment_lp.hpp>
 #include <gtopt/generator_lp.hpp>
@@ -135,95 +138,105 @@ bool PlantLP::add_to_lp(const SystemContext& sc,
     }
   }
 
-  // For commit / uniq rows we need each variant's status column for
-  // the FIRST block of the stage (CommitmentLP keys rows per block,
-  // but Plant rows are stage-level: Σ status[i] in stage ≤ bound).
-  // PLEXOS-style ``<plant>_Uniq`` / ``PlantCommit_*`` constraints
-  // bind per-block too; we use the first-block status column as the
-  // stage representative — when commitment_period > 1 block this is
-  // exactly the same column as every other block of the period.  For
-  // per-block-status plants this preserves the strongest cap (status
-  // = 1 anywhere ⇒ row binds anywhere).  Per-block rows are a future
-  // refinement covered by `n_units`-per-block schedules; v0 keeps
-  // the simpler stage-level shape.
+  // Count / mutex rows couple the variants' status columns u.  A
+  // commitment status is per COMMITMENT PERIOD — one column per block by
+  // default (chronological and non-chronological stages alike), shared
+  // by every block of a `commitment_period` / `commitment_breaks`
+  // window.  The rows are therefore emitted per block on the status
+  // column each variant uses there, and a block whose status tuple is
+  // the same as the previous block's (all variants inside one period)
+  // reuses that row instead of duplicating it.  With stage-wide periods
+  // this is one row per stage; with per-block status one per block
+  // (issue #774: a first-block-only row left later blocks free).
   if (opt_n_units || want_uniq) {
-    // Build a map: variant index → status_col at first block (or none).
-    std::vector<std::optional<ColIndex>> status_at_first_block;
-    status_at_first_block.reserve(generator_indices_.size());
-    const auto first_buid = blocks.front().uid();
+    // Resolve each variant's CommitmentLP once (nullptr when none).
+    std::vector<const CommitmentLP*> cmt_per_variant;
+    cmt_per_variant.reserve(generator_indices_.size());
     for (const auto& gidx : generator_indices_) {
-      std::optional<ColIndex> resolved {};
+      const CommitmentLP* found = nullptr;
       if (gidx != ElementIndex<GeneratorLP> {}) {
+        const ObjectSingleId<GeneratorLP> gsid {sc.element(gidx).uid()};
         for (const auto& cmt : sc.elements<CommitmentLP>()) {
-          if (cmt.generator_sid()
-              != ObjectSingleId<GeneratorLP> {sc.element(gidx).uid()})
-          {
-            continue;
+          if (cmt.targets_generator() && cmt.generator_sid() == gsid) {
+            found = &cmt;
+            break;
           }
-          const auto* ucols = cmt.find_status_cols(scenario, stage);
-          if (ucols == nullptr) {
-            continue;
-          }
-          const auto it = ucols->find(first_buid);
-          if (it != ucols->end()) {
-            resolved = it->second;
-          }
-          break;
         }
       }
-      status_at_first_block.push_back(resolved);
+      cmt_per_variant.push_back(found);
     }
 
-    if (opt_n_units) {
-      const auto n_units_val = static_cast<double>(*opt_n_units);
-      const auto& coeffs = plant().commit_coeffs;
-      SparseRow row {
-          // Pure commitment logic; pinned only with unit coefficients
-          // (a weighted count keeps the usual row balancing).
-          .pin_scale = std::ranges::all_of(
-              coeffs, [](double c) { return std::abs(c) == 1.0; }),
-          .class_name = cname,
-          .constraint_name = CommitName,
-          .variable_uid = uid(),
-          .context = make_stage_context(scenario.uid(), stage.uid()),
-      };
-      row.less_equal(n_units_val);
-      bool has_term = false;
-      for (std::size_t i = 0; i < status_at_first_block.size(); ++i) {
-        const auto& maybe_col = status_at_first_block[i];
-        if (!maybe_col) {
-          continue;
-        }
-        const auto coeff = (i < coeffs.size()) ? coeffs[i] : 1.0;
-        row[*maybe_col] += coeff;
-        has_term = true;
+    const auto& coeffs = plant().commit_coeffs;
+    const bool unit_coeffs = std::ranges::all_of(
+        coeffs, [](double c) { return std::abs(c) == 1.0; });
+
+    BIndexHolder<RowIndex> commit_brows;
+    BIndexHolder<RowIndex> uniq_brows;
+    std::vector<std::optional<ColIndex>> prev_status;
+    std::vector<std::optional<ColIndex>> status;
+    status.reserve(cmt_per_variant.size());
+
+    for (const auto& block : blocks) {
+      const auto buid = block.uid();
+      status.clear();
+      for (const auto* cmt : cmt_per_variant) {
+        status.push_back(cmt != nullptr
+                             ? cmt->lookup_status_col(scenario, stage, buid)
+                             : std::nullopt);
       }
-      if (has_term) {
-        commit_rows_[{scenario.uid(), stage.uid()}] =
-            lp.add_row(std::move(row));
+      if (std::ranges::none_of(status,
+                               [](const auto& c) { return c.has_value(); }))
+      {
+        continue;
+      }
+      if (status == prev_status) {
+        continue;  // same commitment period for every variant
+      }
+      prev_status = status;
+      const auto ctx = make_block_context(scenario.uid(), stage.uid(), buid);
+
+      if (opt_n_units) {
+        SparseRow row {
+            // Pure commitment logic; pinned only with unit coefficients
+            // (a weighted count keeps the usual row balancing).
+            .pin_scale = unit_coeffs,
+            .class_name = cname,
+            .constraint_name = CommitName,
+            .variable_uid = uid(),
+            .context = ctx,
+        };
+        row.less_equal(static_cast<double>(*opt_n_units));
+        for (std::size_t i = 0; i < status.size(); ++i) {
+          if (const auto& col = status[i]; col.has_value()) {
+            row[*col] += (i < coeffs.size()) ? coeffs[i] : 1.0;
+          }
+        }
+        commit_brows[buid] = lp.add_row(std::move(row));
+      }
+
+      if (want_uniq) {
+        SparseRow row {
+            .pin_scale = true,  // pure commitment logic
+            .class_name = cname,
+            .constraint_name = UniqName,
+            .variable_uid = uid(),
+            .context = ctx,
+        };
+        row.less_equal(1.0);
+        for (const auto& col : status) {
+          if (col) {
+            row[*col] += 1.0;
+          }
+        }
+        uniq_brows[buid] = lp.add_row(std::move(row));
       }
     }
 
-    if (want_uniq) {
-      SparseRow row {
-          .pin_scale = true,  // pure commitment logic
-          .class_name = cname,
-          .constraint_name = UniqName,
-          .variable_uid = uid(),
-          .context = make_stage_context(scenario.uid(), stage.uid()),
-      };
-      row.less_equal(1.0);
-      bool has_term = false;
-      for (const auto& maybe_col : status_at_first_block) {
-        if (!maybe_col) {
-          continue;
-        }
-        row[*maybe_col] += 1.0;
-        has_term = true;
-      }
-      if (has_term) {
-        uniq_rows_[{scenario.uid(), stage.uid()}] = lp.add_row(std::move(row));
-      }
+    if (!commit_brows.empty()) {
+      commit_rows_[{scenario.uid(), stage.uid()}] = std::move(commit_brows);
+    }
+    if (!uniq_brows.empty()) {
+      uniq_rows_[{scenario.uid(), stage.uid()}] = std::move(uniq_brows);
     }
   }
 

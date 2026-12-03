@@ -9,12 +9,15 @@ All HTTP traffic is faked.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import pandas as pd
 import pytest
 import requests
+
+from gtopt_operators.tls import TlsConfigError
 
 from cen2gtopt import (
     _cen_client as cc,
@@ -65,6 +68,33 @@ def test_client_tls_default_and_context() -> None:
     with _client() as client:
         assert client.config.verify_tls
         assert client._session.headers["Accept"] == "application/json"
+
+
+def test_client_tls_verified_by_default(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("GTOPT_CA_BUNDLE", raising=False)
+    monkeypatch.delenv("GTOPT_INSECURE_TLS", raising=False)
+    assert cc.CenApiConfig(user_keys={}).verify_tls is True
+    ca = tmp_path / "ca.pem"
+    ca.write_text("PEM", encoding="ascii")
+    monkeypatch.setenv("GTOPT_CA_BUNDLE", str(ca))
+    assert cc.CenApiConfig(user_keys={}).verify_tls == str(ca)
+
+
+def test_client_refuses_disabled_verification() -> None:
+    with pytest.raises(TlsConfigError, match="verify_tls=False"):
+        cc.CenApiClient(cc.CenApiConfig(user_keys={}, verify_tls=False))
+
+
+def test_get_tls_failure_is_not_retried() -> None:
+    client = _client()
+    err = requests.exceptions.SSLError("CERTIFICATE_VERIFY_FAILED user_key=k")
+    with patch.object(client._session, "get", side_effect=err) as get:
+        with pytest.raises(cc.CenTlsError, match="--ca-bundle") as info:
+            client.get("sip", "/x")
+    assert get.call_count == 1
+    assert "user_key=k" not in str(info.value)
 
 
 def test_get_retries_request_errors_then_succeeds() -> None:

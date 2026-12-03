@@ -141,6 +141,62 @@ class TestCheckParamDeclarations:
         )
 
 
+class TestCheckStageSets:
+    """``set S within stage`` + ``param p{S}`` (mirrors pampl_parser.cpp)."""
+
+    _GOOD = (
+        "set FF within stage := 2 5, 6;\n"
+        "param fflow{FF} default 0 := 2 40.0\n  5 -1.5e-3 ;\n"
+        "param cap{FF} := ;\n"
+        "constraint c: generator('G1').generation <= fflow;\n"
+    )
+
+    @staticmethod
+    def _critical(source: str) -> list[str]:
+        return [
+            f.message
+            for f in check_param_declarations(source)
+            if f.severity == Severity.CRITICAL
+        ]
+
+    def test_valid_sets_and_indexed_params(self):
+        assert not self._critical(self._GOOD)
+        findings = run_all_checks(self._GOOD)
+        assert not [f for f in findings if f.severity != Severity.NOTE], findings
+
+    def test_template_placeholders_skip_data_checks(self):
+        source = (
+            "set S within stage := {% for x in xs %}{{ x.stage }} {% endfor %};\n"
+            "param p{S} :=\n{%- for x in xs %}\n  {{ x.stage }} {{ x.v }}"
+            "\n{%- endfor %} ;\n"
+        )
+        assert not self._critical(source)
+
+    @pytest.mark.parametrize(
+        ("source", "needle"),
+        [
+            ("set S := 1 2;", "needs 'within stage'"),
+            ("set S within block := 1;", "needs 'within stage'"),
+            ("set S within stage 1 2;", "Malformed set"),
+            ("set S within stage := 1 x;", "not an integer"),
+            ("set S within stage := 1 1;", "duplicate element"),
+            ("set S within stage := 1;\nset S within stage := 2;", "Duplicate set"),
+            ("param p{S} := 1 2;", "undeclared set"),
+            ("set S within stage := 1;\nparam p{S} := 1;", "pairs"),
+            ("set S within stage := 1;\nparam p{S} := 3 2;", "not a member"),
+            ("set S within stage := 1;\nparam p{S} := 1 2 1 3;", "duplicate key"),
+            ("set S within stage := 1;\nparam p{S} := 1 abc;", "not a number"),
+            ("set S within stage := 1;\nparam p{S} 1 2;", "Malformed indexed"),
+        ],
+    )
+    def test_errors(self, source, needle):
+        assert any(needle in m for m in self._critical(source)), self._critical(source)
+
+    def test_set_statement_needs_semicolon(self):
+        findings = check_semicolons("set S within stage := 1\nparam a = 1;")
+        assert any(f.severity == Severity.CRITICAL for f in findings)
+
+
 # ── check_element_references ───────────────────────────────────────────────
 
 

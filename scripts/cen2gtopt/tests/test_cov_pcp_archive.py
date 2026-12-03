@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import ssl
 import time
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ import pytest
 
 from cen2gtopt import pcp_archive as pa
 from cen2gtopt.tests.cov_plexos_helpers import write_zip
+from gtopt_operators.tls import TlsVerificationError
 
 ROWS = [
     {
@@ -355,6 +357,44 @@ def test_cli_plp_in_force_download_and_extract(
     assert sorted(p.name for p in dest.iterdir()) == ["plpblo.dat", "plpcnfce.dat"]
 
 
+def _tls_get(url: str, **_: Any) -> Any:
+    raise pa.requests.exceptions.SSLError(
+        ssl.SSLCertVerificationError(1, f"certificate verify failed for {url}")
+    )
+
+
+def test_tls_failures_are_explained_not_swallowed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(pa.requests, "get", _tls_get)
+    monkeypatch.setattr(pa, "DEFAULT_INDEX_PATH", tmp_path / "pcp_index.json")
+    f = pa.PcpFile.from_dict(
+        {**ROWS[0], "enlaceDescarga": "https://s3.example/f.zip?X-Amz-Signature=S1G"}
+    )
+    with pytest.raises(TlsVerificationError, match="GTOPT_CA_BUNDLE") as info:
+        pa.fetch_index(user_key="SECRETKEY")
+    assert "SECRETKEY" not in str(info.value)
+    # No silent fallback to the index URL on a certificate failure.
+    with pytest.raises(TlsVerificationError):
+        pa.fresh_download_url(f, user_key="SECRETKEY")
+    monkeypatch.setattr(pa, "fresh_download_url", lambda _f: f.enlace_descarga)
+    with pytest.raises(TlsVerificationError, match="s3.example") as info:
+        pa.download_one(f, output_dir=tmp_path)
+    assert "S1G" not in str(info.value)
+
+
+def test_requests_verify_certificates(
+    http: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    bundle = tmp_path / "ca.pem"
+    bundle.write_text("x")
+    monkeypatch.setenv("GTOPT_CA_BUNDLE", str(bundle))
+    pa.fetch_index()
+    http["payload"] = {"presignedUrlDownload": "https://s3.example/fresh"}
+    pa.download_one(_files()[0], output_dir=tmp_path / "out")
+    assert [kw["verify"] for _, kw in http["calls"]] == [str(bundle)] * 3
+
+
 def test_fresh_download_url_signed(http: dict[str, Any]) -> None:
     http["payload"] = {"presignedUrlDownload": "https://s3.example/fresh"}
     f = _files()[0]
@@ -377,3 +417,18 @@ def test_fresh_download_url_falls_back(
     n = len(http["calls"])
     assert pa.fresh_download_url(f) == f.enlace_descarga
     assert len(http["calls"]) == n
+
+
+def test_portal_names_cannot_escape_download_root(tmp_path: Path) -> None:
+    """Portal-supplied category / file names are reduced to one component."""
+    assert pa.portal_local_path(tmp_path, "PCP", "A.zip") == tmp_path / "PCP" / "A.zip"
+    assert pa.portal_local_path(tmp_path, "", "A.zip") == tmp_path / "A.zip"
+    assert pa.portal_local_path(tmp_path, "../../x", "../../evil.zip") == (
+        tmp_path / "x" / "evil.zip"
+    )
+    from gtopt_shared.safe_archive import ArchiveLimitError
+
+    with pytest.raises(ArchiveLimitError):
+        pa.portal_local_path(tmp_path, "PCP", "..")
+    f = _files()[0]
+    assert f.local_path(tmp_path) == tmp_path / "PCP" / "PLEXOS20260407.zip"

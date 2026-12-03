@@ -9,6 +9,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
 #include <format>
 #include <limits>
 #include <optional>
@@ -17,17 +20,22 @@
 #include <string>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include <gtopt/capacity_object_lp.hpp>
+#include <gtopt/demand_lp.hpp>
 #include <gtopt/field_sched.hpp>
+#include <gtopt/generator_lp.hpp>
+#include <gtopt/index_holder.hpp>
 #include <gtopt/linear_interface.hpp>
+#include <gtopt/lp_scaling.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/scene_merge.hpp>
-#include <gtopt/sddp_capacity_cuts.hpp>
 #include <gtopt/sddp_investment_master.hpp>
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/state_variable.hpp>
+#include <gtopt/system_lp.hpp>
 #include <gtopt/utils.hpp>
 #include <spdlog/spdlog.h>
 
@@ -206,54 +214,6 @@ public:
     }
   }
 
-  /// Map a candidate (class, uid) to its `K_g` column, or nullopt.
-  [[nodiscard]] std::optional<ColIndex> k_col_for(
-      const std::vector<ExpansionCandidate>& cands,
-      std::string_view class_name,
-      Uid uid) const
-  {
-    for (const auto& [i, c] : enumerate(cands)) {
-      if (c.class_name == class_name && c.uid == uid) {
-        return m_k_col_[i];
-      }
-    }
-    return std::nullopt;
-  }
-
-  /// Add one capacity cut, projected onto master `K` coordinates, to the
-  /// scene's epigraph:  `θ_s ≥ rhs − Σ_j coeff_j · K_j`, i.e.
-  /// `θ_s + Σ_j coeff_j · K_j ≥ rhs` (the stored row convention).
-  /// Coefficients on the SAME `K_j` (repeated per-stage capainst) are
-  /// accumulated — the master's single `K_g` aggregates the horizon.
-  /// @return true when the cut references at least one resolvable K.
-  bool add_capacity_cut(const std::vector<ExpansionCandidate>& cands,
-                        std::size_t scene_index,
-                        const CapacityCut& cut)
-  {
-    SparseRow row;
-    row[m_theta_col_[scene_index]] = 1.0;
-    bool any = false;
-    for (const auto& coeff : cut.coefficients) {
-      // Only the installed-capacity coordinate maps to a master build
-      // decision; `capacost` is the CAPEX accumulator already folded
-      // into θ via the cut RHS, so it needs no master column.
-      if (coeff.col_name != CapacityObjectBase::CapainstName) {
-        continue;
-      }
-      const auto k = k_col_for(cands, coeff.class_name, coeff.uid);
-      if (!k.has_value()) {
-        continue;
-      }
-      row[*k] += coeff.coeff;
-      any = true;
-    }
-    if (!any) {
-      return false;
-    }
-    (void)m_lp_.add_row(row.greater_equal(cut.rhs));
-    return true;
-  }
-
   /// Add a FULL-value Benders optimality cut on scene @p scene_index's
   /// epigraph — the correct support of the per-scene operational value
   /// Φ_s(K) = V_s^{(0)}(K) (the WHOLE phase-0 objective, stage-1 dispatch
@@ -423,10 +383,28 @@ private:
 /// backward-pass convention in `build_benders_cut_physical`
 /// (`row[K_j] = −g`, `rhs = V_s − Σ g·K̂`).
 ///
-/// One entry per (scene, candidate).  A candidate whose phase-0 `capainst`
-/// state is not resolvable in a scene (e.g. the backend was released under
-/// low_memory) yields an empty slot; the caller falls back to the α-cut
-/// projection for that scene.
+/// One entry per (scene, candidate).
+///
+/// ## low_memory = compress
+///
+/// After `SDDPMethod::solve()` returns under `low_memory != off` every
+/// cell's backend is RELEASED: the simulation pass cached the primal /
+/// dual vectors on the `LinearInterface`, dropped the flat-LP snapshot
+/// (`PlanningLP::drop_sim_snapshots`) and `release_backend()` dropped the
+/// frozen row-label metadata.  The pre-fix reader both (a) skipped every
+/// released cell outright and (b) located the capacity rows by their
+/// LABELS, which no longer exist — so every scene came back unresolved and
+/// the loop fell back to the α-tail capacity cut, which omits the
+/// here-and-now stage cost (and with it the master's view of the build
+/// value): LB stuck far from the optimum, no build.
+///
+/// The reader now (1) rebuilds the cell's element collections from the
+/// `System` data (`rebuild_collections_if_needed`, the same throwaway
+/// re-flatten `PlanningLP::write_out` uses, no backend / snapshot needed)
+/// to obtain the capacity row INDICES straight from `GeneratorLP` /
+/// `DemandLP`, and (2) reads the duals through `get_row_dual()`, which
+/// serves the LI solution cache on a released cell and the live backend
+/// otherwise.  Same values in every low_memory mode.
 struct SceneCapSubgradients
 {
   /// subgrad[scene_index][candidate_index] = g_{s,j}; empty when unavailable.
@@ -437,6 +415,52 @@ struct SceneCapSubgradients
   std::vector<std::optional<double>> value;
   bool all_resolved {true};
 };
+
+/// Sum of the (LP-folded) duals of every row in @p rows, an STB
+/// `capacity`-row holder.  Rows past @p ndual (no dual available) are
+/// skipped; @p any is set when at least one row was read.
+template<typename Holder>
+[[nodiscard]] double sum_row_duals(const Holder& rows,
+                                   const ScaledView& duals,
+                                   std::size_t ndual,
+                                   bool& any)
+{
+  double sum = 0.0;
+  for (const auto& brows : rows | std::views::values) {
+    for (const auto& row : brows | std::views::values) {
+      if (row < RowIndex {0} || to_size(row) >= ndual) {
+        continue;
+      }
+      const double d = duals[row];
+      if (std::isfinite(d)) {
+        sum += d;
+        any = true;
+      }
+    }
+  }
+  return sum;
+}
+
+/// The candidate's capacity-row holder in @p sys, or nullptr when the
+/// element is absent from this cell (or the class is not supported).
+[[nodiscard]] const STBIndexHolder<RowIndex>* find_capacity_rows(
+    SystemLP& sys, const ExpansionCandidate& c)
+{
+  if (c.class_name == "Generator") {
+    for (const auto& g : sys.elements<GeneratorLP>()) {
+      if (g.uid() == c.uid) {
+        return &g.all_capacity_rows();
+      }
+    }
+  } else if (c.class_name == "Demand") {
+    for (const auto& d : sys.elements<DemandLP>()) {
+      if (d.uid() == c.uid) {
+        return &d.all_capacity_rows();
+      }
+    }
+  }
+  return nullptr;
+}
 
 [[nodiscard]] SceneCapSubgradients read_scene_cap_subgradients(
     PlanningLP& plp,
@@ -452,8 +476,6 @@ struct SceneCapSubgradients
   out.khat.assign(num_scenes, std::vector<std::optional<double>>(cands.size()));
   out.value.assign(num_scenes, std::nullopt);
 
-  constexpr std::string_view kCapacityConstraint {"capacity"};
-
   const auto p0 = first_phase_index();
   const auto nphases = sim.phase_count();
   for (const auto si : iota_range<SceneIndex>(0, sim.scene_count())) {
@@ -462,79 +484,98 @@ struct SceneCapSubgradients
       out.value[s] = scene_values[s];
     }
 
-    // Guard on a LIVE phase-0 backend — under low_memory the backend may
-    // have been released after the run; mark the scene unresolved and let
-    // the α-cut fallback price it.
-    auto& li0 = plp.system(si, p0).linear_interface();
-    if (!li0.has_backend() || li0.is_backend_released()) {
-      out.all_resolved = false;
-      continue;
+    // ∂V_s/∂K_j — the marginal value of one more MW of INSTALLED
+    // capacity across the whole scene horizon.  It is NOT the basic
+    // `capainst` column's reduced cost (structurally 0), nor a single
+    // phase's row dual (degenerate at the value-function kinks).  It is
+    // the sum over EVERY (phase, block) of the `capacity` constraint's
+    // dual `generation ≤ capainst` — the shadow price of the capacity
+    // ceiling in dispatch.  Each per-block dual is already folded by its
+    // `cost_factor = prob × discount × duration` (the same space as V_s =
+    // get_obj_value()), so the plain sum is the folded marginal in the
+    // master's θ_s units — no extra scaling.  Summing across phases folds
+    // in the stage-≥1 cost-to-go directly (the master pins the same build
+    // to every stage, so every stage's capacity ceiling moves with K_j).
+    std::vector<double> dV_dK(cands.size(), 0.0);
+    std::vector<uint8_t> dual_read(cands.size(), 0U);
+    bool phase_missing = false;
+    for (const auto pi : iota_range<PhaseIndex>(0, nphases)) {
+      auto& sys = plp.system(si, pi);
+      auto& lip = sys.linear_interface();
+      // A released backend still serves its cached duals (compress); a
+      // cell with neither a backend nor a cache has no dual to read.
+      const auto cached = lip.cached_row_dual_size();
+      const bool released = !lip.has_backend() || lip.is_backend_released();
+      if (released && cached == 0) {
+        phase_missing = true;
+        continue;
+      }
+      // Capacity row indices from the element wrappers — rebuilt from
+      // the System data when low_memory dropped them (no-op otherwise).
+      sys.rebuild_collections_if_needed();
+      const auto duals = lip.get_row_dual();
+      const auto nrows = static_cast<std::size_t>(lip.get_numrows());
+      const auto ndual =
+          std::min({duals.size(), nrows, cached > 0 ? cached : nrows});
+      if (ndual == 0) {
+        phase_missing = true;
+        continue;
+      }
+      for (const auto& [j, c] : enumerate(cands)) {
+        const auto* rows = find_capacity_rows(sys, c);
+        if (rows == nullptr) {
+          continue;
+        }
+        bool any = false;
+        // The capacity row is `capainst − generation ≥ 0`; its dual ≥ 0
+        // is the value of RELAXING the ceiling, i.e. +∂(−cost)/∂K.
+        // ∂V_s/∂K = −(that value), so we accumulate the negative.
+        dV_dK[j] -= sum_row_duals(*rows, duals, ndual, any);
+        if (any) {
+          dual_read[j] = 1U;
+        }
+      }
     }
+
     const auto& svars = sim.state_variables(si, p0);
     for (const auto& [j, c] : enumerate(cands)) {
       // K̂ — the pinned trial capacity, read from the phase-0 capainst
-      // state variable's primal (physical).  The master's single K_g
-      // aggregates the candidate's capacity across the horizon.
+      // state variable's primal (physical).  The StateVariable keeps its
+      // own copy of the forward-pass value, so it survives a released
+      // backend.  The master's single K_g aggregates the candidate's
+      // capacity across the horizon.
       std::optional<double> k_hat;
       for (const auto& [key, svar] : svars) {
         if (key.col_name == CapacityObjectBase::CapainstName
-            && key.class_name == c.class_name && key.uid == c.uid)
+            && key.class_name == c.class_name && key.uid == c.uid
+            && svar.has_col_sol())
         {
           k_hat = svar.col_sol_physical();
           break;
         }
       }
 
-      // ∂V_s/∂K_j — the marginal value of one more MW of INSTALLED
-      // capacity across the whole scene horizon.  It is NOT the basic
-      // `capainst` column's reduced cost (structurally 0), nor a single
-      // phase's row dual (degenerate at the value-function kinks).  It is
-      // the sum over EVERY (phase, block) of the `capacity` constraint's
-      // dual `generation ≤ capainst` — the shadow price of the capacity
-      // ceiling in dispatch.  Each per-block dual is already folded by its
-      // `cost_factor = prob × discount × duration` (the same space as V_s =
-      // get_obj_value()), so the plain sum is the folded marginal in the
-      // master's θ_s units — no extra scaling.  Summing across phases folds
-      // in the stage-≥1 cost-to-go directly (the master pins the same build
-      // to every stage, so every stage's capacity ceiling moves with K_j).
-      double dV_dK = 0.0;
-      for (const auto pi : iota_range<PhaseIndex>(0, nphases)) {
-        auto& lip = plp.system(si, pi).linear_interface();
-        if (!lip.has_backend() || lip.is_backend_released()) {
-          continue;
-        }
-        const auto duals = lip.get_row_dual();
-        const auto nrows = lip.get_numrows();
-        for (Index ri = 0; ri < nrows; ++ri) {
-          const auto* lbl = lip.row_label_at(RowIndex {ri});
-          if (lbl != nullptr && lbl->constraint_name == kCapacityConstraint
-              && lbl->class_name == c.class_name && lbl->variable_uid == c.uid)
-          {
-            const auto uri = static_cast<std::size_t>(ri);
-            if (uri < duals.size() && std::isfinite(duals[RowIndex {ri}])) {
-              // The capacity row is `capainst − generation ≥ 0`; its dual
-              // ≥ 0 is the value of RELAXING the ceiling, i.e. +∂(−cost)/∂K.
-              // ∂V_s/∂K = −(that value), so we accumulate the negative.
-              dV_dK -= duals[RowIndex {ri}];
-            }
-          }
-        }
-      }
-
-      if (!k_hat.has_value() || !std::isfinite(*k_hat)) {
+      // A phase with no readable dual would silently drop its share of
+      // the slope — treat the scene as unresolved rather than emit a
+      // wrong (too flat) cut.
+      if (phase_missing || dual_read[j] == 0U) {
         out.all_resolved = false;
         continue;
       }
-      out.subgrad[s][j] = dV_dK;
-      out.khat[s][j] = k_hat;
+      out.subgrad[s][j] = dV_dK[j];
+      // A missing primal leaves K̂ empty: the caller substitutes the
+      // analytic K̂ = base + expcap · build.
+      if (k_hat.has_value() && std::isfinite(*k_hat)) {
+        out.khat[s][j] = k_hat;
+      }
       SPDLOG_DEBUG(
           "investment master subgradient: scene {} cand '{}' V={:.6g} "
           "dV/dK={:.6g} K̂={:.6g}",
           s,
           c.name,
           out.value[s].value_or(std::numeric_limits<double>::quiet_NaN()),
-          dV_dK,
-          *k_hat);
+          dV_dK[j],
+          k_hat.value_or(std::numeric_limits<double>::quiet_NaN()));
     }
   }
   return out;
@@ -637,11 +678,10 @@ auto solve_investment_master(const Planning& planning,
     // oracle — design §7.2).
     Planning op_copy =
         make_operational_copy(planning, candidates, builds, /*pin=*/iter > 0);
-    // `read_scene_cap_subgradients` finds each candidate's capacity row by
-    // its label: keep the row label metadata even though names are off.
-    LpMatrixOptions op_flat_opts;
-    op_flat_opts.keep_row_label_meta = true;
-    PlanningLP plp(std::move(op_copy), op_flat_opts);
+    // `read_scene_cap_subgradients` finds each candidate's capacity rows
+    // through the element wrappers (`all_capacity_rows`), not by label, so
+    // it works after `release_backend()` dropped the label metadata.
+    PlanningLP plp(std::move(op_copy));
 
     SDDPOptions sddp_opts = opts.sddp_options;
     sddp_opts.enable_api = false;
@@ -685,9 +725,6 @@ auto solve_investment_master(const Planning& planning,
     // cut; see `SceneCapSubgradients`), both in the same folded LP space,
     // using the tested backward-pass cut convention
     // (row[K] = −g, rhs = V − Σ g·K̂).
-    const auto& sim = plp.simulation();
-    const auto stored = sddp.stored_cuts();
-
     std::size_t cuts_added = 0;
     const auto scene_lbs = sddp_res->back().scene_lower_bounds;
     const auto subg = read_scene_cap_subgradients(plp, candidates, scene_lbs);
@@ -696,8 +733,7 @@ auto solve_investment_master(const Planning& planning,
     // K_g per candidate, built in the master ctor).
     const auto& k_cols = master.k_cols();
 
-    // Track scenes handled by the full-value cut so the α-cut fallback
-    // below only fires for scenes the reduced-cost read could not resolve.
+    // Track the scenes that received a full-value cut (every scene must).
     std::vector<uint8_t> scene_full_cut(num_scenes, 0U);
     for (std::size_t s = 0; s < num_scenes; ++s) {
       if (s >= subg.value.size()) {
@@ -725,34 +761,30 @@ auto solve_investment_master(const Planning& planning,
             : base_capacity[j] + (candidates[j].expcap * builds[j]);
       }
       if (!ok) {
-        continue;  // leave this scene to the α-cut fallback
+        continue;  // reported as an error below
       }
       master.add_full_value_cut(s, *scene_value, k_cols, g, khat);
       scene_full_cut[s] = 1U;
       ++cuts_added;
     }
 
-    // α-cut fallback for any scene the reduced-cost read could not
-    // resolve (defensive: e.g. a released backend under low_memory).
-    if (!subg.all_resolved) {
-      const auto cap_cuts = extract_capacity_cuts(sim, stored);
-      for (const auto& cut : cap_cuts) {
-        std::optional<std::size_t> scene_idx;
-        for (const auto si : iota_range<SceneIndex>(0, sim.scene_count())) {
-          if (sim.uid_of(si) == cut.scene_uid) {
-            scene_idx = to_size(si);
-            break;
-          }
-        }
-        if (!scene_idx.has_value() || *scene_idx >= num_scenes
-            || scene_full_cut[*scene_idx] != 0U)
-        {
-          continue;
-        }
-        if (master.add_capacity_cut(candidates, *scene_idx, cut)) {
-          ++cuts_added;
-        }
-      }
+    // No α-cut fallback: the phase-0 α-tail cut omits the here-and-now
+    // stage cost, so binding θ_s to it yields an INVALID master bound
+    // (LB 8000 over a 1200 optimum, no build).  A scene whose
+    // capacity duals cannot be read is a hard error, never a silent
+    // fallback.
+    if (!subg.all_resolved
+        || std::ranges::any_of(scene_full_cut, [](auto f) { return f == 0U; }))
+    {
+      return std::unexpected(Error {
+          .code = ErrorCode::InternalError,
+          .message = std::format(
+              "investment master iter {}: could not read the capacity "
+              "subgradient of every scene from the operational LP "
+              "(low_memory_mode = {})",
+              iter,
+              enum_name(sddp_opts.low_memory_mode)),
+      });
     }
 
     // ── 4. Bounds bookkeeping / convergence ──

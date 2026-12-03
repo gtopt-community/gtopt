@@ -14,6 +14,7 @@
 
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/system_context.hpp>
 
@@ -30,7 +31,8 @@ auto BusLP::needs_kirchhoff(const SystemContext& sc) const -> bool
   // create, so this returns false to short-circuit `lazy_add_theta`.
   return !opts.use_single_bus() && opts.use_kirchhoff()
       && opts.kirchhoff_mode() == KirchhoffMode::node_angle
-      && bus().needs_kirchhoff(opts.kirchhoff_threshold());
+      && bus().needs_kirchhoff(opts.kirchhoff_threshold())
+      && !(opts.ldf_mixed() && opts.ldf_zone(bus()));  // mixed: LDF zone
 }
 
 auto BusLP::lazy_add_theta(const SystemContext& sc,
@@ -158,8 +160,12 @@ bool BusLP::add_to_lp(const SystemContext& sc,
   const auto st_key = std::tuple {scenario.uid(), stage.uid()};
   balance_rows[st_key] = std::move(brows);
 
-  if (sc.options().use_lindistflow()) {
-    add_lindistflow(scenario, stage, lp);
+  if (sc.options().use_lindistflow() && !ldf_dc_zone(sc)) {
+    add_lindistflow(scenario,
+                    stage,
+                    lp,
+                    sc.options().ldf_vmin_margin(),
+                    sc.options().ldf_vmax_margin());
   }
 
   return true;
@@ -167,12 +173,16 @@ bool BusLP::add_to_lp(const SystemContext& sc,
 
 void BusLP::add_lindistflow(const ScenarioLP& scenario,
                             const StageLP& stage,
-                            LinearProblem& lp)
+                            LinearProblem& lp,
+                            double vmin_margin,
+                            double vmax_margin)
 {
   // ── LinDistFlow: w = |V|² column and reactive balance per block ──
   //   reference bus:  w = reference_voltage²  (1 p.u. when only
   //                   reference_theta marks it as the slack)
-  //   other buses:    vmin_pu² ≤ w ≤ vmax_pu²       (unset → [0, +∞))
+  //   other buses:    (vmin_pu + μ)² ≤ w ≤ (vmax_pu − μ⁺)²  (unset → [0, +∞);
+  //                   μ = model_options.ldf_vmin_margin,
+  //                   μ⁺ = model_options.ldf_vmax_margin, default 0)
   //   Q balance:      Σ q_inj − Σ q_load + shunt_q · w + Σ q_in − Σ q_out = 0
   const auto& b = bus();
   OptReal ref_v = b.reference_voltage;
@@ -184,11 +194,33 @@ void BusLP::add_lindistflow(const ScenarioLP& scenario,
   if (ref_v) {
     lowb = uppb = *ref_v * *ref_v;
   } else {
+    // w = |V|² is monotone in |V| only for |V| >= 0: squaring a negative
+    // limit (or an empty band) would silently invert the voltage band.
+    // validate_planning rejects bad vmin_pu / vmax_pu; this guards the
+    // library path and the margins.
+    const double vmin = b.vmin_pu ? *b.vmin_pu + vmin_margin : 0.0;
+    const double vmax =
+        b.vmax_pu ? *b.vmax_pu - vmax_margin : LinearProblem::DblMax;
+    if (!(vmin >= 0.0) || !(vmax > 0.0) || !(vmin <= vmax)) {
+      fail_lp(*this,
+              scenario,
+              stage,
+              {
+                  .field = "vmin_pu / vmax_pu",
+                  .value = std::format("[{}, {}] (after the LinDistFlow "
+                                       "margins {}, {})",
+                                       vmin,
+                                       vmax,
+                                       vmin_margin,
+                                       vmax_margin),
+                  .expected = "0 <= vmin_pu <= vmax_pu and vmax_pu > 0",
+              });
+    }
     if (b.vmin_pu) {
-      lowb = *b.vmin_pu * *b.vmin_pu;
+      lowb = vmin * vmin;
     }
     if (b.vmax_pu) {
-      uppb = *b.vmax_pu * *b.vmax_pu;
+      uppb = vmax * vmax;
     }
   }
   const double shunt = b.shunt_q.value_or(0.0);
@@ -223,6 +255,40 @@ void BusLP::add_lindistflow(const ScenarioLP& scenario,
   qbalance_rows[st_key] = std::move(qrows);
 }
 
+bool BusLP::ldf_dc_zone(const SystemContext& sc) const
+{
+  const auto& opts = sc.options();
+  return opts.ldf_mixed() && !opts.ldf_zone(bus());
+}
+
+auto BusLP::ldf_vsq_cols(const SystemContext& sc,
+                         const ScenarioLP& scenario,
+                         const StageLP& stage,
+                         LinearProblem& lp) const
+    -> const BIndexHolder<ColIndex>&
+{
+  const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+  if (const auto it = vsq_cols.find(st_key); it != vsq_cols.end()) {
+    return it->second;
+  }
+  if (!ldf_dc_zone(sc)) {
+    return vsq_cols_at(scenario, stage);  // empty: no LinDistFlow rows
+  }
+  const double v = bus().reference_voltage.value_or(1.0);
+  BIndexHolder<ColIndex> wcols;
+  for (const auto& block : stage.blocks()) {
+    wcols[block.uid()] = lp.add_col(SparseCol {
+        .lowb = v * v,
+        .uppb = v * v,
+        .class_name = Element::class_name.full_name(),
+        .variable_name = VsqName,
+        .variable_uid = uid(),
+        .context = make_block_context(scenario.uid(), stage.uid(), block.uid()),
+    });
+  }
+  return vsq_cols[st_key] = std::move(wcols);
+}
+
 bool BusLP::add_to_output(OutputContext& out) const
 {
   static constexpr std::string_view cname = Element::class_name.full_name();
@@ -241,6 +307,12 @@ bool BusLP::add_to_output(OutputContext& out) const
   if (!vsq_cols.empty()) {
     out.add_col_sol(cname, VsqName, pid, vsq_cols);
     out.add_row_dual(cname, QBalanceName, pid, qbalance_rows);
+  }
+  if (!m_vac_.empty()) {  // in-process AC check (`ldf_ac_check`)
+    out.add_col_sol_values(cname, VacName, pid, m_vac_);
+  }
+  if (!m_thetaac_.empty()) {  // transmission AC check (`ac_check`)
+    out.add_col_sol_values(cname, ThetaAcName, pid, m_thetaac_);
   }
 
   return true;

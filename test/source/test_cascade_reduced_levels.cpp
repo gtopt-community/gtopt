@@ -24,11 +24,14 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <iterator>
+#include <stdexcept>
 #include <string>
 
 #include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
 #include <gtopt/cascade_method.hpp>
+#include <gtopt/cascade_model_options.hpp>
 #include <gtopt/cascade_options.hpp>
 #include <gtopt/json/json_planning.hpp>
 #include <gtopt/planning_lp.hpp>
@@ -269,6 +272,54 @@ TEST_CASE(  // NOLINT
   std::filesystem::remove(reduced_path, ec);
 }
 
+TEST_CASE("Cascade level names must be one safe path component")  // NOLINT
+{
+  // An intermediate level writes into `<output>/<level name>/`: an
+  // absolute or `..` name escaped the output directory.
+  for (const auto* const bad : {"../escape", "/tmp/abs", "a/b", ".", ".."}) {
+    CAPTURE(bad);
+    const CascadeLevel lvl {.name = OptName {bad}};
+    const auto err = cascade_level_name_error(lvl, 3);
+    REQUIRE(err.has_value());
+    CHECK(err.value_or("").contains("level_array[3].name"));
+  }
+  CHECK_FALSE(cascade_level_name_error(CascadeLevel {}, 0).has_value());
+  CHECK_FALSE(
+      cascade_level_name_error(CascadeLevel {.name = OptName {"L0 2node"}}, 0)
+          .has_value());
+
+  // The cascade refuses the level before anything is solved or written.
+  const auto out_dir = std::filesystem::temp_directory_path()
+      / std::format("gtopt_cascade_bad_name_{}", ::getpid());
+  auto planning = make_4bus_hydro_planning();
+  planning.options.output_directory = out_dir.string();
+  PlanningLP planning_lp(std::move(planning));
+  CascadeOptions cascade;
+  cascade.write_level_outputs = OptBool {true};
+  cascade.level_array = {
+      CascadeLevel {
+          .name = OptName {"../escape"},
+          .sddp_options = level_method(10),
+      },
+      CascadeLevel {
+          .name = OptName {"L1_full"},
+          .sddp_options = level_method(10),
+      },
+  };
+  CascadePlanningMethod solver(base_sddp_opts(), std::move(cascade));
+  const SolverOptions lp_opts;
+  bool failed = false;
+  try {
+    failed = !solver.solve(planning_lp, lp_opts).has_value();
+  } catch (const std::invalid_argument&) {
+    failed = true;
+  }
+  CHECK(failed);
+  CHECK_FALSE(std::filesystem::exists(out_dir.parent_path() / "escape"));
+  std::error_code ec;
+  std::filesystem::remove_all(out_dir, ec);
+}
+
 TEST_CASE("Cascade write_level_outputs: one output set per level")  // NOLINT
 {
   const auto out_dir = std::filesystem::temp_directory_path()
@@ -292,7 +343,8 @@ TEST_CASE("Cascade write_level_outputs: one output set per level")  // NOLINT
   cascade.write_level_outputs = OptBool {true};
   cascade.level_array = {
       CascadeLevel {
-          .name = OptName {"L0_2node"},
+          // A quote in the name: level_summary.json must escape it.
+          .name = OptName {R"(L0_2node "q")"},
           .model_options =
               ModelOptions {
                   .use_kirchhoff = OptBool {false},
@@ -316,7 +368,7 @@ TEST_CASE("Cascade write_level_outputs: one output set per level")  // NOLINT
   REQUIRE(solver.level_stats().size() == 2);
   planning_lp.write_out();
 
-  const auto l0 = out_dir / "L0_2node";
+  const auto l0 = out_dir / R"(L0_2node "q")";
   CHECK(std::filesystem::exists(l0 / "solution.csv"));
   CHECK(std::filesystem::exists(l0 / "level_summary.json"));
   CHECK(std::filesystem::exists(l0 / "solver_status.json"));
@@ -336,10 +388,23 @@ TEST_CASE("Cascade write_level_outputs: one output set per level")  // NOLINT
   std::ifstream csv(out_dir / "cascade_levels.csv");
   REQUIRE(csv.is_open());
   int n_lines = 0;
+  std::string last_row;
   for (std::string row; std::getline(csv, row);) {
+    if (n_lines == 0) {
+      CHECK(row.contains("inherited_installed,inherited_lost"));
+    }
+    last_row = row;
     ++n_lines;
   }
   CHECK(n_lines == 3);
+  // L1 inherited every cut by uid (identity): no loss, check passed.
+  CHECK(last_row.ends_with(",0,0,0"));
+
+  // The first level inherited nothing: `inherited_cuts` is null.
+  std::ifstream l0_summary(l0 / "level_summary.json");
+  const std::string l0_json {std::istreambuf_iterator<char> {l0_summary}, {}};
+  CHECK(l0_json.contains("\"inherited_cuts\": null"));
+  CHECK(l0_json.contains(R"("name": "L0_2node \"q\"",)"));
 
   std::error_code ec;
   std::filesystem::remove(reduced_path, ec);

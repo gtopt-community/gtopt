@@ -286,11 +286,15 @@ public:
   }
 
   /// @return Real-time factor κ: real Δt_b = duration_b · κ
-  ///         (`period_hours / duration`, 1 when `period_hours` is unset)
+  ///         (`period_hours / duration`, 1 when `period_hours` is unset
+  ///         or not > 0, the same guard as `repetitions()`;
+  ///         validate_planning rejects `period_hours <= 0`)
   [[nodiscard]] constexpr double time_scale() const noexcept
   {
     const auto period = stage().period_hours;
-    return (period && m_duration_ > 0.0) ? *period / m_duration_ : 1.0;
+    return (period && *period > 0.0 && m_duration_ > 0.0)
+        ? *period / m_duration_
+        : 1.0;
   }
 
   /// @return Real time step of a block of this stage [h]

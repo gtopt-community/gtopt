@@ -16,10 +16,13 @@ import pytest
 
 from plp2gtopt.line_parser import LineParser
 from plp2gtopt.line_writer import (
+    DEFAULT_LINE_LOSSES_PWL,
     DEFAULT_LOSS_TANGENTS,
+    DEFAULT_SINGLE_TRAMO_SEGMENTS,
     LineWriter,
     loss_segments_for,
     parse_loss_tangents,
+    parse_single_tramo_segments,
 )
 from plp2gtopt.main import build_options, make_parser
 
@@ -96,22 +99,37 @@ def test_parse_loss_tangents_invalid(bad):
         parse_loss_tangents(bad)
 
 
-def test_default_double_gives_k_twice_tramos(tmp_path):
-    """Default policy: K = 2 x PLP Num.Tramos (one tangent per PLP tramo
-    per flow direction), per line (counts may differ)."""
+def test_default_k8_on_every_lossy_line(tmp_path):
+    """Default policy: K = 8 (4 per direction) on every lossy line,
+    whatever its PLP Num.Tramos (paired with line_losses_pwl = centered)."""
     data = [
         _line(1, "a", lossy=True, tramos=3),
         _line(2, "b", lossy=True, tramos=5),
         _line(3, "c", lossy=True, tramos=1),
     ]
     out = {ln["name"]: ln for ln in _writer(tmp_path, data).to_json_array()}
+    assert out["a"]["loss_segments"] == 8
+    assert out["b"]["loss_segments"] == 8
+    # Num.Tramos = 1 -> --single-tramo-segments (default K = 8 (4 per
+    # direction)) instead of PLP's single-tramo secant; losses on.
+    assert out["c"]["loss_segments"] == DEFAULT_SINGLE_TRAMO_SEGMENTS == 8
+    assert all(ln["use_line_losses"] is True for ln in out.values())
+    assert DEFAULT_LOSS_TANGENTS == 8
+
+
+def test_double_gives_k_twice_tramos(tmp_path):
+    """'double' (the previous default): K = 2 x PLP Num.Tramos, one tangent
+    per PLP tramo per flow direction, per line (counts may differ)."""
+    data = [
+        _line(1, "a", lossy=True, tramos=3),
+        _line(2, "b", lossy=True, tramos=5),
+    ]
+    out = {
+        ln["name"]: ln
+        for ln in _writer(tmp_path, data, loss_tangents="double").to_json_array()
+    }
     assert out["a"]["loss_segments"] == 6
     assert out["b"]["loss_segments"] == 10
-    # Num.Tramos = 1 -> no loss_segments (gtopt linear fallback == PLP's
-    # single-tramo secant); losses stay on.
-    assert "loss_segments" not in out["c"]
-    assert all(ln["use_line_losses"] is True for ln in out.values())
-    assert DEFAULT_LOSS_TANGENTS == "double"
 
 
 def test_tramos_policy_gives_k_equal_tramos(tmp_path):
@@ -177,7 +195,7 @@ def test_parser_without_fperdtram_defaults_on(tmp_path):
     )
     out = writer.to_json_array()
     assert out[0]["use_line_losses"] is True
-    assert out[0]["loss_segments"] == 6
+    assert out[0]["loss_segments"] == DEFAULT_LOSS_TANGENTS == 8
 
 
 _CNFLI = """# plpcnfli.dat
@@ -204,7 +222,7 @@ def test_real_parser_round_trip(tmp_path, fperd, lossy_l1):
     assert out["L1"]["use_line_losses"] is lossy_l1
     assert ("loss_segments" in out["L1"]) is lossy_l1
     if lossy_l1:
-        assert out["L1"]["loss_segments"] == 6
+        assert out["L1"]["loss_segments"] == DEFAULT_LOSS_TANGENTS
     assert out["L2"]["use_line_losses"] is False
 
 
@@ -215,9 +233,151 @@ def test_cli_loss_tangents_reaches_options():
     assert args.loss_tangents == "tramos"
     assert build_options(args)["loss_tangents"] == "tramos"
     args = parser.parse_args(["/tmp/plp_x"])
-    assert args.loss_tangents == "double"
+    assert args.loss_tangents == 8
+    assert build_options(args)["loss_tangents"] == 8
+    args = parser.parse_args(["/tmp/plp_x", "--loss-tangents", "double"])
     assert build_options(args)["loss_tangents"] == "double"
     args = parser.parse_args(["/tmp/plp_x", "--loss-tangents", "7"])
     assert build_options(args)["loss_tangents"] == 7
     with pytest.raises(SystemExit):
         parser.parse_args(["/tmp/plp_x", "--loss-tangents", "1"])
+
+
+@pytest.mark.parametrize(
+    ("mode", "single", "expected"),
+    [
+        (TSF, 4, 4),
+        (TSF, 8, 8),
+        (TSF, 1, 1),
+        # per-direction modes: K total -> ceil(K / 2) per direction
+        ("piecewise", 6, 3),
+        ("piecewise", 8, 4),
+        ("piecewise", 7, 4),
+        ("bidirectional", 8, 4),
+        ("piecewise", 1, 1),
+        (None, 8, 4),  # gtopt's default mode (adaptive) is per direction
+        # PLP replication keeps PLP's single secant
+        ("piecewise_direct", 4, 1),
+    ],
+)
+def test_single_tramo_segments(tmp_path, mode, single, expected):
+    """Num.Tramos = 1 lines: --single-tramo-segments, explicit always."""
+    data = [
+        _line(1, "one", lossy=True, tramos=1),
+        _line(2, "three", lossy=True, tramos=3),
+    ]
+    out = {
+        ln["name"]: ln
+        for ln in _writer(
+            tmp_path, data, mode=mode, single_tramo_segments=single
+        ).to_json_array()
+    }
+    assert out["one"]["loss_segments"] == expected
+    # Num.Tramos >= 2 lines are unaffected
+    assert out["three"]["loss_segments"] == loss_segments_for(
+        mode, 3, DEFAULT_LOSS_TANGENTS
+    )
+
+
+def test_parse_single_tramo_segments():
+    """Integers >= 1 are accepted, anything else is rejected."""
+    assert parse_single_tramo_segments("1") == 1
+    assert parse_single_tramo_segments(" 8 ") == 8
+    for bad in ("0", "-2", "x", "2.5"):
+        with pytest.raises(argparse.ArgumentTypeError):
+            parse_single_tramo_segments(bad)
+
+
+def test_single_tramo_segments_cli_default_and_override():
+    """The CLI default is 8 and --single-tramo-segments reaches the options."""
+    parser = make_parser()
+    args = parser.parse_args(["/tmp/plp_x"])
+    assert build_options(args)["single_tramo_segments"] == 8
+    args = parser.parse_args(["/tmp/plp_x", "--single-tramo-segments", "1"])
+    assert build_options(args)["single_tramo_segments"] == 1
+    with pytest.raises(SystemExit):
+        parser.parse_args(["/tmp/plp_x", "--single-tramo-segments", "0"])
+
+
+def test_single_tramo_default_8_total_same_as_other_lines(tmp_path):
+    """CLI defaults: a Num.Tramos = 1 line gets K = 8 (4 per direction) in
+    total, the same K as a Num.Tramos >= 2 line (design decision)."""
+    opts = build_options(make_parser().parse_args(["/tmp/plp_x"]))
+    assert opts["model_options"]["line_losses_mode"] == TSF
+    data = [
+        _line(1, "one", lossy=True, tramos=1),
+        _line(2, "three", lossy=True, tramos=3),
+    ]
+    out = {
+        ln["name"]: ln
+        for ln in _writer(
+            tmp_path,
+            data,
+            single_tramo_segments=opts["single_tramo_segments"],
+            loss_tangents=opts["loss_tangents"],
+        ).to_json_array()
+    }
+    # tangent_signed_flow: loss_segments counts pieces in total.
+    assert out["one"]["loss_segments"] == 8
+    assert out["one"]["loss_segments"] == out["three"]["loss_segments"]
+    # 4 per direction under a per-direction mode.
+    per_dir = {
+        ln["name"]: ln
+        for ln in _writer(
+            tmp_path,
+            data,
+            mode="piecewise",
+            single_tramo_segments=opts["single_tramo_segments"],
+        ).to_json_array()
+    }
+    assert per_dir["one"]["loss_segments"] == 4
+
+
+def test_cli_help_states_total_and_per_direction():
+    """Each count option's help says whether K is total or per direction."""
+    text = " ".join(make_parser().format_help().split())
+    for flag in ("--loss-tangents", "--single-tramo-segments"):
+        start = text.rindex(flag + " ")
+        assert "K = 8 (4 per direction)" in text[start : start + 900], flag
+    start = text.rindex("--loss-secant-segments ")
+    assert "PER DIRECTION" in text[start : start + 900]
+
+
+def test_cli_line_losses_pwl_default_centered():
+    """Generated cases default to line_losses_pwl = centered under TSF."""
+    parser = make_parser()
+    opts = build_options(parser.parse_args(["/tmp/plp_x"]))
+    assert opts["model_options"]["line_losses_mode"] == TSF
+    assert opts["model_options"]["line_losses_pwl"] == DEFAULT_LINE_LOSSES_PWL
+    assert DEFAULT_LINE_LOSSES_PWL == "centered"
+
+
+@pytest.mark.parametrize("pwl", ["tangent", "secant", "centered"])
+def test_cli_line_losses_pwl_choices(pwl):
+    """Every PWL shape is reachable; the old LP is tangent + double."""
+    parser = make_parser()
+    args = parser.parse_args(
+        ["/tmp/plp_x", "--line-losses-pwl", pwl, "--loss-tangents", "double"]
+    )
+    opts = build_options(args)
+    assert opts["model_options"]["line_losses_pwl"] == pwl
+    assert opts["loss_tangents"] == "double"
+
+
+def test_cli_line_losses_pwl_rejects_unknown():
+    with pytest.raises(SystemExit):
+        make_parser().parse_args(["/tmp/plp_x", "--line-losses-pwl", "lower"])
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--line-losses-mode", "piecewise_direct"],
+        ["--line-losses-mode", "piecewise"],
+        ["--plp-legacy"],
+    ],
+)
+def test_cli_line_losses_pwl_only_under_tsf(argv):
+    """Other loss modes ignore the PWL shape, so it is not emitted."""
+    opts = build_options(make_parser().parse_args(["/tmp/plp_x", *argv]))
+    assert "line_losses_pwl" not in opts["model_options"]

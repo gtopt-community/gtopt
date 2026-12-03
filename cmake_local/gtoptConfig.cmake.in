@@ -20,8 +20,10 @@ The following packages must be findable on the consumer machine.  The
 for the COIN-OR solver components.
 
 * ``spdlog`` (≥ 1.12)
-* ``Arrow`` (any version)
-* ``Parquet`` (any version)
+* ``Arrow`` and ``Parquet``, the major gtopt was built with (the audited
+  pin in ``tools/dep_audit.lock`` unless the build used
+  ``GTOPT_ALLOW_UNPINNED_ARROW``): the library links their versioned
+  sonames, so another major cannot load it
 * ``Boost`` (≥ 1.70, component: ``container``)
 * ``ZLIB``
 * ``strong_type`` (rollbear, header-only)
@@ -48,8 +50,8 @@ include(CMakeFindDependencyMacro)
 # ---- Standard dependencies ----
 
 find_dependency(spdlog REQUIRED)
-find_dependency(Arrow REQUIRED)
-find_dependency(Parquet REQUIRED)
+find_dependency(Arrow @GTOPT_ARROW_REQUIRED_MAJOR@ REQUIRED)
+find_dependency(Parquet @GTOPT_ARROW_REQUIRED_MAJOR@ REQUIRED)
 find_dependency(Boost REQUIRED COMPONENTS container)
 find_dependency(ZLIB REQUIRED)
 find_dependency(zstd REQUIRED)

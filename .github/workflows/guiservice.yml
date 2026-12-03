@@ -86,7 +86,7 @@ jobs:
           # Test-only: requirements.txt omits pyarrow on purpose (see the
           # launcher job), but the tests write parquet and the topology
           # endpoints run scripts/gtopt_diagram, which needs networkx.
-          uv pip install --system pyarrow networkx
+          uv pip install --system "$(grep -o 'pyarrow[<>=,0-9]*' guiservice/pyproject.toml | head -1)" networkx
 
       - name: ruff (lint)
         run: ruff check guiservice/app.py guiservice/gtopt_gui.py guiservice/gtopt_guisrv.py
@@ -201,7 +201,8 @@ jobs:
           if python3 -c "import pyarrow" 2>/dev/null; then
             echo "✓ pyarrow already available; leaving it untouched"
           else
-            uv pip install --system pyarrow
+            # Same major as the C++ pin (guiservice/pyproject.toml, #741).
+            uv pip install --system "$(grep -o 'pyarrow[<>=,0-9]*' guiservice/pyproject.toml | head -1)"
           fi
 
       - name: Verify both launchers are installed

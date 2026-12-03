@@ -82,7 +82,7 @@ class Conductor:
         t = np.asarray(temperature, dtype=float)
         if self.r20 is not None and self.alpha_r is not None:
             return self.ac_factor * self.r20 * (1.0 + self.alpha_r * (t - 20.0))
-        assert self.r25 is not None and self.r75 is not None
+        assert self.r25 is not None and self.r75 is not None  # noqa: S101 - invariant / type narrowing
         return self.r25 + (self.r75 - self.r25) / 50.0 * (t - 25.0)
 
     def to_json(self) -> dict[str, float | int]:
@@ -91,7 +91,7 @@ class Conductor:
         if self.r20 is not None and self.alpha_r is not None:
             out.update(r20=self.r20, alpha_r=self.alpha_r, ac_factor=self.ac_factor)
         else:
-            assert self.r25 is not None and self.r75 is not None
+            assert self.r25 is not None and self.r75 is not None  # noqa: S101 - invariant / type narrowing
             out.update(r25=self.r25, r75=self.r75)
         out.update(
             emissivity=self.emissivity,

@@ -22,6 +22,7 @@ _SECTION = "gtopt_check_pampl"
 # Each check can be enabled / disabled individually via the config file.
 # The key is the check id; the value is "true" or "false".
 CHECK_DEFAULTS: dict[str, str] = {
+    "limits": "true",
     "syntax": "true",
     "semicolons": "true",
     "constraint_names": "true",

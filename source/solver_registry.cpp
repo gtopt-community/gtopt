@@ -13,21 +13,31 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstddef>
 #include <cstdlib>
 #include <exception>
+#include <expected>
 #include <format>
+#include <fstream>
 #include <iterator>
 #include <memory>
 #include <optional>
 #include <ranges>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
 
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <gtopt/build_info.hpp>
 #include <gtopt/process_util.hpp>
+#include <gtopt/run_manifest.hpp>
+#include <gtopt/run_policy.hpp>
+#include <gtopt/sealed_loader.hpp>
+#include <gtopt/sealed_mode.hpp>
+#include <gtopt/security_checks.hpp>
 #include <gtopt/solver_registry.hpp>
 #include <spdlog/details/null_mutex.h>
 #include <spdlog/sinks/base_sink.h>
@@ -73,6 +83,10 @@ std::string join_strings(const std::vector<std::string>& strs,
 
 SolverRegistry::SolverRegistry()
 {
+  // Backends linked into the executable (sealed build) come first.
+  for (const auto& builtin : builtin_solver_plugins()) {
+    register_builtin_plugin(builtin);
+  }
   discover_default_paths();
   // Plugins are NOT loaded here — loading is deferred until a solver
   // is actually requested (lazy loading).
@@ -105,13 +119,21 @@ void SolverRegistry::set_plugin_check_mode(
 
 PluginIntegrityPolicy SolverRegistry::plugin_check_policy()
 {
-  return {.mode = effective_plugin_check().first};
+  const auto [mode, source] = effective_plugin_check();
+  return {
+      .mode = mode,
+      .strict = source == PluginCheckSource::plugin_trust_strict,
+  };
 }
 
 std::pair<PluginCheckMode, PluginCheckSource>
 SolverRegistry::effective_plugin_check()
 {
-  // Precedence: --plugin-check > $GTOPT_PLUGIN_CHECK > compiled default.
+  // Precedence: --plugin-trust strict (forces error) > --plugin-check >
+  // $GTOPT_PLUGIN_CHECK > compiled default.
+  if (plugin_trust_mode_from_env() == PluginTrustMode::strict) {
+    return {PluginCheckMode::error, PluginCheckSource::plugin_trust_strict};
+  }
   const int v = plugin_check_override().load();
   if (v != 0) {
     return {static_cast<PluginCheckMode>(v - 1),
@@ -131,15 +153,48 @@ SolverRegistry& SolverRegistry::instance()
 
 void SolverRegistry::discover_default_paths()
 {
+  const auto* env = std::getenv("GTOPT_PLUGIN_DIR");
+  const bool has_env = env != nullptr && *env != '\0';
+  const auto exe_dir = exe_directory();
+
+  // Sealed gtopt: the install's own plugin directory only (every file is
+  // verified against the signed install manifest when it is loaded);
+  // $GTOPT_PLUGIN_DIR counts only when it lies inside the install.
+  if (sealed::active()) {
+    const auto& trusted = sealed::running_trusted_files();
+    for (const auto& dir : sealed::plugin_search_dirs(
+             has_env ? env : "", exe_dir, trusted ? &*trusted : nullptr))
+    {
+      discover_plugins(dir);
+    }
+    return;
+  }
+
+  // Production mode: one pinned directory, nothing from the environment.
+  if (plugin_trust_mode_from_env() == PluginTrustMode::strict) {
+    const auto pinned = pinned_plugin_directory(exe_dir);
+    if (has_env) {
+      SPDLOG_WARN(
+          "plugin trust 'strict': ignoring $GTOPT_PLUGIN_DIR={}; plugins load "
+          "only from {}",
+          env,
+          pinned.string());
+    }
+    SPDLOG_INFO("plugin trust 'strict': plugin directory pinned to {}",
+                pinned.string());
+    if (!pinned.empty()) {
+      discover_plugins(pinned);
+    }
+    return;
+  }
+
   // 1. $GTOPT_PLUGIN_DIR environment variable
-  if (const auto* env = std::getenv("GTOPT_PLUGIN_DIR");
-      env != nullptr && *env != '\0')
-  {
+  if (has_env) {
+    SPDLOG_INFO("plugin search: $GTOPT_PLUGIN_DIR={}", env);
     discover_plugins(env);
   }
 
   // 2. <exe_dir>/../lib/gtopt/plugins/  (installed layout)
-  const auto exe_dir = exe_directory();
   if (!exe_dir.empty()) {
     discover_plugins(exe_dir / ".." / "lib" / "gtopt" / "plugins");
 
@@ -334,10 +389,8 @@ void SolverRegistry::verify_loaded_plugin(void* handle,
       }
     }
   }
-  // NOLINTBEGIN(concurrency-mt-unsafe)
   const char* llp_env = std::getenv("LD_LIBRARY_PATH");
   const char* preload_env = std::getenv("LD_PRELOAD");
-  // NOLINTEND(concurrency-mt-unsafe)
 
   std::error_code ec;
   const auto plugin_canon = std::filesystem::weakly_canonical(path, ec);
@@ -382,7 +435,6 @@ void SolverRegistry::verify_loaded_plugin(void* handle,
             }
           }
         }
-        // NOLINTNEXTLINE(concurrency-mt-unsafe)
         const char* llp = std::getenv("LD_LIBRARY_PATH");
         lib.shadow_check = check_runpath_shadowing(solver,
                                                    lib.library_path,
@@ -437,8 +489,14 @@ void SolverRegistry::verify_loaded_plugin(void* handle,
             lib.expected_library_path = rec->path;
             // The record carries a SHA-256 when the library had no
             // build-id, or always under GTOPT_SOLVER_LIB_FULL_HASH=ON:
-            // hash the file of the object actually mapped.
-            if (!rec->sha256.empty()) {
+            // hash the file of the object actually mapped.  With a
+            // build-id to compare, that extra full-file hash is a costly
+            // check (security_checks=full only); without one it IS the
+            // identity check and always runs.
+            const bool hash_needed = !rec->sha256.empty()
+                && (rec->build_id.empty() || costly_security_checks_enabled());
+            loaded.sha256_skipped = !rec->sha256.empty() && !hash_needed;
+            if (hash_needed) {
               const auto t0 = std::chrono::steady_clock::now();
               loaded.sha256 = sha256_file(loaded.path);
               const auto ms = std::chrono::duration<double, std::milli>(
@@ -495,8 +553,118 @@ void SolverRegistry::verify_loaded_plugin(void* handle,
       });
 }
 
+namespace
+{
+
+/// The plugin allow-list named by `$GTOPT_PLUGIN_ALLOWLIST`, read once:
+/// nullptr when unset; an error (every plugin refused) when it cannot be
+/// read or parsed.
+const std::expected<std::vector<PluginAllowEntry>, std::string>*
+plugin_allowlist()
+{
+  static const auto list =
+      []() -> std::optional<
+               std::expected<std::vector<PluginAllowEntry>, std::string>>
+  {
+    const auto* f = std::getenv(std::string {k_plugin_allowlist_env}.c_str());
+    if (f == nullptr || *f == '\0') {
+      return std::nullopt;
+    }
+    const std::ifstream in {f};
+    if (!in) {
+      return std::unexpected(
+          std::format("cannot read the plugin allow-list ${}={}",
+                      k_plugin_allowlist_env,
+                      f));
+    }
+    std::ostringstream buf;
+    buf << in.rdbuf();
+    auto parsed = parse_plugin_allowlist(buf.str());
+    if (parsed) {
+      SPDLOG_INFO("plugin allow-list {}: {} entr{}",
+                  f,
+                  parsed->size(),
+                  parsed->size() == 1 ? "y" : "ies");
+    }
+    return parsed;
+  }();
+  return list ? &*list : nullptr;
+}
+
+}  // namespace
+
+bool SolverRegistry::register_builtin_plugin(const BuiltinSolverPlugin& plugin)
+{
+  const std::scoped_lock lock(m_mutex_);
+  if (const auto why = builtin_plugin_problem(plugin); !why.empty()) {
+    SPDLOG_ERROR("{}", why);
+    m_load_errors_.push_back(why);
+    return false;
+  }
+  std::string plugin_name = plugin.name();
+  if (std::ranges::any_of(m_plugins_,
+                          [&](const PluginHandle& p)
+                          { return p.plugin_name == plugin_name; }))
+  {
+    SPDLOG_DEBUG("built-in solver backend '{}' already registered",
+                 plugin_name);
+    return false;
+  }
+  std::vector<std::string> solver_names;
+  for (const auto* names = plugin.solver_names(); *names != nullptr; ++names) {
+    solver_names.emplace_back(*names);
+  }
+  SPDLOG_DEBUG("built-in solver backend '{}' (solvers: {})",
+               plugin_name,
+               join_strings(solver_names, ", "));
+  PluginReport report;
+  report.plugin_name = plugin_name;
+  report.path = "<built-in>";
+  report.sha256_skipped = true;
+  report.build_tag = build_info().build_tag;
+  report.build_tag_check = IntegrityDecision {
+      .verdict = IntegrityVerdict::ok,
+      .status = "built-in",
+      .message = {},
+  };
+  m_plugins_.push_back(PluginHandle {
+      .dl_handle = nullptr,
+      .create_fn = plugin.create,
+      .infinity_fn = plugin.infinity,
+      .resource_desc_fn = plugin.resource_descriptor,
+      .plugin_name = std::move(plugin_name),
+      .solver_names = std::move(solver_names),
+      .report = std::move(report),
+  });
+  m_sos2_cache_.clear();
+  return true;
+}
+
+bool SolverRegistry::unregister_builtin_plugin(std::string_view plugin_name)
+{
+  const std::scoped_lock lock(m_mutex_);
+  const auto removed = std::erase_if(
+      m_plugins_,
+      [plugin_name](const PluginHandle& p)
+      { return p.dl_handle == nullptr && p.plugin_name == plugin_name; });
+  m_sos2_cache_.clear();
+  return removed > 0;
+}
+
 bool SolverRegistry::load_plugin(const std::filesystem::path& path)
 {
+  // A sealed gtopt loads only files of its signed install manifest: an
+  // unlisted file (or one on an insecure path) is refused here, before
+  // any check below opens or parses it.  The content hash is verified at
+  // dlopen, from the descriptor that is loaded.
+  if (sealed::active()) {
+    if (const auto why = sealed::running_listing_problem(path); !why.empty()) {
+      const auto msg = sealed::load_refusal("solver plugin", path, why);
+      SPDLOG_ERROR("{}", msg);
+      m_load_errors_.push_back(msg);
+      return false;
+    }
+  }
   // A plugin anyone may replace is never loaded.
   if (const auto why = insecure_plugin_location(path); !why.empty()) {
     const auto msg =
@@ -505,18 +673,100 @@ bool SolverRegistry::load_plugin(const std::filesystem::path& path)
     m_load_errors_.push_back(msg);
     return false;
   }
-  SPDLOG_INFO("loading solver plugin {}", path.string());
+  // Production mode: only files root or this user owns, not writable by
+  // group or others (the same for their directory).
+  if (plugin_trust_mode_from_env() == PluginTrustMode::strict) {
+    if (const auto why = plugin_ownership_problem(path, ::geteuid());
+        !why.empty())
+    {
+      const auto msg =
+          std::format("Refusing to load plugin {} (plugin trust 'strict'): {}",
+                      path.string(),
+                      why);
+      SPDLOG_ERROR("{}", msg);
+      m_load_errors_.push_back(msg);
+      return false;
+    }
+  }
+
+  // Content hash BEFORE dlopen: logged, kept in the report (and the run's
+  // solver_status.json), checked against the allow-list when one is set.
+  // A full-file SHA-256 per plugin (tens of MB) is a costly check: it runs
+  // under security_checks=full, and always when an allow-list needs it.
+  PluginReport report;
+  const auto* allow = plugin_allowlist();
+  if (allow != nullptr || costly_security_checks_enabled()) {
+    report.sha256 = sha256_file(path);
+    SPDLOG_INFO(
+        "loading solver plugin {} (sha256 {})",
+        path.string(),
+        report.sha256.empty() ? std::string {"unreadable"} : report.sha256);
+  } else {
+    report.sha256_skipped = true;
+    SPDLOG_INFO(
+        "loading solver plugin {} (sha256 not computed: security checks "
+        "light)",
+        path.string());
+  }
+  if (allow != nullptr) {
+    if (!allow->has_value()) {
+      const auto msg = std::format(
+          "Refusing to load plugin {}: {}", path.string(), allow->error());
+      SPDLOG_ERROR("{}", msg);
+      m_load_errors_.push_back(msg);
+      return false;
+    }
+    const auto d = check_plugin_allowlist(path, report.sha256, **allow);
+    if (d.verdict == IntegrityVerdict::refuse) {
+      SPDLOG_ERROR("{}", d.message);
+      m_load_errors_.push_back(d.message);
+      return false;
+    }
+  }
 
   // Identity check BEFORE dlopen: a .so that does not match its build-id
   // manifest never gets to run its static initialisers.
   const auto policy = plugin_check_policy();
-  PluginReport report;
   if (!verify_plugin_file(path, policy, report)) {
     return false;
   }
 
-  // dlopen with RTLD_LOCAL so symbols don't leak between plugins
-  auto* handle = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+  // Signed run policy: a plugin whose hash the policy does not allow is
+  // refused before dlopen runs any of its code.
+  if (auto allowed = PolicyGuard::instance().check_plugin(path); !allowed) {
+    const auto msg = std::format(
+        "Refusing to load plugin {}: {}", path.string(), allowed.error());
+    SPDLOG_ERROR("{}", msg);
+    m_load_errors_.push_back(msg);
+    return false;
+  }
+
+  // Run manifest: the plugin file is recorded (and, with the manifest
+  // on, hashed) before dlopen runs any of its code.
+  RunManifest::instance().record_process_input(manifest_role::solver_plugin,
+                                               path);
+
+  // dlopen with RTLD_LOCAL so symbols don't leak between plugins.
+  // Sealed: verified against the install manifest and loaded from the
+  // verified descriptor (include/gtopt/sealed_loader.hpp).
+  void* handle = nullptr;
+  if (sealed::active()) {
+    auto verified = sealed::dlopen_running(path, RTLD_NOW | RTLD_LOCAL);
+    if (!verified) {
+      const auto msg =
+          sealed::load_refusal("solver plugin", path, verified.error());
+      SPDLOG_ERROR("{}", msg);
+      m_load_errors_.push_back(msg);
+      return false;
+    }
+    handle = *verified;
+    SPDLOG_INFO(
+        "sealed: solver plugin {} verified against the install "
+        "manifest",
+        path.string());
+  } else {
+    handle = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+  }
   if (handle == nullptr) {
     const auto* err = ::dlerror();
     const auto msg = std::format("Failed to load plugin {}: {}",
@@ -769,18 +1019,46 @@ constexpr int probe_not_optimal = 2;
 constexpr int probe_license = 3;
 constexpr int probe_orphan = 4;
 
+/// Longest probe failure message passed from the fork child to the parent.
+constexpr std::size_t probe_what_max = 480;
+
+/// Keep the exception text @p msg in @p what (best effort, never throws).
+void set_probe_what(std::string& what, std::string_view msg) noexcept
+{
+  try {
+    what.assign(msg.substr(0, probe_what_max));
+  } catch (...) {  // NOLINT(bugprone-empty-catch) best effort
+  }
+}
+
 /// Create a backend for @p solver_name and solve a 1x1 LP end-to-end
 /// (min x s.t. x >= 1, 0 <= x <= 10).  Catches both vtable ABI mismatches
 /// and solvers that can be created but crash while solving.  Runs in the
-/// fork child (default) or in-process (ThreadSanitizer builds).
+/// fork child (default) or in-process (ThreadSanitizer builds).  On an
+/// exception its message is left in @p what, so the parent can say *why*
+/// a solver was dropped (e.g. a thread that could not be created on a
+/// loaded host) instead of a bare exit code.
 [[nodiscard]] int run_solver_probe(solver_backend_factory_fn create_fn,
-                                   const std::string& solver_name) noexcept
+                                   const std::string& solver_name,
+                                   std::string& what) noexcept
 {
+#ifdef GTOPT_TEST_HOOKS
+  // TEST-ONLY: GTOPT_TEST_FAIL_SOLVER_PROBE=<solver> makes the probe of
+  // that solver fail, so the strict-trust tests can exercise a probe
+  // failure end to end (compiled out of Release builds).
+  if (const char* v = std::getenv("GTOPT_TEST_FAIL_SOLVER_PROBE");
+      v != nullptr && solver_name == v)
+  {
+    set_probe_what(what, "forced by GTOPT_TEST_FAIL_SOLVER_PROBE");
+    return probe_failed;
+  }
+#endif
   try {
     const std::unique_ptr<SolverBackend> backend {
         create_fn(solver_name.c_str()),
     };
     if (!backend) {
+      set_probe_what(what, "the plugin returned no backend");
       return probe_failed;
     }
     // Step 1: exercise basic vtable accessors.
@@ -815,23 +1093,100 @@ constexpr int probe_orphan = 4;
     // when no license is reachable (message contains "license") — report
     // that with a distinct code so the caller logs an honest
     // "license unavailable" skip instead of the ABI-mismatch diagnostic.
-    const std::string_view what {e.what()};
-    return what.contains("icense") ? probe_license : probe_failed;
+    const std::string_view msg {e.what()};
+    set_probe_what(what, msg);
+    return msg.contains("icense") ? probe_license : probe_failed;
   } catch (...) {
+    set_probe_what(what, "unknown exception");
     return probe_failed;
   }
 }
 
+/// Raw outcome of one probe attempt.
+struct ProbeAttempt
+{
+  /// Probe exit code; `std::nullopt` when the child died by a signal or
+  /// did not answer in time.
+  std::optional<int> code;
+  /// Human-readable reason (exit code / signal / timeout + message).
+  std::string detail;
+};
+
+/// Describe probe exit code @p code with the child's message @p what.
+[[nodiscard]] std::string describe_probe_code(int code, std::string_view what)
+{
+  std::string text;
+  switch (code) {
+    case probe_ok:
+      text = "ok";
+      break;
+    case probe_not_optimal:
+      text = "test LP not proven optimal (exit code 2)";
+      break;
+    case probe_license:
+      text = "license unavailable (exit code 3)";
+      break;
+    case probe_orphan:
+      text = "probe parent vanished (exit code 4)";
+      break;
+    default:
+      text = std::format("probe failed (exit code {})", code);
+      break;
+  }
+  if (!what.empty()) {
+    text += std::format(": {}", what);
+  }
+  return text;
+}
+
+/// Whether a failed attempt is worth one more try.  License and orphan
+/// outcomes are definitive; everything else (a crash, a thread or memory
+/// allocation that failed on a loaded host, a lock inherited across
+/// `fork()`, a timeout) may be transient.
+[[nodiscard]] bool probe_retryable(const ProbeAttempt& a) noexcept
+{
+  return a.code != probe_ok && a.code != probe_license
+      && a.code != probe_orphan;
+}
+
+/// Read what the probe child wrote to @p fd (non-blocking, bounded).
+[[nodiscard]] std::string read_probe_message(int fd)
+{
+  std::string text;
+  if (fd < 0) {
+    return text;
+  }
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
+  (void)::fcntl(fd, F_SETFL, O_NONBLOCK);
+  std::array<char, 256> buf {};
+  while (text.size() < probe_what_max) {
+    const auto n = ::read(fd, buf.data(), buf.size());
+    if (n < 0 && errno == EINTR) {
+      continue;
+    }
+    if (n <= 0) {
+      break;
+    }
+    text.append(buf.data(), static_cast<std::size_t>(n));
+  }
+  while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
+    text.pop_back();
+  }
+  return text;
+}
+
 /// Turn a probe outcome into the validation verdict and log why a solver
 /// is dropped.  @p code is the probe exit code (`std::nullopt` when the
-/// child died by a signal); @p detail describes it for the log.
-[[nodiscard]] bool accept_probe_outcome(std::optional<int> code,
-                                        std::string_view detail,
-                                        const std::string& solver_name,
-                                        const std::string& plugin_name)
+/// child died by a signal or timed out); @p detail describes it for the
+/// log.  The error carries the reason for `load_errors()`.
+[[nodiscard]] std::expected<void, std::string> accept_probe_outcome(
+    std::optional<int> code,
+    std::string_view detail,
+    const std::string& solver_name,
+    const std::string& plugin_name)
 {
   if (code == probe_ok) {
-    return true;
+    return {};
   }
 
   // License-gated backend: the plugin is healthy but the solver cannot
@@ -845,17 +1200,18 @@ constexpr int probe_orphan = 4;
         "invalid — skipping it (install a valid license to enable it).",
         solver_name,
         plugin_name);
-    return false;
+    return std::unexpected(std::string {detail});
   }
 
   SPDLOG_WARN(
       "Solver '{}' from plugin '{}' failed validation ({}). "
-      "This usually indicates an ABI mismatch between the solver "
-      "library and the gtopt binary (e.g. mixed gcc/clang compilers).",
+      "Typical causes: an ABI mismatch between the solver library and "
+      "the gtopt binary (e.g. mixed gcc/clang compilers), or a host out "
+      "of threads / memory.",
       solver_name,
       plugin_name,
       detail);
-  return false;
+  return std::unexpected(std::string {detail});
 }
 
 }  // namespace
@@ -934,8 +1290,33 @@ void SolverRegistry::reset_default_logger_after_fork() noexcept
   }
 }
 
-bool SolverRegistry::validate_solver_subprocess(
-    const PluginHandle& plugin,
+namespace
+{
+
+/// " (SIGSEGV)"-style label of the signals a probe child typically dies of.
+[[nodiscard]] std::string_view signal_label(int sig) noexcept
+{
+  switch (sig) {
+    case SIGSEGV:
+      return " (SIGSEGV)";
+    case SIGABRT:
+      return " (SIGABRT)";
+    case SIGBUS:
+      return " (SIGBUS)";
+    case SIGILL:
+      return " (SIGILL)";
+    case SIGFPE:
+      return " (SIGFPE)";
+    case SIGKILL:
+      return " (SIGKILL, e.g. out of memory)";
+    default:
+      return "";
+  }
+}
+
+/// One probe attempt in a fork child (see `validate_solver_subprocess`).
+[[nodiscard]] ProbeAttempt probe_solver_once(
+    solver_backend_factory_fn create_fn,
     const std::string& solver_name,
     std::chrono::milliseconds timeout)
 {
@@ -947,12 +1328,35 @@ bool SolverRegistry::validate_solver_subprocess(
   // development build against known-good solver libraries: run the same
   // probe in-process instead.
   if constexpr (k_tsan_build) {
-    const int code = run_solver_probe(plugin.create_fn, solver_name);
-    return accept_probe_outcome(code,
-                                std::format("in-process probe code {}", code),
-                                solver_name,
-                                plugin.plugin_name);
+    std::string what;
+    const int code = run_solver_probe(create_fn, solver_name, what);
+    return {
+        .code = code,
+        .detail = std::format("in-process probe: {}",
+                              describe_probe_code(code, what)),
+    };
   }
+
+  // The child reports its exception message through this pipe (the exit
+  // code alone cannot say *why* the probe failed).  Best effort: without
+  // a pipe the probe still runs and only the message is lost.
+  std::array<int, 2> fds {
+      -1,
+      -1,
+  };
+  if (::pipe2(fds.data(), O_CLOEXEC) != 0) {
+    fds = {
+        -1,
+        -1,
+    };
+  }
+  const auto close_fd = [](int& fd) noexcept
+  {
+    if (fd >= 0) {
+      (void)::close(fd);
+      fd = -1;
+    }
+  };
 
   const pid_t parent_pid = ::getpid();
   // Fork a child process to test the solver backend.
@@ -962,13 +1366,16 @@ bool SolverRegistry::validate_solver_subprocess(
   const pid_t pid = ::fork();
 
   if (pid == -1) {
+    close_fd(fds[0]);
+    close_fd(fds[1]);
     // fork() failed — cannot validate, assume solver is usable.
     SPDLOG_WARN("fork() failed while validating solver '{}', assuming usable",
                 solver_name);
-    return true;
+    return {.code = probe_ok, .detail = "fork() failed, assumed usable"};
   }
 
   if (pid == 0) {
+    close_fd(fds[0]);
     // Die with the parent; bail out if it is already gone (orphan guard).
     if (!SolverRegistry::arm_child_parent_death_signal(parent_pid)) {
       ::_exit(probe_orphan);
@@ -1007,38 +1414,103 @@ bool SolverRegistry::validate_solver_subprocess(
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-cstyle-cast,cert-err33-c)
     ::signal(SIGFPE, SIG_DFL);
 
-    ::_exit(run_solver_probe(plugin.create_fn, solver_name));
+    std::string what;
+    const int code = run_solver_probe(create_fn, solver_name, what);
+    if (!what.empty() && fds[1] >= 0) {
+      // Best effort; the result is kept only to satisfy warn_unused_result.
+      [[maybe_unused]] const auto written =
+          ::write(fds[1], what.data(), what.size());
+    }
+    ::_exit(code);
   }
 
+  close_fd(fds[1]);
   // Parent: wait for the child, bounded.  This timeout exists ONLY for this
   // administrative startup probe: a child that inherited a lock held at
   // fork() time would otherwise block `gtopt --solvers` forever.
-  const auto waited = wait_child_with_timeout(pid, timeout);
+  const auto waited = SolverRegistry::wait_child_with_timeout(pid, timeout);
+  const auto what = read_probe_message(fds[0]);
+  close_fd(fds[0]);
   if (!waited.has_value()) {
     const auto secs =
         std::chrono::duration_cast<std::chrono::seconds>(timeout).count();
-    SPDLOG_WARN(
-        "Validation of solver '{}' (plugin '{}') did not finish in {} "
-        "(child pid {}), treating as unavailable.",
-        solver_name,
-        plugin.plugin_name,
-        secs > 0 ? std::format("{} s", secs)
-                 : std::format("{} ms", timeout.count()),
-        pid);
-    return false;
+    return {
+        .code = std::nullopt,
+        .detail = std::format(
+            "no answer in {} (child pid {} killed){}",
+            secs > 0 ? std::format("{} s", secs)
+                     : std::format("{} ms", timeout.count()),
+            pid,
+            what.empty() ? std::string {} : std::format(": {}", what)),
+    };
   }
   const int status = *waited;
 
   //  - POSIX macros use bitwise ops
   if (WIFSIGNALED(status)) {
-    return accept_probe_outcome(std::nullopt,
-                                std::format("signal {}", WTERMSIG(status)),
-                                solver_name,
-                                plugin.plugin_name);
+    const int sig = WTERMSIG(status);
+    return {
+        .code = std::nullopt,
+        .detail = std::format(
+            "probe killed by signal {}{}{}",
+            sig,
+            signal_label(sig),
+            what.empty() ? std::string {} : std::format(": {}", what)),
+    };
   }
   const int code = WEXITSTATUS(status);
+  return {.code = code, .detail = describe_probe_code(code, what)};
+}
+
+}  // namespace
+
+std::expected<void, std::string> SolverRegistry::validate_solver_subprocess(
+    const PluginHandle& plugin,
+    const std::string& solver_name,
+    std::chrono::milliseconds timeout)
+{
+  // A probe that fails for a possibly transient reason (crash, a thread
+  // that could not be created on a loaded host, a lock inherited across
+  // fork(), no answer in time) is retried ONCE with a fresh child before
+  // the solver is dropped — never by shrinking the timeout.  A broken
+  // plugin fails both attempts; only the first failure costs extra.
+  auto attempt = probe_solver_once(plugin.create_fn, solver_name, timeout);
+  if (probe_retryable(attempt)) {
+    SPDLOG_WARN(
+        "Validation of solver '{}' (plugin '{}') failed ({}); retrying once",
+        solver_name,
+        plugin.plugin_name,
+        attempt.detail);
+    auto first = std::move(attempt);
+    attempt = probe_solver_once(plugin.create_fn, solver_name, timeout);
+    if (attempt.code == probe_ok) {
+      SPDLOG_WARN(
+          "Validation of solver '{}' (plugin '{}') passed on the retry "
+          "(first attempt: {})",
+          solver_name,
+          plugin.plugin_name,
+          first.detail);
+    } else {
+      attempt.detail =
+          std::format("{}; retry: {}", first.detail, attempt.detail);
+    }
+  }
   return accept_probe_outcome(
-      code, std::format("exit code {}", code), solver_name, plugin.plugin_name);
+      attempt.code, attempt.detail, solver_name, plugin.plugin_name);
+}
+
+bool SolverRegistry::drop_unvalidated_solver(const PluginHandle& plugin,
+                                             const std::string& name)
+{
+  const auto verdict = validate_solver_subprocess(plugin, name);
+  if (verdict.has_value()) {
+    return false;
+  }
+  m_load_errors_.push_back(
+      std::format("Solver '{}' removed: failed subprocess validation ({})",
+                  name,
+                  verdict.error()));
+  return true;
 }
 
 void SolverRegistry::validate_loaded_solvers()
@@ -1046,16 +1518,7 @@ void SolverRegistry::validate_loaded_solvers()
   for (auto& plugin : m_plugins_) {
     std::erase_if(plugin.solver_names,
                   [this, &plugin](const std::string& name)
-                  {
-                    if (!validate_solver_subprocess(plugin, name)) {
-                      m_load_errors_.push_back(
-                          std::format("Solver '{}' removed: failed subprocess "
-                                      "validation",
-                                      name));
-                      return true;
-                    }
-                    return false;
-                  });
+                  { return drop_unvalidated_solver(plugin, name); });
   }
 
   // Remove plugins with no remaining solver names.
@@ -1069,19 +1532,55 @@ void SolverRegistry::load_all_plugins()
   if (m_all_loaded_) {
     return;
   }
+  const auto first_new = m_load_errors_.size();
   for (const auto& path : m_pending_paths_) {
     load_plugin(path);
   }
   m_pending_paths_.clear();
   validate_loaded_solvers();
   m_all_loaded_ = true;
+  note_strict_failures(first_new);
+}
+
+void SolverRegistry::note_strict_failures(std::size_t first_new)
+{
+  if (first_new >= m_load_errors_.size()
+      || plugin_trust_mode_from_env() != PluginTrustMode::strict)
+  {
+    return;
+  }
+  m_strict_failures_.insert(
+      m_strict_failures_.end(),
+      m_load_errors_.begin() + static_cast<std::ptrdiff_t>(first_new),
+      m_load_errors_.end());
+}
+
+std::string SolverRegistry::strict_trust_failure() const
+{
+  const std::scoped_lock lock(m_mutex_);
+  return strict_trust_error(m_strict_failures_);
+}
+
+void SolverRegistry::throw_if_strict_failed_unlocked() const
+{
+  if (!m_strict_failures_.empty()) {
+    throw std::runtime_error(strict_trust_error(m_strict_failures_));
+  }
 }
 
 bool SolverRegistry::ensure_solver_loaded(std::string_view solver_name,
                                           bool filename_only)
 {
   const std::scoped_lock lock(m_mutex_);
+  const auto first_new = m_load_errors_.size();
+  const bool loaded = ensure_solver_loaded_impl(solver_name, filename_only);
+  note_strict_failures(first_new);
+  return loaded;
+}
 
+bool SolverRegistry::ensure_solver_loaded_impl(std::string_view solver_name,
+                                               bool filename_only)
+{
   // Already loaded?
   if (has_solver_unlocked(solver_name)) {
     return true;
@@ -1106,16 +1605,7 @@ bool SolverRegistry::ensure_solver_loaded(std::string_view solver_name,
       auto& last = m_plugins_.back();
       std::erase_if(last.solver_names,
                     [this, &last](const std::string& name)
-                    {
-                      if (!validate_solver_subprocess(last, name)) {
-                        m_load_errors_.push_back(std::format(
-                            "Solver '{}' removed: failed subprocess "
-                            "validation",
-                            name));
-                        return true;
-                      }
-                      return false;
-                    });
+                    { return drop_unvalidated_solver(last, name); });
       if (last.solver_names.empty()) {
         m_plugins_.pop_back();
       }
@@ -1144,16 +1634,7 @@ bool SolverRegistry::ensure_solver_loaded(std::string_view solver_name,
       auto& last = m_plugins_.back();
       std::erase_if(last.solver_names,
                     [this, &last](const std::string& name)
-                    {
-                      if (!validate_solver_subprocess(last, name)) {
-                        m_load_errors_.push_back(std::format(
-                            "Solver '{}' removed: failed subprocess "
-                            "validation",
-                            name));
-                        return true;
-                      }
-                      return false;
-                    });
+                    { return drop_unvalidated_solver(last, name); });
       if (last.solver_names.empty()) {
         m_plugins_.pop_back();
       }
@@ -1189,6 +1670,8 @@ std::unique_ptr<SolverBackend> SolverRegistry::create(
   {
     const std::scoped_lock lock(m_mutex_);
     ensure_solver_loaded(solver_name);
+    // --plugin-trust strict: a failed plugin check stops the run.
+    throw_if_strict_failed_unlocked();
     for (const auto& plugin : m_plugins_) {
       for (const auto& name : plugin.solver_names) {
         if (name == solver_name) {
@@ -1205,12 +1688,14 @@ std::unique_ptr<SolverBackend> SolverRegistry::create(
 
   if (create_fn != nullptr) {
     auto* backend = create_fn(std::string(solver_name).c_str());
+    // cppcheck-suppress danglingTemporaryLifetime ; arg not retained
     if (backend == nullptr) {
       throw std::runtime_error(
           std::format("Plugin '{}' failed to create solver '{}'",
                       plugin_name,
                       solver_name));
     }
+    // cppcheck-suppress returnDanglingLifetime ; owns the heap backend
     return std::unique_ptr<SolverBackend>(backend);
   }
 
@@ -1222,6 +1707,7 @@ std::unique_ptr<SolverBackend> SolverRegistry::create(
   std::vector<std::string> errors;
   {
     const std::scoped_lock lock(m_mutex_);
+    throw_if_strict_failed_unlocked();
     errors = m_load_errors_;
   }
   throw std::runtime_error(
@@ -1256,7 +1742,6 @@ bool env_solver_must_fail(std::string_view solver_name,
 
 bool solver_fallback_on_refused_from_env()
 {
-  // NOLINTNEXTLINE(concurrency-mt-unsafe)
   const char* v =
       std::getenv(std::string(k_solver_fallback_on_refused_env).c_str());
   if (v == nullptr) {
@@ -1342,7 +1827,11 @@ std::string_view SolverRegistry::default_solver()
 
   // GTOPT_SOLVER env var overrides the default priority.
   if (const auto* env = std::getenv("GTOPT_SOLVER")) {
-    if (ensure_solver_loaded(env)) {
+    const bool loaded = ensure_solver_loaded(env);
+    // --plugin-trust strict: a failed plugin check stops the run (no
+    // fallback, $GTOPT_SOLVER_FALLBACK_ON_REFUSED ignored).
+    throw_if_strict_failed_unlocked();
+    if (loaded) {
       return env;
     }
     // A REFUSED plugin (integrity / version / pin check) is an error, like
@@ -1372,7 +1861,9 @@ std::string_view SolverRegistry::default_solver()
       "clp",
   };
   for (const auto* name : preferred) {
-    if (ensure_solver_loaded(name, /*filename_only=*/true)) {
+    const bool loaded = ensure_solver_loaded(name, /*filename_only=*/true);
+    throw_if_strict_failed_unlocked();
+    if (loaded) {
       return name;
     }
   }
@@ -1380,6 +1871,7 @@ std::string_view SolverRegistry::default_solver()
   // Second pass: some solvers live in differently-named plugins
   // (e.g. "clp" in libgtopt_solver_osi.so).  Load all and pick best.
   load_all_plugins();
+  throw_if_strict_failed_unlocked();
   for (const auto* name : preferred) {
     if (has_solver_unlocked(name)) {
       return name;
@@ -1417,6 +1909,34 @@ bool SolverRegistry::supports_mip(std::string_view name)
   } catch (const std::exception&) {
     return false;
   }
+}
+
+bool SolverRegistry::supports_sos2(std::string_view name)
+{
+  const std::string key {name.empty() ? default_solver() : name};
+  {
+    const std::scoped_lock lock(m_mutex_);
+    for (const auto& [n, ok] : m_sos2_cache_) {
+      if (n == key) {
+        return ok;
+      }
+    }
+  }
+  // Probe outside the lock (create() may be slow, see create()).
+  bool ok = false;
+  try {
+    auto backend = create(key);
+    ok = backend && backend->supports_sos2();
+  } catch (const std::exception&) {
+    ok = false;
+  }
+  const std::scoped_lock lock(m_mutex_);
+  if (std::ranges::none_of(m_sos2_cache_,
+                           [&](const auto& e) { return e.first == key; }))
+  {
+    m_sos2_cache_.emplace_back(key, ok);
+  }
+  return ok;
 }
 
 bool SolverRegistry::has_mip_solver()

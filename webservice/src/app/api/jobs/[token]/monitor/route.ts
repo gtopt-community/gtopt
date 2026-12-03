@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getJob, getJobMonitorData } from "@/lib/jobs";
+import { getAuthorizedJob, getJobMonitorData } from "@/lib/jobs";
 import { createLogger } from "@/lib/logger";
+import { JOB_KEY_HEADER } from "@/lib/jobaccess";
 
 const log = createLogger("api/jobs/token/monitor");
 
@@ -8,12 +9,12 @@ export const dynamic = "force-dynamic";
 
 // GET /api/jobs/[token]/monitor - Read solver monitor status JSON
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ token: string }> }
 ) {
   const { token } = await params;
 
-  const job = await getJob(token);
+  const job = await getAuthorizedJob(token, request.headers.get(JOB_KEY_HEADER));
   if (!job) {
     log.warn(`GET /api/jobs/${token}/monitor: job not found`);
     return NextResponse.json({ error: "Job not found" }, { status: 404 });

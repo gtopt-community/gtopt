@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <string>
 #include <string_view>
 
 #include <gtopt/lp_validation.hpp>
@@ -42,7 +43,7 @@ void LpValidationStats::note_coeff(double v,
   if (!cfg.effective_enable()) {
     return;
   }
-  if (std::isnan(v)) {  // guard min/max tracking from NaN poisoning
+  if (!std::isfinite(v)) {  // NaN / ±inf: guard min/max from poisoning
     note_nan(v, "coeff", location, cfg);
     return;
   }
@@ -135,7 +136,7 @@ void LpValidationStats::note_obj(double v,
   if (!cfg.effective_enable()) {
     return;
   }
-  if (std::isnan(v)) {  // never legitimate — count + ERROR
+  if (!std::isfinite(v)) {  // NaN / ±inf cost: never legitimate
     note_nan(v, "obj", location, cfg);
     return;
   }
@@ -164,7 +165,11 @@ void LpValidationStats::note_nan(double v,
   // wedge on a NaN Benders cut).  Logged at ERROR, not WARN.
   const auto cap = static_cast<size_t>(cfg.effective_max_warnings_per_kind());
   if (nan_count < cap) {
-    spdlog::error("LP_VALIDATION NaN {} at {}", kind, location);
+    std::string_view what = "NaN";
+    if (!std::isnan(v)) {
+      what = v > 0 ? "+Inf" : "-Inf";
+    }
+    spdlog::error("LP_VALIDATION {} {} at {}", what, kind, location);
   }
   push_offender(first_nans, location, v);
   ++nan_count;
@@ -194,6 +199,35 @@ void LpValidationStats::note_filtered(double original,
   }
   push_offender(first_filtered_coeffs, location, original);
   ++coeff_filtered_count;
+}
+
+std::string LpValidationStats::non_finite_message(
+    std::string_view lp_name) const
+{
+  std::string msg = std::format(
+      "LP '{}' holds {} non-finite entr{} (NaN, or +-Inf in a coefficient /"
+      " objective cost)",
+      lp_name,
+      nan_count,
+      nan_count == 1 ? "y" : "ies");
+  if (!first_nans.empty()) {
+    msg += "; first:";
+    for (const auto& o : first_nans) {
+      msg += std::format(" [{} = {}]", o.location, o.value);
+    }
+  }
+  msg +=
+      ". Refusing to solve; set lp_matrix_options.validation."
+      "non_finite_fatal=false to log and continue";
+  return msg;
+}
+
+void LpValidationStats::throw_if_blocks_solve(const LpValidationOptions& cfg,
+                                              std::string_view lp_name) const
+{
+  if (blocks_solve(cfg)) {
+    throw LpNonFiniteError(non_finite_message(lp_name));
+  }
 }
 
 void LpValidationStats::log_summary(spdlog::logger& lg) const

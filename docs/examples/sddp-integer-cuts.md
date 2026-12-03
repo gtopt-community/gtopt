@@ -77,8 +77,8 @@ path):
    resulting **Lagrangian MIP is solved once**, giving `m*`;
 3. the emitted cut keeps the LP slopes and takes the intercept
    `max(b_LP, m*)` — never looser than the plain LP-relaxation cut
-   (Corollary SB2), still a valid under-estimator of the true MIP
-   recursion (Theorem SB1, weak Lagrangian duality).
+   (strengthened Benders cut, Zou, Ahmed & Sun 2019), still a valid
+   under-estimator of the true MIP recursion (weak Lagrangian duality).
 
 Cost: **one extra MIP solve per backward cut** on integer-bearing
 cells (with `mip_gap = 1e-9` pinned and a 30 s default time limit).
@@ -95,7 +95,7 @@ The strengthened path is wired into the **pure-Benders backward pass
 only** (`sddp_options.apertures` unset/empty, `num_apertures = 0`).
 When the aperture backward pass is active, cuts come from the
 aperture clones, which relax integrality regardless of this option
-(cut-validity ledger F5) — `integer_cuts_mode = "strengthened"` then
+— `integer_cuts_mode = "strengthened"` then
 changes **nothing**: cuts and bounds are identical to `"none"`.
 This is pinned by a regression test
 (`test_sddp_simple_commitment.cpp`, "inert under the aperture
@@ -179,7 +179,7 @@ designed but not yet implemented (investigation doc §7).
 > costs are unchanged).  Summed across scenes the carrying charge is
 > now counted exactly once, and multi-scene SDDP LB/UB match the
 > extensive form.  Regression-pinned by `test_sddp_expansion_sharing.cpp`
-> (tests 4-5, Benders ≡ SDDP objective equalities) and ledger F14.
+> (tests 4-5, Benders ≡ SDDP objective equalities).
 
 ## Cross-references
 

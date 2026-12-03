@@ -33,6 +33,7 @@
  */
 
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <barrier>
@@ -45,9 +46,11 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include <doctest/doctest.h>
+#include <gtopt/hardware_info.hpp>
 #include <gtopt/solver_backend.hpp>
 #include <gtopt/solver_options.hpp>
 #include <gtopt/solver_registry.hpp>
@@ -656,4 +659,149 @@ TEST_CASE(  // NOLINT
   }
 
   fs::remove_all(dir);
+}
+
+// ---------------------------------------------------------------------------
+// D. Per-thread task scheduler sizing
+// ---------------------------------------------------------------------------
+//
+// HiGHS keeps one task executor per OS thread, sized by the `threads`
+// option of the first run() on that thread.  A later run() whose
+// `threads` option differs returned kError (model status 'Not Set') until
+// the plugin learnt to resize the executor right before each run().  The
+// failure showed up as an order dependence: after "clone owns its own
+// Highs instance" (a solve with the default threads = 0, i.e. every
+// core), every HiGHS solve with threads = 1 on the same thread failed.
+
+namespace
+{
+
+/// Solve the trivial LP with `threads` (0 = never call apply_options).
+/// No doctest assertion inside: it also runs on a worker thread.
+[[nodiscard]] bool solves_with_threads(int threads)
+{
+  auto backend = make_highs_or_skip();
+  if (backend == nullptr) {
+    return false;
+  }
+  if (threads > 0) {
+    backend->apply_options(SolverOptions {
+        .algorithm = LPAlgo::dual,
+        .threads = threads,
+    });
+  }
+  const HighsTrivialLP2 lp {backend->infinity()};
+  lp.load_into(*backend);
+  backend->initial_solve();
+  return backend->is_proven_optimal()
+      && std::abs(backend->obj_value() - 2.0) < 1e-9;
+}
+
+}  // namespace
+
+TEST_CASE(
+    "HiGHS solves after a default-threads clone solve on the same "
+    "thread")  // NOLINT
+{
+  if (make_highs_or_skip() == nullptr) {
+    return;
+  }
+
+  // Step 1: the "clone owns its own Highs instance" sequence — a solve
+  // with no apply_options() builds the thread's executor at full size.
+  {
+    auto backend = make_highs_or_skip();
+    const HighsTrivialLP2 lp {backend->infinity()};
+    lp.load_into(*backend);
+    backend->initial_solve();
+    REQUIRE(backend->is_proven_optimal());
+    auto cloned = backend->clone();
+    REQUIRE(cloned != nullptr);
+    backend.reset();
+    cloned->resolve();
+    REQUIRE(cloned->is_proven_optimal());
+  }
+
+  // Step 2: what the kappa tests do next — threads = 1 on this thread.
+  CHECK(solves_with_threads(1));
+  // Changing size again, and going back to the default, both still solve.
+  CHECK(solves_with_threads(2));
+  CHECK(solves_with_threads(0));
+  CHECK(solves_with_threads(1));
+}
+
+TEST_CASE(
+    "HiGHS resolve resizes the scheduler on the solving thread")  // NOLINT
+{
+  if (make_highs_or_skip() == nullptr) {
+    return;
+  }
+
+  // Options applied here (threads = 1) but the solves run on a worker
+  // thread whose executor was already built for threads = 2: the size
+  // check must happen on the thread that calls run(), not the one that
+  // called apply_options().
+  auto backend = make_highs_or_skip();
+  backend->apply_options(SolverOptions {
+      .algorithm = LPAlgo::dual,
+      .threads = 1,
+  });
+  const HighsTrivialLP2 lp {backend->infinity()};
+  lp.load_into(*backend);
+
+  bool warm_ok = false;
+  bool initial_ok = false;
+  bool resolve_ok = false;
+  std::thread worker {
+      [&]
+      {
+        warm_ok = solves_with_threads(2);
+        backend->initial_solve();
+        initial_ok = backend->is_proven_optimal();
+        // Another size in between: the resolve must resize back.
+        warm_ok = warm_ok && solves_with_threads(3);
+        backend->resolve();
+        resolve_ok = backend->is_proven_optimal();
+      },
+  };
+  worker.join();
+
+  CHECK(warm_ok);
+  CHECK(initial_ok);
+  CHECK(resolve_ok);
+  CHECK(backend->obj_value() == doctest::Approx(2.0));
+}
+
+TEST_CASE(  // NOLINT
+    "HiGHS automatic thread count follows the model, not the apply time")
+{
+  // threads = 0 (automatic): an LP gets a small pool, a MIP every
+  // physical core.  apply_options used to resolve it ONCE, on the model
+  // of that moment, and store the resolved value: options applied before
+  // load_problem (empty model = LP) pinned a later MIP to the LP pool.
+  auto backend = make_highs_or_skip();
+  if (!backend) {
+    return;
+  }
+  SolverOptions opts;
+  opts.threads = 0;
+  opts.log_level = 0;
+  backend->apply_options(opts);  // empty model: the LP pool
+  const auto lp_threads = backend->get_threads();
+
+  HighsTrivialLP2 lp {backend->infinity()};
+  lp.load_into(*backend);
+  backend->set_integer(0);
+  backend->initial_solve();
+  REQUIRE(backend->is_proven_optimal());
+  CHECK(backend->obj_value() == doctest::Approx(2.0));
+  const auto mip_threads =
+      std::max(1, static_cast<int>(physical_concurrency()));
+  CHECK(backend->get_threads() == mip_threads);
+
+  // Back to an LP: the small pool again.
+  std::ignore = backend->relax_all_integers();
+  backend->resolve();
+  REQUIRE(backend->is_proven_optimal());
+  CHECK(backend->get_threads() == lp_threads);
 }

@@ -16,20 +16,23 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 from pathlib import Path
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
 from gtopt_shared.bus_kv import parse_bus_kv
 from gtopt_shared.cen_cogen import is_cen_cogen
 from gtopt_shared.cli_flags import DEFAULT_WRITE_OUT as _DEFAULT_WRITE_OUT_FALLBACK
 from gtopt_shared.csv_io import write_csv
+from gtopt_shared.json_planning import write_planning as shared_write_planning
 from gtopt_shared.pampl_ident import (
     pampl_ident as _pampl_ident,
     penalty_param_name as _penalty_param_name,
 )
 from gtopt_shared.resources import REINSTALL_HINT, MissingDataFileError
+from gtopt_shared.system_builder import checked_item
 from gtopt_shared.pampl_rhs import pampl_rhs_vector as _pampl_rhs_vector
 from gtopt_shared.water_values import (
     WaterValueResolver,
@@ -70,10 +73,12 @@ from .entities import (
     ReservePlaneSpec,
     ReserveProvisionSpec,
     ReserveSpec,
+    SourceNames,
     TurbineSpec,
     UserConstraintSpec,
     WaterwaySpec,
 )
+from ._loss_method import effective_line_losses_pwl
 from ._numfmt import fmt_exact
 from .parsers import (
     _PMAX_DEGENERATE_FLOOR_MW,
@@ -164,6 +169,7 @@ def build_options(
     loss_cost_eps: float | None = None,
     loss_secant_segments: int | None = None,
     line_losses_mode: str | None = None,
+    line_losses_pwl: str | None = None,
     write_out: str | None = None,
     reserve_shortage_cost: float | None | str = "default",
 ) -> dict[str, Any]:
@@ -277,6 +283,17 @@ def build_options(
             # only when explicitly set.  ``None`` lets gtopt fall back
             # to its built-in ``adaptive`` default.
             **({"line_losses_mode": line_losses_mode} if line_losses_mode else {}),
+            # ``line_losses_pwl`` (``--line-losses-pwl``; the cen source
+            # profile sets ``centered``): PWL shape of the
+            # tangent_signed_flow rows.  Written only when set AND the
+            # mode is tangent_signed_flow (the converter's per-line
+            # default), the only mode gtopt reads it in; ``None`` keeps
+            # gtopt's built-in ``tangent``.
+            **(
+                {"line_losses_pwl": pwl}
+                if (pwl := effective_line_losses_pwl(line_losses_mode, line_losses_pwl))
+                else {}
+            ),
         },
         # Enable the backend solver log by default.  Two knobs are
         # needed (they are independent):
@@ -478,6 +495,10 @@ def soft_penalty_cost(
 _is_cen_cogen = is_cen_cogen
 
 
+#: Source files named in a CEN PCP generator ``description``.
+_GENERATOR_FILES: tuple[str, ...] = ("DBSEN_PRGDIARIO.xml", "Gen_*.csv")
+
+
 def build_generator_array(
     generators: tuple[GeneratorSpec, ...],
     fuels: tuple[FuelSpec, ...] = (),
@@ -488,8 +509,12 @@ def build_generator_array(
     soft_penalty_override: float | None = None,
     cogen_must_run: frozenset[str] = frozenset(),
     cogen_must_run_all: bool = False,
+    sources: SourceNames | None = None,
 ) -> list[dict[str, Any]]:
     """One generator entry per :class:`GeneratorSpec`.
+
+    ``sources`` names the real input files in each ``description``
+    (default: a CEN PCP bundle, ``DBSEN_PRGDIARIO.xml + Gen_*.csv``).
 
     Cost wiring (in priority order):
 
@@ -531,6 +556,10 @@ def build_generator_array(
     # system-wide ``soft_penalty_cost(...)`` value (shared with the line
     # overload / EL=1 slack cost) = ``min(max(gcost)+1, min(VoLL)-1)``.
     forced_entries: list[dict[str, Any]] = []
+    # Fuelled units without any heat rate in the source model (e.g. the
+    # SEM waste plants Dublin / IW1): their fuel costs nothing, exactly
+    # as in PLEXOS, whose Heat Rate default is 0.  Reported once below.
+    fuel_without_heat_rate: list[str] = []
     for i, gen in enumerate(generators):
         # Resolve the primary fuel price (used for both scalar gcost
         # and segment pre-multiplication).
@@ -604,6 +633,8 @@ def build_generator_array(
             entry["fuel"] = primary_fuel
             if gen.heat_rate > 0.0:
                 entry["heat_rate"] = _heat_rate_field(gen, block_layout)
+            elif not any(gen.heat_rate_profile):
+                fuel_without_heat_rate.append(gen.name)
             entry["gcost"] = gen.vom_charge + fuel_transport_per_mwh(gen)
         else:
             # Legacy baked-gcost path: ``primary_fuel is None`` —
@@ -871,10 +902,15 @@ def build_generator_array(
             entry["cogen_mode"] = "must_run"
         elif cogen_detected:
             entry["cogen_mode"] = "dispatched"
+        gen_files = (
+            sources.files(list(_GENERATOR_FILES), "Generator", gen.name)
+            if sources is not None
+            else _GENERATOR_FILES
+        )
         entry["description"] = (
             f"PLEXOS Generator '{gen.name}' at bus '{gen.bus_name}' → gtopt "
             f"Generator; pmin/pmax [MW], gcost [$/MWh], heat_rate "
-            f"[fuel-unit/MWh]; (File: DBSEN_PRGDIARIO.xml + Gen_*.csv)"
+            f"[fuel-unit/MWh]; (File: {' + '.join(gen_files)})"
         )
         # Phase 2 — mode-variant inheritance meta.  When this generator
         # is a CSV-only orphan recovered by
@@ -927,6 +963,14 @@ def build_generator_array(
         if penalty > 0.0:
             for e in forced_entries:
                 e["pmin_fcost"] = penalty
+    if fuel_without_heat_rate:
+        logger.info(
+            "%d generator(s) burn a fuel but have no Heat Rate in the PLEXOS "
+            "model (no row in any scenario): zero fuel cost and offtake, as in "
+            "PLEXOS (Heat Rate default 0); gtopt validation flags them: %s",
+            len(fuel_without_heat_rate),
+            ", ".join(fuel_without_heat_rate),
+        )
     return out
 
 
@@ -1228,7 +1272,7 @@ def build_line_array(
         # logs a WARN; this assert pins the invariant so the writer's
         # branchless `tmax * units` math doesn't silently collapse a
         # bad input to zero.
-        assert line.units >= 1, (
+        assert line.units >= 1, (  # noqa: S101 - invariant / type narrowing
             f"line '{line.name}' has units={line.units}; "
             f"parser should have clamped this to 1 with a warning"
         )
@@ -1587,11 +1631,90 @@ def _per_block_field_value(
     return [blocks]
 
 
+#: ``--plexos-profile-pad`` modes — what a block / tail position gets when
+#: the hourly profile does not cover it (e.g. ``--horizon-days 8`` over a
+#: 168 h profile).  ``fill`` (default): carry the profile forward (the
+#: last day repeated when the profile is whole days, else the last value)
+#: and warn.  ``error``: raise.  ``legacy``: silent 0 (the historical
+#: behaviour, which turns a ``<= RHS`` into ``<= 0``).
+PROFILE_PAD_MODES: tuple[str, ...] = ("fill", "error", "legacy")
+_profile_pad_mode: list[str] = [PROFILE_PAD_MODES[0]]
+_profile_pad_warned: set[tuple[int, int]] = set()
+
+
+def set_profile_pad_mode(mode: str) -> None:
+    """Select the :data:`PROFILE_PAD_MODES` entry used by the writer."""
+    if mode not in PROFILE_PAD_MODES:
+        raise ValueError(f"unknown profile pad mode {mode!r}")
+    _profile_pad_mode[0] = mode
+    _profile_pad_warned.clear()
+
+
+def _pad_value(hourly: Sequence[float], pos: int) -> float:
+    """Fill-forward value for 0-based position ``pos`` past ``hourly``."""
+    n = len(hourly)
+    if n >= 24 and n % 24 == 0:
+        # Whole days: repeat the LAST day (hour-of-day shape kept).
+        return float(hourly[n - 24 + (pos - n) % 24])
+    return float(hourly[-1])
+
+
+def _note_pad(n_have: int, n_need: int, mode: str) -> None:
+    """Raise (``error``) or warn once per shape (``fill``) about padding."""
+    if mode == "error":
+        raise ValueError(
+            f"profile of {n_have} values does not cover the {n_need} "
+            "blocks/hours of the horizon (--plexos-profile-pad error)"
+        )
+    if mode == "fill" and (n_have, n_need) not in _profile_pad_warned:
+        _profile_pad_warned.add((n_have, n_need))
+        logger.warning(
+            "profile of %d values does not cover the %d-position horizon: "
+            "filled forward (--plexos-profile-pad fill)",
+            n_have,
+            n_need,
+        )
+
+
+def _shape_profile(
+    profile: Sequence[float],
+    target_len: int,
+    block_layout: tuple[tuple[int, ...], ...] = (),
+    *,
+    pad: str | None = None,
+) -> list[float]:
+    """Shape a UserConstraint RHS profile to ``target_len`` blocks.
+
+    A profile already of the target length passes through (consolidators
+    emit per-block profiles directly).  With a ``block_layout`` the hourly
+    profile is time-averaged per block (PLEXOS-consistent).  Without one, a
+    profile whose length divides ``target_len`` is tiled; any other tail is
+    padded per ``pad`` (:data:`PROFILE_PAD_MODES`, default the module mode).
+    """
+    hourly = list(profile)
+    if len(hourly) == target_len:
+        return hourly
+    if block_layout:
+        return _aggregate_to_blocks(hourly, block_layout, reducer="mean", pad=pad)
+    if len(hourly) > 0 and target_len % len(hourly) == 0:
+        return hourly * (target_len // len(hourly))
+    mode = pad or _profile_pad_mode[0]
+    padded = hourly[:target_len]
+    missing = target_len - len(padded)
+    if missing > 0 and hourly and mode != "legacy":
+        _note_pad(len(hourly), target_len, mode)
+        padded.extend(_pad_value(hourly, pos) for pos in range(len(hourly), target_len))
+    else:
+        padded.extend([0.0] * missing)
+    return padded
+
+
 def _aggregate_to_blocks(
     hourly: tuple[float, ...] | list[float],
     block_layout: tuple[tuple[int, ...], ...],
     *,
     reducer: str = "mean",
+    pad: str | None = None,
 ) -> list[float]:
     """Collapse an ``n_days × 24``-element hourly profile to one value
     per PLEXOS block, using the layout's interval lists.
@@ -1606,13 +1729,30 @@ def _aggregate_to_blocks(
       * ``min`` — most restrictive (right for line capacity, units).
       * ``max`` — least restrictive (rare; e.g. headroom).
       * ``sum`` — total energy / count.
+
+    Intervals past the end of ``hourly`` follow ``pad``
+    (:data:`PROFILE_PAD_MODES`, default the module mode): ``fill`` reads
+    them as the fill-forward value (and warns once), ``error`` raises,
+    ``legacy`` drops them (a block with no covered interval becomes 0).
     """
     if not block_layout:
         return list(hourly)
+    mode = pad or _profile_pad_mode[0]
     out: list[float] = []
     n = len(hourly)
+    noted = False
     for intervals in block_layout:
-        vals = [hourly[iv - 1] for iv in intervals if 1 <= iv <= n]
+        if mode == "legacy" or n == 0:
+            vals = [hourly[iv - 1] for iv in intervals if 1 <= iv <= n]
+        else:
+            vals = [
+                hourly[iv - 1] if iv <= n else _pad_value(hourly, iv - 1)
+                for iv in intervals
+                if iv >= 1
+            ]
+            if not noted and any(iv > n for iv in intervals):
+                noted = True
+                _note_pad(n, max(max(b) for b in block_layout if b), mode)
         if not vals:
             out.append(0.0)
             continue
@@ -1905,6 +2045,12 @@ def build_battery_array(
             entry["pmin_discharge"] = pmin_d
         if pmin_c > 0.0 or pmin_d > 0.0:
             entry["commitment"] = True
+        # ``--bess-simultaneous-mode commitment``: PLEXOS ``Simultaneous
+        # Charge and Discharge = 0`` is exactly the converter's
+        # ``u_charge + u_discharge <= 1`` on the mode binaries.
+        if bat.exclusive_mode == "commitment":
+            entry["commitment"] = True
+            entry["exclusive_charge_discharge"] = True
         if bat.output_efficiency != 1.0:
             entry["output_efficiency"] = bat.output_efficiency
         if bat.input_efficiency != 1.0:
@@ -2404,7 +2550,7 @@ def build_reservoir_array(
         # ``never_drain`` is a SEPARATE concern: it disables the
         # reservoir's drain (spill) variable (``drain_max = 0``) so water
         # can only leave through turbines, never spilled.  It does NOT
-        # touch ``efin``.  Reserved for ELTORO (the Laja cascade head).
+        # touch ``efin``.  Set from data (a hard zero ``Vert_*`` Max Flow).
         if res.efin > 0.0:
             entry["efin"] = res.efin
             # SOFT end-of-horizon floor: ``vol_end + slack >= efin``.  The
@@ -2414,13 +2560,12 @@ def build_reservoir_array(
             # volume can reach, e.g. 10-05 ELTORO).  Priced by the resolver:
             # the cut OVERWRITE (boundary-cut lower-bound water value) when
             # present, else the auto ``ANCHOR × cascade_lost_pf`` estimate.
-            # ``never_drain`` (ELTORO) is a SEPARATE concern handled below: it
+            # ``never_drain`` is a SEPARATE concern handled below: it
             # disables only the drain/spill column and does NOT touch the
-            # ``efin`` soft price.  ELTORO therefore keeps its OWN boundary-cut
-            # water value here.  Gating it out previously left ELTORO un-priced,
-            # so ``apply_default_water_fail`` stamped the GLOBAL MAX onto it
-            # (= L_Maule's value, since CIPRESES is excluded from the max) —
-            # over-pricing ELTORO's terminal water with another reservoir's cut.
+            # ``efin`` soft price, so such a reservoir keeps its OWN
+            # boundary-cut water value here (gating it out previously left
+            # it un-priced and ``apply_default_water_fail`` stamped another
+            # reservoir's value onto it).
             #
             # ``soft_storage_bounds`` is the global hard/soft toggle shared
             # with plp2gtopt: when it is False, ``efin`` (the hard floor)
@@ -2454,7 +2599,7 @@ def build_reservoir_array(
         # C++ default (DblMax upper bound) applies — no ``1e30`` sentinel
         # (it was removed as a free-column source).
         if res.never_drain:
-            # never_drain (ELTORO, the Laja cascade head): disable the drain
+            # never_drain (a hard zero spill limit): disable the drain
             # (spill) variable so water leaves ONLY through turbines.  Leave
             # ``spillway_cost`` UNSET so ``storage_lp`` adds no drain column,
             # and pin ``spillway_capacity = 0`` as a guard so any drain that
@@ -2495,6 +2640,10 @@ def build_reservoir_array(
             # ``--reservoir-spillway`` / ``GTOPT_RESERVOIR_SPILL`` opt-in also
             # set 0, so the default now matches it.)
             entry["spillway_cost"] = 0.0
+        if not res.never_drain and res.spillway_capacity is not None:
+            # HARD spill cap: ``Vert_<name>`` Max Flow with Max Flow
+            # Penalty -1 (PLEXOS: no penalty, the limit is hard).
+            entry["spillway_capacity"] = res.spillway_capacity
         # Default annual evaporation / seepage loss for hydroelectric
         # reservoirs — gtopt's ``Reservoir.annual_standing_loss`` (p.u./year
         # linear) drives the energy-balance row coefficient
@@ -2960,7 +3109,7 @@ def build_reserve_zone_array(
             entry["urcost"] = rsv.urcost
         if rsv.drcost > 0.0:
             entry["drcost"] = rsv.drcost
-        out.append(entry)
+        out.append(checked_item("reserve_zone_array", entry))
     return out
 
 
@@ -3239,28 +3388,6 @@ def build_user_constraint_array(
     """
     target_len = len(block_layout) if block_layout else block_count
 
-    def _shape_profile(profile: tuple[float, ...]) -> list[float]:
-        hourly = list(profile)
-        # Already per-block (matches the target layout)?  Pass through.
-        # Consolidators like ``_consolidate_gas_maxopday_groups`` emit a
-        # profile of length ``len(block_layout)`` directly when block_layout
-        # is supplied; aggregating it again via ``_aggregate_to_blocks``
-        # would misinterpret it as hourly (intervals 1..168) and zero out
-        # every block whose ``max(intervals) > len(profile)``.  Verified on
-        # CEN PCP 2026-04-07 ``Gas_MaxOpDay_NuevaRenca``: 33 trailing
-        # blocks (intervals 113..168) were silently zeroed, causing the
-        # LP to slack NuevaRenca gas dispatch that the source constraint
-        # never restricts.
-        if len(hourly) == target_len:
-            return hourly
-        if block_layout:
-            return _aggregate_to_blocks(hourly, block_layout, reducer="mean")
-        if len(hourly) > 0 and target_len % len(hourly) == 0:
-            return hourly * (target_len // len(hourly))
-        padded = hourly[:target_len]
-        padded.extend([0.0] * (target_len - len(padded)))
-        return padded
-
     # The FCF boundary cut is emitted natively (``boundary_cuts.csv`` +
     # ``system.future_cost_array[0].cuts_file``), never as a UserConstraint.
     # Drop any ``FCF_future_cost`` cut spec (e.g. carried by a stale case
@@ -3271,6 +3398,7 @@ def build_user_constraint_array(
         uc for uc in constraints if not str(uc.name).startswith("FCF_future_cost")
     )
     out: list[dict[str, Any]] = []
+    seen_slacks: set[str] = set()
     for i, c in enumerate(constraints):
         entry: dict[str, Any] = {
             "uid": i + 1,
@@ -3288,7 +3416,7 @@ def build_user_constraint_array(
         if c.active is not None:
             entry["active"] = bool(c.active)
         if c.rhs_profile:
-            entry["rhs"] = [_shape_profile(c.rhs_profile)]
+            entry["rhs"] = [_shape_profile(c.rhs_profile, target_len, block_layout)]
         # Daily-ENERGY budget (PLEXOS ``RHS Day`` / ramp-day): gtopt's
         # ``daily_sum`` collapses the per-block expansion to one LP row per
         # 24 h day; ``constraint_type=energy`` Δt-weights each block so the
@@ -3346,7 +3474,16 @@ def build_user_constraint_array(
         # downstream tooling can match constraints to slacks the same
         # way regardless of which emission path produced them.
         if penalty > 0.0:
-            entry["slack_name"] = f"slack_{_pampl_ident(c.name)}"
+            # Sanitisation can collapse distinct names (``X+`` / ``X-``) onto
+            # one ident: dedupe with the PAMPL path's numeric suffix.
+            base = f"slack_{_pampl_ident(c.name)}"
+            slack = base
+            suffix = 2
+            while slack in seen_slacks:
+                slack = f"{base}_{suffix}"
+                suffix += 1
+            seen_slacks.add(slack)
+            entry["slack_name"] = slack
         out.append(entry)
     return out
 
@@ -3527,6 +3664,151 @@ def plexos_fast_start(c: CommitmentSpec) -> bool | None:
     return None
 
 
+def fixed_load_blocks(
+    generators: tuple[GeneratorSpec, ...],
+    block_layout: tuple[tuple[int, ...], ...] = (),
+) -> dict[str, list[bool]]:
+    """Per generator with a positive Fixed Load: which blocks it forces.
+
+    Mirrors :func:`build_generator_array`: a block is forced when the
+    block-aggregated (mean) ``Gen_FixedLoad`` is positive.  There the
+    Fixed Load overrides the Min Stable Level, so
+    :func:`build_commitment_array` drops ``Commitment.pmin`` on exactly
+    these blocks and keeps it on every other one.
+    """
+    out: dict[str, list[bool]] = {}
+    for gen in generators:
+        prof = gen.fixed_load_profile
+        if not prof or not any(v > 0.0 for v in prof):
+            continue
+        fl = (
+            _aggregate_to_blocks(prof, block_layout, reducer="mean")
+            if block_layout
+            else list(prof)
+        )
+        out[gen.name] = [v > 0.0 for v in fl]
+    return out
+
+
+def _commitment_pmin_value(
+    c: CommitmentSpec,
+    block_layout: tuple[tuple[int, ...], ...],
+    forced: list[bool] | None,
+) -> float | list[list[float]] | None:
+    """``Commitment.pmin`` of *c*: scalar, ``[[blocks]]`` or ``None``.
+
+    The Min Stable Level is the commitment-conditional floor; it never
+    goes on ``Generator.pmin``.  ``forced`` (from
+    :func:`fixed_load_blocks`) zeroes it on the Fixed-Load blocks,
+    where the forced generation (``Generator.pmin = pmax = FL``) wins.
+    """
+    if c.pmin_profile and (max(c.pmin_profile) != min(c.pmin_profile)):
+        blocks = (
+            _aggregate_to_blocks(c.pmin_profile, block_layout, reducer="mean")
+            if block_layout
+            else list(c.pmin_profile)
+        )
+    elif c.pmin > 0.0:
+        if not forced:
+            return c.pmin
+        blocks = [c.pmin] * len(forced)
+    else:
+        return None
+    if forced:
+        blocks = [
+            0.0 if (t < len(forced) and forced[t]) else v for t, v in enumerate(blocks)
+        ]
+    if not any(v > 0.0 for v in blocks):
+        return None
+    if min(blocks) == max(blocks):
+        return blocks[0]
+    return [blocks]
+
+
+#: ``--plexos-startup-ramp`` modes.  ``Commitment.startup_ramp`` is the
+#: MW a unit may reach in its start-up block, used AS IS by gtopt (unlike
+#: ``ramp_up``, which gtopt multiplies by the block duration).  PLEXOS
+#: ``Run Up Rate`` is MW/min, so a ``dur``-hour block reaches
+#: ``Run Up Rate × 60 × dur``.  ``duration`` (default) emits that per block
+#: on a non-hourly layout; ``legacy`` keeps ``Run Up Rate × 60`` (exact only
+#: for 1 h blocks).
+STARTUP_RAMP_MODES: tuple[str, ...] = ("duration", "legacy")
+
+
+def startup_ramp_field(
+    rate_per_hour: float,
+    block_layout: tuple[tuple[int, ...], ...],
+    *,
+    mode: str = STARTUP_RAMP_MODES[0],
+) -> float | list[list[float]]:
+    """``Commitment.startup_ramp`` for a ``Run Up Rate × 60`` MW/h rate.
+
+    Scalar when every block is one hour (or ``mode == "legacy"``), else the
+    per-block ``[[rate · dur_b]]`` schedule (``dur_b`` = the block's
+    interval count, PLEXOS intervals being hourly).
+    """
+    if mode not in STARTUP_RAMP_MODES:
+        raise ValueError(f"unknown startup ramp mode {mode!r}")
+    if mode == "legacy" or not block_layout or all(len(b) == 1 for b in block_layout):
+        return rate_per_hour
+    return [[rate_per_hour * max(len(b), 1) for b in block_layout]]
+
+
+#: ``--plexos-max-starts`` modes.  ``all`` (default): every populated PLEXOS
+#: ``Max Starts *`` scope is enforced — the first on ``Commitment.max_starts``,
+#: the others as start-count user constraints.  ``first``: only the first
+#: (the historical behaviour).
+MAX_STARTS_MODES: tuple[str, ...] = ("all", "first")
+
+
+def build_extra_max_starts_ucs(
+    commitments: tuple[CommitmentSpec, ...],
+    commitment_array: list[dict[str, Any]],
+    *,
+    first_uid: int,
+) -> list[dict[str, Any]]:
+    """Start-count UCs for the ``extra_max_starts`` scopes of each commitment.
+
+    Only commitments that were emitted WITH a ``max_starts`` (so gtopt
+    builds their startup columns) get extras.  ``day`` → one
+    ``daily_sum`` row per day (``Σ_day startup ≤ N``); ``week`` /
+    ``horizon`` / ``month`` / ``year`` → one stage row (``sum{b in stage}``;
+    a converter stage never exceeds those windows); ``hour`` is skipped
+    (an hourly block holds at most one start).
+    """
+    emitted = {
+        e["generator"]: e["name"] for e in commitment_array if e.get("max_starts")
+    }
+    out: list[dict[str, Any]] = []
+    uid = first_uid
+    for c in commitments:
+        cname = emitted.get(c.generator_name)
+        if cname is None:
+            continue
+        for scope, count in c.extra_max_starts:
+            ref = f'commitment("{cname}").startup'
+            entry: dict[str, Any] = {
+                "uid": uid,
+                "name": f"MaxStarts_{scope}_{c.generator_name}",
+                "description": (
+                    f"PLEXOS Max Starts ({scope}) = {count} of "
+                    f"{c.generator_name}, in addition to the "
+                    f"{c.starts_scope} cap on its Commitment"
+                ),
+            }
+            if scope == "day":
+                entry["expression"] = f"{ref} <= {count}"
+                entry["daily_sum"] = True
+            elif scope in ("week", "horizon", "month", "year"):
+                entry["expression"] = f"sum{{b in stage}} {ref} <= {count}"
+                entry["scope"] = "stage"
+            else:
+                continue
+            out.append(entry)
+            uid += 1
+    return out
+
+
 def build_commitment_array(
     commitments: tuple[CommitmentSpec, ...],
     *,
@@ -3534,8 +3816,18 @@ def build_commitment_array(
     block_layout: tuple[tuple[int, ...], ...] = (),
     skip_generators: frozenset[str] = frozenset(),
     relax_generators: Mapping[str, str] | None = None,
+    fixed_load: Mapping[str, list[bool]] | None = None,
+    startup_ramp_mode: str = "duration",
 ) -> list[dict[str, Any]]:
     """One ``Commitment`` per :class:`CommitmentSpec`.
+
+    ``startup_ramp_mode`` (:data:`STARTUP_RAMP_MODES`, see
+    :func:`startup_ramp_field`) scales the start-up envelope to the block
+    duration.
+
+    ``fixed_load`` (from :func:`fixed_load_blocks`) lists the blocks on
+    which a generator's Fixed Load overrides its Min Stable Level; the
+    ``Commitment.pmin`` is zeroed there only.
 
     ``relax_generators`` (generator name -> reason, from
     :func:`plexos2gtopt._commitment_policy.plan_commitment_relaxation`)
@@ -3618,7 +3910,9 @@ def build_commitment_array(
         elif c.ramp_down > 0.0:
             entry["ramp_down"] = c.ramp_down
         if c.startup_ramp > 0.0:
-            entry["startup_ramp"] = c.startup_ramp
+            entry["startup_ramp"] = startup_ramp_field(
+                c.startup_ramp, block_layout, mode=startup_ramp_mode
+            )
         # Fast-start pricing flag (``model_options.pricing_mode =
         # "fast_start"``): emitted only when PLEXOS data settles it — see
         # :func:`plexos_fast_start`.  Otherwise gtopt's auto rule
@@ -3657,15 +3951,11 @@ def build_commitment_array(
         # periods instead of pinning the period-1 value all week
         # (e.g. SANTA_MARIA: 98.53 MW for 148 h, 170.53 MW for 20 h).
         # Constant profiles collapse to the scalar.
-        if c.pmin_profile and (max(c.pmin_profile) != min(c.pmin_profile)):
-            pmin_blocks = (
-                _aggregate_to_blocks(c.pmin_profile, block_layout, reducer="mean")
-                if block_layout
-                else list(c.pmin_profile)
-            )
-            entry["pmin"] = [pmin_blocks]
-        elif c.pmin > 0.0:
-            entry["pmin"] = c.pmin
+        cmt_pmin = _commitment_pmin_value(
+            c, block_layout, (fixed_load or {}).get(c.generator_name)
+        )
+        if cmt_pmin is not None:
+            entry["pmin"] = cmt_pmin
         # PLEXOS ``Generator.Commit`` forcing (Gen_Commit profile) →
         # pin gtopt's ``u`` (commitment status) so the LP honours
         # PLEXOS's must-run / don't-commit decisions THROUGH THE
@@ -3705,7 +3995,7 @@ def build_commitment_array(
             if c.min_starts > 0:
                 entry["min_starts"] = int(c.min_starts)
             entry["starts_scope"] = str(c.starts_scope)
-        out.append(entry)
+        out.append(checked_item("commitment_array", entry))
     return out
 
 
@@ -3838,7 +4128,7 @@ def build_reserve_provision_array(
             val = getattr(p, flag)
             if val is not None:
                 entry[flag] = val
-        out.append(entry)
+        out.append(checked_item("reserve_provision_array", entry))
     return out
 
 
@@ -4122,10 +4412,13 @@ def build_planning(  # pylint: disable=too-many-arguments
     loss_cost_eps: float | None = None,
     loss_secant_segments: int | None = None,
     line_losses_mode: str | None = None,
+    line_losses_pwl: str | None = None,
     write_out: str | None = None,
     cogen_must_run: frozenset[str] = frozenset(),
     cogen_must_run_all: bool = False,
     water_value_factor: dict[str, float] | None = None,
+    startup_ramp_mode: str = STARTUP_RAMP_MODES[0],
+    max_starts_mode: str = MAX_STARTS_MODES[0],
 ) -> dict[str, Any]:
     """Assemble the full gtopt planning JSON from a :class:`PlexosCase`.
 
@@ -4163,6 +4456,7 @@ def build_planning(  # pylint: disable=too-many-arguments
         soft_penalty_override=soft_penalty_override,
         cogen_must_run=cogen_must_run,
         cogen_must_run_all=cogen_must_run_all,
+        sources=case.bundle.sources,
     )
     demand_array = build_demand_array(
         case.demands,
@@ -4262,6 +4556,8 @@ def build_planning(  # pylint: disable=too-many-arguments
             block_layout=case.bundle.block_layout,
             skip_generators=_zero_pmax_generator_names(case.generators),
             relax_generators=_commitment_relax_plan(case, uc_relax).reasons,
+            fixed_load=fixed_load_blocks(case.generators, case.bundle.block_layout),
+            startup_ramp_mode=startup_ramp_mode,
         ),
         "flow_right_array": build_flow_right_array(
             case.flow_rights,
@@ -4281,6 +4577,16 @@ def build_planning(  # pylint: disable=too-many-arguments
             block_layout=case.bundle.block_layout,
         ),
     }
+    if max_starts_mode == "all":
+        system["user_constraint_array"].extend(
+            build_extra_max_starts_ucs(
+                case.commitments,
+                system["commitment_array"],
+                first_uid=len(system["user_constraint_array"]) + 1,
+            )
+        )
+    elif max_starts_mode not in MAX_STARTS_MODES:
+        raise ValueError(f"unknown max starts mode {max_starts_mode!r}")
     # Volume-dependent (head-effect) production-factor curves — emitted ONLY
     # when the bundle ships PLEXOS head-storage efficiency data.  CEN PCP ships
     # none, so the key is omitted and the JSON stays unchanged for those cases.
@@ -4373,29 +4679,35 @@ def build_planning(  # pylint: disable=too-many-arguments
     # (F5, option A).  Reuses the per-class metadata that drives the
     # provenance sidecar; skips entries that already self-annotate
     # (Generator) and never adds ``type`` to UserConstraints (no field).
-    _annotate_element_descriptions(system)
+    _annotate_element_descriptions(system, case.bundle.sources)
 
     # Drop empty arrays so the planning JSON stays compact and the
     # downstream JSON validator does not complain about empty schemas.
     system = {k: v for k, v in system.items() if v not in ((), [], {}) or k == "name"}
 
-    return {
-        "options": build_options(
-            case.bundle,
-            use_single_bus=use_single_bus,
-            demand_fail_cost=case.bundle.demand_fail_cost,
-            loss_cost_eps=loss_cost_eps,
-            loss_secant_segments=loss_secant_segments,
-            line_losses_mode=line_losses_mode,
-            write_out=write_out,
-            reserve_shortage_cost=(
-                case.reserve_soft_penalty
-                if case.reserve_soft_penalty is not None
-                else None
-                if case.hard_reserves
-                else "default"
-            ),
+    options = build_options(
+        case.bundle,
+        use_single_bus=use_single_bus,
+        demand_fail_cost=case.bundle.demand_fail_cost,
+        loss_cost_eps=loss_cost_eps,
+        loss_secant_segments=loss_secant_segments,
+        line_losses_mode=line_losses_mode,
+        line_losses_pwl=line_losses_pwl,
+        write_out=write_out,
+        reserve_shortage_cost=(
+            case.reserve_soft_penalty
+            if case.reserve_soft_penalty is not None
+            else None
+            if case.hard_reserves
+            else "default"
         ),
+    )
+    # ``--bess-simultaneous-mode envelope``: gtopt's single-period
+    # charge/discharge facets (LP, global switch).
+    if any(b.exclusive_mode == "envelope" for b in case.batteries):
+        options["model_options"]["battery_energy_envelope"] = True
+    return {
+        "options": options,
         "simulation": build_simulation(case.bundle),
         "system": system,
     }
@@ -4583,7 +4895,11 @@ def write_boundary_cut_csv(
 # field units, and the transforms applied during conversion.  Static
 # metadata; counts are filled from the built planning.  Keeps the LP JSON
 # lean (no per-element strings) while giving a machine-readable record of
-# WHAT each element is, its UNITS, and WHERE it came from.
+# WHAT each element is, its UNITS, and WHERE it came from.  ``units``
+# holds strict SI-catalog expressions only (share/gtopt/units_catalog.json;
+# validated by gtopt_shared/tests/test_units.py); units that
+# depend on the PLEXOS object (fuel units, decision variables, UC rows)
+# go to ``unit_notes`` as free text.
 _PROVENANCE_CLASS_DOC: dict[str, dict[str, Any]] = {
     "bus_array": {
         "gtopt": "Bus",
@@ -4606,11 +4922,11 @@ _PROVENANCE_CLASS_DOC: dict[str, dict[str, Any]] = {
         "units": {
             "pmin": "MW",
             "pmax": "MW",
-            "gcost": "$/MWh",
-            "heat_rate": "fuel-unit/MWh",
-            "pmin_fcost": "$/MWh",
+            "gcost": "USD/MWh",
+            "pmin_fcost": "USD/MWh",
             "lossfactor": "p.u.",
         },
+        "unit_notes": {"heat_rate": "fuel-unit/MWh (per PLEXOS Fuel unit)"},
         "transforms": [
             "FixedLoad → pmin/pmax (non-renewable: hard pmin=pmax; "
             "renewable/RoR: curtailable cap pmin=0)",
@@ -4627,7 +4943,7 @@ _PROVENANCE_CLASS_DOC: dict[str, dict[str, Any]] = {
             "tmax_ba": "MW",
             "reactance": "p.u.",
             "resistance": "p.u.",
-            "overload_penalty": "$/MWh",
+            "overload_penalty": "USD/MWh",
         },
         "transforms": [
             "EL=1 lines optionally soft-capped (overload_penalty = "
@@ -4638,7 +4954,7 @@ _PROVENANCE_CLASS_DOC: dict[str, dict[str, Any]] = {
         "gtopt": "Demand",
         "plexos": "Node (Load)",
         "files": ["DBSEN_PRGDIARIO.xml", "Nod_Load.csv"],
-        "units": {"capacity": "MW", "fcost": "$/MWh"},
+        "units": {"capacity": "MW", "fcost": "USD/MWh"},
         "transforms": ["per-Region VoLL → per-Demand fcost"],
     },
     "battery_array": {
@@ -4664,10 +4980,10 @@ _PROVENANCE_CLASS_DOC: dict[str, dict[str, Any]] = {
             "Hydro_StoWaterValues.csv",
         ],
         "units": {
-            "vmin": "hm³",
-            "vmax": "hm³",
-            "vini": "hm³",
-            "water_value": "$/hm³",
+            "vmin": "hm3",
+            "vmax": "hm3",
+            "vini": "hm3",
+            "water_value": "USD/hm3",
         },
         "transforms": [
             "1e30 Water Value → never-drain sentinel (water_value dropped)",
@@ -4678,7 +4994,7 @@ _PROVENANCE_CLASS_DOC: dict[str, dict[str, Any]] = {
         "gtopt": "Waterway",
         "plexos": "Waterway",
         "files": ["DBSEN_PRGDIARIO.xml", "Hydro_WaterFlows.csv"],
-        "units": {"fmax": "m³/s", "fcost": "$/(m³/s)/h"},
+        "units": {"fmax": "m3/s", "fcost": "USD/(m3/s)/h"},
         "transforms": [
             "forced-flow waterways → FlowRight at source junction",
             "Vert_* spillways collapsed onto Junction.drain",
@@ -4688,7 +5004,7 @@ _PROVENANCE_CLASS_DOC: dict[str, dict[str, Any]] = {
         "gtopt": "Turbine",
         "plexos": "Generator (hydro) + Waterway",
         "files": ["DBSEN_PRGDIARIO.xml", "Hydro_EfficiencyIncr.csv"],
-        "units": {"production_factor": "MW/(m³/s)"},
+        "units": {"production_factor": "MW/(m3/s)"},
         "transforms": [
             "turbine emitted as built-in waterway "
             "(junction_a/junction_b flow arc + power conversion); "
@@ -4699,8 +5015,9 @@ _PROVENANCE_CLASS_DOC: dict[str, dict[str, Any]] = {
         "gtopt": "Fuel",
         "plexos": "Fuel",
         "files": ["DBSEN_PRGDIARIO.xml", "Fuel_Price.csv", "Fuel_MaxOfftakeWeek.csv"],
-        "units": {
-            "price": "$/fuel-unit",
+        "units": {},
+        "unit_notes": {
+            "price": "USD/fuel-unit (per PLEXOS Fuel unit)",
             "max_offtake": "fuel-unit/period",
             "min_offtake": "fuel-unit/period",
         },
@@ -4719,7 +5036,7 @@ _PROVENANCE_CLASS_DOC: dict[str, dict[str, Any]] = {
         "gtopt": "Junction",
         "plexos": "Storage (pass-through) / synthetic sink",
         "files": ["DBSEN_PRGDIARIO.xml"],
-        "units": {"drain_capacity": "m³/s", "drain_cost": "$/(m³/s)/h"},
+        "units": {"drain_capacity": "m3/s", "drain_cost": "USD/(m3/s)/h"},
         "transforms": ["pass-through Storages + Vert_* sinks → Junction"],
     },
     "reserve_zone_array": {
@@ -4746,7 +5063,7 @@ _PROVENANCE_CLASS_DOC: dict[str, dict[str, Any]] = {
             "Gen_MinStableLevel.csv",
         ],
         "units": {
-            "startup_cost": "$",
+            "startup_cost": "USD",
             "ramp_up": "MW/h",
             "ramp_down": "MW/h",
             "pmin": "MW",
@@ -4761,21 +5078,24 @@ _PROVENANCE_CLASS_DOC: dict[str, dict[str, Any]] = {
         "gtopt": "Flow",
         "plexos": "Waterway forced flow",
         "files": ["DBSEN_PRGDIARIO.xml", "Hydro_WaterFlows.csv"],
-        "units": {"fmin": "m³/s", "fmax": "m³/s"},
+        "units": {"fmin": "m3/s", "fmax": "m3/s"},
         "transforms": [],
     },
     "decision_variable_array": {
         "gtopt": "DecisionVariable",
         "plexos": "Decision Variable",
+        "plexos_class": "Decision Variable",
         "files": ["DBSEN_PRGDIARIO.xml"],
-        "units": {"value": "per PLEXOS definition", "cost": "$/unit"},
+        "units": {},
+        "unit_notes": {"value": "per PLEXOS definition", "cost": "USD/unit"},
         "transforms": [],
     },
     "user_constraint_array": {
         "gtopt": "UserConstraint",
         "plexos": "Constraint",
         "files": ["DBSEN_PRGDIARIO.xml", "Hydro_AntucoBounds.csv"],
-        "units": {"rhs": "per-LHS-variable (see each constraint description)"},
+        "units": {},
+        "unit_notes": {"rhs": "per-LHS-variable (see each constraint description)"},
         "transforms": [
             "RHS Custom → RHS × 1000 / horizon_hours (daily gas caps)",
             "_Uniq mutex groups → PlantCap config-exclusivity caps",
@@ -4785,7 +5105,31 @@ _PROVENANCE_CLASS_DOC: dict[str, dict[str, Any]] = {
 }
 
 
-def _annotate_element_descriptions(system: dict[str, Any]) -> None:
+def _plexos_class(doc: Mapping[str, Any]) -> str:
+    """PLEXOS class name of a ``_PROVENANCE_CLASS_DOC`` entry."""
+    return str(doc.get("plexos_class") or str(doc["plexos"]).split(" ", 1)[0])
+
+
+def _element_files(
+    doc: Mapping[str, Any], e: Mapping[str, Any], sources: SourceNames | None
+) -> str:
+    """``A + B + C`` source-file list of one element's description."""
+    if sources is None or sources.is_cen_default:
+        return " + ".join(doc["files"][:3])
+    if doc["gtopt"] == "Commitment":  # named ``uc_<generator>``
+        cls, name = "Generator", e.get("generator")
+    elif doc["gtopt"] == "Demand":  # named ``load_<node>``
+        cls, name = "Node", e.get("bus", e.get("name"))
+    else:
+        cls, name = _plexos_class(doc), e.get("name")
+    return " + ".join(
+        sources.files(list(doc["files"]), cls, None if name is None else str(name))
+    )
+
+
+def _annotate_element_descriptions(
+    system: dict[str, Any], sources: SourceNames | None = None
+) -> None:
     """Stamp a standardized conversion ``description`` (and a coarse
     ``type`` tag) onto every emitted element, in place.
 
@@ -4794,15 +5138,18 @@ def _annotate_element_descriptions(system: dict[str, Any]) -> None:
     carry a richer ``description`` (Generator, set in
     ``build_generator_array``) are left untouched.  ``type`` is set only
     where the gtopt schema has the field — i.e. NOT on UserConstraints
-    (which carry ``description`` but no ``type``).
+    (which carry ``description`` but no ``type``).  ``sources`` names the
+    real input files (default: a CEN PCP bundle).
     """
     for array_key, doc in _PROVENANCE_CLASS_DOC.items():
         items = system.get(array_key, [])
         if not items:
             continue
         gtopt_cls = doc["gtopt"]
-        unit_str = ", ".join(f"{k} [{v}]" for k, v in doc["units"].items())
-        files = " + ".join(doc["files"][:3])
+        unit_str = ", ".join(
+            f"{k} [{v}]"
+            for k, v in {**doc["units"], **doc.get("unit_notes", {})}.items()
+        )
         type_tag = gtopt_cls.lower()
         sets_type = array_key != "user_constraint_array"
         for e in items:
@@ -4810,6 +5157,7 @@ def _annotate_element_descriptions(system: dict[str, Any]) -> None:
                 e.setdefault("type", type_tag)
             if not e.get("description"):
                 name = e.get("name", "?")
+                files = _element_files(doc, e, sources)
                 e["description"] = (
                     f"PLEXOS {doc['plexos']} '{name}' → gtopt {gtopt_cls}"
                     f"{('; ' + unit_str) if unit_str else ''}; (File: {files})"
@@ -4820,12 +5168,15 @@ def build_provenance(
     planning: dict[str, Any],
     *,
     source_bundle: str = "",
+    sources: SourceNames | None = None,
 ) -> dict[str, Any]:
     """Build the conversion-provenance sidecar (F5, option B).
 
     Per gtopt element class: PLEXOS source class + files, field/LP-variable
     units, transforms applied, and the emitted count.  Plus global horizon
-    and the cross-cutting numeric transforms (with formulas).
+    and the cross-cutting numeric transforms (with formulas).  ``sources``
+    names the real input files (default: a CEN PCP bundle); a materialised
+    ``--plexos-model`` lists the Data Files read per class.
     """
     system = planning.get("system", {})
     model_opts = planning.get("options", {}).get("model_options", {})
@@ -4835,10 +5186,24 @@ def build_provenance(
         elements[doc["gtopt"]] = {
             "plexos_source": doc["plexos"],
             "count": len(items),
+            # catalog units only (share/gtopt/units_catalog.json);
+            # object-defined units (PLEXOS fuel units, ...) in unit_notes
             "units": doc["units"],
-            "source_files": doc["files"],
+            "unit_notes": doc.get("unit_notes", {}),
+            "source_files": (
+                doc["files"]
+                if sources is None
+                else sources.files(list(doc["files"]), _plexos_class(doc))
+            ),
             "transforms": doc["transforms"],
         }
+    extra: dict[str, Any] = {}
+    if sources is not None and not sources.is_cen_default:
+        extra["source_xml"] = sources.xml
+        if sources.materialised:
+            extra["data_files"] = sorted(
+                {f for _c, _n, fs in sources.object_data_files for f in fs}
+            )
     return {
         "_comment": (
             "plexos2gtopt conversion provenance — what each gtopt element is, "
@@ -4856,6 +5221,7 @@ def build_provenance(
             "curtailable cap (pmin=0)",
         },
         "elements": elements,
+        **extra,
     }
 
 
@@ -4890,6 +5256,24 @@ _SOFT_UC_DEFAULT_PENALTY = 10000.0
 # this heavy writer.  Re-exported here for backward compatibility.
 
 
+def _uc_dict_family(uc: Mapping[str, Any], families: Mapping[str, str] | None) -> str:
+    """Family of one UC dict: structural (``families``) else by name."""
+    name = str(uc.get("name", ""))
+    return uc_family(name, (families or {}).get(name) or None)
+
+
+def uc_selected(
+    uc: Mapping[str, Any],
+    *,
+    only: frozenset[str] | None = None,
+    off: frozenset[str] = frozenset(),
+    families: Mapping[str, str] | None = None,
+) -> bool:
+    """True when ``--pampl-uc-only`` / ``--pampl-uc-off`` keep ``uc``."""
+    fam = _uc_dict_family(uc, families)
+    return (only is None or fam in only) and fam not in off
+
+
 def filter_user_constraints(
     uc_array: list[dict[str, Any]],
     *,
@@ -4897,6 +5281,7 @@ def filter_user_constraints(
     force_penalty: float = _SOFT_UC_DEFAULT_PENALTY,
     only: frozenset[str] | None = None,
     off: frozenset[str] = frozenset(),
+    families: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Apply ``--pampl-uc-mode`` / ``--pampl-uc-only`` / ``--pampl-uc-off`` to a
     UC list and return the kept rows (order preserved).
@@ -4904,21 +5289,91 @@ def filter_user_constraints(
     Shared by both emit paths so the inline-JSON and ``.pampl`` encodings see
     an identical constraint set — the basis for diffing the two LPs.
     ``mode="soft"`` stamps ``force_penalty`` onto rows lacking one;
-    ``mode="off"`` returns ``[]``.
+    ``mode="off"`` returns ``[]``.  ``families`` maps a UC name to its
+    structural family (``--plexos-reserve-classification structural``);
+    names not in it use the name rules.
     """
     if mode == "off":
         return []
     kept: list[dict[str, Any]] = []
     for uc in uc_array:
-        fam = uc_family(str(uc.get("name", "")))
-        if only is not None and fam not in only:
-            continue
-        if fam in off:
+        if not uc_selected(uc, only=only, off=off, families=families):
             continue
         if mode == "soft" and float(uc.get("penalty") or 0.0) <= 0.0:
             uc["penalty"] = force_penalty
         kept.append(uc)
     return kept
+
+
+#: ``decision_variable("X")`` reference in a UC expression.
+_DV_REF_RE = re.compile(r'decision_variable\("([^"]+)"\)')
+
+
+def prune_orphan_decision_variables(
+    system: dict[str, Any],
+    before: Iterable[Mapping[str, Any]],
+    kept: Iterable[Mapping[str, Any]],
+) -> list[str]:
+    """Drop the decision variables the UC selection left without a user.
+
+    ``before``: the user constraints before ``--pampl-uc-mode`` /
+    ``--pampl-uc-only`` / ``--pampl-uc-off``; ``kept``: the ones written.
+    A variable referenced by ``before`` and by no row of ``kept`` (active
+    or not) only adds columns (Reserve Units integers, requirement and
+    slack variables of a dropped reserve family), so it is
+    removed from ``system.decision_variable_array``.  A variable no user
+    constraint ever referenced is left alone.  Returns the dropped names.
+    """
+
+    def _refs(ucs: Iterable[Mapping[str, Any]]) -> set[str]:
+        return {
+            ref
+            for uc in ucs
+            for ref in _DV_REF_RE.findall(str(uc.get("expression", "")))
+        }
+
+    orphan = _refs(before) - _refs(kept)
+    dvs = system.get("decision_variable_array") or []
+    dropped = sorted(str(d.get("name")) for d in dvs if d.get("name") in orphan)
+    if dropped:
+        left = [d for d in dvs if d.get("name") not in orphan]
+        system["decision_variable_array"] = left
+        logger.info(
+            "decision variables: %d of %d referenced only by user constraints "
+            "the UC selection dropped (--pampl-uc-mode/-only/-off) removed; "
+            "%d left",
+            len(dropped),
+            len(dvs),
+            len(left),
+        )
+    return dropped
+
+
+def _file_penalty_param_names(fam: str, pens: list[float]) -> dict[float, str]:
+    """Map each penalty value of ``uc_<fam>.pampl`` to its ``param`` name.
+
+    gtopt resolves a ``penalty <ident>`` against the params of the SAME
+    ``.pampl`` file (``pampl_parser.cpp``: file-local ``Declarations``), so
+    a penalty tier cannot be declared once and shared by the other family
+    files.  It also rejects a param that an earlier file already
+    defined.  Each name is therefore prefixed with the family
+    (``operational_penalty_1000``, ``operational_soft_floor_penalty`` ...),
+    which is unique across files because each family has one file.  Two distinct values that format
+    to one base name (``penalty_param_name`` uses ``{:g}``) get a numeric
+    suffix, so one name never carries two values.
+    """
+    names: dict[float, str] = {}
+    used: set[str] = set()
+    for p in pens:
+        base = _pampl_ident(f"{fam}_{_penalty_param_name(p)}")
+        cand = base
+        suffix = 2
+        while cand in used:
+            cand = f"{base}_{suffix}"
+            suffix += 1
+        used.add(cand)
+        names[p] = cand
+    return names
 
 
 def write_user_constraint_pampl(
@@ -4929,6 +5384,7 @@ def write_user_constraint_pampl(
     force_penalty: float = _SOFT_UC_DEFAULT_PENALTY,
     only: frozenset[str] | None = None,
     off: frozenset[str] = frozenset(),
+    families: Mapping[str, str] | None = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """Split user constraints into modular per-family ``.pampl`` files.
 
@@ -4958,6 +5414,9 @@ def write_user_constraint_pampl(
     - ``only``: when given, keep ONLY rows whose family is in this set (every
       other family is dropped) — used to isolate one group at a time.
     - ``off``: drop rows whose family is in this set (leave-one-out).
+
+    ``families`` (UC name -> structural family) overrides the name
+    rules for the selection and for the file a row lands in.
     """
     if mode == "off":
         return [], []
@@ -4971,9 +5430,14 @@ def write_user_constraint_pampl(
         if not str(uc.get("name", "")).startswith("FCF_future_cost")
     ]
     kept = filter_user_constraints(
-        uc_array, mode=mode, force_penalty=force_penalty, only=only, off=off
+        uc_array,
+        mode=mode,
+        force_penalty=force_penalty,
+        only=only,
+        off=off,
+        families=families,
     )
-    families: dict[str, list[dict[str, Any]]] = {}
+    by_family: dict[str, list[dict[str, Any]]] = {}
     json_remaining: list[dict[str, Any]] = []
     for uc in kept:
         # Daily-ENERGY budgets (PLEXOS ``RHS Day`` / ramp-day) carry a
@@ -4991,7 +5455,7 @@ def write_user_constraint_pampl(
         if "rhs" in uc and _pampl_rhs_vector(uc["rhs"]) is None:
             json_remaining.append(uc)
             continue
-        families.setdefault(uc_family(str(uc.get("name", ""))), []).append(uc)
+        by_family.setdefault(_uc_dict_family(uc, families), []).append(uc)
 
     # PAMPL identifiers must be unique across every loaded constraint.
     # Sanitisation (``+ > - space`` → ``_``) can collapse distinct PLEXOS
@@ -5010,7 +5474,7 @@ def write_user_constraint_pampl(
         return cand
 
     filenames: list[str] = []
-    for fam, ucs in sorted(families.items()):
+    for fam, ucs in sorted(by_family.items()):
         fname = f"uc_{fam}.pampl"
         # Distinct soft-penalty tiers used in this file → declared once as
         # named ``param`` constants and referenced below (no magic numbers).
@@ -5021,6 +5485,7 @@ def write_user_constraint_pampl(
                 if (uc.get("penalty") or 0.0) > 0.0
             }
         )
+        pen_names = _file_penalty_param_names(fam, pens)
         # Count soft / hard rows for the file header banner — gives a reader
         # an at-a-glance summary of how many slack columns this file
         # contributes to the LP.
@@ -5057,9 +5522,7 @@ def write_user_constraint_pampl(
         ]
         if pens:
             lines.append("# Penalty tiers — per-unit slack cost [$/unit]:")
-            lines.extend(
-                f"param {_penalty_param_name(p)} = {fmt_exact(p)};" for p in pens
-            )
+            lines.extend(f"param {pen_names[p]} = {fmt_exact(p)};" for p in pens)
             lines.append("")
         # Visible-slack declarations: one ``var slack_<ident>;`` per soft
         # UC, grouped in a single block at the top of the file so a
@@ -5101,15 +5564,13 @@ def write_user_constraint_pampl(
                 tail = (" " + ", ".join(extra)) if extra else ""
                 lines.append(f"#   directive: kind={kind}{tail}")
             prefix = "inactive " if uc.get("active") is False else ""
-            pen_txt = (
-                f" penalty {_penalty_param_name(round(pen, 6))}" if pen > 0.0 else ""
-            )
+            pen_txt = f" penalty {pen_names[round(pen, 6)]}" if pen > 0.0 else ""
             rhs_txt = ""
             if "rhs" in uc:
                 rhs_vec = _pampl_rhs_vector(uc["rhs"])
                 # Rows whose ``rhs`` has no vector form were routed to
                 # ``json_remaining`` above, so the vector always exists here.
-                assert rhs_vec is not None
+                assert rhs_vec is not None  # noqa: S101 - invariant / type narrowing
                 rhs_txt = " rhs [" + ", ".join(fmt_exact(v) for v in rhs_vec) + "]"
             lines.append(f"{prefix}constraint {ident}{pen_txt}{rhs_txt}:")
             lines.append(f"  {uc['expression']};")
@@ -5127,11 +5588,11 @@ def write_planning(planning: dict[str, Any], output_path: Path) -> Path:
     ``<output_path.parent>/solvers/`` so that ``gtopt`` picks up tuned
     backend parameters automatically.
     """
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with output_path.open("w", encoding="utf-8") as fh:
-        json.dump(planning, fh, indent=2)
-        fh.write("\n")
-    logger.info("wrote gtopt planning: %s", output_path)
+    # Shared writer: same layout (indent 2, trailing newline); it also
+    # strips top-level ``_`` keys and writes ±inf as ±DblMax (``fmax`` /
+    # ``fmin`` inf dropped, i.e. unbounded) -- values gtopt reads as the
+    # same bounds, where a raw ``Infinity`` token would be rejected.
+    shared_write_planning(planning, output_path)
     install_solver_param_files(output_path.parent)
     return output_path
 
@@ -5166,8 +5627,11 @@ __all__ = [
     "build_user_constraint_array",
     "build_water_value_resolver",
     "build_waterway_array",
+    "filter_user_constraints",
     "install_solver_param_files",
+    "prune_orphan_decision_variables",
     "uc_family",
+    "uc_selected",
     "write_planning",
     "write_provenance",
 ]

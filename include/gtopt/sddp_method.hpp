@@ -82,6 +82,7 @@
 #include <gtopt/sddp_aperture.hpp>
 #include <gtopt/sddp_cut_sharing.hpp>
 #include <gtopt/sddp_cut_store.hpp>
+#include <gtopt/sddp_cut_transfer.hpp>
 #include <gtopt/sddp_pool.hpp>
 #include <gtopt/sddp_scene_tracker.hpp>
 #include <gtopt/sddp_types.hpp>
@@ -91,6 +92,8 @@
 
 namespace gtopt
 {
+
+class CutSealKey;
 
 // Types (SDDPOptions, SDDPIterationResult, PhaseStateInfo,
 // ForwardPassOutcome, BackwardPassOutcome, SDDPIterationCallback,
@@ -480,6 +483,74 @@ public:
     return m_aperture_drops_;
   }
 
+  /// One aperture feasibility cut staged during a backward pass
+  /// (`aperture_infeasibility = feasibility_cut`).  Built at
+  /// `phase_index` (the infeasible aperture's phase s), installed on
+  /// `src_phase_index` (s-1) by `commit_pending_aperture_fcuts()` at the
+  /// iteration boundary.
+  struct PendingApertureFcut
+  {
+    SceneIndex scene_index {};  ///< Scene whose backward pass built it
+    PhaseIndex src_phase_index {};  ///< Destination phase s-1
+    PhaseIndex phase_index {};  ///< Aperture phase s
+    IterationIndex iteration_index {};  ///< Iteration that built it
+    ApertureUid aperture_uid {};
+    SparseRow cut {};
+  };
+
+  /// Number of aperture feasibility cuts staged and not yet committed
+  /// (all scenes).  Not synchronised with a running backward pass —
+  /// call it from the solve thread / an iteration callback, or from a
+  /// backward-phase observer of the same scene in tests.
+  [[nodiscard]] std::size_t pending_aperture_fcut_count() const noexcept;
+
+  /// Staged (uncommitted) aperture feasibility cuts of one scene.  Safe
+  /// from that scene's own backward thread (e.g. a backward-phase
+  /// observer), which is the only writer of the slot.
+  [[nodiscard]] std::size_t pending_aperture_fcut_count(
+      SceneIndex scene_index) const noexcept
+  {
+    return to_size(scene_index) < m_pending_afcuts_.size()
+        ? m_pending_afcuts_[scene_index].size()
+        : 0;
+  }
+
+  /// Aperture feasibility cut rows installed so far by
+  /// `commit_pending_aperture_fcuts` (counts every destination row, so
+  /// a shared cut counts once per scene).  Thread-safe.
+  [[nodiscard]] int committed_aperture_fcut_count() const noexcept
+  {
+    return m_afcuts_committed_.load(std::memory_order_relaxed);
+  }
+
+  /// Aperture feasibility cuts built so far (before sharing).
+  /// Thread-safe.
+  [[nodiscard]] int built_aperture_fcut_count() const noexcept
+  {
+    return m_afcuts_built_.load(std::memory_order_relaxed);
+  }
+
+  /// Install every staged aperture feasibility cut on its phase s-1 LP
+  /// (and cut store, as `CutType::Feasibility`).  With
+  /// `aperture_fcut_sharing` each cut goes to phase s-1 of EVERY scene;
+  /// otherwise to its own scene only.  @p only_scene restricts the
+  /// commit to one scene's staged cuts installed on that scene only
+  /// (async path: other scenes may be solving).  Called by `solve()` at
+  /// the iteration boundary, after the backward pass and before the
+  /// next forward pass.  @return Number of rows installed.
+  int commit_pending_aperture_fcuts(
+      std::optional<SceneIndex> only_scene = std::nullopt);
+
+  /// Observer invoked at the head of every aperture backward-pass cell
+  /// (scene, phase s) before its apertures are solved.  Runs on the
+  /// scene's backward thread.  Tests use it to check that cuts staged in
+  /// an iteration are not active in that iteration's backward pass.
+  using BackwardPhaseObserver = std::function<void(SceneIndex, PhaseIndex)>;
+  void set_backward_phase_observer(BackwardPhaseObserver cb) noexcept
+  {
+    m_backward_phase_observer_ = std::move(cb);
+  }
+
   /// Mutable options access (for cascade orchestration between solve() calls).
   [[nodiscard]] constexpr auto& mutable_options() noexcept
   {
@@ -606,7 +677,19 @@ public:
   /// Cuts are broadcast to all scenes regardless of originating scene,
   /// since loaded cuts serve as warm-start approximations for the entire
   /// problem (analogous to PLP's cut sharing across scenarios).
-  [[nodiscard]] auto load_cuts(const std::string& filepath)
+  ///
+  /// @param load_opts how keys resolve (uid, name, state map), what a
+  ///        cut with an unresolved key does (`missing_key_mode`, default
+  ///        `drop` here) and when a reused uid fails the load.
+  /// @param log_context prefix of the transfer report (WARN block when
+  ///        anything was lost, re-resolved or re-routed; ERROR block when
+  ///        more than `load_opts.max_lost_fraction` of the cuts is lost).
+  /// @param expect_seal when non-null the file must be a sealed cascade
+  ///        hand-off of this run (`CutSealKey`).
+  [[nodiscard]] auto load_cuts(const std::string& filepath,
+                               const CutLoadOptions& load_opts = {},
+                               std::string_view log_context = "SDDP load_cuts",
+                               const CutSealKey* expect_seal = nullptr)
       -> std::expected<CutLoadResult, Error>;
 
   /// Load all per-scene cut files from a directory.
@@ -656,7 +739,9 @@ public:
   /// Per-iter ``kappa`` for the per-iter log clause.  Returns the max
   /// kappa observed during *this* iteration only — i.e. a freshly
   /// computed condition number that reflects the LP at this iter, not
-  /// the historical maximum.  Once a CPLEX barrier solve returns
+  /// the historical maximum (each cell keeps a separate per-iteration
+  /// max, ``m_iter_max_kappa_``, restarted by the first observation of
+  /// a new iteration).  Once a CPLEX barrier solve returns
   /// nullopt (no basis available, the common case under
   /// ``backward_resolve_target``-driven re-solves), no cell on the
   /// current iter gets updated, so this returns ``-1.0`` and the
@@ -670,7 +755,7 @@ public:
     double imax = -1.0;
     for (std::size_t s = 0; s < m_max_kappa_iter_.size(); ++s) {
       auto& phase_iters = m_max_kappa_iter_[SceneIndex {s}];
-      auto& phase_vals = m_max_kappa_[SceneIndex {s}];
+      auto& phase_vals = m_iter_max_kappa_[SceneIndex {s}];
       for (std::size_t p = 0; p < phase_iters.size(); ++p) {
         if (relaxed_load(phase_iters[PhaseIndex {p}]) == iter) {
           const double v = relaxed_load(phase_vals[PhaseIndex {p}]);
@@ -681,6 +766,32 @@ public:
       }
     }
     return imax;
+  }
+
+  /// Record one kappa observation of (scene, phase) at @p iteration:
+  /// raises the running max (``max_kappa``) and the cell's
+  /// per-iteration max (``current_iter_max_kappa``), which the first
+  /// observation of a new iteration restarts.  Negative @p kappa is
+  /// ignored.  Lock-free (relaxed atomics, see ``relaxed_load``): two
+  /// first-of-iteration writers racing on one cell may keep either
+  /// value, never a stale one from an earlier iteration.
+  void record_kappa(SceneIndex scene_index,
+                    PhaseIndex phase_index,
+                    IterationIndex iteration_index,
+                    double kappa) noexcept
+  {
+    if (kappa < 0.0) {
+      return;
+    }
+    relaxed_max(m_max_kappa_[scene_index][phase_index], kappa);
+    auto& iter_cell = m_max_kappa_iter_[scene_index][phase_index];
+    auto& iter_val = m_iter_max_kappa_[scene_index][phase_index];
+    if (relaxed_load(iter_cell) != iteration_index) {
+      relaxed_store(iter_val, kappa);
+      relaxed_store(iter_cell, iteration_index);
+    } else {
+      relaxed_max(iter_val, kappa);
+    }
   }
 
   /// Seed the kappa baseline for this solver from an earlier solver's
@@ -855,8 +966,9 @@ public:
 
 private:
   // ── Lock-free kappa-grid access (std::atomic_ref, relaxed) ──────────
-  // The kappa grid (m_max_kappa_ / m_max_kappa_iter_ / m_seed_max_kappa_) is a
-  // monotone diagnostic aggregate: cells only grow toward a max, no other
+  // The kappa grid (m_max_kappa_ / m_max_kappa_iter_ / m_iter_max_kappa_ /
+  // m_seed_max_kappa_) is a diagnostic aggregate: cells grow toward a max
+  // (m_iter_max_kappa_ restarts per iteration, see record_kappa), no other
   // state is published through them, and the whole-grid readers tolerate an
   // eventually-consistent (smeared) snapshot.  So per-cell relaxed atomics
   // replace what would otherwise be a grid mutex — no thread ever blocks.
@@ -1220,6 +1332,21 @@ private:
   ApertureDataCache m_aperture_cache_;
   /// Dropped-aperture bookkeeping (see `aperture_drop_tracker()`).
   ApertureDropTracker m_aperture_drops_ {};
+  /// Staged aperture feasibility cuts, one vector per scene (each scene's
+  /// backward pass writes only its own slot — no lock needed).  Sized in
+  /// `initialize_solver`; drained by `commit_pending_aperture_fcuts`.
+  StrongIndexVector<SceneIndex, std::vector<PendingApertureFcut>>
+      m_pending_afcuts_ {};
+  std::atomic<int> m_afcuts_built_ {0};
+  std::atomic<int> m_afcuts_committed_ {0};
+  BackwardPhaseObserver m_backward_phase_observer_ {};
+
+  /// Stage the cuts of one aperture cell (helper shared by the sync
+  /// per-phase and the full-scene aperture backward loops).
+  void stage_aperture_fcuts(SceneIndex scene_index,
+                            PhaseIndex phase_index,
+                            IterationIndex iteration_index,
+                            ApertureFeasibilityCuts fcuts);
   LabelMaker m_label_maker_;
   scene_phase_states_t m_scene_phase_states_;
   SDDPCutManager m_cut_store_;
@@ -1281,6 +1408,13 @@ private:
   mutable StrongIndexVector<SceneIndex,
                             StrongIndexVector<PhaseIndex, IterationIndex>>
       m_max_kappa_iter_;
+
+  /// Per-(scene, phase) max kappa of the iteration in
+  /// ``m_max_kappa_iter_`` only (restarted by the first observation of
+  /// a new iteration; ``record_kappa``).  ``m_max_kappa_`` stays the
+  /// running max over all iterations.
+  mutable StrongIndexVector<SceneIndex, StrongIndexVector<PhaseIndex, double>>
+      m_iter_max_kappa_;
   /// `planning_lp().options().kappa_enabled()`, cached per solve(): false
   /// (`kappa_mode = off` everywhere) skips every kappa read and log.
   bool m_kappa_enabled_ {true};
