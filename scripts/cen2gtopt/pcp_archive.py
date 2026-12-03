@@ -149,7 +149,6 @@ from cen2gtopt._cen_client import (
     add_insecure_tls_argument,
     apply_insecure_tls_argument,
     redact_secrets,
-    tls_verify_default,
 )
 from gtopt_operators.auth import (
     MissingCredentialError,

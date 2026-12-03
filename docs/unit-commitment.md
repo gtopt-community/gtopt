@@ -1,7 +1,7 @@
 # Unit Commitment in GTOpt
 
-> **Status**: Implemented (Phases 1–3).  
-> **Since**: v0.9 (April 2025)  
+> **Status**: Implemented (Phases 1–3).
+> **Since**: v0.9 (April 2025)
 > **See also**: [Input Data Reference](input-data.md) · [Planning
 > Guide](planning-guide.md) ·
 > [Mathematical Formulation](formulation/mathematical-formulation.md) · [Usage](usage.md)

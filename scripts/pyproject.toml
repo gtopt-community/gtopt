@@ -502,7 +502,22 @@ line-length = 88
 # type narrowing, subprocess with an argument list and no shell, a tool
 # resolved on PATH by design, ...).
 select = ["E", "F", "W", "S", "B"]
-ignore = ["E501"]
+ignore = [
+    "E501",
+    # assert is used for invariants / type narrowing, not for security
+    # checks (which raise explicit exceptions).
+    "S101",
+    # subprocess with an argument list (no shell) is the safe form; every
+    # call site passes a list.
+    "S603",
+    # External tools (gtopt, mdb-export, dot, ...) are resolved on PATH by
+    # design; GTOPT_BIN and friends override.
+    "S607",
+    # zip() without strict= keeps the pre-3.10 truncating semantics the
+    # code was written for (same behaviour as the >=3.8 target, where the
+    # rule does not apply).
+    "B905",
+]
 
 [tool.ruff.lint.per-file-ignores]
 # Tests use fixed fixture paths, dummy credentials, pickles of their own

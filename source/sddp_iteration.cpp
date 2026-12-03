@@ -1935,9 +1935,9 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
           // ``min + max_spread`` (= 53 with default spread=2).  The
           // active scenes then ``break`` out of the dispatch loop
           // forever, leaving the outer ``while(!all_done)`` spinning
-          // with no work in flight.  Observed on the large hydrothermal case hs8: 6
-          // wettest scenes converged at iter 51, 9 dry scenes wedged
-          // at iter 54 against a frozen ``min=51``.
+          // with no work in flight.  Observed on the large hydrothermal case
+          // hs8: 6 wettest scenes converged at iter 51, 9 dry scenes wedged at
+          // iter 54 against a frozen ``min=51``.
           //
           // The gate also holds BEFORE any active scene has completed an
           // iteration: the floor is then the iteration just before this

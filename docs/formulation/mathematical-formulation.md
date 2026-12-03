@@ -5227,7 +5227,7 @@ reserve-energy rows with the stage-1 state of charge as a parameter.
 Two LPs:
 
 ```math
-\text{(a)}\;\; W_{s,h} = \max \sum y_{s,h}\ \ \text{s.t.}\ 
+\text{(a)}\;\; W_{s,h} = \max \sum y_{s,h}\ \ \text{s.t.}\
   \sum_{\mathcal B} c\,r \ge y_{s,h},\ 0\le y_{s,h}\le \mathrm{Req}_{s,h},
 \qquad
 \text{(b)}\;\; \min \sum_{\mathcal B} \hat b\,c\,r + \nu \sum_{\mathcal N} c\,r
