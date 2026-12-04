@@ -259,7 +259,15 @@ jobs:
           else
             keep_going=(-k)
           fi
-          cmake --build build -j"$(nproc)" -- "${keep_going[@]}"
+          # Cap the jobs by memory: the large test unity batches need up to
+          # ~5 GB each with GCC, and -j$(nproc) on the 16 GB hosted runner
+          # ran out of memory ("The hosted runner lost communication").
+          mem_kb=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+          jobs=$(( mem_kb / (5 * 1024 * 1024) ))
+          (( jobs < 1 )) && jobs=1
+          (( jobs > $(nproc) )) && jobs=$(nproc)
+          echo "building with -j$jobs ($(( mem_kb / 1024 )) MiB available, $(nproc) CPUs)"
+          cmake --build build -j"$jobs" -- "${keep_going[@]}"
 
       - name: ccache stats
         if: always()
