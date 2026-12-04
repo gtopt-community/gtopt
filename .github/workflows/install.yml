@@ -1,7 +1,7 @@
 name: Installer
 
 # End-to-end test of the one-line installer (install.sh) in clean
-# Ubuntu 24.04 and Debian 13 containers, the way a user runs it: a
+# Ubuntu 26.04 / 24.04 and Debian 13 containers, the way a user runs it: a
 # non-root user with sudo, nothing but curl/sudo preinstalled.
 #
 #   * published: `curl .../gtopt-community/gtopt/master/install.sh | bash`
@@ -75,7 +75,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ['ubuntu:24.04', 'debian:13']
+        # ubuntu:26.04 (g++-15) and debian:13 (g++-14) cover the source
+        # builds; ubuntu:24.04 keeps only the published default run, the
+        # prebuilt-release path most users take.
+        image: ['ubuntu:26.04', 'ubuntu:24.04', 'debian:13']
         source: [published, checkout]
         mode: [system, home]
         exclude:
@@ -83,6 +86,8 @@ jobs:
           # weekly published run covers the default (sudo) path.
           - source: published
             mode: home
+          - image: 'ubuntu:24.04'
+            source: checkout
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

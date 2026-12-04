@@ -124,8 +124,9 @@ build_install() {
 
   local cmake
   cmake=$(find_cmake)
-  # Every build (HiGHS from source too) uses the same compiler: with
-  # --no-install-recommends only gcc-14/g++-14 exist, no cc/c++.
+  # Every build (HiGHS from source too) uses the same compiler, the newest
+  # of gcc-15 / gcc-14 installed: with --no-install-recommends only the
+  # versioned gcc-N/g++-N exist, no cc/c++.
   CC=$(pick_cc gcc) CXX=$(pick_cc g++)
   export CC CXX
 
@@ -238,9 +239,10 @@ install_prebuilt_deps() {  # install_prebuilt_deps SUDO
 
 # lld links several times faster than GNU ld (gtopt's own build picks it up
 # by itself through GTOPT_FAST_LINKER); install_deps installs it, and this
-# makes sure it is there: installed when missing (unless --no-deps), and
-# passed to the HiGHS build too.  Without it the build still works, slower.
-LLD_ARGS=()
+# makes sure it is there: installed when missing (unless --no-deps).
+# Not passed to the HiGHS build: HiGHS links with GCC LTO (-flto
+# -fno-fat-lto-objects), whose objects lld cannot read (undefined main).
+# Without lld the build still works, slower.
 ensure_lld() {  # ensure_lld SUDO
   if ! command -v ld.lld >/dev/null; then
     if ((deps)); then
@@ -252,7 +254,6 @@ ensure_lld() {  # ensure_lld SUDO
       return 0
     fi
   fi
-  LLD_ARGS=(-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld)
 }
 
 report_install() {
@@ -422,9 +423,12 @@ install_deps() {
   # gtopt_check_lp and the LP benchmarks (the -dev package is libraries only).
   want cbc && extra+=(coinor-libcbc-dev coinor-cbc coinor-clp)
   run $sudo apt-get update -q
+  local gcc
+  gcc=$(apt_gcc_version)
+  say "Compiler: g++-$gcc"
   run $sudo apt-get install -y -q --no-install-recommends \
     git ca-certificates wget gnupg pkg-config ninja-build lld \
-    gcc-14 g++-14 python3 python3-venv \
+    "gcc-$gcc" "g++-$gcc" python3 python3-venv \
     libboost-container-dev zlib1g-dev libzstd-dev liblz4-dev libsnappy-dev libsodium-dev \
     "${extra[@]}"
 }
@@ -534,7 +538,7 @@ install_highs() {
   run "$cmake" -S "$tmp/HiGHS" -B "$tmp/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_SHARED_LIBS=ON -DFAST_BUILD=ON -DBUILD_TESTING=OFF \
     -DHIPO=ON -DBUILD_OPENBLAS=ON -DCMAKE_INSTALL_LIBDIR=lib \
-    -DCMAKE_INSTALL_PREFIX="$prefix" "${LLD_ARGS[@]}"
+    -DCMAKE_INSTALL_PREFIX="$prefix"
   run "$cmake" --build "$tmp/build" -j "$jobs"
   run $PSUDO "$cmake" --install "$tmp/build"
   rm -rf "$tmp"
@@ -958,8 +962,30 @@ install_cuopt() {
   fi
 }
 
+# Newest GCC the apt sources offer, of the released versions gtopt
+# supports: 15 (Ubuntu 26.04) else 14 (Ubuntu 24.04, Debian 13).
+apt_gcc_version() {
+  local v
+  for v in 15 14; do
+    if apt-cache show "g++-$v" >/dev/null 2>&1; then
+      echo "$v"
+      return 0
+    fi
+  done
+  echo 14
+}
+
+# The compiler for the build: the newest installed g++-15 / g++-14
+# (gcc-15 / gcc-14), else the unversioned one.
 pick_cc() {
-  if command -v "$1-14" >/dev/null; then echo "$1-14"; else echo "$1"; fi
+  local v
+  for v in 15 14; do
+    if command -v "$1-$v" >/dev/null; then
+      echo "$1-$v"
+      return 0
+    fi
+  done
+  echo "$1"
 }
 
 fetch_source() {
