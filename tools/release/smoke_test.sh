@@ -48,8 +48,10 @@ echo "== gtopt --version"
 out=$("${clean_env[@]}" "$gtopt" --version)
 echo "$out"
 grep -q "$version" <<<"$out" || { echo "FAIL: version $version not reported" >&2; exit 1; }
-if [[ ${GTOPT_SMOKE_EXACT_VERSION:-} == 1 && $out != "$version" ]]; then
-  echo "FAIL: expected exactly '$version' from a release-tag build, got '$out'" >&2
+# The first line is the version; the next ones report the run-time checks.
+first_line=${out%%$'\n'*}
+if [[ ${GTOPT_SMOKE_EXACT_VERSION:-} == 1 && $first_line != "$version" ]]; then
+  echo "FAIL: expected exactly '$version' from a release-tag build, got '$first_line'" >&2
   exit 1
 fi
 
