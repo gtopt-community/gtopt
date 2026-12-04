@@ -965,9 +965,14 @@ install_cuopt() {
 # Newest GCC the apt sources offer, of the released versions gtopt
 # supports: 15 (Ubuntu 26.04) else 14 (Ubuntu 24.04, Debian 13).
 apt_gcc_version() {
-  local v
+  # Both gcc-N and g++-N need a real candidate: `apt-cache show` also
+  # succeeds on names that only exist as virtual or cross packages
+  # (Debian 13 has no gcc-15).
+  local v c
   for v in 15 14; do
-    if apt-cache show "g++-$v" >/dev/null 2>&1; then
+    c=$(LC_ALL=C apt-cache policy "gcc-$v" "g++-$v" 2>/dev/null |
+      awk '/Candidate:/ && $2 != "(none)" {n++} END {print n + 0}')
+    if [[ $c == 2 ]]; then
       echo "$v"
       return 0
     fi

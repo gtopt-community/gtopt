@@ -363,24 +363,30 @@ class Iec104Station(LoopbackServer):
             return
         self._spontaneous(link)
         while link.out and (link.vs - link.ack) % SEQ_MOD < self.k:
+            # Decide (and consume) every fault of this I-frame before it
+            # is sent: once the client has the frame the test thread may
+            # arm the next fault, which must not be consumed here.
             faults = self.faults
-            if faults.garbage:
-                self._send_raw(link, faults.garbage)
-                faults.garbage = b""
+            garbage, faults.garbage = faults.garbage, b""
             ns = link.vs
             if faults.out_of_sequence > 0:
                 faults.out_of_sequence -= 1
                 ns = (ns + 1) % SEQ_MOD
+            drop = False
+            if faults.drop_after_frames is not None:
+                faults.drop_after_frames -= 1
+                if faults.drop_after_frames <= 0:
+                    faults.drop_after_frames = None
+                    drop = True
+            if garbage:
+                self._send_raw(link, garbage)
             self._send_raw(link, encode_i(ns, link.vr, link.out.popleft()))
             link.vs = (link.vs + 1) % SEQ_MOD
             link.recv_unacked = 0
             if link.oldest_unacked_tx is None:
                 link.oldest_unacked_tx = self.clock()
-            if faults.drop_after_frames is not None:
-                faults.drop_after_frames -= 1
-                if faults.drop_after_frames <= 0:
-                    faults.drop_after_frames = None
-                    raise _Drop
+            if drop:
+                raise _Drop
 
     def _timers(self, link: _Link) -> None:
         now = self.clock()

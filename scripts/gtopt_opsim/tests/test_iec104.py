@@ -442,25 +442,37 @@ def test_client_detects_out_of_sequence_and_recovers(station: Iec104Station) -> 
 
 
 def test_client_timeouts_and_drops(station: Iec104Station) -> None:
-    c = _client(station, t1_s=0.2)
+    # Faults are decided when the station sends an I-frame, so each step
+    # is deterministic.  Only the steps that EXPECT t1 to expire use the
+    # short t1; the others keep a generous one, so a slow (loaded CI)
+    # runner cannot turn a late answer into a spurious t1 expiry.
+    short, long_ = 0.2, 5.0
+    c = _client(station, t1_s=long_)
     station.faults.silent = True
+    c.t1_s = short
     with pytest.raises(ProtocolError, match="t1 expired"):
         c.interrogate()
     station.faults.silent = False
+    c.t1_s = long_
     c.connect()
     station.faults.drop_after_frames = 1
     with pytest.raises(ProtocolError, match="closed"):
         c.interrogate()
+    assert station.faults.drop_after_frames is None
     c.connect()
-    station.faults.delay_s = 0.5
+    station.faults.delay_s = 1.0  # longer than the short t1
+    c.t1_s = short
     with pytest.raises(ProtocolError, match="t1"):
         c.set_point(100, 1.0)
     station.faults.delay_s = 0.0
-    time.sleep(0.5)  # the station finishes the delayed command first
+    c.t1_s = long_
+    # The station finishes the delayed command on the closed connection;
+    # the new one queues in the listen backlog meanwhile.
     c.connect()
     station.faults.garbage = b"\x00\x00"
     with pytest.raises(ProtocolError, match="start octet"):
         c.interrogate()
+    assert station.faults.garbage == b""
     c.connect()
     station.faults.negative_interrogation = True
     with pytest.raises(ProtocolError, match="negatively"):

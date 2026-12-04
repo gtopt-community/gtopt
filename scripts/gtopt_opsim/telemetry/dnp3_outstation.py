@@ -208,26 +208,35 @@ class Dnp3Outstation(LoopbackServer):
         return None
 
     def _send_fragment(self, conn: socket.socket, fragment: bytes) -> None:
+        # Every fault of this response is decided (and its counter
+        # consumed) BEFORE the first octet goes out.  Once the master has
+        # the response, the test thread may arm the next fault; touching
+        # a counter after sendall() would consume that new fault on this,
+        # already delivered response (a flaky "DID NOT RAISE").
         faults = self.faults
-        if faults.garbage:
-            conn.sendall(faults.garbage)
-            faults.garbage = b""
+        garbage, faults.garbage = faults.garbage, b""
+        corrupt = faults.bad_crc_responses > 0
+        if corrupt:
+            faults.bad_crc_responses -= 1
+        drop = False
+        if faults.drop_after_responses is not None:
+            faults.drop_after_responses -= 1
+            if faults.drop_after_responses <= 0:
+                faults.drop_after_responses = None
+                drop = True
+        if garbage:
+            conn.sendall(garbage)
         segments, self._tp_seq = segment(fragment, self._tp_seq)
         for k, seg in enumerate(segments):
             frame = LinkFrame(
                 PRM | LINK_UNCONFIRMED_USER_DATA, self.master_address, self.address, seg
             )
             raw = bytearray(encode_link(frame))
-            if k == 0 and faults.bad_crc_responses > 0:
+            if k == 0 and corrupt:
                 raw[-1] ^= 0xFF  # corrupt the last block CRC
             conn.sendall(bytes(raw))
-        if faults.bad_crc_responses > 0:
-            faults.bad_crc_responses -= 1
-        if faults.drop_after_responses is not None:
-            faults.drop_after_responses -= 1
-            if faults.drop_after_responses <= 0:
-                faults.drop_after_responses = None
-                raise _Drop
+        if drop:
+            raise _Drop
 
     # ── application ──────────────────────────────────────────────
 

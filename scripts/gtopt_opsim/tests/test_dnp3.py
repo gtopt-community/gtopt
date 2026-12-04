@@ -475,36 +475,51 @@ def test_outstation_ignores_foreign_frames(
 
 
 def test_faults_and_master_recovery(outstation: Dnp3Outstation) -> None:
+    # The faults are decided when the outstation builds a response, so
+    # every step below is deterministic.  Only the steps that EXPECT a
+    # timeout use the short response timeout; the ones that expect an
+    # answer keep a generous one so a slow (loaded CI) runner cannot
+    # turn a late valid answer into a spurious timeout.
+    short, long_ = 0.3, 5.0
     outstation.update({0: 1.0}, {})
-    m = _master(outstation, timeout=0.3)
+    m = _master(outstation, timeout=long_)
     m.integrity_poll()
     outstation.faults.bad_crc_responses = 1
+    m.response_timeout_s = short
     with pytest.raises(ProtocolError, match="timeout"):
         m.integrity_poll()  # the corrupted response is discarded
     assert m.reader.errors == 1
+    assert outstation.faults.bad_crc_responses == 0  # consumed by that poll
     m.connect()
     outstation.faults.wrong_sequence_responses = 1
     with pytest.raises(ProtocolError, match="timeout"):
         m.integrity_poll()  # a response with another sequence is not ours
+    assert m.ignored >= 1
+    assert outstation.faults.wrong_sequence_responses == 0
     m.connect()
+    m.response_timeout_s = long_
     outstation.faults.garbage = b"\xff\x00garbage"
     assert m.integrity_poll()[0] == {0: 1.0}  # resynchronised on 05 64
+    assert outstation.faults.garbage == b""
     outstation.faults.drop_after_responses = 1
     with pytest.raises(ProtocolError, match="closed"):
         m.operate(0, 1.0)  # SELECT answered, connection dropped
-    time.sleep(0.05)
+    assert outstation.command_log[-1] == (0, 1.0, "select")  # not OPERATE
     m.connect()
     outstation.faults.silent = True
+    m.response_timeout_s = short
     with pytest.raises(ProtocolError, match="timeout"):
         m.integrity_poll()
     outstation.faults.silent = False
     m.connect()
-    outstation.faults.delay_s = 0.5
+    outstation.faults.delay_s = 1.0  # longer than the short timeout
     with pytest.raises(ProtocolError, match="timeout"):
         m.integrity_poll()
     outstation.faults.delay_s = 0.0
-    time.sleep(0.5)
+    # The late answer goes to the closed connection; the new one queues
+    # in the listen backlog until the outstation has finished with it.
     m.connect()
+    m.response_timeout_s = long_
     assert m.integrity_poll()[0] == {0: 1.0}
     m.close()
     with pytest.raises(ProtocolError, match="not connected"):
