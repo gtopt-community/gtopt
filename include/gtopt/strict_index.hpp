@@ -68,7 +68,7 @@ public:
   }
   template<class Other>
     requires(!std::same_as<Other, Tag>)
-  Idx(Idx<Other>) = delete ("an index of another domain");
+  Idx(Idx<Other>) = delete;  // an index of another domain
 
   [[nodiscard]] constexpr Index value_of() const noexcept { return m_v_; }
   /// The position as a `std::size_t` (debug-checked non-negative).
@@ -95,10 +95,10 @@ public:
   [[nodiscard]] friend constexpr auto operator<=>(Idx, Idx) noexcept = default;
   template<class Other>
     requires(!std::same_as<Other, Tag>)
-  friend bool operator==(Idx, Idx<Other>) = delete ("another domain");
+  friend bool operator==(Idx, Idx<Other>) = delete;  // another domain
   template<class Other>
     requires(!std::same_as<Other, Tag>)
-  friend auto operator<=>(Idx, Idx<Other>) = delete ("another domain");
+  friend auto operator<=>(Idx, Idx<Other>) = delete;  // another domain
 
   [[nodiscard]] friend constexpr Idx operator+(Idx i, Count<Tag> n) noexcept
   {
@@ -128,7 +128,7 @@ public:
   }
   template<class Other>
     requires(!std::same_as<Other, Tag>)
-  Count(Count<Other>) = delete ("a count of another domain");
+  Count(Count<Other>) = delete;  // a count of another domain
 
   [[nodiscard]] constexpr Index value_of() const noexcept { return m_v_; }
   /// The count as a `std::size_t` (debug-checked non-negative).
@@ -176,7 +176,7 @@ public:
   }
   template<class Other>
     requires(!std::same_as<Other, Tag>)
-  MaybeIdx(Idx<Other>) = delete ("an index of another domain");
+  MaybeIdx(Idx<Other>) = delete;  // an index of another domain
 
   /// From a raw value whose -1 (any negative) means "none": the ABI and
   /// C-library edges.

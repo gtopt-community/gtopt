@@ -386,7 +386,7 @@ public:
     requires requires { typename std::remove_cvref_t<V>::domain_type; }
       && (!std::same_as<typename std::remove_cvref_t<V>::domain_type,
                         domain_type>)
-  ISpan(V& v) = delete ("a vector of another index domain");
+  ISpan(V& v) = delete;  // a vector of another index domain
   constexpr operator std::span<T>() const noexcept { return m_span_; }
   // NOLINTEND(google-explicit-constructor,hicpp-explicit-conversions)
 

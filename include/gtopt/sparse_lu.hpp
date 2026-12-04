@@ -335,14 +335,15 @@ public:
            const Ops* ops,
            void* handle,
            Options opts) noexcept;
-  Symbolic(const Symbolic&) = delete (
-      "shared read-only through SymbolicPtr; the backend handle is unique");
-  Symbolic& operator=(const Symbolic&) = delete (
-      "shared read-only through SymbolicPtr; the backend handle is unique");
+  Symbolic(const Symbolic&) = delete;  // shared read-only through SymbolicPtr;
+                                       // the backend handle is unique
+  Symbolic& operator=(const Symbolic&) =
+      delete;  // shared read-only through SymbolicPtr; the backend handle is
+               // unique
   Symbolic(Symbolic&&) =
-      delete ("immutable after analyze and shared by address (SymbolicPtr)");
+      delete;  // immutable after analyze and shared by address (SymbolicPtr)
   Symbolic& operator=(Symbolic&&) =
-      delete ("immutable after analyze and shared by address (SymbolicPtr)");
+      delete;  // immutable after analyze and shared by address (SymbolicPtr)
 
   [[nodiscard]] Backend backend() const noexcept { return m_backend_; }
   [[nodiscard]] const Pattern& pattern() const noexcept { return m_pattern_; }
