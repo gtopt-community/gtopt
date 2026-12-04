@@ -181,9 +181,10 @@ cold-start reference of §6.
 - `opf`: per island, the minimal-redispatch AC-OPF
   (`Objective::validate`) with the `ac_opf_*` solver options
   (`ac_opf_solver`, `ac_opf_tolerance`, `ac_opf_max_iterations`,
-  `ac_opf_nlp_linear_solver`, `ac_opf_vmin` / `ac_opf_vmax`;
-  `ac_opf_mode` is independent). Every dispatched unit is an OPF unit
-  within its LP column bounds of the block, with its dispatch as `P⁰`;
+  `ac_opf_nlp_max_iterations`, `ac_opf_nlp_linear_solver`,
+  `ac_opf_vmin` / `ac_opf_vmax`; `ac_opf_mode` is independent). Every
+  dispatched unit is an OPF unit within its LP column bounds of the
+  block, with its dispatch as `P⁰`;
   PV units keep their Q range, PQ units their fixed Q; bus |V| stays
   within `vmin_pu` / `vmax_pu`; shunt banks stay at their steps. Line
   ratings are not imposed, so the derate loop reads the AC flows exactly
@@ -250,7 +251,8 @@ check. Outputs are written per (scene, phase) as parquet (or CSV under
 | `block_s*_p*` | (scenario, stage, block) | status, objective, cost, DC cost, cost gap, redispatch MW/cost, slack P/Q, iterations, seconds, warm |
 | `bus_s*_p*` | × bus uid | vm, va, lmp_p, lmp_q, lmp_energy, lmp_loss, lmp_congestion, lmp_dc (the LP's own balance dual), mu_vmin, mu_vmax, slack_p, slack_q |
 | `line_s*_p*` | × line uid | p_from, q_from, p_to, q_to, s_from, s_to, rate, mu_s_from, mu_s_to, mu_angle, loss |
-| `generator_s*_p*` | × generator uid | p_dc, p_ac, q_ac, redispatch, mu_qmin, mu_qmax |
+| `generator_s*_p*` | × unit (`element` = `generator` or `capacitor`, a switched bank; `uid` of that element) | p_dc, p_ac, q_ac, redispatch, mu_pmin, mu_pmax, mu_qmin, mu_qmax |
+| `binding_s*_p*` | × binding limit (`kind`; `element` = `bus`, `line`, `generator` or `capacitor`; `uid`) | value, limit, multiplier |
 
 Options, all `model_options`:
 
@@ -260,7 +262,8 @@ Options, all `model_options`:
 | `ac_opf_solver` | `slp` | `slp` (LP plugin of `--solver`), `ipopt` (NLP plugin; falls back to `slp` when missing) |
 | `ac_opf_blocks` | `selected` | `selected` (the AC check's representative blocks), `all` |
 | `ac_opf_tolerance` | `1e-6` | mismatch / KKT tolerance [p.u.] |
-| `ac_opf_max_iterations` | `300` | SLP iterations / Ipopt iterations |
+| `ac_opf_max_iterations` | `300` | SLP iterations |
+| `ac_opf_nlp_max_iterations` | `3000` | Ipopt iterations (`max_iter`) |
 | `ac_opf_load_shed` | `false` | offer load shedding at `demand_fail_cost` |
 | `ac_opf_redispatch_premium` | `1.0` | $/MWh on \|ΔP\| in `redispatch` |
 | `ac_opf_warm_start` | `automatic` | `none` (DC-angle cold start), `power_flow`, `previous_iteration`, `scenario`, `neighbor_block`, `automatic` |

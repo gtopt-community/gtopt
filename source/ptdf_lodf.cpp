@@ -256,7 +256,7 @@ std::expected<PtdfNetwork, std::string> PtdfNetwork::build(
     return net;
   }
 
-  sparse_lu::PatternBuilder pb(im.unknowns);
+  sparse_lu::RawPatternBuilder pb(im.unknowns);
   for (int k = 0; k < im.unknowns; ++k) {
     pb.add(k, k);
   }
@@ -268,23 +268,22 @@ std::expected<PtdfNetwork, std::string> PtdfNetwork::build(
       pb.add(pbb, pa);
     }
   }
-  std::vector<int> slot;
+  IndexVector<Index> slot;
   auto pattern = pb.finish(slot);
   std::vector<double> val(pattern.nnz(), 0.0);
-  auto s = static_cast<std::size_t>(im.unknowns);  // the diagonal first
+  Index s = im.unknowns;  // the diagonal first
   for (const auto& br : net.m_branches_) {
     const int pa = im.pos[static_cast<std::size_t>(br.from)];
     const int pbb = im.pos[static_cast<std::size_t>(br.to)];
     if (pa >= 0) {
-      val[static_cast<std::size_t>(slot[static_cast<std::size_t>(pa)])] += br.b;
+      val[slot[pa]] += br.b;
     }
     if (pbb >= 0) {
-      val[static_cast<std::size_t>(slot[static_cast<std::size_t>(pbb)])] +=
-          br.b;
+      val[slot[pbb]] += br.b;
     }
     if (pa >= 0 && pbb >= 0) {
-      val[static_cast<std::size_t>(slot[s++])] -= br.b;
-      val[static_cast<std::size_t>(slot[s++])] -= br.b;
+      val[slot[s++]] -= br.b;
+      val[slot[s++]] -= br.b;
     }
   }
   auto sym =

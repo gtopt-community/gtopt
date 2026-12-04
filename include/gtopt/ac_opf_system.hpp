@@ -16,12 +16,14 @@
 
 #pragma once
 
+#include <compare>
 #include <cstdint>
 #include <expected>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -54,6 +56,27 @@ enum class AcOpfWarm : std::uint8_t
                   ///< neighbor_block, power_flow that exists
 };
 
+/// Which system element an AC-OPF unit comes from: a generator or a
+/// switched capacitor bank (a continuous reactive unit).  With the
+/// element's own uid it names the unit; uids are only unique within an
+/// element class, so the class is part of the key.
+enum class AcOpfUnitElement : std::uint8_t
+{
+  generator = 0,
+  capacitor = 1,
+};
+
+/// "generator" / "capacitor".
+[[nodiscard]] std::string_view to_string(AcOpfUnitElement e) noexcept;
+
+/// The identity of one AC-OPF unit: its element class and uid.
+struct AcOpfUnitKey
+{
+  AcOpfUnitElement element {AcOpfUnitElement::generator};
+  int uid {-1};
+  [[nodiscard]] auto operator<=>(const AcOpfUnitKey&) const = default;
+};
+
 /// The `ac_opf_*` model options, parsed with their defaults.
 struct AcOpfConfig
 {
@@ -64,6 +87,7 @@ struct AcOpfConfig
   std::string nlp_linear_solver {};
   double tolerance {1e-6};
   int max_iterations {300};
+  int nlp_max_iterations {3000};
   bool load_shed {false};
   double redispatch_premium {1.0};
   double vmin {0.9};
@@ -95,7 +119,7 @@ struct AcOpfStats
     SystemLP& system, const SolverOptions& solver_options);
 
 /// A per-block warm-start cache keyed by (scenario, stage, block) uid;
-/// the stored point is remapped by bus / unit uid on fetch, so a
+/// the stored point is remapped by bus uid / unit key on fetch, so a
 /// topology change (new lines, buses or units) keeps what still exists.
 /// Thread-safe.  `ac_opf_refine` uses it.
 class AcOpfWarmCache
@@ -105,13 +129,14 @@ public:
   void store(const Key& key,
              const acopf::Result& r,
              std::vector<int> bus_uids,
-             std::vector<int> unit_uids,
+             std::vector<AcOpfUnitKey> unit_keys,
              std::uint64_t signature);
-  /// The start for a problem with these bus / unit uids (nullopt: none).
+  /// The start for a problem with these bus uids / unit keys (nullopt:
+  /// none).
   [[nodiscard]] std::optional<acopf::WarmStart> fetch(
       const Key& key,
       const std::vector<int>& bus_uids,
-      const std::vector<int>& unit_uids,
+      const std::vector<AcOpfUnitKey>& unit_keys,
       std::uint64_t signature) const;
   void clear();
   [[nodiscard]] std::size_t size() const;
@@ -130,7 +155,7 @@ private:
   {
     acopf::WarmStart w;
     std::vector<int> bus_uids;
-    std::vector<int> unit_uids;
+    std::vector<AcOpfUnitKey> unit_keys;
   };
   mutable std::mutex m_mutex_;
   std::map<Key, Entry> m_entries_;

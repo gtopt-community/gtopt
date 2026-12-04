@@ -11,6 +11,7 @@
 #include <limits>
 #include <numbers>
 #include <utility>
+#include <vector>
 
 #include <doctest/doctest.h>
 #include <gtopt/ac_power_flow.hpp>
@@ -232,6 +233,43 @@ TEST_CASE("AC power flow: islands, failures and fallbacks")  // NOLINT
     CHECK_FALSE(au.converged);
     CHECK(au.used == acpf::Method::newton);
   }
+  SUBCASE("a diverging Newton keeps best_v per bus, unreached bus NaN")
+  {
+    // bus 1 is off the slack island and has a lower index than the
+    // reached bus 2: best_v used to be sized by the reached buses and
+    // written at bus 2 (out of bounds)
+    const acpf::Network net {
+        .slack = 0,
+        .v_slack = 1.0,
+        .s_load = {Complex {}, Complex {0.1, 0.0}, Complex {30.0, 20.0}},
+        .b_shunt = {0.0, 0.0, 0.0},
+        .branches = {{.from = 0, .to = 2, .r = 0.01, .x = 0.02}},
+    };
+    const auto r = acpf::solve(
+        net, {.method = acpf::Method::newton, .max_iterations = 20});
+    REQUIRE_FALSE(r.converged);
+    REQUIRE(r.best_v.size() == 3);
+    CHECK(std::isfinite(r.best_v[0].real()));
+    CHECK(std::isnan(r.best_v[1].real()));
+    CHECK(std::isfinite(r.best_v[2].real()));
+    CHECK(r.mismatch_bus == 2);
+  }
+  SUBCASE("a NaN mismatch is never converged")
+  {
+    // P_1 = NaN, every other equation 0 at the flat start: `|f| > fmax`
+    // is false for NaN, so Newton used to report convergence at once,
+    // and the radial sweep's `std::max(dv, NaN)` dropped the NaN step
+    auto net = two_bus();
+    net.s_load[1] = {std::numeric_limits<double>::quiet_NaN(), 0.0};
+    for (const auto m :
+         {acpf::Method::newton, acpf::Method::sweep, acpf::Method::automatic})
+    {
+      CAPTURE(static_cast<int>(m));
+      const auto r = acpf::solve(net, {.method = m});
+      CHECK_FALSE(r.converged);
+      CHECK_FALSE(r.message.empty());
+    }
+  }
   SUBCASE("zero-impedance branch")
   {
     auto net = two_bus();
@@ -350,6 +388,39 @@ TEST_CASE("AC power flow: distributed slack and the Solver")  // NOLINT
     CHECK(s.s_bus[1].real() == doctest::Approx(0.5).epsilon(1e-9));
     CHECK(s.s_bus[0].real()
           == doctest::Approx(1.0 + s.total_loss().real()).epsilon(1e-9));
+  }
+  SUBCASE("participation only off the slack island: refused, no 0/0")
+  {
+    const std::array<int, 3> order {0, 1, 2};
+    const auto k = acpf::detail::normalised_participation(net, order);
+    const auto kv = k.value_or(std::vector<double> {});
+    REQUIRE(kv.size() == 3);
+    CHECK(kv[0] == doctest::Approx(0.25));
+    CHECK(kv[1] == doctest::Approx(0.75));
+    CHECK(kv[2] == 0.0);
+
+    // bus 3 is isolated and holds the only positive factor
+    auto island = net;
+    island.s_load.emplace_back(0.0, 0.0);
+    island.b_shunt.push_back(0.0);
+    island.participation = {0.0, 0.0, 0.0, 1.0};
+    REQUIRE(island.distributed());
+    CHECK_FALSE(
+        acpf::detail::normalised_participation(island, order).has_value());
+    const auto failed = acpf::solve(island);
+    CHECK_FALSE(failed.converged);
+    CHECK(failed.message.contains("no participation factor"));
+
+    // a converged single-slack point, linearised with the distributed
+    // slack: voltage_sensitivities refuses instead of dividing by 0
+    auto single = island;
+    single.participation.clear();
+    const auto base = acpf::solve(single);
+    REQUIRE(base.converged);
+    const std::array<int, 1> target {2};
+    const auto sens = acpf::voltage_sensitivities(island, base, target);
+    REQUIRE(sens.size() == 1);
+    CHECK(sens[0].terms.empty());
   }
   SUBCASE("sweep refuses a distributed slack")
   {
@@ -903,6 +974,47 @@ TEST_CASE(
       for (std::size_t i = 0; i < r.v.size(); ++i) {
         CHECK(std::abs(r.v[i] - ref.v[i]) < 1e-9);
       }
+    }
+  }
+
+  SUBCASE("the dense fallback is capped and the sparse error is kept")
+  {
+    CHECK(acpf::Options {}.max_dense_unknowns == acpf::k_max_dense_unknowns);
+    sparse_lu::Options strict;
+    strict.pivot_tolerance = 1e9;  // every builtin factor fails
+    {
+      acpf::NewtonWorkspace ws {sparse_lu::Backend::builtin, strict};
+      auto o = base;
+      o.workspace = &ws;
+      o.max_dense_unknowns = 10;  // IEEE 14: 22 unknowns
+      const auto r = acpf::solve(net, o);
+      CHECK_FALSE(r.converged);
+      CHECK(ws.dense_fallbacks == 0);
+      CHECK(r.message.contains("singular Newton Jacobian"));
+      CHECK(r.message.contains("sparse LU (builtin)"));
+      CHECK(r.message.contains("dense LU fallback refused"));
+    }
+    {
+      acpf::NewtonWorkspace ws {sparse_lu::Backend::builtin, strict};
+      auto o = base;
+      o.workspace = &ws;
+      o.max_dense_unknowns = -1;  // no cap
+      const auto r = acpf::solve(net, o);
+      REQUIRE(r.converged);
+      CHECK(ws.dense_fallbacks > 0);
+    }
+    {
+      // analyze fails: its error is the reason
+      sparse_lu::Options bad;
+      bad.pivot_tolerance = -1.0;
+      acpf::NewtonWorkspace ws {sparse_lu::Backend::builtin, bad};
+      auto o = base;
+      o.workspace = &ws;
+      o.max_dense_unknowns = 0;
+      const auto r = acpf::solve(net, o);
+      CHECK_FALSE(r.converged);
+      CHECK(r.message.contains("pivot_tolerance"));
+      CHECK(r.message.contains("dense LU fallback refused"));
     }
   }
 

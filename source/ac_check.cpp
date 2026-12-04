@@ -370,6 +370,7 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
     c.opf.nlp_linear_solver = oc.nlp_linear_solver;
     c.opf.tolerance = oc.tolerance;
     c.opf.max_iterations = oc.max_iterations;
+    c.opf.nlp_max_iterations = oc.nlp_max_iterations;
     c.opf.vmin = oc.vmin;
     c.opf.vmax = oc.vmax;
   } else {
@@ -379,23 +380,24 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
   const auto lin = lower(mo.ac_check_linear_solver.value_or("auto"));
   c.linear_auto = lin == "auto";
   if (!c.linear_auto) {
-    if (!sparse_lu::parse_backend(lin, c.linear_solver)) {
+    const auto parsed = sparse_lu::parse_backend(lin);
+    if (!parsed) {
       throw std::invalid_argument(std::format(
           "ac_check_linear_solver must be auto, builtin, klu, eigen or "
           "superlu (got '{}')",
           lin));
     }
+    c.linear_solver = *parsed;
     if (!sparse_lu::is_available(c.linear_solver)) {
-      const auto& info =
-          sparse_lu::available_backends()[static_cast<std::size_t>(
-              c.linear_solver)];
+      const auto& info = sparse_lu::backend_info(c.linear_solver);
       throw std::invalid_argument(std::format(
           "ac_check_linear_solver = {}: not available ({})", lin, info.note));
     }
   }
-  if (const auto pm = mo.ac_check_lu_pivot_mode.value_or("relative");
-      !sparse_lu::parse_pivot_mode(pm, c.lu_pivot_mode))
-  {
+  const auto pm = mo.ac_check_lu_pivot_mode.value_or("relative");
+  if (const auto mode = sparse_lu::parse_pivot_mode(pm)) {
+    c.lu_pivot_mode = *mode;
+  } else {
     throw std::invalid_argument(std::format(
         "ac_check_lu_pivot_mode must be relative or absolute (got '{}')", pm));
   }

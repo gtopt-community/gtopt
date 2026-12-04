@@ -1,0 +1,441 @@
+{
+ "_comment": [
+  "Busbar locations: plants from the Minenergía plant layers (Esri Chile copy); Divisadero = OSM way/695452212 (power=substation, unnamed), ASSUMED to be CD Divisadero; Baguales = end of the SEA 23 kV line at Alto Baguales; Villa Ortega / El Gato = OSM place nodes; Nireguao = OSM 'Estancia Ñireguao' (ASSUMED); SanVictor = point of the SEA Aysén-Baguales line nearest the San Víctor plant (the 9.5 km spur is not modelled).",
+  "Backbone topology = AMEBA busbars / branches of SM Aysén (CNE SSMM 2022-26, GTD for Edelaysén). Impedances: CNE SSMM 2018-22 Edelaysén annex '6.2 LLTT SSMM AYSEN Dic 2017.XLS' (R, X in p.u. on 100 MVA, INFERRED base). Ratings: AMEBA max_flow [MW] used as MVA.",
+  "ASSUMED: S/E Baguales - Divisadero 23 kV, 8.035 km (2022 valuation table) with Cu 2/0 (0.302 + j0.371 ohm/km, as Lago Atravesado - Tehuelche); 33/23 kV transformers at Baguales and Aysén 6.5 MVA (AMEBA), z = 0.8 % + j7 % on 6.5 MVA; Lago Atravesado - Tehuelche at 23 kV (AMEBA, 2022 table; the 2017 sheet says 33 kV, its ohm values match Cu 2/0 either way).",
+  "Feeder heads: 826/827/828 at Divisadero (AMEBA puts the Coyhaique load there), 804/805/809 at Tehuelche (nearest), 801/821 at Aysén 23 kV, 802 at Chacabuco; 806, 815 and 829 run along 33 kV lines and are split by nearest tap of those lines (taps every 10 km).",
+  "Regulator on 804 (Balmaceda, 130 km): ASSUMED step regulator, +-10 %, at 35 km on the trunk (no public data on its voltage control).",
+  "Demand: 2024 regulated sales (Energía Abierta billing) of Coihaique, Aisén and Río Ibáñez spread over the transformers; shape from the representative blocks (sea_blocks.csv)."
+ ],
+ "name": "aysen_sea",
+ "data_root": "data",
+ "transformers": "sec_esri_piloto/transformadores_edelaysen.geojson",
+ "empalme_aggregates": "sec_esri_piloto/empalmes_por_trafo_edelaysen.json",
+ "streets": "osm/aysen/roads_sea.geojson",
+ "sales_source": "billing",
+ "sales_year": 2024,
+ "sales_csv": "cne/energia_abierta_ssmm/se_facturacion_clientes_regulados.csv",
+ "company_id": 24,
+ "sales_comunas": [],
+ "sales_groups": [
+  {
+   "comunas": [
+    "Coihaique",
+    "Río Ibáñez"
+   ],
+   "feeders": [
+    "804",
+    "805",
+    "809",
+    "826",
+    "827",
+    "828",
+    "829"
+   ]
+  },
+  {
+   "comunas": [
+    "Aisén"
+   ],
+   "feeders": [
+    "801",
+    "802",
+    "806",
+    "815",
+    "821"
+   ]
+  }
+ ],
+ "feeders": [
+  "801",
+  "802",
+  "804",
+  "805",
+  "806",
+  "809",
+  "815",
+  "821",
+  "826",
+  "827",
+  "828",
+  "829"
+ ],
+ "substations": {
+  "Tehuelche": [
+   -72.1017,
+   -45.6304
+  ],
+  "Divisadero": [
+   -72.0689,
+   -45.5724
+  ],
+  "Baguales": [
+   -72.094,
+   -45.5418
+  ],
+  "Baguales33": [
+   -72.0945,
+   -45.542
+  ],
+  "AltoBaguales": [
+   -72.103,
+   -45.5257
+  ],
+  "LagoAtravesado": [
+   -72.2888,
+   -45.7561
+  ],
+  "Aysen33": [
+   -72.709,
+   -45.3752
+  ],
+  "Aysen": [
+   -72.7095,
+   -45.375
+  ],
+  "Chacabuco": [
+   -72.7501,
+   -45.4338
+  ],
+  "VillaOrtega": [
+   -71.9927,
+   -45.372
+  ],
+  "Manihuales": [
+   -72.1426,
+   -45.1533
+  ],
+  "Nireguao": [
+   -71.7052,
+   -45.2721
+  ],
+  "ElGato": [
+   -71.8715,
+   -45.1502
+  ],
+  "SanVictor": [
+   -72.44092,
+   -45.4178
+  ]
+ },
+ "feeder_head": {
+  "826": "Divisadero",
+  "827": "Divisadero",
+  "828": "Divisadero",
+  "804": "Tehuelche",
+  "805": "Tehuelche",
+  "809": "Tehuelche",
+  "801": "Aysen",
+  "821": "Aysen",
+  "802": "Chacabuco"
+ },
+ "feeder_split": {
+  "806": [
+   "Aysen",
+   "SanVictor",
+   "Aysen33_SanVictor_t*",
+   "SanVictor_Baguales33_t*",
+   "Baguales"
+  ],
+  "829": [
+   "Baguales",
+   "VillaOrtega",
+   "Nireguao",
+   "ElGato",
+   "Baguales33_VillaOrtega_t*",
+   "VillaOrtega_Nireguao_t*",
+   "Nireguao_ElGato_t*"
+  ],
+  "815": [
+   "Manihuales",
+   "VillaOrtega_Manihuales_t*"
+  ]
+ },
+ "regulators": {
+  "804": {
+   "at_km": 35.0,
+   "tap_min": 0.9,
+   "tap_max": 1.1
+  }
+ },
+ "kv": 23.0,
+ "design_kva_factor": 0.6,
+ "trunk": [
+  500,
+  "Al120",
+  8.0
+ ],
+ "blocks_csv": "sea_blocks.csv",
+ "plants_json": "sea_plants.json",
+ "origin": [
+  -72.3,
+  -45.5
+ ],
+ "backbone": [
+  {
+   "name": "Tehuelche_Divisadero",
+   "a": "Tehuelche",
+   "b": "Divisadero",
+   "r_ohm": 2.265,
+   "x_ohm": 2.187,
+   "kv": 23,
+   "mva": 21.55
+  },
+  {
+   "name": "LagoAtravesado_Tehuelche_1",
+   "a": "LagoAtravesado",
+   "b": "Tehuelche",
+   "r_ohm": 6.519,
+   "x_ohm": 8.009,
+   "kv": 23,
+   "mva": 16.0
+  },
+  {
+   "name": "LagoAtravesado_Tehuelche_2",
+   "a": "LagoAtravesado",
+   "b": "Tehuelche",
+   "r_ohm": 6.519,
+   "x_ohm": 8.009,
+   "kv": 23,
+   "mva": 16.0
+  },
+  {
+   "name": "Baguales_Divisadero",
+   "a": "Baguales",
+   "b": "Divisadero",
+   "r_ohm": 2.4266,
+   "x_ohm": 2.981,
+   "kv": 23,
+   "mva": 9.12
+  },
+  {
+   "name": "tr_Baguales",
+   "a": "Baguales33",
+   "b": "Baguales",
+   "r_ohm": 0.6511,
+   "x_ohm": 5.6969,
+   "kv": 23,
+   "mva": 6.5,
+   "transformer": true
+  },
+  {
+   "name": "tr_Aysen",
+   "a": "Aysen33",
+   "b": "Aysen",
+   "r_ohm": 0.6511,
+   "x_ohm": 5.6969,
+   "kv": 23,
+   "mva": 6.5,
+   "transformer": true
+  },
+  {
+   "name": "AltoBaguales_Baguales33",
+   "a": "AltoBaguales",
+   "b": "Baguales33",
+   "r_ohm": 0.745249,
+   "x_ohm": 0.43429500000000004,
+   "kv": 33,
+   "mva": 13.09
+  },
+  {
+   "name": "Aysen_SanVictor",
+   "a": "Aysen33",
+   "b": "SanVictor",
+   "r_ohm": 37.5272,
+   "x_ohm": 16.6897,
+   "kv": 33,
+   "mva": 5.54,
+   "taps_km": 10,
+   "path": [
+    [
+     -72.69126,
+     -45.38959
+    ],
+    [
+     -72.67152,
+     -45.39593
+    ],
+    [
+     -72.65129,
+     -45.39691
+    ],
+    [
+     -72.63192,
+     -45.38994
+    ],
+    [
+     -72.61347,
+     -45.38194
+    ],
+    [
+     -72.59318,
+     -45.38717
+    ],
+    [
+     -72.5734,
+     -45.39205
+    ],
+    [
+     -72.55646,
+     -45.40302
+    ],
+    [
+     -72.54067,
+     -45.41581
+    ],
+    [
+     -72.5201,
+     -45.41842
+    ],
+    [
+     -72.50275,
+     -45.40697
+    ],
+    [
+     -72.48198,
+     -45.41075
+    ],
+    [
+     -72.46185,
+     -45.41444
+    ]
+   ]
+  },
+  {
+   "name": "SanVictor_Baguales",
+   "a": "SanVictor",
+   "b": "Baguales33",
+   "r_ohm": 48.5763,
+   "x_ohm": 21.6037,
+   "kv": 33,
+   "mva": 5.54,
+   "taps_km": 10,
+   "path": [
+    [
+     -72.42108,
+     -45.42471
+    ],
+    [
+     -72.40504,
+     -45.43667
+    ],
+    [
+     -72.39169,
+     -45.45183
+    ],
+    [
+     -72.37281,
+     -45.4626
+    ],
+    [
+     -72.35232,
+     -45.46242
+    ],
+    [
+     -72.3297,
+     -45.46432
+    ],
+    [
+     -72.30965,
+     -45.47167
+    ],
+    [
+     -72.29138,
+     -45.48011
+    ],
+    [
+     -72.27125,
+     -45.48277
+    ],
+    [
+     -72.25328,
+     -45.49283
+    ],
+    [
+     -72.23321,
+     -45.49821
+    ],
+    [
+     -72.2129,
+     -45.49542
+    ],
+    [
+     -72.1924,
+     -45.50047
+    ],
+    [
+     -72.17206,
+     -45.50296
+    ],
+    [
+     -72.1519,
+     -45.50828
+    ],
+    [
+     -72.13257,
+     -45.51442
+    ],
+    [
+     -72.11674,
+     -45.52683
+    ]
+   ]
+  },
+  {
+   "name": "Aysen_Chacabuco",
+   "a": "Aysen33",
+   "b": "Chacabuco",
+   "r_ohm": 15.1936,
+   "x_ohm": 9.5326,
+   "kv": 33,
+   "mva": 5.54
+  },
+  {
+   "name": "Baguales_VillaOrtega",
+   "a": "Baguales33",
+   "b": "VillaOrtega",
+   "r_ohm": 80.5996,
+   "x_ohm": 22.5885,
+   "kv": 33,
+   "mva": 5.54,
+   "taps_km": 10
+  },
+  {
+   "name": "VillaOrtega_Manihuales",
+   "a": "VillaOrtega",
+   "b": "Manihuales",
+   "r_ohm": 89.6691,
+   "x_ohm": 25.0327,
+   "kv": 33,
+   "mva": 5.54,
+   "taps_km": 10
+  },
+  {
+   "name": "VillaOrtega_Nireguao",
+   "a": "VillaOrtega",
+   "b": "Nireguao",
+   "r_ohm": 51.1252,
+   "x_ohm": 14.254,
+   "kv": 33,
+   "mva": 5.54,
+   "taps_km": 10
+  },
+  {
+   "name": "Nireguao_ElGato",
+   "a": "Nireguao",
+   "b": "ElGato",
+   "r_ohm": 67.759,
+   "x_ohm": 18.6452,
+   "kv": 33,
+   "mva": 6.4,
+   "taps_km": 10
+  }
+ ],
+ "slack": "Tehuelche",
+ "variant": "mixed",
+ "head_tap": [
+  0.95,
+  1.05
+ ],
+ "ac_check": "report"
+}

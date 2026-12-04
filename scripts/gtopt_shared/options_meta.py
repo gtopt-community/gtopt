@@ -462,6 +462,7 @@ MODEL_OPTION_KEYS: frozenset[str] = frozenset(
         "ac_opf_nlp_linear_solver",
         "ac_opf_tolerance",
         "ac_opf_max_iterations",
+        "ac_opf_nlp_max_iterations",
         "ac_opf_load_shed",
         "ac_opf_redispatch_premium",
         "ac_opf_vmin",
@@ -1980,7 +1981,12 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     ),
     (
         "ac_opf_max_iterations",
-        "[model] AC-OPF max SLP / Ipopt iterations (default 300)",
+        "[model] AC-OPF max SLP iterations (default 300)",
+        None,
+    ),
+    (
+        "ac_opf_nlp_max_iterations",
+        "[model] AC-OPF max Ipopt iterations, Ipopt max_iter (default 3000)",
         None,
     ),
     (

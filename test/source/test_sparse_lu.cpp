@@ -14,6 +14,7 @@
 
 #include <doctest/doctest.h>
 #include <gtopt/sparse_lu.hpp>
+#include <gtopt/sparse_lu_backend.hpp>
 #include <unistd.h>
 
 using namespace gtopt;
@@ -50,7 +51,7 @@ LuSystem random_system(int n, double density, std::uint32_t seed, bool dominant)
   std::mt19937 rng(seed);
   std::uniform_real_distribution<double> u(-1.0, 1.0);
   std::bernoulli_distribution keep(density);
-  PatternBuilder pb(n);
+  RawPatternBuilder pb(n);
   std::vector<double> v;
   std::vector<double> row_sum(static_cast<std::size_t>(n), 0.0);
   struct E
@@ -76,13 +77,13 @@ LuSystem random_system(int n, double density, std::uint32_t seed, bool dominant)
   for (const auto& e : es) {
     pb.add(e.r, e.c);
   }
-  std::vector<int> slot;
+  IndexVector<Index> slot;
   LuSystem s {
       .pattern = pb.finish(slot),
       .values = {},
   };
   s.values.assign(s.pattern.nnz(), 0.0);
-  for (std::size_t k = 0; k < es.size(); ++k) {
+  for (const Index k : indices(slot)) {
     s.values[static_cast<std::size_t>(slot[k])] += es[k].v;
   }
   return s;
@@ -94,11 +95,8 @@ std::vector<double> multiply(const LuSystem& s, const std::vector<double>& x)
   std::vector<double> y(x.size(), 0.0);
   const auto& p = s.pattern;
   for (int c = 0; c < p.n; ++c) {
-    for (int q = p.col_ptr[static_cast<std::size_t>(c)];
-         q < p.col_ptr[static_cast<std::size_t>(c) + 1];
-         ++q)
-    {
-      y[static_cast<std::size_t>(p.row_idx[static_cast<std::size_t>(q)])] +=
+    for (int q = p.col_ptr[c]; q < p.col_ptr[c + 1]; ++q) {
+      y[static_cast<std::size_t>(p.row_idx[q])] +=
           s.values[static_cast<std::size_t>(q)]
           * x[static_cast<std::size_t>(c)];
     }
@@ -139,9 +137,7 @@ TEST_CASE("sparse LU: backend registry and names")  // NOLINT
   CHECK(all[0].available);
   CHECK(is_available(Backend::builtin));
   for (const auto& b : all) {
-    Backend parsed {};
-    CHECK(parse_backend(backend_name(b.backend), parsed));
-    CHECK(parsed == b.backend);
+    CHECK(parse_backend(backend_name(b.backend)) == b.backend);
     CHECK_FALSE(b.license.empty());
     if (!b.available) {
       CHECK_FALSE(b.note.empty());
@@ -161,24 +157,25 @@ TEST_CASE("sparse LU: backend registry and names")  // NOLINT
                         b.version,
                         b.available ? b.location : b.note));
   }
-  Backend x {};
-  CHECK(parse_backend("KLU", x));
-  CHECK(x == Backend::klu);
-  CHECK_FALSE(parse_backend("umfpack", x));
+  CHECK(parse_backend("KLU") == Backend::klu);
+  CHECK(parse_backend("SuperLU") == Backend::superlu);
+  CHECK_FALSE(parse_backend("umfpack").has_value());
+  CHECK_FALSE(parse_backend("").has_value());
+  CHECK_FALSE(parse_backend("kl").has_value());
   CHECK(is_available(choose_auto(200, 1)));
   CHECK(is_available(choose_auto(20000, 16)));
 }
 
 TEST_CASE("sparse LU: pattern builder merges duplicates")  // NOLINT
 {
-  PatternBuilder pb(3);
+  RawPatternBuilder pb(3);
   pb.add(2, 0);
   pb.add(0, 0);
   pb.add(1, 1);
   pb.add(0, 0);  // duplicate
   pb.add(2, 2);
   pb.add(0, 2);
-  std::vector<int> slot;
+  IndexVector<Index> slot;
   const auto p = pb.finish(slot);
   CHECK(p.n == 3);
   CHECK(p.col_ptr == std::vector<int> {0, 2, 3, 5});
@@ -298,13 +295,13 @@ TEST_CASE("sparse LU: singular systems are reported")  // NOLINT
   for (const auto be : backends()) {
     CAPTURE(std::string {backend_name(be)});
     // two identical rows: numerically singular
-    PatternBuilder pb(3);
+    RawPatternBuilder pb(3);
     for (int r = 0; r < 3; ++r) {
       for (int c = 0; c < 3; ++c) {
         pb.add(r, c);
       }
     }
-    std::vector<int> slot;
+    IndexVector<Index> slot;
     auto p = pb.finish(slot);
     const std::vector<double> vals {1, 1, 2, 2, 2, 4, 3, 3, 5};  // CSC
     auto sym = analyze(be, p);
@@ -437,6 +434,73 @@ TEST_CASE("sparse LU: the symbolic cache shares one analysis")  // NOLINT
     const auto c = random_system(30, 0.1, 5, /*dominant=*/true);
     REQUIRE(cache.get(be, c.pattern).has_value());
     CHECK(cache.size() == 2);
+  }
+}
+
+TEST_CASE("sparse LU plugins: solve before / after a failed factor")  // NOLINT
+{
+  // The KLU / SuperLU entry points used to dereference a null numeric
+  // factor (`num->f`, `num.l.Store`) when `solve` came before `factor`
+  // or after a failed one.  They now return Status::failed.  Driven
+  // through the plugin's own table: the layer's Numeric already refuses
+  // such calls before reaching the plugin.
+  int tested = 0;
+  for (const auto& b : available_backends()) {
+    if (!b.available
+        || (b.backend != Backend::klu && b.backend != Backend::superlu))
+    {
+      continue;
+    }
+    CAPTURE(std::string {backend_name(b.backend)});
+    // the plugin's own table, through the layer's typed accessor (the
+    // layer keeps the plugin loaded)
+    const auto an = analyze(b.backend,
+                            Pattern {
+                                .n = 1,
+                                .col_ptr = {0, 1},
+                                .row_idx = {0},
+                            });
+    REQUIRE(an.has_value());
+    REQUIRE((an && (*an)->backend() == b.backend));
+    const Symbolic::Ops* ops = an ? (*an)->ops() : nullptr;
+    REQUIRE(ops != nullptr);
+    REQUIRE(ops->abi == k_backend_abi);
+
+    // 2 x 2 diagonal
+    const Pattern p {
+        .n = 2,
+        .col_ptr = {0, 1, 2},
+        .row_idx = {0, 1},
+    };
+    const Options o {};
+    void* sym = nullptr;
+    int index = -1;
+    REQUIRE(ops->analyze(p, o, &sym, &index) == Status::ok);
+    void* num = nullptr;
+    REQUIRE(ops->create(p, o, sym, &num) == Status::ok);
+    std::vector<double> rhs {1.0, 2.0};
+    CHECK(ops->solve(sym, num, rhs.data()) == Status::failed);
+
+    // a singular matrix: the factor fails, solve still refuses
+    const std::vector<double> zero {0.0, 0.0};
+    CHECK(ops->factor(sym, num, zero.data(), &index) != Status::ok);
+    CHECK(ops->solve(sym, num, rhs.data()) == Status::failed);
+
+    // a good factor solves; a failed refactor refuses again
+    const std::vector<double> good {2.0, 4.0};
+    REQUIRE(ops->factor(sym, num, good.data(), &index) == Status::ok);
+    REQUIRE(ops->solve(sym, num, rhs.data()) == Status::ok);
+    CHECK(rhs[0] == doctest::Approx(0.5));
+    CHECK(rhs[1] == doctest::Approx(0.5));
+    CHECK(ops->refactor(sym, num, zero.data(), &index) != Status::ok);
+    CHECK(ops->solve(sym, num, rhs.data()) == Status::failed);
+
+    ops->free_numeric(num);
+    ops->free_symbolic(sym);
+    ++tested;
+  }
+  if (tested == 0) {
+    MESSAGE("no KLU / SuperLU plugin built: skipped");
   }
 }
 

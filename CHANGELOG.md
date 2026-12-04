@@ -7,9 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [1.3.0] - UNRELEASED
-
-<!-- Draft: set the release date when the tag is cut. -->
+## [1.3.0] - 2026-12-03
 
 GTOpt 1.3.0 reaches below the transmission grid and around it:
 distribution feeders with an AC check of the dispatch, dynamic line
@@ -26,6 +24,11 @@ in [docs/whats-new.md](docs/whats-new.md).
 
 ### Highlights
 
+- **A real system from public data.** `cases/aysen_sea` rebuilds the
+  Aysén medium-size system (Chile), from the transmission backbone down
+  to every distribution feeder, using public transformer, plant and
+  generation data, and runs it with the mixed DC / LinDistFlow model.
+  `gridrecon2gtopt` is the reconstruction tool.
 - **Distribution networks.** A LinDistFlow model of radial and meshed
   feeders, OpenDSS import and export, rooftop PV, electric vehicles,
   home batteries and other distributed resources, for distribution
@@ -129,6 +132,15 @@ in [docs/whats-new.md](docs/whats-new.md).
   limits (check `limits`) and no longer crashes on non-UTF-8 files.
 
 ### Changes that affect your results
+
+- **AC-OPF iteration limits split.** `ac_opf_max_iterations` now
+  limits only the SLP route; the NLP route has its own
+  `ac_opf_nlp_max_iterations`.
+- **AC failures are reported, not hidden.** An AC power flow whose
+  mismatch turns NaN is never reported as converged (Newton and radial
+  sweep), a zero slack-participation sum is refused instead of dividing
+  by zero, and an SLP step with a NaN merit is a solver error.  These
+  blocks used to be reported as converged with invalid voltages.
 
 - **Kirchhoff formulation.** `kirchhoff_mode` defaults to `node_angle`
   (was `cycle_basis`).  Both describe the same DC network; the KVL
@@ -236,6 +248,16 @@ in [docs/whats-new.md](docs/whats-new.md).
   explicit `--algo` overrides.
 
 ### Added
+
+- **Aysén case and `gridrecon2gtopt`.** `cases/aysen_sea` with three
+  network variants (mixed DC transmission + LinDistFlow feeders, all
+  LinDistFlow, DC with feeder equivalents), sources, assumptions and a
+  validation table against published figures in its README.  The
+  `gridrecon2gtopt` package builds such cases from geolocated
+  distribution transformers, plant lists and road geometry.
+- **Typed indices for the sparse LU.** `Idx<Tag>`, `MaybeIdx<Tag>` and a
+  domain-checked `IndexVector`: row, column and slot indices of
+  different domains no longer convert into each other.
 
 - **Preventive N-1 security (MVP).**  `model_options.contingency_mode`
   = `report` / `preventive` (default `off`: the LP is unchanged) checks
@@ -2801,6 +2823,19 @@ in [docs/whats-new.md](docs/whats-new.md).
   the Python twin follow.
 
 ### Fixed
+
+- **Sparse LU hardening.** No solve before a factorisation or after a
+  failed one (every backend), RAII handles, bounds-checked backend
+  slots, element growth reported as its own status, and the failing
+  column of a singular matrix always given in the caller's order.
+- **AC-OPF runs without the AC check.** With `ac_opf_mode` on and
+  `ac_check` off, the AC-OPF skipped every block.
+- **AC power flow robustness.** The best-iterate buffer is sized by
+  bus, the dense fallback is capped and keeps the sparse error, backend
+  factories never throw out of a route, the NLP plugin registry never
+  unloads a refused plugin, MATPOWER input with a duplicate bus number
+  is rejected, and the AC-OPF warm-start cache keys every unit by element
+  and uid.
 
 - **A refused solver plugin no longer crashes the next plugin load.**
   A plugin that failed the integrity check was unloaded with `dlclose`;

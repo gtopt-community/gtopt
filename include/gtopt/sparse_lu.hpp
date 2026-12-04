@@ -43,19 +43,57 @@
 
 #pragma once
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
+
+#include <gtopt/index_type.hpp>
+#include <gtopt/index_vector.hpp>
+#include <gtopt/strict_index.hpp>
 
 namespace gtopt::sparse_lu
 {
+
+// One index width for the whole layer, `gtopt::Index` (std::int32_t,
+// gtopt/index_type.hpp): dimensions, CSC offsets, row / column indices,
+// scatter slots and pivot positions, the width KLU / SuperLU / Eigen
+// take.  A `valid` pattern has n < INT32_MAX and nnz <= INT32_MAX.
+// `std::size_t` stays for container sizes and byte counts only.
+//
+// Index domains (strict_index.hpp), typed where they cross the public
+// API (`Error::col`, `PatternBuilder<>`): an LU row / column of the
+// caller's (original) order, a CSC slot (the position of a value in the
+// pattern's CSC order) and an entry ordinal (the k-th `add`).  A pivot
+// position of a backend's permuted order never leaves its plugin.  The
+// `Pattern` arrays and the plugin ABI (`Symbolic::Ops`) stay raw
+// `Index`, converted once in sparse_lu.cpp.
+struct LuRowTag
+{
+};
+struct LuColTag
+{
+};
+struct CscSlotTag
+{
+};
+struct EntryOrdTag
+{
+};
+using LuRow = Idx<LuRowTag>;  ///< row of A, caller's order
+using LuCol = Idx<LuColTag>;  ///< column of A, caller's order
+using CscSlot = Idx<CscSlotTag>;  ///< position in the CSC value array
+using EntryOrd = Idx<EntryOrdTag>;  ///< k-th PatternBuilder::add
+using RawIdx = Idx<RawTag>;  ///< the untyped domain (raw `Index`)
 
 enum class Backend : std::uint8_t
 {
@@ -67,25 +105,36 @@ enum class Backend : std::uint8_t
 
 /// "builtin", "klu", "eigen", "superlu".
 [[nodiscard]] std::string_view backend_name(Backend b) noexcept;
-/// Parse a backend name (case-insensitive); nullopt-like false on error.
-[[nodiscard]] bool parse_backend(std::string_view name, Backend& out) noexcept;
+/// The backend named `name` (ASCII case-insensitive), or nullopt.
+[[nodiscard]] std::optional<Backend> parse_backend(
+    std::string_view name) noexcept;
 
 enum class Status : std::uint8_t
 {
   ok,
   singular,  ///< structurally or numerically singular (zero pivot)
   tiny_pivot,  ///< a pivot failing `Options::pivot_mode` / a NaN or Inf
-               ///< pivot / growth above `Options::growth_limit` (builtin)
+               ///< pivot (builtin), rcond too small (KLU)
   invalid,  ///< bad pattern / sizes / call order
   unavailable,  ///< backend not built or its plugin not found
   out_of_memory,
   failed,  ///< any other library error
+  /// element growth above `Options::growth_limit` (builtin): the pivots
+  /// passed, the static order is unstable; re-pivot (another backend)
+  /// or take the dense LU.  Appended: the values above keep their ABI
+  /// numbers.
+  growth,
 };
 
 struct Error
 {
   Status status {Status::failed};
-  int index {-1};  ///< the failing pivot (column), when known
+  /// The failing column of A in the caller's (original) order, when the
+  /// backend knows it, for every backend: builtin (static order: pivot
+  /// k is column k; for `growth`, the row of max|U|, which is the same
+  /// position), KLU (`singular_col`), SuperLU (its permuted column
+  /// mapped back through perm_c).  Eigen reports none.
+  MaybeIdx<LuColTag> col {};
   std::string message {};
 };
 
@@ -101,42 +150,112 @@ using Expected = std::expected<T, Error>;
 /// untrusted pattern never aborts.
 struct Pattern
 {
-  int n {0};
-  std::vector<int> col_ptr {};
-  std::vector<int> row_idx {};
+  Index n {0};
+  /// Index domains (all `Index` until the typed-index design lands):
+  /// col_ptr[j], j an LU column in [0, n], is the first CSC slot of
+  /// column j; row_idx[q], q a CSC slot in [0, nnz), is the LU row of
+  /// that entry.  A value vector is indexed by CSC slot.
+  IndexVector<Index> col_ptr {};
+  IndexVector<Index> row_idx {};
 
-  [[nodiscard]] std::size_t nnz() const noexcept { return row_idx.size(); }
+  [[nodiscard]] Index nnz() const noexcept { return row_idx.size(); }
   [[nodiscard]] bool operator==(const Pattern&) const = default;
 };
 
+namespace detail
+{
+/// One `PatternBuilder` entry, raw (row, col).
+struct RawEntry
+{
+  Index row;  ///< LU row
+  Index col;  ///< LU column
+};
+/// The untyped core of `PatternBuilder::finish` (sparse_lu.cpp): the
+/// pattern of the n x n entries and `slot[k]`, the CSC slot of entry k.
+[[nodiscard]] Pattern finish_pattern(Index n,
+                                     ISpan<const RawEntry> entries,
+                                     IndexVector<Index>& slot);
+}  // namespace detail
+
 /// Builds a `Pattern` from the (row, col) entries in the order an
 /// assembly loop produces them (duplicates allowed) and the scatter map
-/// `slot[k]` = CSC position of the k-th entry, so every later assembly
-/// with the same sequence writes `values[slot[k]] += v_k` directly.
-/// A negative n or an entry outside [0, n) x [0, n) builds no CSC: the
-/// returned pattern has an empty `col_ptr` (`analyze` -> `invalid`) and
-/// every slot is -1.
+/// `slot[k]` = CSC slot of the k-th entry, so every later assembly with
+/// the same sequence writes `values[slot[k]] += v_k` directly.
+///
+/// Typed by the row and column domains (default the LU's own; the AC
+/// Newton code will use its equation / unknown domains): `add(RowD,
+/// ColD)` returns the `EntryOrd`, and the slot map is an
+/// `IndexVector<EntryOrd, CscSlot>`.  `PatternBuilder<RawIdx, RawIdx>`
+/// (`RawPatternBuilder`) takes and returns raw `Index`, for the callers
+/// not migrated yet.
+///
+/// n is the square dimension (rows and columns).  A negative n or an
+/// entry outside [0, n) x [0, n) builds no CSC: the returned pattern has
+/// an empty `col_ptr` (`analyze` -> `invalid`); the raw slot map is all
+/// -1, the typed one is empty (no valid CscSlot exists).
+template<class RowD = LuRow, class ColD = LuCol>
 class PatternBuilder
 {
+  static constexpr bool raw =
+      std::same_as<RowD, RawIdx> && std::same_as<ColD, RawIdx>;
+  static_assert(raw
+                    || (!std::same_as<RowD, RawIdx>
+                        && !std::same_as<ColD, RawIdx>),
+                "PatternBuilder: both domains raw or both typed");
+
 public:
-  explicit PatternBuilder(int n)
+  using row_type = std::conditional_t<raw, Index, RowD>;
+  using col_type = std::conditional_t<raw, Index, ColD>;
+  using entry_type = std::conditional_t<raw, Index, EntryOrd>;
+  using count_type = std::conditional_t<raw, Index, Count<EntryOrdTag>>;
+  using slot_map = std::
+      conditional_t<raw, IndexVector<Index>, IndexVector<EntryOrd, CscSlot>>;
+
+  explicit PatternBuilder(Index n)
       : m_n_(n)
   {
   }
-  void add(int row, int col) { m_entries_.push_back({row, col}); }
-  [[nodiscard]] std::size_t size() const noexcept { return m_entries_.size(); }
+  /// Not noexcept: it allocates (std::bad_alloc) and IndexVector throws
+  /// std::length_error past INT32_MAX entries.  Returns the entry's
+  /// ordinal, its key in the slot map.
+  entry_type add(row_type row, col_type col)
+  {
+    const Index k = m_entries_.push_back({
+        .row = index_detail::raw_of(row),
+        .col = index_detail::raw_of(col),
+    });
+    return entry_type {k};
+  }
+  [[nodiscard]] count_type size() const noexcept
+  {
+    return count_type {m_entries_.size()};
+  }
   /// The pattern and the scatter map (one slot per `add`).
-  [[nodiscard]] Pattern finish(std::vector<int>& slot) const;
+  [[nodiscard]] Pattern finish(slot_map& slot) const
+  {
+    if constexpr (raw) {
+      return detail::finish_pattern(m_n_, m_entries_, slot);
+    } else {
+      IndexVector<Index> raw_slot;
+      auto p = detail::finish_pattern(m_n_, m_entries_, raw_slot);
+      slot.clear();
+      if (!p.col_ptr.empty()) {
+        slot.reserve(Count<EntryOrdTag> {raw_slot.size()});
+        for (const Index q : raw_slot) {
+          slot.push_back(CscSlot {q});  // the one raw -> CscSlot point
+        }
+      }
+      return p;
+    }
+  }
 
 private:
-  struct Entry
-  {
-    int row;
-    int col;
-  };
-  int m_n_;
-  std::vector<Entry> m_entries_;
+  Index m_n_;
+  IndexVector<detail::RawEntry> m_entries_;
 };
+
+/// The untyped builder (raw `Index` rows, columns and slots).
+using RawPatternBuilder = PatternBuilder<RawIdx, RawIdx>;
 
 /// How the builtin backend judges a pivot d_k (`Options::pivot_mode`).
 enum class PivotMode : std::uint8_t
@@ -159,9 +278,9 @@ enum class PivotMode : std::uint8_t
 
 /// "relative", "absolute".
 [[nodiscard]] std::string_view pivot_mode_name(PivotMode m) noexcept;
-/// Parse a pivot mode (case-insensitive); false on error.
-[[nodiscard]] bool parse_pivot_mode(std::string_view name,
-                                    PivotMode& out) noexcept;
+/// The pivot mode named `name` (ASCII case-insensitive), or nullopt.
+[[nodiscard]] std::optional<PivotMode> parse_pivot_mode(
+    std::string_view name) noexcept;
 
 struct Options
 {
@@ -181,7 +300,7 @@ struct Options
   /// Builtin: the pivot test (see `PivotMode`).
   PivotMode pivot_mode {PivotMode::relative};
   /// Builtin: element-growth check.  When max|U| > growth_limit · max|A|
-  /// the factor fails with `tiny_pivot` at the row holding max|U| (the
+  /// the factor fails with `growth` at the row holding max|U| (the
   /// caller re-pivots or takes the dense LU): catches Wilkinson-type
   /// growth (2^{n−1}) that no single pivot test sees.  0 = off; otherwise
   /// >= 1 (`analyze` returns `invalid`).  With `relative` it costs one
@@ -198,17 +317,32 @@ class Symbolic
 public:
   struct Ops;  ///< backend function table (sparse_lu_backend.hpp)
 
+  /// Frees a backend's symbolic handle through its table.
+  struct SymbolicDeleter
+  {
+    const Ops* ops {nullptr};
+    void operator()(void* handle) const noexcept;
+  };
+  /// Frees a backend's numeric handle through its table.
+  struct NumericDeleter
+  {
+    const Ops* ops {nullptr};
+    void operator()(void* handle) const noexcept;
+  };
+
   Symbolic(Backend backend,
            Pattern pattern,
            const Ops* ops,
            void* handle,
-           std::shared_ptr<const void> keep_alive,
            Options opts) noexcept;
-  ~Symbolic();
-  Symbolic(const Symbolic&) = delete;
-  Symbolic& operator=(const Symbolic&) = delete;
-  Symbolic(Symbolic&&) = delete;
-  Symbolic& operator=(Symbolic&&) = delete;
+  Symbolic(const Symbolic&) = delete (
+      "shared read-only through SymbolicPtr; the backend handle is unique");
+  Symbolic& operator=(const Symbolic&) = delete (
+      "shared read-only through SymbolicPtr; the backend handle is unique");
+  Symbolic(Symbolic&&) =
+      delete ("immutable after analyze and shared by address (SymbolicPtr)");
+  Symbolic& operator=(Symbolic&&) =
+      delete ("immutable after analyze and shared by address (SymbolicPtr)");
 
   [[nodiscard]] Backend backend() const noexcept { return m_backend_; }
   [[nodiscard]] const Pattern& pattern() const noexcept { return m_pattern_; }
@@ -216,14 +350,15 @@ public:
   /// Bytes of the backend's symbolic object (ordering, etree, ...).
   [[nodiscard]] std::size_t memory_bytes() const noexcept;
   [[nodiscard]] const Ops* ops() const noexcept { return m_ops_; }
-  [[nodiscard]] const void* handle() const noexcept { return m_handle_; }
+  [[nodiscard]] const void* handle() const noexcept { return m_handle_.get(); }
 
 private:
   Backend m_backend_;
   Pattern m_pattern_;
   const Ops* m_ops_;
-  void* m_handle_;
-  std::shared_ptr<const void> m_keep_alive_;  ///< the plugin's dlopen handle
+  /// freed through `m_ops_` (a plugin stays loaded for the whole
+  /// process: the registry never dlcloses, see sparse_lu.cpp)
+  std::unique_ptr<void, SymbolicDeleter> m_handle_;
   Options m_opts_;
 };
 
@@ -254,20 +389,25 @@ public:
                                           const Pattern& pattern,
                                           const Options& opts = {});
   [[nodiscard]] std::size_t size() const;
-  [[nodiscard]] long hits() const;
+  [[nodiscard]] std::int32_t hits() const;
 
 private:
+  struct Item
+  {
+    std::uint64_t key;  ///< hash of (backend, options, pattern)
+    SymbolicPtr symbolic;
+  };
   mutable std::mutex m_mutex_;
-  std::vector<SymbolicPtr> m_items_;
+  std::vector<Item> m_items_;
   std::size_t m_capacity_;
-  long m_hits_ {0};
+  std::int32_t m_hits_ {0};
 };
 
 struct NumericStats
 {
-  long factors {0};  ///< factor (with pivoting) calls
-  long refactors {0};  ///< refactor (same pivots) calls
-  long solves {0};
+  std::int32_t factors {0};  ///< factor (with pivoting) calls
+  std::int32_t refactors {0};  ///< refactor (same pivots) calls
+  std::int32_t solves {0};
   double factor_seconds {0.0};  ///< factor + refactor (`profile` only)
   double solve_seconds {0.0};  ///< (`profile` only)
 };
@@ -276,12 +416,11 @@ struct NumericStats
 class Numeric
 {
 public:
+  /// Rule of zero: the numeric handle is a unique_ptr freed through the
+  /// backend table; a moved-from Numeric has no symbolic and no handle
+  /// (`factored()` false, every call `invalid`).  Self move-assignment
+  /// keeps the state.
   explicit Numeric(SymbolicPtr symbolic) noexcept;
-  ~Numeric();
-  Numeric(const Numeric&) = delete;
-  Numeric& operator=(const Numeric&) = delete;
-  Numeric(Numeric&& other) noexcept;
-  Numeric& operator=(Numeric&& other) noexcept;
 
   /// Factor with pivoting; `values` in the pattern's CSC order.
   [[nodiscard]] Expected<> factor(std::span<const double> values);
@@ -292,7 +431,10 @@ public:
   /// Solve A x = rhs in place.
   [[nodiscard]] Expected<> solve(std::span<double> rhs);
 
-  [[nodiscard]] bool factored() const noexcept { return m_factored_; }
+  [[nodiscard]] bool factored() const noexcept
+  {
+    return m_factored_ && m_handle_ != nullptr;
+  }
   /// Bytes of the factors and every workspace of this object.
   [[nodiscard]] std::size_t memory_bytes() const noexcept;
   /// nnz(L + U) (the diagonal counted once).
@@ -304,10 +446,9 @@ public:
   }
 
 private:
-  void release() noexcept;
+  /// declared before m_handle_: the numeric object is freed first
   SymbolicPtr m_symbolic_;
-  const Symbolic::Ops* m_ops_ {nullptr};
-  void* m_handle_ {nullptr};
+  std::unique_ptr<void, Symbolic::NumericDeleter> m_handle_;
   bool m_factored_ {false};
   NumericStats m_stats_ {};
 };
@@ -333,10 +474,13 @@ struct BackendInfo
 /// Every backend, available or not (the plugins are probed once).
 [[nodiscard]] const std::vector<BackendInfo>& available_backends();
 [[nodiscard]] bool is_available(Backend b);
+/// The registry entry of `b`; a value outside the enum (a cast from an
+/// untrusted integer) gets an unavailable "unknown backend" entry.
+[[nodiscard]] BackendInfo backend_info(Backend b);
 
 /// The documented `auto` rule (see docs/planning-options.md,
 /// `ac_check_linear_solver`): the backend for an n x n system solved by
 /// `threads` concurrent tasks, among the available ones.
-[[nodiscard]] Backend choose_auto(int n, int threads);
+[[nodiscard]] Backend choose_auto(Index n, int threads);
 
 }  // namespace gtopt::sparse_lu

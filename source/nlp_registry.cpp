@@ -258,14 +258,19 @@ bool NlpRegistry::load(const std::filesystem::path& path)
   auto* names = reinterpret_cast<names_fn>(sym("gtopt_nlp_names"));
   auto* create = reinterpret_cast<create_fn>(sym("gtopt_create_nlp_backend"));
   // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+  // A refused plugin is never dlclose()d (the SolverRegistry policy,
+  // solver_registry.cpp: handles stay open for the process lifetime).
+  // dlopen already ran the initialisers of the plugin and its
+  // dependencies, and some install process-wide hooks that point into
+  // their code: UCX's libucm patches malloc / mmap (an MPI-built MUMPS
+  // under Ipopt pulls it in), so unmapping it is a SIGSEGV at the next
+  // hooked call.  The handle stays mapped; its entry points are unused.
   if (abi == nullptr || names == nullptr || create == nullptr) {
-    ::dlclose(h);
     return refuse(std::format("NLP plugin {}: missing gtopt_nlp_* entry points",
                               path.string()));
   }
   if (abi() != k_nlp_abi_version) {
     const int got = abi();
-    ::dlclose(h);
     return refuse(std::format("NLP plugin {} {}: ABI version {} (expected {})",
                               path.string(),
                               k_plugin_refused_marker,
@@ -279,8 +284,7 @@ bool NlpRegistry::load(const std::filesystem::path& path)
       t != nullptr ? std::optional<std::string_view> {t} : std::nullopt,
       policy);
   if (d.verdict == IntegrityVerdict::refuse) {
-    ::dlclose(h);
-    return refuse(d.message);
+    return refuse(d.message);  // kept mapped, see above
   }
   if (d.verdict == IntegrityVerdict::warn) {
     SPDLOG_WARN("{}", d.message);

@@ -38,6 +38,7 @@ Cases that need special instructions:
 | `sddp_hydro_3phase` | SDDP: set the iterations and Parquet output, and check with `tools/validate_sddp_output.py` against the `golden_iter*.json` files |
 | `ieee_24b_rts` | Optional PAMPL operating limits (`uc_opf_limits.pampl`), attached through the JSON |
 | `uc_small`, `ieee_118b` | No reference results; they are run by hand (`uc_small` is also checked by a unit test) |
+| `aysen_sea` | Three variants in three directories (`aysen_sea.json`, `ldf/`, `dc_equiv/`); the mixed case takes about 4 minutes and is a test only with `GTOPT_SLOW_TESTS=ON`, the DC-equivalent one is always tested |
 | `case3375wp` | No golden file: the test checks only that it solves and that the solution is consistent |
 
 ## Checking the results: the test suite
@@ -104,6 +105,7 @@ can be checked by hand.
 | [`invest_wacc_2c`](invest_wacc_2c/) | Two candidates differing in cost and `wacc`, one 8760-h block: the small end-to-end check of the per-candidate annuity. |
 | [`ldf_tiny`](ldf_tiny/) | 12.47/4.16 kV radial feeder converted from OpenDSS, `network_model = "lindistflow"`: squared voltages, reactive balance, optimised regulator taps, capacitor and line-charging shunts over 24 hours ([distribution expansion](../docs/methods/distribution-expansion.md)). |
 | [`ldf_vad3`](ldf_vad3/) | 4-bus LinDistFlow MIP: switchable ties under `ldf_radiality`, reconductoring and a discrete-tap regulator as `replaces` alternatives, a switched capacitor-bank candidate. |
+| [`aysen_sea`](aysen_sea/) | Sistema Mediano de Aysén (Chile) reconstructed from public data: the 33 / 23 kV backbone, 12 feeders (2 891 buses) rebuilt from the SEC transformer layer and OpenStreetMap roads, every plant, 22 representative blocks of 2024. Three network variants: mixed DC transmission + LinDistFlow feeders, all LinDistFlow, DC with feeder equivalents; validated against the published energy, mix and losses. |
 | [`uc_small`](uc_small/) | One bus, three units with unit commitment over six hours: minimum output, no-load and start-up costs, minimum up and down times and initial status. |
 | [`uc_power_based`](uc_power_based/) | One bus, three units over eight hours with the power-based unit commitment (`uc_formulation = "power_based"`): boundary powers, trapezoid energies, ramp limits on the instantaneous power, start-up and shut-down trajectories. |
 | [`uc_power_based_philipsen2019`](uc_power_based_philipsen2019/) | Power-based schedule from the literature: Philipsen et al., Applied Energy 2019, Scenario 2 — two ramp-limited units, published optimum 12 570 (Table 9) and schedule (Table 8). |
@@ -180,7 +182,11 @@ pandapower (BSD-3-Clause), pglib-opf (CC BY 4.0), plexos-coad
 (BSD-3-Clause, NREL), UnitCommitment.jl
 (BSD-style licence of UChicago Argonne), SDDP.jl and
 PSRClassesInterface.jl (MPL-2.0).  The IEEE test systems are public
-benchmark data.  See each case's `README.md` for details.
+benchmark data.  `aysen_sea` is built from public Chilean data (SEC /
+Ministerio de Energía, CNE) and from OpenStreetMap (© OpenStreetMap
+contributors): its feeder routes are derived from OpenStreetMap roads,
+so the case is a derived database under the Open Database License
+(ODbL 1.0, share-alike).  See each case's `README.md` for details.
 
 ## Adding a case
 

@@ -37,6 +37,8 @@ preparing, converting, visualizing, and post-processing data for use with GTOpt.
     reserve benchmark
   - [mpdist2gtopt](scripts/mpdist2gtopt.md) — MATPOWER distribution
     reconfiguration benchmarks (LinDistFlow MIP, exact AC score)
+  - [gridrecon2gtopt](scripts/gridrecon2gtopt.md) — distribution
+    networks reconstructed from public data (SEC transformers, sales, OSM)
   - [re2gtopt](scripts/re2gtopt.md) — wind / PV profiles on the DLR
     typical year
   - [gtopt_weather](scripts/gtopt_weather.md) — consistent weather
@@ -191,6 +193,7 @@ One line per console script installed by `pip install ./scripts`:
 | `opendss2gtopt-vad-cascade`, `opendss2gtopt-vad-days`, `opendss2gtopt-vad-decomp`, `opendss2gtopt-vad-stochastic`, `opendss2gtopt-atd`, `opendss2gtopt-bench-itdep`, `opendss2gtopt-bench-tsodso` | Distribution-study drivers and T&D literature benchmarks built on `opendss2gtopt` | [opendss2gtopt](scripts/opendss2gtopt.md#study-drivers) |
 | `igtopt` | Excel workbook → gtopt JSON (and `--make-template`) | [igtopt](scripts/igtopt.md) |
 | `cvs2parquet` | CSV → Parquet converter for gtopt input tables | [cvs2parquet](scripts/cvs2parquet.md) |
+| `gridrecon2gtopt` | Distribution network of a real system reconstructed from public data (SEC transformers, sales, OpenStreetMap roads): mixed DC / LinDistFlow, all-LinDistFlow or DC-equivalent case | [gridrecon2gtopt](scripts/gridrecon2gtopt.md) |
 | `ts2gtopt` | Project time series onto a gtopt block horizon | [ts2gtopt](scripts/ts2gtopt.md) |
 | `gtopt_expand` | Expansion transforms: LNG terminal, ROR promotion, pumped storage, irrigation agreements | [irrigation](irrigation-agreements.md) |
 | `gtopt-net` | Network reduction (reduce / project results / cascade run) | [proposal](network_reduction_proposal.md) |

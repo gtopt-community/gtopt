@@ -1519,9 +1519,15 @@ bool LineLP::add_to_lp(SystemContext& sc,
     theta_rows[st_key] = std::move(trows);
   }
 
-  // ── AC check (`model_options.ac_check`): the line's balance terms ──
-  // Recorded only when the check is on (no LP change either way).
-  if (sc.options().model_options().ac_check.value_or("off") != "off") {
+  // ── AC check / AC-OPF: the line's balance terms ──
+  // Recorded only when the AC check (`model_options.ac_check`) or the
+  // AC-OPF (`model_options.ac_opf_mode`) is on; both read them (no LP
+  // change either way).  ac_opf_mode alone used to find no terms and
+  // skipped every block as "no AC network".
+  if (const auto& mo = sc.options().model_options();
+      mo.ac_check.value_or("off") != "off"
+      || mo.ac_opf_mode.value_or("off") != "off")
+  {
     const auto coef =
         [&](const BIndexHolder<RowIndex>& rows, BlockUid buid, ColIndex col)
     {

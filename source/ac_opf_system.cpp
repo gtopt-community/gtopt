@@ -117,18 +117,31 @@ AcOpfConfig AcOpfConfig::from(const ModelOptions& mo)
   }
   c.tolerance = mo.ac_opf_tolerance.value_or(1e-6);
   c.max_iterations = static_cast<int>(mo.ac_opf_max_iterations.value_or(300));
+  c.nlp_max_iterations =
+      static_cast<int>(mo.ac_opf_nlp_max_iterations.value_or(3000));
   c.load_shed = mo.ac_opf_load_shed.value_or(false);
   c.redispatch_premium = mo.ac_opf_redispatch_premium.value_or(1.0);
   c.vmin = mo.ac_opf_vmin.value_or(0.9);
   c.vmax = mo.ac_opf_vmax.value_or(1.1);
-  if (!(c.tolerance > 0.0) || c.max_iterations < 1 || !(c.vmax >= c.vmin)
-      || c.redispatch_premium < 0.0)
+  if (!(c.tolerance > 0.0) || c.max_iterations < 1 || c.nlp_max_iterations < 1
+      || !(c.vmax >= c.vmin) || c.redispatch_premium < 0.0)
   {
     throw std::invalid_argument(
-        "ac_opf: tolerance > 0, max_iterations >= 1, vmax >= vmin and "
-        "redispatch_premium >= 0 required");
+        "ac_opf: tolerance > 0, max_iterations >= 1, nlp_max_iterations >= "
+        "1, vmax >= vmin and redispatch_premium >= 0 required");
   }
   return c;
+}
+
+std::string_view to_string(AcOpfUnitElement e) noexcept
+{
+  switch (e) {
+    case AcOpfUnitElement::generator:
+      return "generator";
+    case AcOpfUnitElement::capacitor:
+      return "capacitor";
+  }
+  return "unknown";
 }
 
 // ---- warm cache ----
@@ -136,13 +149,13 @@ AcOpfConfig AcOpfConfig::from(const ModelOptions& mo)
 void AcOpfWarmCache::store(const Key& key,
                            const acopf::Result& r,
                            std::vector<int> bus_uids,
-                           std::vector<int> unit_uids,
+                           std::vector<AcOpfUnitKey> unit_keys,
                            std::uint64_t signature)
 {
   Entry e {
       .w = r.warm_out,
       .bus_uids = std::move(bus_uids),
-      .unit_uids = std::move(unit_uids),
+      .unit_keys = std::move(unit_keys),
   };
   e.w.v = {};  // never keep a span
   e.w.signature = signature;
@@ -153,7 +166,7 @@ void AcOpfWarmCache::store(const Key& key,
 std::optional<acopf::WarmStart> AcOpfWarmCache::fetch(
     const Key& key,
     const std::vector<int>& bus_uids,
-    const std::vector<int>& unit_uids,
+    const std::vector<AcOpfUnitKey>& unit_keys,
     std::uint64_t signature) const
 {
   const std::scoped_lock lock(m_mutex_);
@@ -162,20 +175,22 @@ std::optional<acopf::WarmStart> AcOpfWarmCache::fetch(
     return std::nullopt;
   }
   const auto& e = it->second;
-  if (e.bus_uids == bus_uids && e.unit_uids == unit_uids
+  if (e.bus_uids == bus_uids && e.unit_keys == unit_keys
       && e.w.signature == signature)
   {
     return e.w;  // same structure: primal, duals, basis, NLP state
   }
-  // remap the primal and the prices by uid; solver state is dropped
+  // remap the primal and the prices by bus uid / unit key (element
+  // class + uid: every switched bank is its own unit); solver state is
+  // dropped
   acopf::WarmStart w;
   std::map<int, std::size_t> bi;
   for (std::size_t i = 0; i < e.bus_uids.size(); ++i) {
     bi[e.bus_uids[i]] = i;
   }
-  std::map<int, std::size_t> ui;
-  for (std::size_t k = 0; k < e.unit_uids.size(); ++k) {
-    ui[e.unit_uids[k]] = k;
+  std::map<AcOpfUnitKey, std::size_t> ui;
+  for (std::size_t k = 0; k < e.unit_keys.size(); ++k) {
+    ui[e.unit_keys[k]] = k;
   }
   const auto pick = [](const std::vector<double>& v, std::size_t i, double d)
   { return i < v.size() ? v[i] : d; };
@@ -189,7 +204,7 @@ std::optional<acopf::WarmStart> AcOpfWarmCache::fetch(
     w.lam_p.push_back(ok ? pick(e.w.lam_p, f->second, 0.0) : 0.0);
     w.lam_q.push_back(ok ? pick(e.w.lam_q, f->second, 0.0) : 0.0);
   }
-  for (const int u : unit_uids) {
+  for (const auto& u : unit_keys) {
     const auto f = ui.find(u);
     w.pg.push_back(f != ui.end() ? pick(e.w.pg, f->second, nan_v) : nan_v);
     w.qg.push_back(f != ui.end() ? pick(e.w.qg, f->second, nan_v) : nan_v);
@@ -396,9 +411,12 @@ private:
 }
 [[nodiscard]] OpfTable gen_table()
 {
+  // a unit is a generator or a switched capacitor bank: `element` says
+  // which, `uid` is that element's uid
   return OpfTable({{"scenario", 0},
                    {"stage", 0},
                    {"block", 0},
+                   {"element", 2},
                    {"uid", 0},
                    {"p_dc", 1},
                    {"p_ac", 1},
@@ -415,6 +433,7 @@ private:
                    {"stage", 0},
                    {"block", 0},
                    {"kind", 2},
+                   {"element", 2},
                    {"uid", 0},
                    {"value", 1},
                    {"limit", 1},
@@ -430,7 +449,7 @@ struct BlockCase
   acpf::Network net;
   acopf::OpfData data;
   std::vector<int> bus_uid;  ///< per OPF bus
-  std::vector<int> unit_uid;  ///< per unit: generator uid (−1: a bank)
+  std::vector<AcOpfUnitKey> unit_key;  ///< per unit: element + uid
   std::vector<std::size_t> unit_gen;  ///< generator index per unit
   std::vector<int> branch_uid;  ///< line uid per branch
   std::vector<double> flow_dc;  ///< per branch
@@ -479,6 +498,7 @@ public:
     m_opts_.nlp_linear_solver = m_cfg_.nlp_linear_solver;
     m_opts_.tolerance = m_cfg_.tolerance;
     m_opts_.max_iterations = m_cfg_.max_iterations;
+    m_opts_.nlp_max_iterations = m_cfg_.nlp_max_iterations;
     m_opts_.vmin = m_cfg_.vmin;
     m_opts_.vmax = m_cfg_.vmax;
     m_opts_.redispatch_premium = m_cfg_.redispatch_premium;
@@ -666,7 +686,7 @@ std::optional<BlockCase> AcOpfRunner::build(const ScenarioLP& scenario,
   struct U
   {
     int bus;
-    int uid;
+    AcOpfUnitKey key;
     std::size_t gen;
     acopf::Unit u;
   };
@@ -723,7 +743,11 @@ std::optional<BlockCase> AcOpfRunner::build(const ScenarioLP& scenario,
     p_inj[static_cast<std::size_t>(bi)] -= p;  // the unit is not fixed
     units.push_back({
         .bus = bi,
-        .uid = static_cast<int>(gens[g].uid()),
+        .key =
+            {
+                .element = AcOpfUnitElement::generator,
+                .uid = static_cast<int>(gens[g].uid()),
+            },
         .gen = g,
         .u =
             {
@@ -769,7 +793,11 @@ std::optional<BlockCase> AcOpfRunner::build(const ScenarioLP& scenario,
       // (Q, not b·V²: the relaxation of the steps)
       units.push_back({
           .bus = bi,
-          .uid = -1,
+          .key =
+              {
+                  .element = AcOpfUnitElement::capacitor,
+                  .uid = static_cast<int>(cap.uid()),
+              },
           .gen = gens.size(),
           .u = {.bus = bi,
                 .pmin = 0.0,
@@ -871,7 +899,7 @@ std::optional<BlockCase> AcOpfRunner::build(const ScenarioLP& scenario,
     auto uu = u.u;
     uu.bus = i;
     d.units.push_back(uu);
-    bc.unit_uid.push_back(u.uid);
+    bc.unit_key.push_back(u.key);
     bc.unit_gen.push_back(u.gen);
   }
   bc.hour = 0.0;
@@ -976,7 +1004,7 @@ BlockOut AcOpfRunner::solve_one(const BlockCase& bc,
   const auto w = m_cfg_.warm;
   using enum AcOpfWarm;
   if (w == previous_iteration || w == automatic) {
-    start = cache.fetch(key, bc.bus_uid, bc.unit_uid, sig);
+    start = cache.fetch(key, bc.bus_uid, bc.unit_key, sig);
     bo.warm = start ? "previous_iteration" : "";
   }
   if (!start && (w == scenario || w == automatic) && seed != nullptr
@@ -1022,7 +1050,7 @@ BlockOut AcOpfRunner::solve_one(const BlockCase& bc,
   if (bo.r.status == acopf::Status::optimal
       || bo.r.status == acopf::Status::infeasible)
   {
-    cache.store(key, bo.r, bc.bus_uid, bc.unit_uid, sig);
+    cache.store(key, bo.r, bc.bus_uid, bc.unit_key, sig);
   }
   return bo;
 }
@@ -1110,11 +1138,12 @@ void AcOpfRunner::tables(const BlockCase& bc, const BlockOut& bo)
               pick(r.mu_s_from, l),
               pick(r.mu_s_to, l)});
   }
-  for (std::size_t k = 0; k < bc.unit_uid.size() && k < r.pg.size(); ++k) {
+  for (std::size_t k = 0; k < bc.unit_key.size() && k < r.pg.size(); ++k) {
     gen.row({su,
              tu,
              bu,
-             bc.unit_uid[k],
+             std::string(to_string(bc.unit_key[k].element)),
+             bc.unit_key[k].uid,
              bc.data.units[k].p0,
              r.pg[k],
              r.qg[k],
@@ -1128,18 +1157,24 @@ void AcOpfRunner::tables(const BlockCase& bc, const BlockOut& bo)
   for (const auto& b : r.binding) {
     const auto ui = static_cast<std::size_t>(b.index);
     int uid = -1;
+    std::string element;
     switch (b.kind) {
       case K::vmin:
       case K::vmax:
+        element = "bus";
         uid = ui < bc.bus_uid.size() ? bc.bus_uid[ui] : -1;
         break;
       case K::pmin:
       case K::pmax:
       case K::qmin:
       case K::qmax:
-        uid = ui < bc.unit_uid.size() ? bc.unit_uid[ui] : -1;
+        if (ui < bc.unit_key.size()) {
+          element = to_string(bc.unit_key[ui].element);
+          uid = bc.unit_key[ui].uid;
+        }
         break;
       default:
+        element = "line";
         uid = ui < bc.branch_uid.size() ? bc.branch_uid[ui] : -1;
         break;
     }
@@ -1147,6 +1182,7 @@ void AcOpfRunner::tables(const BlockCase& bc, const BlockOut& bo)
               tu,
               bu,
               std::string(acopf::to_string(b.kind)),
+              std::move(element),
               uid,
               b.value,
               b.limit,

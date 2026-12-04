@@ -7,12 +7,21 @@
  *            see LICENSING.md
  */
 
+#include <algorithm>
+#include <filesystem>
+#include <format>
+#include <fstream>
 #include <new>
 #include <stdexcept>
 #include <string>
 
+#include <dlfcn.h>
 #include <doctest/doctest.h>
 #include <gtopt/nlp_registry.hpp>
+#include <gtopt/plugin_integrity.hpp>
+#include <zstd.h>
+
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -61,4 +70,49 @@ TEST_CASE("probe_nlp_backend contains plugin exceptions")  // NOLINT
   const auto r4 = probe_nlp_backend(&create_null, "ipopt");
   CHECK_FALSE(r4.ok);
   CHECK(r4.why == "no backend created");
+}
+
+TEST_CASE("NlpRegistry never dlcloses a refused plugin")  // NOLINT
+{
+  // A refused plugin used to be dlclose()d (the UCX libucm hook crash
+  // pattern): now it stays mapped.  The fake plugin is a copy of a real
+  // shared library (libzstd) without the gtopt_nlp_* entry points, with
+  // a matching build-id manifest so that only the entry points refuse it.
+  const auto zstd = find_loaded_object(
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+      reinterpret_cast<const void*>(&::ZSTD_versionNumber));
+  if (!zstd || zstd->is_main_program || zstd->path.empty()) {
+    MESSAGE("libzstd is not a shared library here: skipped");
+    return;
+  }
+  const auto dir = gtopt::test::unique_test_dir("nlp_refused");
+  const auto plugin = dir / "libgtopt_nlp_refusedfake.so";
+  std::filesystem::copy_file(zstd->path, plugin);
+  const auto id = read_elf_identity(plugin).value_or(ElfIdentity {});
+  if (!id.build_id.empty()) {
+    auto sidecar = plugin;
+    sidecar += k_build_id_manifest_suffix;
+    std::ofstream(sidecar) << std::format(
+        "{}  {}\n", id.build_id, plugin.filename().string());
+  }
+
+  auto& reg = NlpRegistry::instance();
+  reg.discover_plugins(dir);
+  const auto names = reg.available();  // loads (and refuses) it
+  CHECK_FALSE(std::ranges::contains(names, std::string {"refusedfake"}));
+  const auto errors = reg.load_errors();
+  CHECK(std::ranges::any_of(errors,
+                            [&](const std::string& e)
+                            {
+                              return e.contains(plugin.filename().string())
+                                  && e.contains(
+                                      "missing gtopt_nlp_* entry points");
+                            }));
+  // still mapped: RTLD_NOLOAD finds it without loading it again
+  const auto loaded = std::filesystem::weakly_canonical(plugin);
+  void* h = ::dlopen(loaded.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD);
+  CHECK(h != nullptr);
+  if (h != nullptr) {
+    ::dlclose(h);  // only the reference RTLD_NOLOAD took
+  }
 }

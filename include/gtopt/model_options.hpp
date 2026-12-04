@@ -1183,8 +1183,10 @@ struct ModelOptions
   OptName ac_opf_nlp_linear_solver {};
   /// AC-OPF mismatch / KKT tolerance [p.u. of 100 MVA] (default 1e-6).
   OptReal ac_opf_tolerance {};
-  /// AC-OPF max SLP / Ipopt iterations (default 300).
+  /// AC-OPF max SLP iterations (default 300).
   OptInt ac_opf_max_iterations {};
+  /// AC-OPF max Ipopt iterations, Ipopt's max_iter (default 3000).
+  OptInt ac_opf_nlp_max_iterations {};
   /// AC-OPF: offer load shedding at demand_fail_cost (default false).
   OptBool ac_opf_load_shed {};
   /// AC-OPF redispatch mode: cost [$/MWh] of each MW moved (default 1).
@@ -1495,6 +1497,7 @@ struct ModelOptions
     merge_opt(ac_opf_nlp_linear_solver, opts.ac_opf_nlp_linear_solver);
     merge_opt(ac_opf_tolerance, opts.ac_opf_tolerance);
     merge_opt(ac_opf_max_iterations, opts.ac_opf_max_iterations);
+    merge_opt(ac_opf_nlp_max_iterations, opts.ac_opf_nlp_max_iterations);
     merge_opt(ac_opf_load_shed, opts.ac_opf_load_shed);
     merge_opt(ac_opf_redispatch_premium, opts.ac_opf_redispatch_premium);
     merge_opt(ac_opf_vmin, opts.ac_opf_vmin);
@@ -1652,9 +1655,9 @@ struct ModelOptions
         || ac_opf_solver.has_value() || ac_opf_blocks.has_value()
         || ac_opf_warm_start.has_value() || ac_opf_nlp_linear_solver.has_value()
         || ac_opf_tolerance.has_value() || ac_opf_max_iterations.has_value()
-        || ac_opf_load_shed.has_value() || ac_opf_redispatch_premium.has_value()
-        || ac_opf_vmin.has_value() || ac_opf_vmax.has_value()
-        || ac_check_calibrate.has_value()
+        || ac_opf_nlp_max_iterations.has_value() || ac_opf_load_shed.has_value()
+        || ac_opf_redispatch_premium.has_value() || ac_opf_vmin.has_value()
+        || ac_opf_vmax.has_value() || ac_check_calibrate.has_value()
         || ac_check_calibrate_zones.has_value()
         || ac_check_calibrate_margin.has_value()
         || ac_check_calibrate_slack_q.has_value()
@@ -1855,6 +1858,8 @@ struct ModelOptions
         && covers_opt(ac_opf_nlp_linear_solver, other.ac_opf_nlp_linear_solver)
         && covers_opt(ac_opf_tolerance, other.ac_opf_tolerance)
         && covers_opt(ac_opf_max_iterations, other.ac_opf_max_iterations)
+        && covers_opt(ac_opf_nlp_max_iterations,
+                      other.ac_opf_nlp_max_iterations)
         && covers_opt(ac_opf_load_shed, other.ac_opf_load_shed)
         && covers_opt(ac_opf_redispatch_premium,
                       other.ac_opf_redispatch_premium)

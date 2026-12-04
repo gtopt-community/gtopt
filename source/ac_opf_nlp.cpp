@@ -18,7 +18,6 @@
 
 #include <gtopt/ac_opf_model.hpp>
 #include <gtopt/nlp_backend.hpp>
-#include <gtopt/nlp_registry.hpp>
 
 namespace gtopt::acopf::detail
 {
@@ -298,19 +297,12 @@ private:
   {
     c_slack_ = m_.ncanon();
     c_dev_ = c_slack_ + (4 * m_.nb);
-    for (int k = 0; k < m_.ng; ++k) {
-      if (m_.dev[static_cast<std::size_t>(k)] != 0) {
-        devu_.push_back(k);
-      }
-    }
+    // the optional column sets, as `signature` sees them (no epigraph:
+    // the NLP keeps the quadratic cost)
+    auto sets = column_sets(m_);
+    devu_ = std::move(sets.devu);
+    shedb_ = std::move(sets.shedb);
     c_shed_ = c_dev_ + (2 * static_cast<int>(devu_.size()));
-    for (int i = 0; i < m_.nb; ++i) {
-      if (m_.shed[static_cast<std::size_t>(i)] > 0.0
-          && std::abs(m_.pd[static_cast<std::size_t>(i)]) > 0.0)
-      {
-        shedb_.push_back(i);
-      }
-    }
     n_ = c_shed_ + static_cast<int>(shedb_.size());
     s_row_of_.assign(m_.br.size(), -1);
     for (int l = 0; l < std::ssize(m_.br); ++l) {
@@ -472,16 +464,20 @@ RouteOut solve_nlp(const Model& m,
                    std::uint64_t sig)
 {
   RouteOut out;
-  auto backend = NlpRegistry::instance().create(o.nlp_solver);
-  if (!backend) {
+  // a throwing registry / plugin factory is `unavailable` (as for the
+  // SLP and the DC start), never an exception out of solve()
+  auto made = make_nlp(o.nlp_solver);
+  if (!made) {
     out.status = Status::unavailable;
-    out.message = std::format("NLP solver '{}' unavailable", o.nlp_solver);
+    out.message = std::format(
+        "NLP solver '{}' unavailable: {}", o.nlp_solver, made.error());
     return out;
   }
+  auto backend = std::move(*made);
   const AcOpfNlp nlp(m, penalty(m, o));
   NlpOptions no;
   no.tolerance = std::min(o.tolerance, 1e-6) * 1e-2;
-  no.max_iterations = std::max(o.max_iterations, 3000);
+  no.max_iterations = o.nlp_max_iterations;
   no.print_level = o.nlp_print_level;
   no.linear_solver = o.nlp_linear_solver;
   NlpPoint pt;

@@ -15,10 +15,34 @@
 
 #include <gtopt/ac_opf_model.hpp>
 #include <gtopt/nlp_registry.hpp>
+#include <gtopt/solver_registry.hpp>
 #include <spdlog/spdlog.h>
 
 namespace gtopt::acopf
 {
+
+std::expected<detail::LpHandle, std::string> detail::make_lp(
+    const std::string& name)
+{
+  std::string resolved;
+  auto lp = guarded_create(
+      [&]
+      {
+        auto& reg = SolverRegistry::instance();
+        resolved = name.empty() ? std::string(reg.default_solver()) : name;
+        return reg.create(resolved);
+      });
+  if (!lp) {
+    return std::unexpected(std::move(lp.error()));
+  }
+  return LpHandle {.lp = std::move(*lp), .name = std::move(resolved)};
+}
+
+std::expected<std::unique_ptr<NlpBackend>, std::string> detail::make_nlp(
+    const std::string& name)
+{
+  return guarded_create([&] { return NlpRegistry::instance().create(name); });
+}
 
 namespace
 {

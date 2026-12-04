@@ -208,7 +208,11 @@ std::expected<MatpowerCase, std::string> parse_matpower(std::string_view text,
       return std::unexpected(!id ? id.error() : type.error());
     }
     const int i = static_cast<int>(c.bus_id.size());
-    index[*id] = i;
+    // a repeated number used to overwrite the first row's index: gens
+    // and branches then attached to the second row only
+    if (!index.emplace(*id, i).second) {
+      return std::unexpected(std::format("duplicate bus number {}", *id));
+    }
     c.bus_id.push_back(*id);
     if (*type == 3 && slack < 0) {
       slack = i;

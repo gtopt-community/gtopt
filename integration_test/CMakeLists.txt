@@ -489,6 +489,21 @@ add_e2e_case(invest_wacc_2c invest_wacc_2c.json)
 add_e2e_case(ldf_tiny ldf_tiny.json)
 # LinDistFlow Phase 3: reconfiguration, replacement alternatives, capacitors.
 add_e2e_case(ldf_vad3 ldf_vad3.json)
+# Sistema Mediano de Aysén reconstructed from public data
+# (cases/aysen_sea/README.md).  The DC-equivalent variant (23 buses, AC
+# check of every block) solves in under a second; the mixed DC /
+# LinDistFlow variant (2 891 buses, 22 blocks) takes about 4 minutes
+# with HiGHS, so it is registered with GTOPT_SLOW_TESTS only.
+add_e2e_case(aysen_sea_dc aysen_sea_dc.json
+             CASE_DIR "${CASES_DIR}/aysen_sea/dc_equiv")
+if(GTOPT_SLOW_TESTS)
+  add_e2e_case(aysen_sea aysen_sea.json LABELS "slow;lindistflow")
+  # The solve is not time-limited (no timeouts on compute): TIMEOUT 0
+  # lifts CTest's default limit.
+  if(TEST e2e_aysen_sea_solve)
+    set_tests_properties(e2e_aysen_sea_solve PROPERTIES TIMEOUT 0)
+  endif()
+endif()
 # Baran & Wu 33-bus loss-minimum reconfiguration (MATPOWER case33bw,
 # BSD-3-Clause): the MIP opens the published switches 7, 9, 14, 32, 37.
 # See cases/ldf_recon33bw/README.md.

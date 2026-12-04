@@ -17,7 +17,6 @@
 #include <gtopt/ac_opf_model.hpp>
 #include <gtopt/solver_backend.hpp>
 #include <gtopt/solver_options.hpp>
-#include <gtopt/solver_registry.hpp>
 
 namespace gtopt::acopf
 {
@@ -149,17 +148,11 @@ WarmStart dc_opf_start(const acpf::Network& net,
 
   // the fallback: the DC power flow of the mid-range dispatch
   auto fallback = dc_start(net, data);
-  std::unique_ptr<SolverBackend> lp;
-  try {
-    auto& reg = SolverRegistry::instance();
-    lp = reg.create(opts.lp_solver.empty() ? std::string(reg.default_solver())
-                                           : opts.lp_solver);
-  } catch (const std::exception&) {
-    lp.reset();
-  }
-  if (!lp) {
+  auto made = detail::make_lp(opts.lp_solver);
+  if (!made) {
     return fallback;
   }
+  std::unique_ptr<SolverBackend> lp = std::move(made->lp);
   SolverOptions so;
   so.algorithm = LPAlgo::dual;
   so.threads = std::max(1, opts.lp_threads);

@@ -23,6 +23,7 @@
 #include <vector>
 
 #define STRONG_HAS_STD_FORMAT 1
+#include <gtopt/index_type.hpp>
 #include <strong_type/formattable.hpp>
 #include <strong_type/strong_type.hpp>
 
@@ -70,8 +71,7 @@ using OptInt = std::optional<Int>;
 /** @brief Size type for container dimensions and indices */
 using Size = std::size_t;
 
-/** @brief Index type for large-scale sparse matrices and arrays */
-using Index = std::int32_t;
+/// `Index` (std::int32_t) is declared in index_type.hpp.
 
 constexpr Index unknown_index = std::numeric_limits<Index>::min();
 

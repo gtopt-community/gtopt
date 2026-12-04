@@ -1,0 +1,865 @@
+{
+ "options": {
+  "annual_discount_rate": 0.0,
+  "output_format": "csv",
+  "output_compression": "uncompressed",
+  "model_options": {
+   "use_single_bus": false,
+   "use_kirchhoff": true,
+   "demand_fail_cost": 1000.0,
+   "scale_objective": 1000.0,
+   "loss_segments": 8,
+   "use_line_losses": true,
+   "ac_check": "report",
+   "ac_check_blocks": "all"
+  },
+  "input_directory": "aysen_sea_dc",
+  "input_format": "parquet"
+ },
+ "simulation": {
+  "block_array": [
+   {
+    "uid": 1,
+    "name": "b01",
+    "duration": 618.0
+   },
+   {
+    "uid": 2,
+    "name": "b02",
+    "duration": 312.0
+   },
+   {
+    "uid": 3,
+    "name": "b03",
+    "duration": 363.0
+   },
+   {
+    "uid": 4,
+    "name": "b04",
+    "duration": 509.0
+   },
+   {
+    "uid": 5,
+    "name": "b05",
+    "duration": 291.0
+   },
+   {
+    "uid": 6,
+    "name": "b06",
+    "duration": 639.0
+   },
+   {
+    "uid": 7,
+    "name": "b07",
+    "duration": 407.0
+   },
+   {
+    "uid": 8,
+    "name": "b08",
+    "duration": 356.0
+   },
+   {
+    "uid": 9,
+    "name": "b09",
+    "duration": 222.0
+   },
+   {
+    "uid": 10,
+    "name": "b10",
+    "duration": 293.0
+   },
+   {
+    "uid": 11,
+    "name": "b11",
+    "duration": 483.0
+   },
+   {
+    "uid": 12,
+    "name": "b12",
+    "duration": 450.0
+   },
+   {
+    "uid": 13,
+    "name": "b13",
+    "duration": 344.0
+   },
+   {
+    "uid": 14,
+    "name": "b14",
+    "duration": 210.0
+   },
+   {
+    "uid": 15,
+    "name": "b15",
+    "duration": 588.0
+   },
+   {
+    "uid": 16,
+    "name": "b16",
+    "duration": 524.0
+   },
+   {
+    "uid": 17,
+    "name": "b17",
+    "duration": 568.0
+   },
+   {
+    "uid": 18,
+    "name": "b18",
+    "duration": 557.0
+   },
+   {
+    "uid": 19,
+    "name": "b19",
+    "duration": 623.0
+   },
+   {
+    "uid": 20,
+    "name": "b20",
+    "duration": 425.0
+   },
+   {
+    "uid": 21,
+    "name": "max_demand",
+    "duration": 1.0
+   },
+   {
+    "uid": 22,
+    "name": "min_demand",
+    "duration": 1.0
+   }
+  ],
+  "stage_array": [
+   {
+    "uid": 1,
+    "first_block": 0,
+    "count_block": 22,
+    "active": 1
+   }
+  ],
+  "scenario_array": [
+   {
+    "uid": 1,
+    "probability_factor": 1
+   }
+  ]
+ },
+ "system": {
+  "name": "aysen_sea_dc",
+  "bus_array": [
+   {
+    "uid": 1,
+    "name": "Tehuelche",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1,
+    "reference_theta": 0.0,
+    "reference_voltage": 1.03
+   },
+   {
+    "uid": 2,
+    "name": "Divisadero",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 3,
+    "name": "LagoAtravesado",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 4,
+    "name": "Baguales",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 5,
+    "name": "Baguales33",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 6,
+    "name": "Aysen33",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 7,
+    "name": "Aysen",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 8,
+    "name": "AltoBaguales",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 9,
+    "name": "Aysen33_SanVictor_t1",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 10,
+    "name": "SanVictor",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 11,
+    "name": "SanVictor_Baguales33_t1",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 12,
+    "name": "SanVictor_Baguales33_t2",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 13,
+    "name": "Chacabuco",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 14,
+    "name": "Baguales33_VillaOrtega_t1",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 15,
+    "name": "VillaOrtega",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 16,
+    "name": "VillaOrtega_Manihuales_t1",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 17,
+    "name": "VillaOrtega_Manihuales_t2",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 18,
+    "name": "Manihuales",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 19,
+    "name": "VillaOrtega_Nireguao_t1",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 20,
+    "name": "VillaOrtega_Nireguao_t2",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 21,
+    "name": "Nireguao",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 22,
+    "name": "Nireguao_ElGato_t1",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   },
+   {
+    "uid": 23,
+    "name": "ElGato",
+    "voltage": 23.0,
+    "vmin_pu": 0.9,
+    "vmax_pu": 1.1
+   }
+  ],
+  "generator_array": [
+   {
+    "uid": 1,
+    "name": "alto_baguales_2_wind",
+    "bus": "AltoBaguales",
+    "pmin": 0.0,
+    "pmax": 1.8,
+    "capacity": 1.8,
+    "gcost": 0.0,
+    "qmin": -0.9,
+    "qmax": 0.9
+   },
+   {
+    "uid": 2,
+    "name": "aysen_hydro",
+    "bus": "Aysen",
+    "pmin": 0.0,
+    "pmax": 6.6,
+    "capacity": 6.6,
+    "gcost": 0.0,
+    "qmin": -3.3,
+    "qmax": 3.3
+   },
+   {
+    "uid": 3,
+    "name": "aysen_termico_diesel",
+    "bus": "Aysen",
+    "pmin": 0.0,
+    "pmax": 2.8,
+    "capacity": 2.8,
+    "gcost": 268.25,
+    "qmin": -1.4,
+    "qmax": 1.4
+   },
+   {
+    "uid": 4,
+    "name": "chacabuco_diesel",
+    "bus": "Chacabuco",
+    "pmin": 0.0,
+    "pmax": 9.68,
+    "capacity": 9.68,
+    "gcost": 261.36,
+    "qmin": -4.84,
+    "qmax": 4.84
+   },
+   {
+    "uid": 5,
+    "name": "el_blanco_solar",
+    "bus": "Tehuelche",
+    "pmin": 0.0,
+    "pmax": 2.96,
+    "capacity": 2.96,
+    "gcost": 0.0,
+    "qmin": -1.48,
+    "qmax": 1.48
+   },
+   {
+    "uid": 6,
+    "name": "lago_atravesado_hydro",
+    "bus": "LagoAtravesado",
+    "pmin": 0.0,
+    "pmax": 10.5,
+    "capacity": 10.5,
+    "gcost": 0.0,
+    "qmin": -5.25,
+    "qmax": 5.25
+   },
+   {
+    "uid": 7,
+    "name": "manihuales_diesel",
+    "bus": "Manihuales",
+    "pmin": 0.0,
+    "pmax": 1.625,
+    "capacity": 1.625,
+    "gcost": 317.95,
+    "qmin": -0.8125,
+    "qmax": 0.8125
+   },
+   {
+    "uid": 8,
+    "name": "monreal_hydro",
+    "bus": "Tehuelche",
+    "pmin": 0.0,
+    "pmax": 3.0,
+    "capacity": 3.0,
+    "gcost": 0.0,
+    "qmin": -1.5,
+    "qmax": 1.5
+   },
+   {
+    "uid": 9,
+    "name": "puerto_ibanez_diesel",
+    "bus": "Tehuelche",
+    "pmin": 0.0,
+    "pmax": 0.364,
+    "capacity": 0.364,
+    "gcost": 278.04,
+    "qmin": -0.182,
+    "qmax": 0.182
+   },
+   {
+    "uid": 10,
+    "name": "san_victor_hydro",
+    "bus": "SanVictor",
+    "pmin": 0.0,
+    "pmax": 3.0,
+    "capacity": 3.0,
+    "gcost": 0.0,
+    "qmin": -1.5,
+    "qmax": 1.5
+   },
+   {
+    "uid": 11,
+    "name": "tehuelche_diesel",
+    "bus": "Tehuelche",
+    "pmin": 0.0,
+    "pmax": 11.275,
+    "capacity": 11.275,
+    "gcost": 264.31,
+    "qmin": -5.6375,
+    "qmax": 5.6375
+   },
+   {
+    "uid": 12,
+    "name": "tehuelche_provisoria_diesel",
+    "bus": "Tehuelche",
+    "pmin": 0.0,
+    "pmax": 6.4,
+    "capacity": 6.4,
+    "gcost": 264.31,
+    "qmin": -3.2,
+    "qmax": 3.2
+   }
+  ],
+  "demand_array": [
+   {
+    "uid": 1,
+    "name": "eq_Aysen",
+    "bus": "Aysen",
+    "lmax": "lmax",
+    "power_factor": 0.95
+   },
+   {
+    "uid": 2,
+    "name": "eq_Aysen33_SanVictor_t1",
+    "bus": "Aysen33_SanVictor_t1",
+    "lmax": "lmax",
+    "power_factor": 0.95
+   },
+   {
+    "uid": 3,
+    "name": "eq_Baguales",
+    "bus": "Baguales",
+    "lmax": "lmax",
+    "power_factor": 0.95
+   },
+   {
+    "uid": 4,
+    "name": "eq_Baguales33_VillaOrtega_t1",
+    "bus": "Baguales33_VillaOrtega_t1",
+    "lmax": "lmax",
+    "power_factor": 0.95
+   },
+   {
+    "uid": 5,
+    "name": "eq_Chacabuco",
+    "bus": "Chacabuco",
+    "lmax": "lmax",
+    "power_factor": 0.95
+   },
+   {
+    "uid": 6,
+    "name": "eq_Divisadero",
+    "bus": "Divisadero",
+    "lmax": "lmax",
+    "power_factor": 0.95
+   },
+   {
+    "uid": 7,
+    "name": "eq_ElGato",
+    "bus": "ElGato",
+    "lmax": "lmax",
+    "power_factor": 0.95
+   },
+   {
+    "uid": 8,
+    "name": "eq_Manihuales",
+    "bus": "Manihuales",
+    "lmax": "lmax",
+    "power_factor": 0.95
+   },
+   {
+    "uid": 9,
+    "name": "eq_Nireguao",
+    "bus": "Nireguao",
+    "lmax": "lmax",
+    "power_factor": 0.95
+   },
+   {
+    "uid": 10,
+    "name": "eq_Nireguao_ElGato_t1",
+    "bus": "Nireguao_ElGato_t1",
+    "lmax": "lmax",
+    "power_factor": 0.95
+   },
+   {
+    "uid": 11,
+    "name": "eq_SanVictor",
+    "bus": "SanVictor",
+    "lmax": "lmax",
+    "power_factor": 0.95
+   },
+   {
+    "uid": 12,
+    "name": "eq_SanVictor_Baguales33_t1",
+    "bus": "SanVictor_Baguales33_t1",
+    "lmax": "lmax",
+    "power_factor": 0.95
+   },
+   {
+    "uid": 13,
+    "name": "eq_SanVictor_Baguales33_t2",
+    "bus": "SanVictor_Baguales33_t2",
+    "lmax": "lmax",
+    "power_factor": 0.95
+   },
+   {
+    "uid": 14,
+    "name": "eq_Tehuelche",
+    "bus": "Tehuelche",
+    "lmax": "lmax",
+    "power_factor": 0.95
+   },
+   {
+    "uid": 15,
+    "name": "eq_VillaOrtega",
+    "bus": "VillaOrtega",
+    "lmax": "lmax",
+    "power_factor": 0.95
+   },
+   {
+    "uid": 16,
+    "name": "eq_VillaOrtega_Nireguao_t1",
+    "bus": "VillaOrtega_Nireguao_t1",
+    "lmax": "lmax",
+    "power_factor": 0.95
+   },
+   {
+    "uid": 17,
+    "name": "eq_VillaOrtega_Nireguao_t2",
+    "bus": "VillaOrtega_Nireguao_t2",
+    "lmax": "lmax",
+    "power_factor": 0.95
+   }
+  ],
+  "line_array": [
+   {
+    "uid": 1,
+    "name": "Tehuelche_Divisadero",
+    "bus_a": "Tehuelche",
+    "bus_b": "Divisadero",
+    "voltage": 23.0,
+    "resistance": 2.265,
+    "reactance": 2.187,
+    "tmax_ab": 21.55,
+    "tmax_ba": 21.55
+   },
+   {
+    "uid": 2,
+    "name": "LagoAtravesado_Tehuelche_1",
+    "bus_a": "LagoAtravesado",
+    "bus_b": "Tehuelche",
+    "voltage": 23.0,
+    "resistance": 6.519,
+    "reactance": 8.009,
+    "tmax_ab": 16.0,
+    "tmax_ba": 16.0
+   },
+   {
+    "uid": 3,
+    "name": "LagoAtravesado_Tehuelche_2",
+    "bus_a": "LagoAtravesado",
+    "bus_b": "Tehuelche",
+    "voltage": 23.0,
+    "resistance": 6.519,
+    "reactance": 8.009,
+    "tmax_ab": 16.0,
+    "tmax_ba": 16.0
+   },
+   {
+    "uid": 4,
+    "name": "Baguales_Divisadero",
+    "bus_a": "Baguales",
+    "bus_b": "Divisadero",
+    "voltage": 23.0,
+    "resistance": 2.4266,
+    "reactance": 2.981,
+    "tmax_ab": 9.12,
+    "tmax_ba": 9.12
+   },
+   {
+    "uid": 5,
+    "name": "tr_Baguales",
+    "bus_a": "Baguales33",
+    "bus_b": "Baguales",
+    "voltage": 23.0,
+    "resistance": 0.6511,
+    "reactance": 5.6969,
+    "tmax_ab": 6.5,
+    "tmax_ba": 6.5,
+    "type": "transformer"
+   },
+   {
+    "uid": 6,
+    "name": "tr_Aysen",
+    "bus_a": "Aysen33",
+    "bus_b": "Aysen",
+    "voltage": 23.0,
+    "resistance": 0.6511,
+    "reactance": 5.6969,
+    "tmax_ab": 6.5,
+    "tmax_ba": 6.5,
+    "type": "transformer"
+   },
+   {
+    "uid": 7,
+    "name": "AltoBaguales_Baguales33",
+    "bus_a": "AltoBaguales",
+    "bus_b": "Baguales33",
+    "voltage": 23.0,
+    "resistance": 0.362017,
+    "reactance": 0.210966,
+    "tmax_ab": 13.09,
+    "tmax_ba": 13.09
+   },
+   {
+    "uid": 8,
+    "name": "Aysen_SanVictor_1",
+    "bus_a": "Aysen33",
+    "bus_b": "Aysen33_SanVictor_t1",
+    "voltage": 23.0,
+    "resistance": 9.114733,
+    "reactance": 4.053651,
+    "tmax_ab": 5.54,
+    "tmax_ba": 5.54
+   },
+   {
+    "uid": 9,
+    "name": "Aysen_SanVictor_2",
+    "bus_a": "Aysen33_SanVictor_t1",
+    "bus_b": "SanVictor",
+    "voltage": 23.0,
+    "resistance": 9.114733,
+    "reactance": 4.053651,
+    "tmax_ab": 5.54,
+    "tmax_ba": 5.54
+   },
+   {
+    "uid": 10,
+    "name": "SanVictor_Baguales_1",
+    "bus_a": "SanVictor",
+    "bus_b": "SanVictor_Baguales33_t1",
+    "voltage": 23.0,
+    "resistance": 7.865584,
+    "reactance": 3.49812,
+    "tmax_ab": 5.54,
+    "tmax_ba": 5.54
+   },
+   {
+    "uid": 11,
+    "name": "SanVictor_Baguales_2",
+    "bus_a": "SanVictor_Baguales33_t1",
+    "bus_b": "SanVictor_Baguales33_t2",
+    "voltage": 23.0,
+    "resistance": 7.865584,
+    "reactance": 3.49812,
+    "tmax_ab": 5.54,
+    "tmax_ba": 5.54
+   },
+   {
+    "uid": 12,
+    "name": "SanVictor_Baguales_3",
+    "bus_a": "SanVictor_Baguales33_t2",
+    "bus_b": "Baguales33",
+    "voltage": 23.0,
+    "resistance": 7.865584,
+    "reactance": 3.49812,
+    "tmax_ab": 5.54,
+    "tmax_ba": 5.54
+   },
+   {
+    "uid": 13,
+    "name": "Aysen_Chacabuco",
+    "bus_a": "Aysen33",
+    "bus_b": "Chacabuco",
+    "voltage": 23.0,
+    "resistance": 7.380546,
+    "reactance": 4.63062,
+    "tmax_ab": 5.54,
+    "tmax_ba": 5.54
+   },
+   {
+    "uid": 14,
+    "name": "Baguales_VillaOrtega_1",
+    "bus_a": "Baguales33",
+    "bus_b": "Baguales33_VillaOrtega_t1",
+    "voltage": 23.0,
+    "resistance": 19.576303,
+    "reactance": 5.486371,
+    "tmax_ab": 5.54,
+    "tmax_ba": 5.54
+   },
+   {
+    "uid": 15,
+    "name": "Baguales_VillaOrtega_2",
+    "bus_a": "Baguales33_VillaOrtega_t1",
+    "bus_b": "VillaOrtega",
+    "voltage": 23.0,
+    "resistance": 19.576303,
+    "reactance": 5.486371,
+    "tmax_ab": 5.54,
+    "tmax_ba": 5.54
+   },
+   {
+    "uid": 16,
+    "name": "VillaOrtega_Manihuales_1",
+    "bus_a": "VillaOrtega",
+    "bus_b": "VillaOrtega_Manihuales_t1",
+    "voltage": 23.0,
+    "resistance": 14.519423,
+    "reactance": 4.053351,
+    "tmax_ab": 5.54,
+    "tmax_ba": 5.54
+   },
+   {
+    "uid": 17,
+    "name": "VillaOrtega_Manihuales_2",
+    "bus_a": "VillaOrtega_Manihuales_t1",
+    "bus_b": "VillaOrtega_Manihuales_t2",
+    "voltage": 23.0,
+    "resistance": 14.519423,
+    "reactance": 4.053351,
+    "tmax_ab": 5.54,
+    "tmax_ba": 5.54
+   },
+   {
+    "uid": 18,
+    "name": "VillaOrtega_Manihuales_3",
+    "bus_a": "VillaOrtega_Manihuales_t2",
+    "bus_b": "Manihuales",
+    "voltage": 23.0,
+    "resistance": 14.519423,
+    "reactance": 4.053351,
+    "tmax_ab": 5.54,
+    "tmax_ba": 5.54
+   },
+   {
+    "uid": 19,
+    "name": "VillaOrtega_Nireguao_1",
+    "bus_a": "VillaOrtega",
+    "bus_b": "VillaOrtega_Nireguao_t1",
+    "voltage": 23.0,
+    "resistance": 8.278308,
+    "reactance": 2.30804,
+    "tmax_ab": 5.54,
+    "tmax_ba": 5.54
+   },
+   {
+    "uid": 20,
+    "name": "VillaOrtega_Nireguao_2",
+    "bus_a": "VillaOrtega_Nireguao_t1",
+    "bus_b": "VillaOrtega_Nireguao_t2",
+    "voltage": 23.0,
+    "resistance": 8.278308,
+    "reactance": 2.30804,
+    "tmax_ab": 5.54,
+    "tmax_ba": 5.54
+   },
+   {
+    "uid": 21,
+    "name": "VillaOrtega_Nireguao_3",
+    "bus_a": "VillaOrtega_Nireguao_t2",
+    "bus_b": "Nireguao",
+    "voltage": 23.0,
+    "resistance": 8.278308,
+    "reactance": 2.30804,
+    "tmax_ab": 5.54,
+    "tmax_ba": 5.54
+   },
+   {
+    "uid": 22,
+    "name": "Nireguao_ElGato_1",
+    "bus_a": "Nireguao",
+    "bus_b": "Nireguao_ElGato_t1",
+    "voltage": 23.0,
+    "resistance": 16.457535,
+    "reactance": 4.528609,
+    "tmax_ab": 6.4,
+    "tmax_ba": 6.4
+   },
+   {
+    "uid": 23,
+    "name": "Nireguao_ElGato_2",
+    "bus_a": "Nireguao_ElGato_t1",
+    "bus_b": "ElGato",
+    "voltage": 23.0,
+    "resistance": 16.457535,
+    "reactance": 4.528609,
+    "tmax_ab": 6.4,
+    "tmax_ba": 6.4
+   }
+  ],
+  "generator_profile_array": [
+   {
+    "uid": 1,
+    "name": "alto_baguales_2_wind_profile",
+    "generator": "alto_baguales_2_wind",
+    "profile": "profile"
+   },
+   {
+    "uid": 2,
+    "name": "aysen_hydro_profile",
+    "generator": "aysen_hydro",
+    "profile": "profile"
+   },
+   {
+    "uid": 3,
+    "name": "el_blanco_solar_profile",
+    "generator": "el_blanco_solar",
+    "profile": "profile"
+   },
+   {
+    "uid": 4,
+    "name": "lago_atravesado_hydro_profile",
+    "generator": "lago_atravesado_hydro",
+    "profile": "profile"
+   },
+   {
+    "uid": 5,
+    "name": "monreal_hydro_profile",
+    "generator": "monreal_hydro",
+    "profile": "profile"
+   },
+   {
+    "uid": 6,
+    "name": "san_victor_hydro_profile",
+    "generator": "san_victor_hydro",
+    "profile": "profile"
+   }
+  ]
+ }
+}

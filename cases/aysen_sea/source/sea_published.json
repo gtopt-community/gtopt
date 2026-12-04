@@ -1,0 +1,30 @@
+{
+ "year": 2024,
+ "gross_generation_mwh_by_technology": {
+  "Eólica": 6538.9,
+  "Mini Hidráulica de Pasada": 94310.0,
+  "Petróleo Diesel": 75803.9,
+  "Solar Fotovoltaica": 4606.5
+ },
+ "gross_generation_mwh": 181259.3,
+ "gross_peak_mw_derived": 33.34,
+ "diesel_mwh_by_central_fuel_workbook": {
+  "Aysen Termo": 647.5,
+  "Chacabuco": 25293.5,
+  "Ibañez": 39.1,
+  "Mañihuales": 103.9,
+  "Tehuelche": 41851.7,
+  "Unidades Moviles Termicas Aysen": 5.1
+ },
+ "regulated_sales_mwh_by_comuna": {
+  "Aisén": 56201.0,
+  "Coihaique": 101104.6,
+  "Río Ibáñez": 4100.2
+ },
+ "installed_mw_by_technology": {
+  "diesel": 32.144,
+  "hydro": 23.1,
+  "solar": 2.96,
+  "wind": 1.8
+ }
+}

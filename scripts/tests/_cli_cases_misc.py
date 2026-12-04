@@ -284,3 +284,10 @@ def case_gtopt_weather_help(ctx: CliRun) -> None:
     """``--help`` lists the options and exits 0 (no network, no data)."""
     res = ctx.run(["--help"])
     assert "usage" in res.stdout.lower()
+
+
+@e2e("gridrecon2gtopt")
+def case_gridrecon2gtopt_help(ctx: CliRun) -> None:
+    """``--help`` lists the build / validate sub-commands."""
+    res = ctx.run(["--help"])
+    assert "build" in res.stdout and "validate" in res.stdout

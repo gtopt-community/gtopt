@@ -1,0 +1,50 @@
+{
+ "equivalent_hours": 5437.3924480000005,
+ "groups": [
+  {
+   "comunas": [
+    "Coihaique",
+    "R\u00edo Ib\u00e1\u00f1ez"
+   ],
+   "feeders": [
+    "804",
+    "805",
+    "809",
+    "826",
+    "827",
+    "828",
+    "829"
+   ],
+   "sales_bt_mwh": 75858.487,
+   "sales_at_mwh": 29346.3,
+   "model_customers": 25346.0,
+   "peak_mw": 19.34838950951513
+  },
+  {
+   "comunas": [
+    "Ais\u00e9n"
+   ],
+   "feeders": [
+    "801",
+    "802",
+    "806",
+    "815",
+    "821"
+   ],
+   "sales_bt_mwh": 30205.311,
+   "sales_at_mwh": 25995.689,
+   "model_customers": 8195.0,
+   "peak_mw": 10.336020535113672
+  }
+ ],
+ "peak_mw": 29.6844100446288,
+ "energy_mwh": 161405.787,
+ "regulators": [
+  {
+   "feeder": "804",
+   "child": "s-71.9777039,-45.7606783",
+   "tap_min": 0.9,
+   "tap_max": 1.1
+  }
+ ]
+}

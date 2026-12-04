@@ -119,7 +119,7 @@ struct Options
   /// Ipopt missing → warn once and solve by SLP
   bool fallback_to_slp {true};
   double tolerance {1e-6};  ///< mismatch [p.u. of 100 MVA] and KKT
-  int max_iterations {300};
+  int max_iterations {300};  ///< SLP iterations (Ipopt: nlp_max_iterations)
   double vmin {0.9};  ///< bus default when OpfData::vmin is empty
   double vmax {1.1};
   double redispatch_premium {1.0};  ///< [$/h per power unit] of |ΔP|
@@ -139,6 +139,8 @@ struct Options
   /// SLP LP solves are single-threaded (the caller parallelises blocks)
   int lp_threads {1};
   // Ipopt
+  /// Ipopt max_iter (its own option: `max_iterations` counts SLP steps)
+  int nlp_max_iterations {3000};
   double nlp_mu_init_warm {1e-6};  ///< mu_init with a primal-dual start
   int nlp_print_level {0};
   /// split the P price (energy, loss, congestion+voltage)

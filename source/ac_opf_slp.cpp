@@ -26,10 +26,27 @@
 #include <gtopt/ac_opf_model.hpp>
 #include <gtopt/solver_backend.hpp>
 #include <gtopt/solver_options.hpp>
-#include <gtopt/solver_registry.hpp>
 
 namespace gtopt::acopf::detail
 {
+
+SlpStep slp_step_verdict(
+    double phi, double mval, double step, double viol, double tol) noexcept
+{
+  if (!std::isfinite(phi) || !std::isfinite(mval)) {
+    return SlpStep::error;
+  }
+  const double pred = phi - mval;
+  const double scale = std::max(1.0, std::abs(phi));
+  if (pred < -tol * scale) {
+    return SlpStep::error;
+  }
+  // KKT-type stop: no predicted decrease, feasible to tolerance
+  if (pred <= 1e-9 * scale || (step <= 1e-9 && viol <= tol)) {
+    return SlpStep::converged;
+  }
+  return SlpStep::proceed;
+}
 
 void Duals::resize(const Model& m)
 {
@@ -152,25 +169,17 @@ struct Layout
   }
   L.c_ss = c;
   c += 2 * static_cast<int>(L.rated.size());
+  // the optional column sets, as `signature` sees them
+  auto sets = column_sets(m);
+  L.devu = std::move(sets.devu);
+  L.shedb = std::move(sets.shedb);
+  L.epi = std::move(sets.epi);
   L.epi_of.assign(static_cast<std::size_t>(m.ng), -1);
-  for (int k = 0; k < m.ng; ++k) {
-    if (m.dev[static_cast<std::size_t>(k)] != 0) {
-      L.devu.push_back(k);
-    }
-    if (m.w_cost > 0.0 && m.units[static_cast<std::size_t>(k)].c2 > 0.0) {
-      L.epi_of[static_cast<std::size_t>(k)] = static_cast<int>(L.epi.size());
-      L.epi.push_back(k);
-    }
+  for (std::size_t e = 0; e < L.epi.size(); ++e) {
+    L.epi_of[static_cast<std::size_t>(L.epi[e])] = static_cast<int>(e);
   }
   L.c_dev = c;
   c += 2 * static_cast<int>(L.devu.size());
-  for (int i = 0; i < m.nb; ++i) {
-    if (m.shed[static_cast<std::size_t>(i)] > 0.0
-        && std::abs(m.pd[static_cast<std::size_t>(i)]) > 0.0)
-    {
-      L.shedb.push_back(i);
-    }
-  }
   L.c_shed = c;
   c += static_cast<int>(L.shedb.size());
   L.c_t = c;
@@ -687,23 +696,15 @@ void Slp::read_duals(const SolverBackend& lp,
 RouteOut Slp::run(std::vector<double> x0, const WarmStart* start)
 {
   RouteOut out;
-  std::unique_ptr<SolverBackend> lp;
-  try {
-    auto& reg = SolverRegistry::instance();
-    const std::string name =
-        o_.lp_solver.empty() ? std::string(reg.default_solver()) : o_.lp_solver;
-    lp = reg.create(name);
-    out.solver = name;
-  } catch (const std::exception& e) {
+  auto made = make_lp(o_.lp_solver);
+  if (!made) {
     out.status = Status::unavailable;
-    out.message = std::format("no LP solver for the AC-OPF SLP: {}", e.what());
+    out.message =
+        std::format("no LP solver for the AC-OPF SLP: {}", made.error());
     return out;
   }
-  if (!lp) {
-    out.status = Status::unavailable;
-    out.message = "no LP solver for the AC-OPF SLP";
-    return out;
-  }
+  std::unique_ptr<SolverBackend> lp = std::move(made->lp);
+  out.solver = std::move(made->name);
   SolverOptions so;
   so.algorithm = LPAlgo::dual;
   so.threads = std::max(1, o_.lp_threads);
@@ -791,14 +792,37 @@ RouteOut Slp::run(std::vector<double> x0, const WarmStart* start)
     Point cand = read_point(*lp);
     const double s = step_norm(c, cand);
     const double viol_c = violation(c);
-    // KKT-type stop: no predicted decrease, feasible to tolerance
-    if (pred <= 1e-9 * std::max(1.0, std::abs(phi))
-        || (s <= 1e-9 && viol_c <= tol))
-    {
+    const auto verdict = slp_step_verdict(phi, mval, s, viol_c, tol);
+    if (verdict == SlpStep::error) {
+      out.status = Status::solver_error;
+      out.message = std::isfinite(phi) && std::isfinite(mval)
+          ? std::format(
+                "SLP LP model {} above the merit {} at iteration {} "
+                "(negative predicted decrease)",
+                mval,
+                phi,
+                it)
+          : std::format("SLP merit {} / LP model {} not finite at iteration {}",
+                        phi,
+                        mval,
+                        it);
+      out.x = c.x;
+      return out;
+    }
+    if (verdict == SlpStep::converged) {
       converged = true;
       break;
     }
     double phi_n = merit(cand);
+    if (!std::isfinite(phi_n)) {
+      out.status = Status::solver_error;
+      out.message = std::format(
+          "SLP merit {} at the candidate not finite at iteration {}",
+          phi_n,
+          it);
+      out.x = c.x;
+      return out;
+    }
     double rho = (phi - phi_n) / pred;
     if (rho < 0.1 && o_.second_order_correction) {
       // second-order correction: values at the candidate, Jacobian at c

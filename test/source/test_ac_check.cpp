@@ -34,8 +34,10 @@
 #include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
 #include <gtopt/ac_check.hpp>
+#include <gtopt/ac_opf_system.hpp>
 #include <gtopt/ac_power_flow.hpp>
 #include <gtopt/bus_lp.hpp>
+#include <gtopt/csv_table_writer.hpp>
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/json/json_demand.hpp>
 #include <gtopt/json/json_parse_policy.hpp>
@@ -2395,6 +2397,7 @@ TEST_CASE("AC check: the opf validator options")  // NOLINT
   mo.ac_opf_solver = "ipopt";
   mo.ac_opf_tolerance = 1e-7;
   mo.ac_opf_max_iterations = 50;
+  mo.ac_opf_nlp_max_iterations = 70;
   mo.ac_opf_vmin = 0.95;
   mo.ac_opf_vmax = 1.05;
   const auto c = AcCheckConfig::from(mo);
@@ -2403,6 +2406,7 @@ TEST_CASE("AC check: the opf validator options")  // NOLINT
   CHECK(c.opf.objective == acopf::Objective::validate);
   CHECK(c.opf.tolerance == doctest::Approx(1e-7));
   CHECK(c.opf.max_iterations == 50);
+  CHECK(c.opf.nlp_max_iterations == 70);
   CHECK(c.opf.vmin == doctest::Approx(0.95));
   CHECK(c.opf.vmax == doctest::Approx(1.05));
   ModelOptions bad;
@@ -2421,6 +2425,93 @@ TEST_CASE("AC check: the opf validator options")  // NOLINT
   const auto j =
       daw::json::from_json<ModelOptions>(R"({"ac_check_validator": "opf"})");
   CHECK(j.ac_check_validator.value_or("") == "opf");
+  // Ipopt's own iteration limit, default 3000, whatever max_iterations is
+  ModelOptions dflt;
+  dflt.ac_check_validator = "opf";
+  dflt.ac_opf_max_iterations = 5000;
+  CHECK(AcCheckConfig::from(dflt).opf.nlp_max_iterations == 3000);
+}
+
+TEST_CASE("AC-OPF runs with ac_opf_mode alone, the AC check off")  // NOLINT
+{
+  // The lines recorded their AC balance terms only for `ac_check`, so
+  // ac_opf_mode without it found no AC network and skipped every block.
+  Case c;
+  c.blocks = {};
+  c.opts = R"(, "ac_opf_mode": "cost", "ac_opf_blocks": "all")";
+  auto planning = daw::json::from_json<Planning>(json(c), StrictParsePolicy);
+  const auto dir = gtopt::test::unique_test_dir("ac_opf_alone");
+  planning.options.output_directory = dir.string();
+  const PlanningOptionsLP options_lp(planning.options);
+  SimulationLP simulation_lp(planning.simulation, options_lp);
+  SystemLP system_lp(planning.system, simulation_lp);
+  REQUIRE(system_lp.linear_interface().resolve().has_value());
+  const auto st = ac_opf_refine(system_lp, SolverOptions {});
+  REQUIRE(st.has_value());
+  CHECK(st.value_or(AcOpfStats {}).blocks == 2);
+  CHECK(st.value_or(AcOpfStats {}).failed == 0);
+}
+
+TEST_CASE("AC-OPF outputs name each switched bank")  // NOLINT
+{
+  // Two switched banks used to be printed as unit uid -1 in the
+  // generator and binding tables: now `element` + the element's uid.
+  Case c;
+  c.opts = R"(, "ac_opf_mode": "cost", "ac_opf_blocks": "all")";
+  c.extra = R"(,
+    "capacitor_array": [
+      {"uid": 7, "name": "c7", "bus": 2, "capacity": 30, "switched": true},
+      {"uid": 9, "name": "c9", "bus": 3, "capacity": 20, "switched": true}
+    ])";
+  auto planning = daw::json::from_json<Planning>(json(c), StrictParsePolicy);
+  const auto dir = gtopt::test::unique_test_dir("ac_opf_banks");
+  planning.options.output_directory = dir.string();
+  planning.options.output_format = DataFormat::csv;
+  const PlanningOptionsLP options_lp(planning.options);
+  SimulationLP simulation_lp(planning.simulation, options_lp);
+  SystemLP system_lp(planning.system, simulation_lp);
+  REQUIRE(system_lp.linear_interface().resolve().has_value());
+  const auto st = ac_opf_refine(system_lp, SolverOptions {});
+  REQUIRE(st.has_value());
+  REQUIRE(st.value_or(AcOpfStats {}).blocks == 2);
+
+  std::filesystem::path gen_file;
+  std::filesystem::path bind_file;
+  for (const auto& e : std::filesystem::directory_iterator(dir / "AcOpf")) {
+    const auto name = e.path().filename().string();
+    if (name.starts_with("generator_")) {
+      gen_file = e.path();
+    } else if (name.starts_with("binding_")) {
+      bind_file = e.path();
+    }
+  }
+  REQUIRE_FALSE(gen_file.empty());
+  const auto gen = read_csv_strings_file(gen_file);
+  REQUIRE(gen.has_value());
+  const auto& g = gen.value_or(CsvStrings {});
+  REQUIRE(g.column("element").has_value());
+  std::set<std::pair<std::string, std::string>> units;
+  for (std::size_t r = 0; r < g.rows.size(); ++r) {
+    units.emplace(g.at(r, "element"), g.at(r, "uid"));
+  }
+  const std::set<std::pair<std::string, std::string>> expected {
+      {"generator", "1"},
+      {"generator", "2"},
+      {"capacitor", "7"},
+      {"capacitor", "9"},
+  };
+  CHECK(units == expected);
+  if (!bind_file.empty()) {
+    const auto bind = read_csv_strings_file(bind_file);
+    REQUIRE(bind.has_value());
+    const auto& b = bind.value_or(CsvStrings {});
+    REQUIRE(b.column("element").has_value());
+    for (std::size_t r = 0; r < b.rows.size(); ++r) {
+      CAPTURE(r);
+      CHECK(b.at(r, "uid") != "-1");
+      CHECK_FALSE(b.at(r, "element").empty());
+    }
+  }
 }
 
 TEST_CASE("AC check: the opf validator end to end")  // NOLINT

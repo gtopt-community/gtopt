@@ -102,17 +102,17 @@ struct Sys
 /// through the PatternBuilder scatter map.
 [[nodiscard]] Sys from_triplets(int n, const std::vector<Trip>& ts)
 {
-  PatternBuilder pb(n);
+  RawPatternBuilder pb(n);
   for (const auto& t : ts) {
     pb.add(t.r, t.c);
   }
-  std::vector<int> slot;
+  IndexVector<Index> slot;
   Sys s {
       .pattern = pb.finish(slot),
       .values = {},
   };
   s.values.assign(s.pattern.nnz(), 0.0);
-  for (std::size_t k = 0; k < ts.size(); ++k) {
+  for (const Index k : indices(slot)) {
     s.values[ux(slot[k])] += ts[k].v;
   }
   return s;
@@ -123,9 +123,9 @@ struct Sys
 {
   const auto n = ux(s.pattern.n);
   Vec a(n * n, 0.0);
-  for (std::size_t c = 0; c < n; ++c) {
+  for (Index c = 0; c < s.pattern.n; ++c) {
     for (int q = s.pattern.col_ptr[c]; q < s.pattern.col_ptr[c + 1]; ++q) {
-      a[(ux(s.pattern.row_idx[ux(q)]) * n) + c] += s.values[ux(q)];
+      a[(ux(s.pattern.row_idx[q]) * n) + ux(c)] += s.values[ux(q)];
     }
   }
   return a;
@@ -157,12 +157,10 @@ struct Sys
   std::vector<Trip> ts;
   ts.reserve(s.pattern.nnz());
   for (int c = 0; c < s.pattern.n; ++c) {
-    for (int q = s.pattern.col_ptr[ux(c)]; q < s.pattern.col_ptr[ux(c) + 1];
-         ++q)
-    {
+    for (int q = s.pattern.col_ptr[c]; q < s.pattern.col_ptr[c + 1]; ++q) {
       ts.push_back({
           .r = c,
-          .c = s.pattern.row_idx[ux(q)],
+          .c = s.pattern.row_idx[q],
           .v = s.values[ux(q)],
       });
     }
@@ -174,9 +172,9 @@ struct Sys
 {
   Vec y(x.size(), 0.0);
   const auto& p = s.pattern;
-  for (std::size_t c = 0; c < ux(p.n); ++c) {
+  for (Index c = 0; c < p.n; ++c) {
     for (int q = p.col_ptr[c]; q < p.col_ptr[c + 1]; ++q) {
-      y[ux(p.row_idx[ux(q)])] += s.values[ux(q)] * x[c];
+      y[ux(p.row_idx[q])] += s.values[ux(q)] * x[ux(c)];
     }
   }
   return y;
@@ -227,8 +225,8 @@ struct Sys
 [[nodiscard]] double csc_norm_inf(const Sys& s)
 {
   Vec rows(ux(s.pattern.n), 0.0);
-  for (std::size_t q = 0; q < s.pattern.nnz(); ++q) {
-    rows[ux(s.pattern.row_idx[q])] += std::abs(s.values[q]);
+  for (const Index q : indices(s.pattern.row_idx)) {
+    rows[ux(s.pattern.row_idx[q])] += std::abs(s.values[ux(q)]);
   }
   return norm_inf(rows);
 }
@@ -237,7 +235,7 @@ struct Sys
 [[nodiscard]] double csc_norm_1(const Sys& s)
 {
   double m = 0.0;
-  for (std::size_t c = 0; c < ux(s.pattern.n); ++c) {
+  for (Index c = 0; c < s.pattern.n; ++c) {
     double sum = 0.0;
     for (int q = s.pattern.col_ptr[c]; q < s.pattern.col_ptr[c + 1]; ++q) {
       sum += std::abs(s.values[ux(q)]);
@@ -326,7 +324,8 @@ struct Sys
 
 [[nodiscard]] bool flagged(Status s) noexcept
 {
-  return s == Status::tiny_pivot || s == Status::singular;
+  return s == Status::tiny_pivot || s == Status::singular
+      || s == Status::growth;
 }
 
 // --------------------------------------------------------------------
@@ -488,9 +487,9 @@ struct DenseLu
 {
   const auto n = ux(p.n);
   std::vector<unsigned char> f(n * n, 0);
-  for (std::size_t c = 0; c < n; ++c) {
+  for (Index c = 0; c < p.n; ++c) {
     for (int q = p.col_ptr[c]; q < p.col_ptr[c + 1]; ++q) {
-      f[(ux(p.row_idx[ux(q)]) * n) + c] = 1;
+      f[(ux(p.row_idx[q]) * n) + ux(c)] = 1;
     }
   }
   for (std::size_t k = 0; k < n; ++k) {
@@ -1177,9 +1176,9 @@ struct RoundTrip
   }
   out.back = inverse_of(num2, n);
   std::vector<unsigned char> in_pattern(n * n, 0);
-  for (std::size_t c = 0; c < n; ++c) {
+  for (Index c = 0; c < s.pattern.n; ++c) {
     for (int q = s.pattern.col_ptr[c]; q < s.pattern.col_ptr[c + 1]; ++q) {
-      in_pattern[(ux(s.pattern.row_idx[ux(q)]) * n) + c] = 1;
+      in_pattern[(ux(s.pattern.row_idx[q]) * n) + ux(c)] = 1;
     }
   }
   double a_max = 0.0;
@@ -1564,10 +1563,8 @@ TEST_CASE("sparse LU builtin: structure classes and exact fill")
     const auto fill = num.fill_nnz();
     auto zeros = s.values;  // off-diagonals zeroed: same structural fill
     for (int c = 0; c < 40; ++c) {
-      for (int q = s.pattern.col_ptr[ux(c)]; q < s.pattern.col_ptr[ux(c) + 1];
-           ++q)
-      {
-        if (s.pattern.row_idx[ux(q)] != c) {
+      for (int q = s.pattern.col_ptr[c]; q < s.pattern.col_ptr[c + 1]; ++q) {
+        if (s.pattern.row_idx[q] != c) {
           zeros[ux(q)] = 0.0;
         }
       }
@@ -1607,7 +1604,7 @@ TEST_CASE("sparse LU builtin: static pivot order and pivot_tolerance")
     const auto r = num.factor(s.values);
     REQUIRE_FALSE(r.has_value());
     CHECK(r.error().status == Status::singular);
-    CHECK(r.error().index == 0);
+    CHECK(r.error().col == LuCol {0});
     CHECK(r.error().message.find("builtin") != std::string::npos);
     CHECK_FALSE(num.factored());
     CHECK(num.fill_nnz() == 0);
@@ -1675,7 +1672,7 @@ TEST_CASE("sparse LU builtin: static pivot order and pivot_tolerance")
     const auto x = builtin_solve(s, Vec {1.0, 1.0, 1.0});
     REQUIRE_FALSE(x.has_value());
     CHECK(x.error().status == Status::singular);
-    CHECK(x.error().index == 2);
+    CHECK(x.error().col == LuCol {2});
   }
 
   SUBCASE("absolute mode: 1x1 pivots around the tolerance 1e-12")
@@ -1705,7 +1702,7 @@ TEST_CASE("sparse LU builtin: static pivot order and pivot_tolerance")
       } else {
         REQUIRE_FALSE(x.has_value());
         CHECK(x.error().status == c.expected);
-        CHECK(x.error().index == 0);
+        CHECK(x.error().col == LuCol {0});
       }
     }
   }
@@ -1749,7 +1746,7 @@ TEST_CASE("sparse LU builtin: static pivot order and pivot_tolerance")
       const auto bad = builtin_solve(make(5e-13 * scale, scale), rhs, rel);
       REQUIRE_FALSE(bad.has_value());
       CHECK(bad.error().status == Status::tiny_pivot);
-      CHECK(bad.error().index == 0);
+      CHECK(bad.error().col == LuCol {0});
     }
     // the absolute test judges the same rows by their scale
     CHECK_FALSE(
@@ -1778,7 +1775,7 @@ TEST_CASE("sparse LU builtin: static pivot order and pivot_tolerance")
     const auto below = builtin_solve(make(4e-13), Vec {2.0, 2.0});
     REQUIRE_FALSE(below.has_value());
     CHECK(below.error().status == Status::tiny_pivot);
-    CHECK(below.error().index == 1);
+    CHECK(below.error().col == LuCol {1});
   }
 
   SUBCASE("a custom pivot_tolerance takes effect (absolute mode)")
@@ -1815,10 +1812,8 @@ TEST_CASE("sparse LU builtin: static pivot order and pivot_tolerance")
     // find the diagonal slot of row 13 and zero the whole row 13 except
     // the diagonal, which gets a tiny value: no elimination touches it
     for (int c = 0; c < 30; ++c) {
-      for (int q = s.pattern.col_ptr[ux(c)]; q < s.pattern.col_ptr[ux(c) + 1];
-           ++q)
-      {
-        if (s.pattern.row_idx[ux(q)] == 13) {
+      for (int q = s.pattern.col_ptr[c]; q < s.pattern.col_ptr[c + 1]; ++q) {
+        if (s.pattern.row_idx[q] == 13) {
           s.values[ux(q)] = c == 13 ? 1e-14 : 0.0;
         }
       }
@@ -1828,8 +1823,8 @@ TEST_CASE("sparse LU builtin: static pivot order and pivot_tolerance")
     const auto x = builtin_solve(s, Vec(30, 1.0), absolute_options());
     REQUIRE_FALSE(x.has_value());
     CHECK(x.error().status == Status::tiny_pivot);
-    CHECK(x.error().index == 13);
-    CHECK(x.error().message.find("pivot 13") != std::string::npos);
+    CHECK(x.error().col == LuCol {13});
+    CHECK(x.error().message.find("column 13") != std::string::npos);
     CHECK(builtin_solve(s, Vec(30, 1.0)).has_value());
   }
 
@@ -1884,7 +1879,7 @@ TEST_CASE("sparse LU builtin: NaN and Inf in the values")
   {
     REQUIRE_FALSE(x.has_value());
     CHECK(x.error().status == Status::tiny_pivot);
-    CHECK(x.error().index == index);
+    CHECK(x.error().col == LuCol {index});
   };
   const Vec ones {1.0, 1.0};
 
@@ -1974,7 +1969,7 @@ TEST_CASE("sparse LU builtin: Options are validated at analyze")
     o.growth_limit = growth;
     const auto r = analyze(Backend::builtin, p, o);
     if (!r) {
-      CHECK(r.error().index == -1);
+      CHECK_FALSE(r.error().col.has_value());
       CHECK_FALSE(r.error().message.empty());
     }
     return r ? Status::ok : r.error().status;
@@ -2028,20 +2023,14 @@ TEST_CASE("sparse LU builtin: Options are validated at analyze")
 
 TEST_CASE("sparse LU builtin: pivot mode names")
 {
-  PivotMode m {};
-  CHECK(parse_pivot_mode("relative", m));
-  CHECK(m == PivotMode::relative);
-  CHECK(parse_pivot_mode("ABSOLUTE", m));
-  CHECK(m == PivotMode::absolute);
-  CHECK(parse_pivot_mode("Relative", m));
-  CHECK(m == PivotMode::relative);
-  CHECK_FALSE(parse_pivot_mode("rel", m));
-  CHECK_FALSE(parse_pivot_mode("", m));
-  CHECK(m == PivotMode::relative);  // untouched on failure
+  CHECK(parse_pivot_mode("relative") == PivotMode::relative);
+  CHECK(parse_pivot_mode("ABSOLUTE") == PivotMode::absolute);
+  CHECK(parse_pivot_mode("Relative") == PivotMode::relative);
+  CHECK_FALSE(parse_pivot_mode("rel").has_value());
+  CHECK_FALSE(parse_pivot_mode("").has_value());
+  CHECK_FALSE(parse_pivot_mode("relativeX").has_value());
   for (const auto mode : {PivotMode::relative, PivotMode::absolute}) {
-    PivotMode back {};
-    CHECK(parse_pivot_mode(pivot_mode_name(mode), back));
-    CHECK(back == mode);
+    CHECK(parse_pivot_mode(pivot_mode_name(mode)) == mode);
   }
   // the defaults
   const Options o;
@@ -2140,11 +2129,10 @@ TEST_CASE("sparse LU builtin: refactor invariants")
     std::uniform_real_distribution<double> scale(0.5, 2.0);
     auto v = base.values;
     for (int c = 0; c < base.pattern.n; ++c) {
-      for (int q = base.pattern.col_ptr[ux(c)];
-           q < base.pattern.col_ptr[ux(c) + 1];
+      for (int q = base.pattern.col_ptr[c]; q < base.pattern.col_ptr[c + 1];
            ++q)
       {
-        const bool d = base.pattern.row_idx[ux(q)] == c;
+        const bool d = base.pattern.row_idx[q] == c;
         v[ux(q)] *= d ? 1.0 + scale(rng) : 0.5 * scale(rng);
       }
     }
@@ -2182,14 +2170,14 @@ TEST_CASE("sparse LU builtin: refactor invariants")
     auto bad = base.values;
     // NaN on the diagonal of row 20: rows 0..19 refactored, then stop
     for (int q = base.pattern.col_ptr[20]; q < base.pattern.col_ptr[21]; ++q) {
-      if (base.pattern.row_idx[ux(q)] == 20) {
+      if (base.pattern.row_idx[q] == 20) {
         bad[ux(q)] = k_nan;
       }
     }
     const auto r = num.refactor(bad);
     REQUIRE_FALSE(r.has_value());
     CHECK(r.error().status == Status::tiny_pivot);
-    CHECK(r.error().index == 20);
+    CHECK(r.error().col == LuCol {20});
     CHECK_FALSE(num.factored());
     CHECK(num.fill_nnz() == 0);
     Vec rhs(nn, 1.0);
@@ -2323,10 +2311,8 @@ TEST_CASE("sparse LU builtin: one Symbolic shared by many Numerics")
     Rng rng(static_cast<std::uint32_t>(k) + 9);
     std::uniform_real_distribution<double> f(0.3, 0.9);
     for (int c = 0; c < 50; ++c) {
-      for (int q = s.pattern.col_ptr[ux(c)]; q < s.pattern.col_ptr[ux(c) + 1];
-           ++q)
-      {
-        if (s.pattern.row_idx[ux(q)] != c) {
+      for (int q = s.pattern.col_ptr[c]; q < s.pattern.col_ptr[c + 1]; ++q) {
+        if (s.pattern.row_idx[q] != c) {
           v.values[ux(q)] *= f(rng);
         }
       }
@@ -2379,7 +2365,7 @@ TEST_CASE("sparse LU builtin: pattern edge cases")
 {
   SUBCASE("duplicates merged and summed through the scatter map")
   {
-    PatternBuilder pb(3);
+    RawPatternBuilder pb(3);
     // assembly order with duplicates, unsorted
     const std::vector<Trip> ts {
         {.r = 2, .c = 2, .v = 1.0},
@@ -2395,7 +2381,7 @@ TEST_CASE("sparse LU builtin: pattern edge cases")
       pb.add(t.r, t.c);
     }
     CHECK(pb.size() == ts.size());
-    std::vector<int> slot;
+    IndexVector<Index> slot;
     const auto p = pb.finish(slot);
     CHECK(p.nnz() == 5);
     CHECK(p.col_ptr == std::vector<int> {0, 2, 3, 5});
@@ -2407,7 +2393,7 @@ TEST_CASE("sparse LU builtin: pattern edge cases")
     // two assemblies with the same order write straight into CSC
     for (const double scale : {1.0, -2.5}) {
       Vec v(p.nnz(), 0.0);
-      for (std::size_t k = 0; k < ts.size(); ++k) {
+      for (const Index k : indices(slot)) {
         v[ux(slot[k])] += scale * ts[k].v;
       }
       const Sys s {.pattern = p, .values = v};
@@ -2468,7 +2454,7 @@ TEST_CASE("sparse LU builtin: pattern edge cases")
     const auto r = analyze(Backend::builtin, s.pattern);
     REQUIRE_FALSE(r.has_value());
     CHECK(r.error().status == Status::singular);
-    CHECK(r.error().index == 3);
+    CHECK(r.error().col == LuCol {3});
   }
 
   SUBCASE("an empty column is structurally singular at analyze")
@@ -2483,7 +2469,7 @@ TEST_CASE("sparse LU builtin: pattern edge cases")
     const auto r = analyze(Backend::builtin, from_triplets(6, ts).pattern);
     REQUIRE_FALSE(r.has_value());
     CHECK(r.error().status == Status::singular);
-    CHECK(r.error().index == 2);
+    CHECK(r.error().col == LuCol {2});
   }
 
   SUBCASE("a pure permutation needs row exchanges: singular at analyze")
@@ -2497,7 +2483,7 @@ TEST_CASE("sparse LU builtin: pattern edge cases")
     const auto r = analyze(Backend::builtin, from_triplets(5, ts).pattern);
     REQUIRE_FALSE(r.has_value());
     CHECK(r.error().status == Status::singular);
-    CHECK(r.error().index == 0);
+    CHECK(r.error().col == LuCol {0});
   }
 
   SUBCASE("no perfect matching: singular at analyze")
@@ -2514,7 +2500,7 @@ TEST_CASE("sparse LU builtin: pattern edge cases")
                                .pattern);
     REQUIRE_FALSE(r.has_value());
     CHECK(r.error().status == Status::singular);
-    CHECK(r.error().index == 1);
+    CHECK(r.error().col == LuCol {1});
   }
 
   SUBCASE("structurally fine, numerically rank deficient: caught at factor")
@@ -2561,18 +2547,18 @@ namespace
   if (p.col_ptr.front() != 0 || p.col_ptr.back() != nnz) {
     return false;
   }
-  for (std::int64_t j = 0; j < n; ++j) {
-    const std::int64_t b = p.col_ptr[static_cast<std::size_t>(j)];
-    const std::int64_t e = p.col_ptr[static_cast<std::size_t>(j) + 1];
+  for (Index j = 0; j < p.n; ++j) {
+    const std::int64_t b = p.col_ptr[j];
+    const std::int64_t e = p.col_ptr[j + 1];
     if (b < 0 || e < b || e > nnz) {
       return false;
     }
-    for (std::int64_t q = b; q < e; ++q) {
-      const std::int64_t r = p.row_idx[static_cast<std::size_t>(q)];
+    for (Index q = p.col_ptr[j]; q < p.col_ptr[j + 1]; ++q) {
+      const std::int64_t r = p.row_idx[q];
       if (r < 0 || r >= n) {
         return false;
       }
-      if (q > b && p.row_idx[static_cast<std::size_t>(q) - 1] >= r) {
+      if (q > p.col_ptr[j] && p.row_idx[q - 1] >= r) {
         return false;
       }
     }
@@ -2587,7 +2573,7 @@ namespace
   const int n = std::uniform_int_distribution<int> {0, 7}(rng);
   std::bernoulli_distribution diag {0.8};
   std::bernoulli_distribution off {0.3};
-  PatternBuilder pb(n);
+  RawPatternBuilder pb(n);
   for (int j = 0; j < n; ++j) {
     for (int i = 0; i < n; ++i) {
       if ((i == j && diag(rng)) || (i != j && off(rng))) {
@@ -2595,18 +2581,18 @@ namespace
       }
     }
   }
-  std::vector<int> slot;
+  IndexVector<Index> slot;
   return pb.finish(slot);
 }
 
 /// One random structural mutation (or none) of a pattern.
 void mutate(Pattern& p, Rng& rng)
 {
-  const auto pick = [&](std::size_t size)
-  { return std::uniform_int_distribution<std::size_t> {0, size - 1}(rng); };
+  const auto pick = [&](Index size)
+  { return std::uniform_int_distribution<Index> {0, size - 1}(rng); };
   const auto any = [&](int lo, int hi)
   { return std::uniform_int_distribution<int> {lo, hi}(rng); };
-  const int nnz = static_cast<int>(p.row_idx.size());
+  const Index nnz = p.row_idx.size();
   if (p.col_ptr.empty()) {
     p.col_ptr.push_back(any(-1, 1));  // a cleared pattern regrows
     return;
@@ -2789,12 +2775,12 @@ TEST_CASE("sparse LU builtin: malformed CSC input is invalid, never an abort")
       CAPTURE(n);
       CAPTURE(r);
       CAPTURE(c);
-      PatternBuilder pb(n);
+      RawPatternBuilder pb(n);
       if (n > 0) {
         pb.add(0, 0);
       }
       pb.add(r, c);
-      std::vector<int> slot;
+      IndexVector<Index> slot;
       const auto p = pb.finish(slot);
       CHECK(slot == std::vector<int>(pb.size(), -1));
       expect_invalid(p);
@@ -2863,17 +2849,17 @@ TEST_CASE("sparse LU builtin: random CSC mutations never abort")
       continue;
     }
     Numeric num(*sym);
-    const auto nnz = p.nnz();
+    const auto nnz = ux(p.nnz());
     Vec values(nnz);
     for (std::size_t q = 0; q < nnz; ++q) {
       values[q] = val(rng);
     }
     // a dominant diagonal half the time, arbitrary values otherwise
     if (it % 2 == 0) {
-      for (std::size_t j = 0; j < ux(p.n); ++j) {
-        for (auto q = ux(p.col_ptr[j]); q < ux(p.col_ptr[j + 1]); ++q) {
-          if (ux(p.row_idx[q]) == j) {
-            values[q] = 10.0 + dbl(j);
+      for (Index j = 0; j < p.n; ++j) {
+        for (Index q = p.col_ptr[j]; q < p.col_ptr[j + 1]; ++q) {
+          if (p.row_idx[q] == j) {
+            values[ux(q)] = 10.0 + dbl(ux(j));
           }
         }
       }
@@ -2886,7 +2872,8 @@ TEST_CASE("sparse LU builtin: random CSC mutations never abort")
     const auto f = num.factor(values);
     if (!f) {
       const auto st = f.error().status;
-      CHECK((st == Status::singular || st == Status::tiny_pivot));
+      CHECK((st == Status::singular || st == Status::tiny_pivot
+             || st == Status::growth));
       continue;
     }
     Vec rhs(ux(p.n), 1.0);
@@ -3005,11 +2992,10 @@ TEST_CASE("sparse LU builtin: 16 threads on one shared Symbolic")
             Sys mine {.pattern = s.pattern, .values = s.values};
             for (int it = 0; it < k_iters; ++it) {
               for (int c = 0; c < 40; ++c) {
-                for (int q = s.pattern.col_ptr[ux(c)];
-                     q < s.pattern.col_ptr[ux(c) + 1];
+                for (int q = s.pattern.col_ptr[c]; q < s.pattern.col_ptr[c + 1];
                      ++q)
                 {
-                  const bool d = s.pattern.row_idx[ux(q)] == c;
+                  const bool d = s.pattern.row_idx[q] == c;
                   mine.values[ux(q)] = s.values[ux(q)] * (d ? 1.0 : f(rng));
                 }
               }
@@ -3122,14 +3108,14 @@ TEST_CASE("sparse LU builtin: the growth check on Wilkinson n = 60")
     CHECK(x.has_value());
   }
 
-  SUBCASE("absolute + growth_limit 1e8: tiny_pivot at the row of max |U|")
+  SUBCASE("absolute + growth_limit 1e8: growth at the row of max |U|")
   {
     Options o = absolute_options();
     o.growth_limit = 1e8;
     const auto x = builtin_solve(s, b, o);
     REQUIRE_FALSE(x.has_value());
-    CHECK(x.error().status == Status::tiny_pivot);
-    CHECK(x.error().index == 59);  // d_59 = 2^59
+    CHECK(x.error().status == Status::growth);
+    CHECK(x.error().col == LuCol {59});  // d_59 = 2^59
   }
 
   SUBCASE("relative (default): row 40 fails first, |u| = 2^40 > 1e12")
@@ -3139,7 +3125,7 @@ TEST_CASE("sparse LU builtin: the growth check on Wilkinson n = 60")
     const auto x = builtin_solve(s, b);
     REQUIRE_FALSE(x.has_value());
     CHECK(x.error().status == Status::tiny_pivot);
-    CHECK(x.error().index == 40);
+    CHECK(x.error().col == LuCol {40});
     // the caller's fallback solves it (κ is small)
     const auto ref = dense_reference(s, b);
     REQUIRE(ref.size() == n);
@@ -3156,7 +3142,8 @@ TEST_CASE("sparse LU builtin: the growth check on Wilkinson n = 60")
     // with the default growth limit 1e8 < 2^29: flagged at row 29
     const auto g = builtin_solve(s30, csc_mul(s30, xt30));
     REQUIRE_FALSE(g.has_value());
-    CHECK(g.error().index == 29);
+    CHECK(g.error().status == Status::growth);
+    CHECK(g.error().col == LuCol {29});
   }
 }
 
@@ -3177,10 +3164,8 @@ TEST_CASE("sparse LU builtin: badly scaled D1 S D2")
   {
     Sys sc = s;
     for (int c = 0; c < n; ++c) {
-      for (int q = s.pattern.col_ptr[ux(c)]; q < s.pattern.col_ptr[ux(c) + 1];
-           ++q)
-      {
-        const int r = s.pattern.row_idx[ux(q)];
+      for (int q = s.pattern.col_ptr[c]; q < s.pattern.col_ptr[c + 1]; ++q) {
+        const int r = s.pattern.row_idx[q];
         sc.values[ux(q)] = std::ldexp(s.values[ux(q)], r1[ux(r)] + c2[ux(c)]);
       }
     }
@@ -3265,11 +3250,9 @@ TEST_CASE("sparse LU builtin: badly scaled D1 S D2")
     }
     Sys sc = s;
     for (int c = 0; c < n; ++c) {
-      for (int q = s.pattern.col_ptr[ux(c)]; q < s.pattern.col_ptr[ux(c) + 1];
-           ++q)
-      {
+      for (int q = s.pattern.col_ptr[c]; q < s.pattern.col_ptr[c + 1]; ++q) {
         sc.values[ux(q)] =
-            d1[ux(s.pattern.row_idx[ux(q)])] * s.values[ux(q)] * d2[ux(c)];
+            d1[ux(s.pattern.row_idx[q])] * s.values[ux(q)] * d2[ux(c)];
       }
     }
     Vec bs(ux(n));
@@ -3294,7 +3277,8 @@ TEST_CASE("sparse LU builtin: badly scaled D1 S D2")
     if (dflt) {
       check_scaled(dflt);
     } else {
-      CHECK(dflt.error().status == Status::tiny_pivot);
+      CHECK((dflt.error().status == Status::tiny_pivot
+             || dflt.error().status == Status::growth));
     }
   }
 }
@@ -3365,11 +3349,11 @@ TEST_CASE("sparse LU builtin: power-flow Jacobian toward the nose")
     PfState st = flat_start(g);
     // the pattern (and the scatter map) depend on the topology only
     const auto ts0 = pf_jacobian(g, st);
-    PatternBuilder pb(m);
+    RawPatternBuilder pb(m);
     for (const auto& t : ts0) {
       pb.add(t.r, t.c);
     }
-    std::vector<int> slot;
+    IndexVector<Index> slot;
     Sys jac {.pattern = pb.finish(slot), .values = {}};
     jac.values.assign(jac.pattern.nnz(), 0.0);
     auto sym = analyze(Backend::builtin, jac.pattern);
@@ -3380,7 +3364,7 @@ TEST_CASE("sparse LU builtin: power-flow Jacobian toward the nose")
     {
       std::ranges::fill(jac.values, 0.0);
       const auto ts = pf_jacobian(g, s);
-      for (std::size_t k = 0; k < ts.size(); ++k) {
+      for (const Index k : indices(slot)) {
         jac.values[ux(slot[k])] += ts[k].v;
       }
     };
@@ -3479,7 +3463,7 @@ TEST_CASE("sparse LU builtin: power-flow Jacobian toward the nose")
       const auto x = builtin_solve(s, Vec {1.0, 1.0});
       REQUIRE_FALSE(x.has_value());
       CHECK(flagged(x.error().status));
-      CHECK(x.error().index == 1);
+      CHECK(x.error().col == LuCol {1});
     }
   }
 }
@@ -3507,7 +3491,7 @@ TEST_CASE("sparse LU builtin: near-zero pivots around the tolerance")
       const auto x = builtin_solve(make(eps, beta), Vec {1.0, 1.0, 1.0});
       REQUIRE_FALSE(x.has_value());
       CHECK(x.error().status == Status::tiny_pivot);
-      CHECK(x.error().index == 0);
+      CHECK(x.error().col == LuCol {0});
     }
     // just above 1e-12: relative mode flags it against beta >= 1e3
     // (row 0), and for beta = 1 the growth check catches d_1 = 1 - 1e11
@@ -3515,8 +3499,9 @@ TEST_CASE("sparse LU builtin: near-zero pivots around the tolerance")
     // backward bound
     const auto x = builtin_solve(make(1e-11, beta), Vec {1.0, 1.0, 1.0});
     REQUIRE_FALSE(x.has_value());
-    CHECK(x.error().status == Status::tiny_pivot);
-    CHECK(x.error().index == (beta > 1.0 ? 0 : 1));
+    CHECK(x.error().status
+          == (beta > 1.0 ? Status::tiny_pivot : Status::growth));
+    CHECK(x.error().col == LuCol {(beta > 1.0 ? 0 : 1)});
     const auto out = check_ill(make(1e-11, beta), 17, absolute_options());
     CHECK(out.ok);
   }
@@ -3534,7 +3519,7 @@ TEST_CASE("sparse LU builtin: near-zero pivots around the tolerance")
   const auto x = builtin_solve(later, Vec {1.0, 1.0, 1.0});
   REQUIRE_FALSE(x.has_value());
   CHECK(x.error().status == Status::tiny_pivot);
-  CHECK(x.error().index == 1);
+  CHECK(x.error().col == LuCol {1});
 }
 
 TEST_CASE(
@@ -3568,7 +3553,7 @@ TEST_CASE(
     const auto x = builtin_solve(s, b);
     REQUIRE_FALSE(x.has_value());
     CHECK(x.error().status == Status::tiny_pivot);
-    CHECK(x.error().index == 0);
+    CHECK(x.error().col == LuCol {0});
 
     const auto old = builtin_solve(s, b, absolute_options());
     REQUIRE(old.has_value());  // status ok ...

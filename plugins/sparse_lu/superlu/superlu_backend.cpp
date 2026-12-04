@@ -21,7 +21,9 @@
  * itself allocates O(n) work arrays per call.
  */
 
+#include <algorithm>
 #include <cstddef>
+#include <iterator>
 #include <memory>
 #include <new>
 #include <vector>
@@ -65,6 +67,9 @@ struct Num
   SuperMatrix l {};
   SuperMatrix u {};
   bool have_lu {false};
+  /// the last factor / refactor succeeded: `solve` may use L and U (a
+  /// zero pivot keeps them, `have_lu`, but they are singular)
+  bool factored {false};
 };
 
 Status analyze(const Pattern& p,
@@ -136,7 +141,7 @@ Status create(const Pattern& p,
     StatInit(&num->stat);
     num->colbeg.assign(n, 0);
     num->colend.assign(n, 0);
-    for (std::size_t i = 0; i < n; ++i) {
+    for (int i = 0; i < p.n; ++i) {
       const auto j = static_cast<std::size_t>(s.perm_c[i]);
       num->colbeg[j] = p.col_ptr[i];
       num->colend[j] = p.col_ptr[i + 1];
@@ -221,7 +226,15 @@ Status run(const Sym& s, Num& num, const double* values, int* index) noexcept
     return Status::ok;
   }
   if (info > 0 && info <= num.n) {
-    *index = static_cast<int>(info) - 1;
+    // U(k, k) = 0 with k = info - 1 a column of A·Pc (the permuted
+    // order); the ABI reports a column of A in the caller's order: the
+    // i with perm_c[i] == k (create places column i at perm_c[i]).  An
+    // O(n) search on the failure path only, no allocation.
+    const auto k = static_cast<int>(info) - 1;
+    const auto it = std::ranges::find(s.perm_c, k);
+    *index = it == s.perm_c.end()
+        ? -1
+        : static_cast<int>(std::distance(s.perm_c.begin(), it));
     return Status::singular;
   }
   return info > num.n ? Status::out_of_memory : Status::invalid;
@@ -235,7 +248,9 @@ Status factor(const void* sp,
   auto& num = *static_cast<Num*>(np);
   drop_lu(num);
   num.opt.Fact = SamePattern;
-  return run(*static_cast<const Sym*>(sp), num, values, index);
+  const auto st = run(*static_cast<const Sym*>(sp), num, values, index);
+  num.factored = st == Status::ok;
+  return st;
 }
 
 Status refactor(const void* sp,
@@ -252,6 +267,7 @@ Status refactor(const void* sp,
   if (st != Status::ok) {
     drop_lu(num);
   }
+  num.factored = st == Status::ok;
   return st;
 }
 
@@ -260,6 +276,12 @@ Status solve(const void* sp, void* np, double* b) noexcept
 {
   const auto& s = *static_cast<const Sym*>(sp);
   auto& num = *static_cast<Num*>(np);
+  // before any factor (null L / U stores) or after a failed one
+  if (!num.factored || !num.have_lu || num.l.Store == nullptr
+      || num.u.Store == nullptr)
+  {
+    return Status::failed;
+  }
   const int n = num.n;
   const auto* ls = static_cast<const SCformat*>(num.l.Store);
   const auto* us = static_cast<const NCformat*>(num.u.Store);

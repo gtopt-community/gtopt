@@ -351,6 +351,27 @@ Model build_model(const acpf::Network& net,
   return m;
 }
 
+ColumnSets column_sets(const Model& m)
+{
+  ColumnSets s;
+  for (int k = 0; k < m.ng; ++k) {
+    if (m.dev[static_cast<std::size_t>(k)] != 0) {
+      s.devu.push_back(k);
+    }
+    if (m.w_cost > 0.0 && m.units[static_cast<std::size_t>(k)].c2 > 0.0) {
+      s.epi.push_back(k);
+    }
+  }
+  for (int i = 0; i < m.nb; ++i) {
+    if (m.shed[static_cast<std::size_t>(i)] > 0.0
+        && std::abs(m.pd[static_cast<std::size_t>(i)]) > 0.0)
+    {
+      s.shedb.push_back(i);
+    }
+  }
+  return s;
+}
+
 double penalty(const Model& m, const Options& opts) noexcept
 {
   if (opts.penalty > 0.0) {
@@ -561,7 +582,10 @@ std::uint64_t signature(const acpf::Network& net,
                         const Options& opts)
 {
   // FNV-1a over the structure: sizes, end buses, rated / angle-limited
-  // branches, unit buses, objective, method, shed set
+  // branches, unit buses, objective, method, and the optional column
+  // sets of the routes (dev units, shed buses, epigraph units): a shed
+  // bus also needs a nonzero load, which changes per block, so the cost
+  // flags alone let a warm point land on another bus's columns
   std::uint64_t h = 1469598103934665603ULL;
   const auto mix = [&](std::uint64_t v)
   {
@@ -587,8 +611,12 @@ std::uint64_t signature(const acpf::Network& net,
     mix(static_cast<std::uint64_t>(u.c2 != 0.0));
     mix(static_cast<std::uint64_t>(std::isfinite(u.p0)));
   }
-  for (const double c : data.shed_cost) {
-    mix(static_cast<std::uint64_t>(c > 0.0));
+  const auto sets = detail::column_sets(detail::build_model(net, data, opts));
+  for (const auto* set : {&sets.devu, &sets.shedb, &sets.epi}) {
+    mix(set->size());
+    for (const int v : *set) {
+      mix(static_cast<std::uint64_t>(v));
+    }
   }
   return h;
 }

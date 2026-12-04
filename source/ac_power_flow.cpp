@@ -199,7 +199,11 @@ double sweep_once(const Network& net,
     } else {
       nv = (v[p] / t.tap[c]) - (t.z_eq[c] * edge_i[c]);
     }
-    dv = std::max(dv, std::abs(nv - v[c]));
+    // NaN-propagating max: std::max drops a NaN step (NaN load), and the
+    // sweep then reported convergence with NaN voltages
+    if (const double a = std::abs(nv - v[c]); !std::isnan(dv) && !(a <= dv)) {
+      dv = a;
+    }
     v[c] = nv;
   }
   return dv;
@@ -326,7 +330,7 @@ bool dc_start(const Network& net, const Tree& t, std::vector<Complex>& v)
     pos[static_cast<std::size_t>(order[k])] = static_cast<int>(k);
   }
   const auto nu = static_cast<int>(order.size());
-  sparse_lu::PatternBuilder pb(nu);
+  sparse_lu::RawPatternBuilder pb(nu);
   for (int k = 0; k < nu; ++k) {
     pb.add(k, k);
   }
@@ -338,22 +342,22 @@ bool dc_start(const Network& net, const Tree& t, std::vector<Complex>& v)
       pb.add(pbb, pa);
     }
   }
-  std::vector<int> slot;
+  IndexVector<Index> slot;
   auto pattern = pb.finish(slot);
   std::vector<double> val(pattern.nnz(), 0.0);
-  auto s = static_cast<std::size_t>(nu);  // the diagonal slots first
+  Index s = nu;  // the diagonal slots first
   for (const auto& e : edges) {
     const int pa = pos[static_cast<std::size_t>(e.a)];
     const int pbb = pos[static_cast<std::size_t>(e.b)];
     if (pa >= 0) {
-      val[static_cast<std::size_t>(slot[static_cast<std::size_t>(pa)])] += e.y;
+      val[slot[pa]] += e.y;
     }
     if (pbb >= 0) {
-      val[static_cast<std::size_t>(slot[static_cast<std::size_t>(pbb)])] += e.y;
+      val[slot[pbb]] += e.y;
     }
     if (pa >= 0 && pbb >= 0) {
-      val[static_cast<std::size_t>(slot[s++])] -= e.y;
-      val[static_cast<std::size_t>(slot[s++])] -= e.y;
+      val[slot[s++]] -= e.y;
+      val[slot[s++]] -= e.y;
     }
   }
   auto sym =
@@ -547,7 +551,11 @@ bool solve_sweep(const Network& net,
         const auto& br = net.branches[static_cast<std::size_t>(t.loops[k])];
         f[k] = (v[static_cast<std::size_t>(br.from)] / br.tap)
             - v[static_cast<std::size_t>(br.to)] - (impedance(br) * iloop[k]);
-        fmax = std::max(fmax, std::abs(f[k]));
+        // NaN-propagating max: a NaN mismatch must not pass the test
+        if (const double a = std::abs(f[k]); !std::isnan(fmax) && !(a <= fmax))
+        {
+          fmax = a;
+        }
       }
       auto a = dmat;
       for (auto& x : f) {
@@ -562,7 +570,7 @@ bool solve_sweep(const Network& net,
       }
     }
     res.iterations = it;
-    if (!std::isfinite(dv) || dv > 1e6) {
+    if (!std::isfinite(dv) || dv > 1e6 || !std::isfinite(fmax)) {
       res.message = "sweep diverged";
       return false;
     }
@@ -637,8 +645,13 @@ bool solve_sweep(const Network& net,
 
 /// One Newton linear solve J Δx = f in place (f becomes Δx): the
 /// workspace's sparse LU (refactor, re-pivot when that fails), else a
-/// dense LU with partial pivoting.  False when J is singular.
-bool newton_step(NewtonWorkspace& ws, std::vector<double>& f)
+/// dense LU with partial pivoting up to `max_dense` unknowns.  False
+/// when J is singular or the dense LU is refused; `why` then says so,
+/// with the sparse LU's error (`ws.lu_error`).
+bool newton_step(NewtonWorkspace& ws,
+                 std::vector<double>& f,
+                 int max_dense,
+                 std::string& why)
 {
   if (ws.numeric) {
     auto& num = *ws.numeric;
@@ -656,25 +669,45 @@ bool newton_step(NewtonWorkspace& ws, std::vector<double>& f)
       ws.fill_nnz = num.fill_nnz();
       ws.peak_bytes = std::max(
           ws.peak_bytes, ws.symbolic->memory_bytes() + num.memory_bytes());
-      if (num.solve(f)) {
+      auto s = num.solve(f);
+      if (s) {
         ++ws.solves;
         return true;
       }
+      ws.lu_error = std::move(s.error().message);
+    } else {
+      ws.lu_error = std::move(r.error().message);
     }
   }
   // a vanishing pivot (or no sparse backend): dense partial pivoting
-  ++ws.dense_fallbacks;
   const auto& p = ws.symbolic ? ws.symbolic->pattern() : ws.fallback_pattern;
   const auto nu = static_cast<std::size_t>(p.n);
+  const auto sparse_why =
+      ws.lu_error.empty() ? std::string {"no sparse LU"} : ws.lu_error;
+  // O(nu³) time and nu² doubles: refused above the cap (an
+  // out_of_memory sparse LU must not turn into a larger dense one)
+  if (max_dense >= 0 && std::cmp_greater(nu, max_dense)) {
+    why = std::format(
+        "{}; dense LU fallback refused ({} unknowns > max_dense_unknowns "
+        "{})",
+        sparse_why,
+        nu,
+        max_dense);
+    return false;
+  }
+  ++ws.dense_fallbacks;
   std::vector<double> dense(nu * nu, 0.0);
-  for (std::size_t c = 0; c < nu; ++c) {
-    for (int q = p.col_ptr[c]; q < p.col_ptr[c + 1]; ++q) {
-      const auto r =
-          static_cast<std::size_t>(p.row_idx[static_cast<std::size_t>(q)]);
-      dense[(r * nu) + c] += ws.values[static_cast<std::size_t>(q)];
+  for (Index c = 0; c < p.n; ++c) {
+    for (Index q = p.col_ptr[c]; q < p.col_ptr[c + 1]; ++q) {
+      const auto r = static_cast<std::size_t>(p.row_idx[q]);
+      dense[(r * nu) + static_cast<std::size_t>(c)] += ws.values[q];
     }
   }
-  return lu_solve(dense, f, nu);
+  if (!lu_solve(dense, f, nu)) {
+    why = std::format("{}; dense LU: singular", sparse_why);
+    return false;
+  }
+  return true;
 }
 
 /// Polar Newton–Raphson on the reached buses; `res.v` is the start.
@@ -734,19 +767,12 @@ bool solve_newton(const Network& net,
   const bool dist = net.distributed();
   std::vector<double> kf(nb, 0.0);
   if (dist) {
-    double sum = 0.0;
-    for (std::size_t q = 0; q < nb; ++q) {
-      kf[q] =
-          std::max(0.0, net.participation[static_cast<std::size_t>(order[q])]);
-      sum += kf[q];
-    }
-    if (sum <= 0.0) {
+    auto k = detail::normalised_participation(net, order);
+    if (!k) {
       res.message = "no participation factor on the slack island";
       return false;
     }
-    for (auto& k : kf) {
-      k /= sum;
-    }
+    kf = std::move(*k);
   }
   // the Newton linear algebra: cached per structure in the workspace
   NewtonWorkspace local_ws {opts.linear_solver};
@@ -844,7 +870,7 @@ bool solve_newton(const Network& net,
     }
   };
   if (rebuild) {
-    sparse_lu::PatternBuilder pb(static_cast<int>(nu));
+    sparse_lu::RawPatternBuilder pb(static_cast<int>(nu));
     assemble(
         [&](int row, int col, double /*v*/)
         {
@@ -866,10 +892,12 @@ bool solve_newton(const Network& net,
     auto sym = ws.symbolic_cache != nullptr
         ? ws.symbolic_cache->get(ws.backend, pattern, ws.lu_options)
         : sparse_lu::analyze(ws.backend, pattern, ws.lu_options);
+    ws.lu_error.clear();
     if (sym) {
       ws.symbolic = *sym;
       ws.numeric.emplace(ws.symbolic);
     } else {
+      ws.lu_error = std::move(sym.error().message);
       ws.fallback_pattern = std::move(pattern);  // the dense LU only
     }
   }
@@ -886,23 +914,26 @@ bool solve_newton(const Network& net,
     }
     double fmax = 0.0;
     std::size_t fmax_at = 0;
+    // NaN-propagating max: `|f| > fmax` is false for a NaN mismatch,
+    // which then passed the convergence test; the first NaN sticks
+    const auto track = [&](double a, std::size_t i)
+    {
+      if (!std::isnan(fmax) && !(a <= fmax)) {
+        fmax = a;
+        fmax_at = i;
+      }
+    };
     for (std::size_t i = 0; i < nb; ++i) {
       const auto sl = net.s_load[static_cast<std::size_t>(order[i])];
       if (const int r = rp_of(i); r >= 0) {
         const auto ur = static_cast<std::size_t>(r);
         f[ur] = -sl.real() + (kf[i] * lambda) - s[i].real();
-        if (std::abs(f[ur]) > fmax) {
-          fmax = std::abs(f[ur]);
-          fmax_at = i;
-        }
+        track(std::abs(f[ur]), i);
       }
       if (i > 0 && rq[i] >= 0) {
         const auto ur = static_cast<std::size_t>(rq[i]);
         f[ur] = -sl.imag() - s[i].imag();
-        if (std::abs(f[ur]) > fmax) {
-          fmax = std::abs(f[ur]);
-          fmax_at = i;
-        }
+        track(std::abs(f[ur]), i);
       }
     }
     res.iterations = it;
@@ -910,7 +941,9 @@ bool solve_newton(const Network& net,
     if (std::isfinite(fmax) && fmax < res.max_mismatch) {
       res.max_mismatch = fmax;
       res.mismatch_bus = order[fmax_at];
-      res.best_v.resize(nb);
+      // indexed by bus: one entry per bus (NaN off the slack island),
+      // not per reached bus
+      res.best_v.assign(res.v.size(), Complex {nan_v, nan_v});
       for (std::size_t q = 0; q < nb; ++q) {
         res.best_v[static_cast<std::size_t>(order[q])] = vv[q];
       }
@@ -928,16 +961,16 @@ bool solve_newton(const Network& net,
     }
     // the Jacobian, written straight into the LU's CSC values
     std::ranges::fill(ws.values, 0.0);
-    std::size_t at = 0;
+    Index at = 0;
     assemble(
         [&](int row, int col, double v)
         {
           if (row >= 0 && col >= 0) {
-            ws.values[static_cast<std::size_t>(ws.slot[at++])] += v;
+            ws.values[ws.slot[at++]] += v;
           }
         });
-    if (!newton_step(ws, f)) {
-      res.message = "singular Newton Jacobian";
+    if (std::string why; !newton_step(ws, f, opts.max_dense_unknowns, why)) {
+      res.message = std::format("singular Newton Jacobian ({})", why);
       return false;
     }
     for (std::size_t i = 1; i < nb; ++i) {
@@ -1163,6 +1196,27 @@ Result solve_with(const Network& input,
 
 }  // namespace
 
+std::optional<std::vector<double>> detail::normalised_participation(
+    const Network& net, std::span<const int> order)
+{
+  std::vector<double> kf(order.size(), 0.0);
+  double sum = 0.0;
+  for (std::size_t q = 0; q < order.size(); ++q) {
+    const auto i = static_cast<std::size_t>(order[q]);
+    kf[q] = i < net.participation.size() ? std::max(0.0, net.participation[i])
+                                         : 0.0;
+    sum += kf[q];
+  }
+  // NaN factors give a NaN sum: refused as well
+  if (!(sum > 0.0) || !std::isfinite(sum)) {
+    return std::nullopt;
+  }
+  for (auto& k : kf) {
+    k /= sum;
+  }
+  return kf;
+}
+
 std::optional<std::string> validate(const Network& net)
 {
   const int n = net.num_buses();
@@ -1249,15 +1303,13 @@ std::vector<VoltageSensitivity> voltage_sensitivities(
   const bool dist = net.distributed();
   std::vector<double> kf(nb, 0.0);
   if (dist) {
-    double sum = 0.0;
-    for (std::size_t q = 0; q < nb; ++q) {
-      kf[q] =
-          std::max(0.0, net.participation[static_cast<std::size_t>(order[q])]);
-      sum += kf[q];
+    // no participation on the slack island: the Newton solve refuses
+    // such a point, so there is no Jacobian to invert either
+    auto k = detail::normalised_participation(net, order);
+    if (!k) {
+      return out;
     }
-    for (auto& k : kf) {
-      k /= sum;
-    }
+    kf = std::move(*k);
   }
   std::vector<int> ct(nb, -1);
   std::vector<int> cv(nb, -1);
@@ -1324,15 +1376,15 @@ std::vector<VoltageSensitivity> voltage_sensitivities(
       put(qr, cv[k], vm[i] * ((g * sn) - (b * cs)));
     }
   }
-  sparse_lu::PatternBuilder pb(nu);
+  sparse_lu::RawPatternBuilder pb(nu);
   for (const auto& [r, c, v] : trip) {
     pb.add(r, c);
   }
-  std::vector<int> slot;
+  IndexVector<Index> slot;
   const auto pattern = pb.finish(slot);
   std::vector<double> values(pattern.nnz(), 0.0);
-  for (std::size_t e = 0; e < trip.size(); ++e) {
-    values[static_cast<std::size_t>(slot[e])] += std::get<2>(trip[e]);
+  for (const Index e : indices(slot)) {  // one slot per trip entry
+    values[slot[e]] += std::get<2>(trip[e]);
   }
   auto sym = sparse_lu::analyze(sparse_lu::Backend::builtin, pattern);
   if (!sym) {

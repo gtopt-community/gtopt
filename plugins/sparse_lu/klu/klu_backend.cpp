@@ -41,6 +41,8 @@ struct Num
 {
   klu_common c {};
   klu_numeric* f {nullptr};
+  /// the last factor / refactor succeeded: `solve` may use `f`
+  bool factored {false};
   int* ap {nullptr};
   int* ai {nullptr};
   int n {0};
@@ -127,6 +129,7 @@ Status factor(const void* sp,
 {
   const auto* sym = static_cast<const Sym*>(sp);
   auto* num = static_cast<Num*>(np);
+  num->factored = false;
   if (num->f != nullptr) {
     klu_free_numeric(&num->f, &num->c);
   }
@@ -139,6 +142,7 @@ Status factor(const void* sp,
     *index = num->c.singular_col < num->n ? num->c.singular_col : -1;
     return status_of(num->c) == Status::ok ? Status::failed : status_of(num->c);
   }
+  num->factored = true;
   return Status::ok;
 }
 
@@ -152,6 +156,7 @@ Status refactor(const void* sp,
   if (num->f == nullptr) {
     return factor(sp, np, values, index);
   }
+  num->factored = false;
   const int ok = klu_refactor(num->ap,
                               num->ai,
                               const_cast<double*>(values),  // NOLINT
@@ -166,6 +171,7 @@ Status refactor(const void* sp,
   if (!(num->c.rcond > 1e-14)) {
     return Status::tiny_pivot;
   }
+  num->factored = true;
   return Status::ok;
 }
 
@@ -173,6 +179,10 @@ Status solve(const void* sp, void* np, double* rhs) noexcept
 {
   const auto* sym = static_cast<const Sym*>(sp);
   auto* num = static_cast<Num*>(np);
+  // before any factor, or after a failed one, `f` is null / stale
+  if (!num->factored || num->f == nullptr) {
+    return Status::failed;
+  }
   return klu_solve(sym->s, num->f, num->n, 1, rhs, &num->c) != 0
       ? Status::ok
       : status_of(num->c);

@@ -3,13 +3,18 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <expected>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <random>
+#include <stdexcept>
+#include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -435,6 +440,104 @@ TEST_CASE("AC-OPF matpower reader rejects malformed cases")  // NOLINT
           .has_value());
 }
 
+TEST_CASE(
+    "AC-OPF signature includes the shed, dev and epigraph sets")  // NOLINT
+{
+  // 3 buses, shedding offered at buses 1 and 2; a shed column exists only
+  // where the block has load.  Load at bus 1 vs at bus 2 is one shed
+  // column either way: the old signature (shed_cost > 0 per bus) matched,
+  // so a warm point / SLP basis landed on the other bus's column.
+  acpf::Network net;
+  net.slack = 0;
+  net.s_load = {Complex {}, Complex {0.5, 0.1}, Complex {}};
+  net.b_shunt = {0.0, 0.0, 0.0};
+  net.branches = {
+      {.from = 0, .to = 1, .r = 0.01, .x = 0.1},
+      {.from = 0, .to = 2, .r = 0.01, .x = 0.1},
+  };
+  OpfData data;
+  data.units = {
+      {.bus = 0,
+       .pmin = 0.0,
+       .pmax = 2.0,
+       .qmin = -2.0,
+       .qmax = 2.0,
+       .c1 = 10.0,
+       .p0 = 0.5},
+  };
+  data.shed_cost = {0.0, 1000.0, 1000.0};
+  const Options o {.load_shed = true};
+
+  auto other = net;
+  other.s_load = {Complex {}, Complex {}, Complex {0.5, 0.1}};
+  const auto sa =
+      acopf::detail::column_sets(acopf::detail::build_model(net, data, o))
+          .shedb;
+  const auto sb =
+      acopf::detail::column_sets(acopf::detail::build_model(other, data, o))
+          .shedb;
+  CHECK(sa == std::vector<int> {1});
+  CHECK(sb == std::vector<int> {2});
+  CHECK(signature(net, data, o) != signature(other, data, o));
+  // same structure, other load level: same signature
+  auto scaled = net;
+  scaled.s_load[1] *= 1.5;
+  CHECK(signature(net, data, o) == signature(scaled, data, o));
+
+  // the dev set follows P0 under validate / redispatch
+  Options v = o;
+  v.objective = Objective::validate;
+  auto no_p0 = data;
+  no_p0.units[0].p0 = std::numeric_limits<double>::quiet_NaN();
+  CHECK(
+      acopf::detail::column_sets(acopf::detail::build_model(net, data, v)).devu
+      == std::vector<int> {0});
+  CHECK(acopf::detail::column_sets(acopf::detail::build_model(net, no_p0, v))
+            .devu.empty());
+  CHECK(signature(net, data, v) != signature(net, no_p0, v));
+
+  // the epigraph set: quadratic-cost units under a cost objective
+  auto quad = data;
+  quad.units[0].c2 = 1.0;
+  CHECK(acopf::detail::column_sets(acopf::detail::build_model(net, quad, o)).epi
+        == std::vector<int> {0});
+  CHECK(acopf::detail::column_sets(acopf::detail::build_model(net, data, o))
+            .epi.empty());
+}
+
+TEST_CASE("AC-OPF matpower reader rejects a duplicate bus number")  // NOLINT
+{
+  // Two rows numbered 1: the second used to overwrite the first in the
+  // bus index (gens and branches attached to it, the first became a
+  // load-only island and bus_id held 1 twice).
+  const auto make = [](int second)
+  {
+    return std::format(R"(
+mpc.baseMVA = 100.0;
+mpc.bus = [
+	1	3	0.0	0.0	0.0	0.0	1	1.0	0.0	230.0	1	1.1	0.9;
+	{}	1	50.0	10.0	0.0	0.0	1	1.0	0.0	230.0	1	1.1	0.9;
+	2	1	50.0	10.0	0.0	0.0	1	1.0	0.0	230.0	1	1.1	0.9;
+];
+mpc.gen = [
+	1	100.0	0.0	100.0	-100.0	1.0	100.0	1	200.0	0.0;
+];
+mpc.branch = [
+	1	2	0.01	0.1	0.0	100.0	100.0	100.0	0.0	0.0	1	-30.0	30.0;
+];
+)",
+                       second);
+  };
+  const auto dup = parse_matpower(make(1));
+  REQUIRE_FALSE(dup.has_value());
+  CHECK(dup.error().contains("duplicate bus number 1"));
+
+  // the same case with distinct numbers reads
+  const auto fine = parse_matpower(make(3));
+  REQUIRE(fine.has_value());
+  CHECK(fine.value_or(MatpowerCase {}).bus_id.size() == 3);
+}
+
 // PGLib benchmark (GTOPT_PGLIB_DIR = a pglib-opf checkout;
 // GTOPT_PGLIB_CASES, GTOPT_PGLIB_METHODS, GTOPT_PGLIB_STARTS = cold,dc;
 // GTOPT_PGLIB_LP_SOLVER, GTOPT_PGLIB_LINEAR_SOLVER): one row per case x
@@ -719,7 +822,9 @@ TEST_CASE("AC-OPF warm cache does not leak across runs")  // NOLINT
   constexpr int k_phase = 0;
   const AcOpfWarmCache::Key key {1, 1, 1};
   const std::vector<int> buses {1};
-  const std::vector<int> units {1};
+  const std::vector<AcOpfUnitKey> units {
+      {.element = AcOpfUnitElement::generator, .uid = 1},
+  };
   Result prev;
   prev.warm_out.vm = {1.02};
   prev.warm_out.va = {0.0};
@@ -759,6 +864,49 @@ TEST_CASE("AC-OPF warm cache does not leak across runs")  // NOLINT
     CHECK(other.size() == 0);
     CHECK(&AcOpfWarmCache::of(k_scene + 7, k_phase + 7) == &other);
   }
+}
+
+TEST_CASE(
+    "AC-OPF warm cache remaps each switched bank by its own key")  // NOLINT
+{
+  // Every switched bank used to be unit uid -1: the remap kept one bank
+  // and seeded all of them with its pg / qg.  A capacitor and a
+  // generator may also share a uid.
+  using E = AcOpfUnitElement;
+  AcOpfWarmCache cache;
+  const AcOpfWarmCache::Key key {1, 1, 1};
+  const std::vector<AcOpfUnitKey> units {
+      {.element = E::generator, .uid = 1},
+      {.element = E::capacitor, .uid = 1},
+      {.element = E::capacitor, .uid = 2},
+  };
+  Result prev;
+  prev.warm_out.vm = {1.0, 1.01};
+  prev.warm_out.va = {0.0, -0.01};
+  prev.warm_out.pg = {0.5, 0.0, 0.0};
+  prev.warm_out.qg = {0.1, 0.2, 0.3};
+  cache.store(key, prev, {1, 2}, units, 7);
+
+  // a structure change (one bus more, the units in another order and a
+  // new bank): the primal is remapped by key
+  const std::vector<AcOpfUnitKey> now {
+      {.element = E::capacitor, .uid = 2},
+      {.element = E::capacitor, .uid = 3},
+      {.element = E::generator, .uid = 1},
+      {.element = E::capacitor, .uid = 1},
+  };
+  const auto w = cache.fetch(key, {1, 2, 3}, now, 8);
+  REQUIRE(w.has_value());
+  const auto ws = w.value_or(WarmStart {});
+  REQUIRE(ws.qg.size() == 4);
+  REQUIRE(ws.pg.size() == 4);
+  CHECK(ws.qg[0] == doctest::Approx(0.3));  // bank 2
+  CHECK(std::isnan(ws.qg[1]));  // bank 3 is new
+  CHECK(ws.qg[2] == doctest::Approx(0.1));  // generator 1
+  CHECK(ws.pg[2] == doctest::Approx(0.5));
+  CHECK(ws.qg[3] == doctest::Approx(0.2));  // bank 1, not generator 1
+  CHECK(to_string(E::generator) == "generator");
+  CHECK(to_string(E::capacitor) == "capacitor");
 }
 
 TEST_CASE("AC APIs reject out-of-range bus indices")  // NOLINT
@@ -821,6 +969,115 @@ TEST_CASE("AC-OPF rejects non-finite unit pmin / pmax")  // NOLINT
     CHECK(solve(tb.net, tb.data).status == Status::solver_error);
     CHECK_FALSE(acopf::dc_start(tb.net, tb.data).has_primal());
   }
+}
+
+TEST_CASE("AC-OPF backend factories never throw out of a route")  // NOLINT
+{
+  // NlpRegistry::create used to be called bare by the NLP route: a throw
+  // escaped acopf::solve().  The shared helpers turn it into an error.
+  const auto thrown = acopf::detail::guarded_create(
+      []() -> std::unique_ptr<int> { throw std::runtime_error("boom"); });
+  REQUIRE_FALSE(thrown.has_value());
+  CHECK(thrown.error() == "boom");
+  const auto odd = acopf::detail::guarded_create(
+      []() -> std::unique_ptr<int>
+      { throw 7; });  // NOLINT(hicpp-exception-baseclass)
+  REQUIRE_FALSE(odd.has_value());
+  CHECK(odd.error().contains("non-standard"));
+  const auto null =
+      acopf::detail::guarded_create([] { return std::unique_ptr<int> {}; });
+  REQUIRE_FALSE(null.has_value());
+  CHECK(null.error() == "no backend created");
+  const auto made =
+      acopf::detail::guarded_create([] { return std::make_unique<int>(3); });
+  REQUIRE(made.has_value());
+  CHECK((made && *made && **made == 3));
+
+  std::expected<std::unique_ptr<NlpBackend>, std::string> nlp;
+  CHECK_NOTHROW(nlp = acopf::detail::make_nlp("no_such_nlp"));
+  CHECK_FALSE(nlp.has_value());
+  std::expected<acopf::detail::LpHandle, std::string> lp;
+  CHECK_NOTHROW(lp = acopf::detail::make_lp("no_such_lp"));
+  CHECK_FALSE(lp.has_value());
+  CHECK_FALSE(lp.error_or("").empty());
+}
+
+TEST_CASE("AC-OPF nlp_max_iterations is its own option")  // NOLINT
+{
+  // Ipopt used max(max_iterations, 3000): the user's limit was ignored
+  CHECK(Options {}.nlp_max_iterations == 3000);
+  CHECK(AcOpfConfig {}.nlp_max_iterations == 3000);
+  CHECK(AcOpfConfig::from(ModelOptions {}).nlp_max_iterations == 3000);
+  ModelOptions mo;
+  mo.ac_opf_max_iterations = 40;
+  mo.ac_opf_nlp_max_iterations = 25;
+  const auto c = AcOpfConfig::from(mo);
+  CHECK(c.max_iterations == 40);
+  CHECK(c.nlp_max_iterations == 25);
+  ModelOptions bad;
+  bad.ac_opf_nlp_max_iterations = 0;
+  CHECK_THROWS_AS(std::ignore = AcOpfConfig::from(bad), std::invalid_argument);
+  const auto j = daw::json::from_json<ModelOptions>(
+      R"({"ac_opf_nlp_max_iterations": 123})");
+  CHECK(j.ac_opf_nlp_max_iterations.value_or(0) == 123);
+  // merge: the overriding side wins
+  ModelOptions base;
+  base.ac_opf_nlp_max_iterations = 10;
+  ModelOptions over;
+  over.ac_opf_nlp_max_iterations = 20;
+  base.merge(over);
+  CHECK(base.ac_opf_nlp_max_iterations.value_or(0) == 20);
+
+  if (have_nlp()) {
+    // Ipopt stops at the user's limit, not at 3000
+    const TwoBus tb;
+    Options o;
+    o.method = Method::ipopt;
+    o.fallback_to_slp = false;
+    o.nlp_max_iterations = 1;
+    const auto r = solve(tb.net, tb.data, o);
+    CHECK(r.method == Method::ipopt);
+    CHECK(r.iterations <= 1);
+    CHECK(r.status != Status::optimal);
+  }
+}
+
+TEST_CASE(
+    "AC-OPF SLP step verdict: NaN merit and negative prediction")  // NOLINT
+{
+  using acopf::detail::slp_step_verdict;
+  using acopf::detail::SlpStep;
+  constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+  constexpr double inf = std::numeric_limits<double>::infinity();
+  constexpr double tol = 1e-6;
+  // a predicted decrease: take the ratio test
+  CHECK(slp_step_verdict(10.0, 5.0, 1.0, 1.0, tol) == SlpStep::proceed);
+  // no predicted decrease, or a null step at a feasible centre
+  CHECK(slp_step_verdict(10.0, 10.0, 1.0, 1.0, tol) == SlpStep::converged);
+  CHECK(slp_step_verdict(10.0, 5.0, 0.0, 0.0, tol) == SlpStep::converged);
+  // round-off below the tolerance is still convergence
+  CHECK(slp_step_verdict(10.0, 10.0 + 1e-6, 1.0, 1.0, tol)
+        == SlpStep::converged);
+  // the model above the merit used to be declared converged
+  CHECK(slp_step_verdict(10.0, 10.5, 1.0, 1.0, tol) == SlpStep::error);
+  CHECK(slp_step_verdict(10.0, 10.5, 0.0, 0.0, tol) == SlpStep::error);
+  // non-finite merit or model: never a rejected step / convergence
+  CHECK(slp_step_verdict(nan, 5.0, 1.0, 1.0, tol) == SlpStep::error);
+  CHECK(slp_step_verdict(10.0, nan, 1.0, 1.0, tol) == SlpStep::error);
+  CHECK(slp_step_verdict(inf, 5.0, 1.0, 1.0, tol) == SlpStep::error);
+  CHECK(slp_step_verdict(nan, nan, 0.0, 0.0, tol) == SlpStep::error);
+}
+
+TEST_CASE("AC-OPF SLP: a NaN merit is a solver error")  // NOLINT
+{
+  // c0 enters the merit and the model value, not the LP: the LP solves
+  // and the merit is NaN.  The NaN ratio used to reject every step until
+  // the trust region collapsed (not_converged).
+  TwoBus tb;
+  tb.data.units[0].c0 = std::numeric_limits<double>::quiet_NaN();
+  const auto r = solve(tb.net, tb.data, {.method = Method::slp});
+  CHECK(r.status == Status::solver_error);
+  CHECK(r.message.contains("not finite"));
 }
 
 TEST_CASE("NlpPoint::complete_for checks every result vector")  // NOLINT

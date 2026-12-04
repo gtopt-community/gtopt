@@ -193,7 +193,8 @@ The table lists the commonly used ones; the full list is in
 | `ac_opf_warm_start` | string | `automatic` | — | `none` (DC angles), `power_flow` (NR of the dispatch), `previous_iteration` (the same block's last AC-OPF, by uid), `scenario`, `neighbor_block`, `automatic` (the first that exists). |
 | `ac_opf_nlp_linear_solver` | string | `auto` | — | Ipopt linear solver: `auto` (`spral` when built in, else `mumps`), `mumps`, `spral`, `ma27`, … |
 | `ac_opf_tolerance` | number | `1e-6` | — | Mismatch / KKT tolerance [p.u. of 100 MVA]. |
-| `ac_opf_max_iterations` | integer | `300` | — | Max SLP / Ipopt iterations per block. |
+| `ac_opf_max_iterations` | integer | `300` | — | Max SLP iterations per block. |
+| `ac_opf_nlp_max_iterations` | integer | `3000` | — | Max Ipopt iterations per block (Ipopt `max_iter`). |
 | `ac_opf_load_shed` | boolean | `false` | — | Offer load shedding at `demand_fail_cost` (else infeasibility shows as P/Q slack). |
 | `ac_opf_redispatch_premium` | number | `1` | — | `redispatch`: cost [$/MWh] of each MW moved. |
 | `ac_opf_vmin` | number | `0.9` | — | Bus |V| minimum [p.u.] where `Bus.vmin_pu` is unset. |

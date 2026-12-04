@@ -164,11 +164,13 @@ struct NewtonWorkspace
   std::vector<int> ct {}, cv {};
   int cl {-1};
   std::size_t nu {0};
-  std::vector<int> slot {};
+  IndexVector<Index> slot {};
   sparse_lu::SymbolicPtr symbolic {};
   std::optional<sparse_lu::Numeric> numeric {};
   sparse_lu::Pattern fallback_pattern {};  ///< when `analyze` failed
   std::vector<double> values {};
+  /// The last sparse LU failure (analyze / factor / solve), "" if none.
+  std::string lu_error {};
 
   // counters
   long analyses {0};  ///< structure (re)builds
@@ -191,6 +193,10 @@ enum class ColdStart : std::uint8_t
   flat = 0,  ///< |V| = 1 (through the taps; PV at v_set), θ = 0
   dc = 1,  ///< the flat magnitudes with the DC power-flow angles
 };
+
+/// Default of `Options::max_dense_unknowns`: a 2000-unknown dense LU is
+/// 32 MB and a few seconds; beyond it the fallback is refused.
+inline constexpr int k_max_dense_unknowns = 2000;
 
 struct Options
 {
@@ -217,6 +223,10 @@ struct Options
   /// fresh one per solve, with `linear_solver`).
   NewtonWorkspace* workspace {nullptr};
   sparse_lu::Backend linear_solver {sparse_lu::Backend::builtin};
+  /// Largest Newton system (unknowns) the dense LU fallback may take
+  /// when the sparse LU fails: it is O(n³) time and n² doubles, so a
+  /// larger system fails with the sparse LU's error instead (< 0: no cap).
+  int max_dense_unknowns {k_max_dense_unknowns};
 };
 
 struct Result
@@ -250,7 +260,7 @@ struct Result
   /// Newton fails; `v` stays NaN then).
   double max_mismatch {std::numeric_limits<double>::infinity()};
   int mismatch_bus {-1};
-  std::vector<Complex> best_v;
+  std::vector<Complex> best_v;  ///< per bus (NaN off the slack island)
   [[nodiscard]] double isq(int k) const
   {
     return std::norm(current[static_cast<std::size_t>(k)]);
@@ -266,6 +276,16 @@ struct Result
 /// non-converged `Result` carrying the message) instead of indexing out
 /// of range.
 [[nodiscard]] std::optional<std::string> validate(const Network& net);
+
+namespace detail
+{
+/// The distributed-slack factors of the buses `order` (the reached buses,
+/// in Newton order): max(0, `net.participation[i]`) / their sum, one per
+/// entry of `order`.  nullopt when the sum is not positive and finite
+/// (no participation on the slack island): never a division by zero.
+[[nodiscard]] std::optional<std::vector<double>> normalised_participation(
+    const Network& net, std::span<const int> order);
+}  // namespace detail
 
 /// Solve the AC power flow of `net`.
 [[nodiscard]] Result solve(const Network& net, const Options& opts = {});

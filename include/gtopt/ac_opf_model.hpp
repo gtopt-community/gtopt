@@ -23,9 +23,17 @@
 
 #include <array>
 #include <cstdint>
+#include <exception>
+#include <expected>
+#include <functional>
+#include <memory>
+#include <string>
+#include <type_traits>
 #include <vector>
 
 #include <gtopt/ac_opf.hpp>
+#include <gtopt/nlp_backend.hpp>
+#include <gtopt/solver_backend.hpp>
 
 namespace gtopt::acopf::detail
 {
@@ -118,6 +126,20 @@ struct Model
                                 const OpfData& data,
                                 const Options& opts);
 
+/// The optional column blocks of a route's layout, in column order:
+/// the units with a |P − P⁰| term (`dev`), the buses that may shed
+/// (a shed cost and a nonzero P load: it changes per block) and the
+/// units with a cost epigraph (SLP, quadratic cost).  Both routes and
+/// `signature` read them here, so a warm start is reused only when the
+/// same columns exist.
+struct ColumnSets
+{
+  std::vector<int> devu;  ///< dev unit indices
+  std::vector<int> shedb;  ///< shed bus indices
+  std::vector<int> epi;  ///< epigraph unit indices (SLP)
+};
+[[nodiscard]] ColumnSets column_sets(const Model& m);
+
 /// Scaled-unit penalty of the balance slacks.
 [[nodiscard]] double penalty(const Model& m, const Options& opts) noexcept;
 
@@ -171,6 +193,64 @@ struct RouteOut
                                  std::vector<double> x0,
                                  const WarmStart* start,
                                  std::uint64_t sig);
+
+/// Run a backend factory and catch what it throws: the created backend,
+/// or the reason there is none ("no backend created" for a null result,
+/// the exception's message for a throw).  Registries throw on unknown
+/// names and third-party plugins may throw from their factories; an
+/// AC-OPF route maps the error to `Status::unavailable`, never lets it
+/// escape `solve()`.
+template<typename Make>
+[[nodiscard]] auto guarded_create(Make&& make)
+    -> std::expected<std::remove_cvref_t<std::invoke_result_t<Make&>>,
+                     std::string>
+{
+  try {
+    auto p = std::invoke(make);
+    if (!p) {
+      return std::unexpected(std::string {"no backend created"});
+    }
+    return p;
+  } catch (const std::exception& e) {
+    return std::unexpected(std::string {e.what()});
+  } catch (...) {
+    return std::unexpected(std::string {"non-standard exception"});
+  }
+}
+
+/// An LP backend and the name of the plugin it came from.
+struct LpHandle
+{
+  std::unique_ptr<SolverBackend> lp;
+  std::string name;
+};
+
+/// The LP backend `name` of the SolverRegistry ("" = its default), for
+/// the SLP and the DC-OPF start.  Never throws.
+[[nodiscard]] std::expected<LpHandle, std::string> make_lp(
+    const std::string& name);
+
+/// The NLP backend `name` of the NlpRegistry.  Never throws.
+[[nodiscard]] std::expected<std::unique_ptr<NlpBackend>, std::string> make_nlp(
+    const std::string& name);
+
+/// What the SLP does with one LP step (`slp_step_verdict`).
+enum class SlpStep : std::uint8_t
+{
+  proceed = 0,  ///< ratio test on the candidate
+  converged = 1,  ///< no predicted decrease / a null feasible step
+  error = 2,  ///< non-finite merit or model, or the model above the merit
+};
+
+/// The SLP's test of one LP step from the centre: merit `phi`, LP model
+/// value `mval` (predicted decrease `phi − mval`), step size `step` [box
+/// units], violation `viol` of the centre, tolerance `tol`.  A NaN or
+/// Inf `phi` / `mval` is an error (a NaN merit used to look like a
+/// rejected step); so is `phi − mval < −tol·max(1, |phi|)`: the model
+/// equals the merit at the centre, which the trust box contains, so a
+/// model value above the merit is a broken LP, never convergence.
+[[nodiscard]] SlpStep slp_step_verdict(
+    double phi, double mval, double step, double viol, double tol) noexcept;
 
 /// A compressed-sparse-column matrix.
 struct Csc

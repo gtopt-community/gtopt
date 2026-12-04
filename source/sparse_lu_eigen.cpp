@@ -33,10 +33,10 @@ namespace gtopt::sparse_lu
 namespace
 {
 
-using Mat = Eigen::SparseMatrix<double, Eigen::ColMajor, int>;
+using Mat = Eigen::SparseMatrix<double, Eigen::ColMajor, Index>;
 
 /// SparseLU with read access to its fill counts and storage sizes.
-class Lu : public Eigen::SparseLU<Mat, Eigen::COLAMDOrdering<int>>
+class Lu : public Eigen::SparseLU<Mat, Eigen::COLAMDOrdering<Index>>
 {
 public:
   [[nodiscard]] std::size_t fill() const noexcept
@@ -48,12 +48,12 @@ public:
     const auto& g = m_glu;
     return (sizeof(double)
             * static_cast<std::size_t>(g.lusup.size() + g.ucol.size()))
-        + (sizeof(int)
+        + (sizeof(Index)
            * static_cast<std::size_t>(
                g.lsub.size() + g.usub.size() + g.xsup.size() + g.supno.size()
                + g.xlsub.size() + g.xlusup.size() + g.xusub.size()))
         + (sizeof(double) * static_cast<std::size_t>(m_mat.nonZeros()))
-        + (sizeof(int)
+        + (sizeof(Index)
            * static_cast<std::size_t>(m_mat.nonZeros() + m_mat.outerSize()
                                       + m_perm_c.size() + m_perm_r.size()
                                       + m_etree.size()));
@@ -69,7 +69,7 @@ struct Num
 Status analyze(const Pattern& /*p*/,
                const Options& /*o*/,
                void** out,
-               int* /*index*/) noexcept
+               Index* /*index*/) noexcept
 {
   // nothing to share: the ordering lives in each Numeric's SparseLU
   *out = nullptr;
@@ -90,10 +90,15 @@ Status create(const Pattern& p,
 {
   try {
     auto num = std::make_unique<Num>();
-    const auto nnz = static_cast<Eigen::Index>(p.nnz());
+    // col_ptr[n] == nnz (`analyze` checked the pattern): an Index, no
+    // narrowing from the size_t row_idx.size()
     std::vector<double> zero(p.nnz(), 0.0);
-    num->a = Eigen::Map<const Mat>(
-        p.n, p.n, nnz, p.col_ptr.data(), p.row_idx.data(), zero.data());
+    num->a = Eigen::Map<const Mat>(p.n,
+                                   p.n,
+                                   p.col_ptr.back(),
+                                   p.col_ptr.data(),
+                                   p.row_idx.data(),
+                                   zero.data());
     num->a.makeCompressed();
     num->lu.setPivotThreshold(o.pivot_threshold);
     num->lu.analyzePattern(num->a);
@@ -109,7 +114,7 @@ Status create(const Pattern& p,
 Status factor(const void* /*s*/,
               void* np,
               const double* values,
-              int* index) noexcept
+              Index* index) noexcept
 {
   auto& num = *static_cast<Num*>(np);
   try {
@@ -150,7 +155,7 @@ std::size_t numeric_bytes(const void* np) noexcept
   const auto& num = *static_cast<const Num*>(np);
   return sizeof(Num) + num.lu.bytes()
       + (sizeof(double) * static_cast<std::size_t>(num.a.nonZeros()))
-      + (sizeof(int)
+      + (sizeof(Index)
          * static_cast<std::size_t>(num.a.nonZeros() + num.a.outerSize()));
 }
 
