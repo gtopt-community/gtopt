@@ -136,7 +136,7 @@ The tag push runs `release.yml`:
    directory and runs `gtopt --version` (which must print exactly
    `X.Y.Z` on a tag build: the job checks out the full history so the
    embedded `git describe` sees the tag) and `gtopt --solvers`.  It also
-   solves `c0` with HiGHS and CLP and checks the objective.
+   solves `c0` with HiGHS and checks the objective.
 3. `python` builds the sdist and wheel from `scripts/` and checks that
    the wheel installs.
 4. `release` writes `SHA256SUMS` and extracts the release notes from

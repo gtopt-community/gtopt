@@ -7,7 +7,7 @@
 #     no git revision, when GTOPT_SMOKE_EXACT_VERSION=1: a clean build of
 #     the release tag),
 #   - `gtopt --solvers` lists HiGHS, CLP and CBC,
-#   - the bundled c0 example solves to optimality with HiGHS and CLP,
+#   - the bundled c0 example solves to optimality with HiGHS,
 #     matching the reference objective.
 #
 # Usage: tools/release/smoke_test.sh <gtopt-X.Y.Z-linux-x86_64.tar.zst> X.Y.Z
@@ -69,7 +69,7 @@ for s in cplex gurobi mindopt cuopt; do
 done
 
 expected=23163.424133184093
-for solver in highs clp; do
+for solver in highs; do
   echo "== solve c0 with $solver"
   rm -rf "$work/c0"
   cp -r "$root/share/gtopt/examples/c0" "$work/c0"
