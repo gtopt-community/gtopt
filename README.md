@@ -246,6 +246,65 @@ installs and builds cuOpt.  Run `install.sh --help` for all options. For other
 platforms, manual builds
 and build options, see the **[Building Guide](BUILDING.md)**.
 
+## AI working environment (Claude Code and other agents)
+
+`install.sh --ai` sets up gtopt together with an AI working environment
+for it: the Python tools, the GUI, example cases and a workspace
+(`~/gtopt-workspace`) with the gtopt assistant package for Claude Code,
+Codex, Cursor and other agents.  It asks before every step; every step
+can be skipped and rerun.
+
+```bash
+# Linux or WSL (Ubuntu)
+curl -fsSL https://raw.githubusercontent.com/gtopt-community/gtopt/master/install.sh \
+  | bash -s -- --ai
+# Unattended, choosing the profile and the workspace
+curl -fsSL https://raw.githubusercontent.com/gtopt-community/gtopt/master/install.sh \
+  | bash -s -- --ai --yes --profile analyst --workspace ~/gtopt-workspace
+```
+
+```powershell
+# Windows: enables WSL2, installs Ubuntu LTS, then runs install.sh --ai in it
+irm https://raw.githubusercontent.com/gtopt-community/gtopt/master/install-wsl.ps1 -OutFile install-wsl.ps1
+powershell -ExecutionPolicy Bypass -File install-wsl.ps1
+```
+
+Profiles (`--profile`): `minimal` (gtopt, assistant package, examples),
+`analyst` (default; adds the Python tools, the GUI and the `gh` CLI),
+`team` (analyst plus a shared case repository, `--team-repo URL`) and
+`dev` (the developer sandbox, `tools/setup_sandbox.sh`).
+
+What it installs:
+
+- gtopt: kept if found; otherwise the prebuilt release on Ubuntu LTS
+  x86_64 (native or WSL), checked against `SHA256SUMS`; elsewhere a
+  source build;
+- the Python tools in a `uv` virtual environment, and the GUI on
+  `127.0.0.1` (optionally a systemd user unit);
+- the assistant package in the workspace: `AGENTS.md`, `CLAUDE.md`,
+  `.claude/skills/gtopt-*` and `.cursor/rules/gtopt.mdc`;
+  `install.sh --ai --update` refreshes it and keeps your edits outside
+  its marker blocks;
+- the workspace: git with Git LFS for `*.parquet`, the example cases,
+  and `.gtopt-ai-env.json` (what was installed, versions, paths);
+- with `--mcp`, the gtopt MCP server (`gtopt-mcp`, read-only by
+  default; `--mcp-allow-run` lets it solve) installed and registered
+  with Claude Code, Claude Desktop, Cursor and Codex (diff and backup
+  first).
+
+The assistant can also prepare bug reports, feature requests and pull
+requests for `gtopt-community/gtopt`; it shows you the full draft and
+posts nothing without your OK.
+
+Security: the installer never logs in for you and never asks for or
+stores API keys, tokens or passwords; it prints the login commands
+(`claude`, `gh auth login`) for you to run.  Third-party tools (Claude
+Code, `uv`, `gh`, Git LFS) are installed only when you confirm.  The
+GUI listens on localhost only, no port is opened and nothing on the
+Windows side is changed without asking.  See
+[`ai/`](ai/README.md) for the package and `install.sh --ai --help` for
+all options.
+
 ## Solvers
 
 GTOpt needs at least one LP/MIP solver. Solvers are plugins
