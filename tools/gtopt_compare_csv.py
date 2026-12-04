@@ -24,6 +24,10 @@ Handles:
     using the ``scale_objective`` column to reconcile a golden written in
     LP-raw (scaled) units with a physical output — see ``_ObjectiveColumns``.
   - Numeric differences within *tolerance* are accepted silently.
+  - ``--abs-tolerance``: absolute differences up to it pass too (the
+    known width of a degenerate dual, see
+    ``integration_test/golden_abs_tolerance.txt``); never applied to the
+    objective.
   - Larger numeric differences (degenerate LP solutions) are logged as
     warnings but accepted by default.  Use ``--strict`` to treat them
     as errors.
@@ -267,9 +271,13 @@ def _merge_tie_groups(
     return out
 
 
-def _close_enough(a: float, b: float, tolerance: float) -> bool:
+def _close_enough(
+    a: float, b: float, tolerance: float, abs_tolerance: float = 0.0
+) -> bool:
     """Tolerance check matching the loop in :func:`compare_csv`."""
     diff = abs(a - b)
+    if diff <= abs_tolerance:
+        return True
     if abs(b) < tolerance and diff < tolerance:
         return True
     scale = max(abs(a), abs(b))
@@ -284,6 +292,7 @@ def _compare_long_keyed(
     strict: bool,
     verbose: bool,
     tie_groups: Sequence[Sequence[int]] = (),
+    abs_tolerance: float = 0.0,
 ) -> tuple[list[str], list[str]]:
     """Compare two long-form CSVs by ``(scenario,stage,block,uid)`` key.
 
@@ -352,7 +361,7 @@ def _compare_long_keyed(
         e_val = e_projected.get(key, 0.0)
         if a_val == e_val:
             continue
-        if _close_enough(a_val, e_val, tolerance):
+        if _close_enough(a_val, e_val, tolerance, abs_tolerance):
             if verbose:
                 print(
                     f"  Numeric diff at key {key}: actual={a_val!r}, expected={e_val!r}"
@@ -534,6 +543,7 @@ def _compare_row(  # pylint: disable=too-many-arguments
     verbose: bool,
     errors: list[str],
     warnings: list[str],
+    abs_tolerance: float = 0.0,
 ) -> None:
     """Compare one data row on the matched columns, appending diagnostics."""
     actual_fields = [f.strip() for f in actual_line.split(",")]
@@ -567,7 +577,7 @@ def _compare_row(  # pylint: disable=too-many-arguments
 
         a_val = _parse_float(av)
         e_val = _parse_float(ev)
-        if _close_enough(a_val, e_val, tolerance):
+        if _close_enough(a_val, e_val, tolerance, abs_tolerance):
             if verbose:
                 print(
                     f"  Numeric diff at line {line_num}, column '{name}': "
@@ -594,6 +604,7 @@ def compare_csv(
     strict: bool = False,
     verbose: bool = False,
     tie_groups: Sequence[Sequence[int]] = (),
+    abs_tolerance: float = 0.0,
 ) -> tuple[list[str], list[str]]:
     """Compare two CSV files.
 
@@ -656,6 +667,7 @@ def compare_csv(
             strict=strict,
             verbose=verbose,
             tie_groups=tie_groups,
+            abs_tolerance=abs_tolerance,
         )
 
     errors: list[str] = []
@@ -708,6 +720,7 @@ def compare_csv(
             verbose=verbose,
             errors=errors,
             warnings=warnings,
+            abs_tolerance=abs_tolerance,
         )
 
     return errors, warnings
@@ -725,6 +738,15 @@ def main(argv: list[str] | None = None) -> int:
         type=float,
         default=1e-6,
         help="Numeric tolerance (default: 1e-6).",
+    )
+    parser.add_argument(
+        "--abs-tolerance",
+        type=float,
+        default=0.0,
+        help=(
+            "Also accept absolute differences up to this value (degenerate "
+            "duals of known width; never the objective). Default: 0."
+        ),
     )
     parser.add_argument(
         "--strict",
@@ -758,6 +780,7 @@ def main(argv: list[str] | None = None) -> int:
         args.actual,
         args.expected,
         tolerance=args.tolerance,
+        abs_tolerance=args.abs_tolerance,
         strict=args.strict,
         verbose=args.verbose,
         tie_groups=[

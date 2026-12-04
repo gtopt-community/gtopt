@@ -62,7 +62,7 @@ namespace fs = std::filesystem;
 [[nodiscard]] std::string absolute_normal(const fs::path& path)
 {
   std::error_code ec;
-  auto abs = fs::absolute(path, ec);
+  const auto abs = fs::absolute(path, ec);
   return (ec ? path : abs).lexically_normal().string();
 }
 
@@ -190,7 +190,7 @@ void RunManifest::record(std::string_view role,
   if (path.empty()) {
     return;
   }
-  auto abs = absolute_normal(path);
+  const auto abs = absolute_normal(path);
   std::string key;
   key.reserve(role.size() + 1 + abs.size());
   key.append(role).push_back('\0');

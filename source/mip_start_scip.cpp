@@ -56,7 +56,7 @@ constexpr std::string_view kRepairSolver = "scip";
 }  // namespace
 
 std::optional<std::vector<double>> scip_repair_candidate(
-    MipStartContext& ctx, std::vector<double> candidate)
+    const MipStartContext& ctx, std::vector<double> candidate)
 {
   if (candidate.empty()) {
     return std::nullopt;

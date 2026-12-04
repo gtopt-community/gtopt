@@ -274,7 +274,7 @@ TEST_CASE("gtopt_main writes the run manifest when enabled")  // NOLINT
       auto reader = parquet::ParquetFileReader::OpenFile(entry.path().string());
       const auto kv = reader->metadata()->key_value_metadata();
       REQUIRE(kv != nullptr);
-      const auto value = kv->Get(std::string {RunManifest::metadata_key});
+      const auto value = kv->Get(RunManifest::metadata_key);
       REQUIRE(value.ok());
       CHECK(*value == id);
       ++tagged;

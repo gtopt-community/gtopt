@@ -114,7 +114,7 @@ root_dir=$(dirname "$root_dir")
 }
 
 say "0. minimum contents: at least one LP solver plugin"
-[ -n "$highs_prefix" ] || highs_prefix="$stage/.highs-1.16.0"
+[ -n "$highs_prefix" ] || highs_prefix="$stage/.highs-1.16.1"
 ens=(ensure-solver "$build" --highs-prefix "$highs_prefix")
 if [ -n "$highs_src" ]; then ens+=(--highs-src "$highs_src"); fi
 if [ "$fetch_highs" = 0 ]; then ens+=(--no-fetch-highs); fi

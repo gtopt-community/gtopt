@@ -335,7 +335,7 @@ TEST_CASE("resolve_bound_rule_axis_value - reservoir_volume axis")
   const auto value =
       resolve_bound_rule_axis_value(rule,
                                     std::optional<MonthType> {MonthType::june},
-                                    [&]() -> Real
+                                    [&] -> Real
                                     {
                                       ++call_count;
                                       return 1234.5;
@@ -358,7 +358,7 @@ TEST_CASE("resolve_bound_rule_axis_value - stage_month axis")
     const auto value = resolve_bound_rule_axis_value(
         rule,
         std::optional<MonthType> {MonthType::june},
-        [&]() -> Real
+        [&] -> Real
         {
           ++call_count;
           return 0.0;
@@ -373,10 +373,10 @@ TEST_CASE("resolve_bound_rule_axis_value - stage_month axis")
     // Previously returned 0.0 silently; that degraded into subtly
     // wrong LPs.  The contract now requires callers to supply a
     // calendar month when the rule's axis is stage_month.
-    const auto call = [&]()
+    const auto call = [&]
     {
       const auto v = resolve_bound_rule_axis_value(
-          rule, std::optional<MonthType> {}, []() -> Real { return 0.0; });
+          rule, std::optional<MonthType> {}, [] -> Real { return 0.0; });
       (void)v;
     };
     CHECK_THROWS_AS(call(), std::runtime_error);

@@ -983,11 +983,16 @@ TEST_CASE(  // NOLINT
   // Served: 2 × (1000·1000 + 60·10 + 40·20 + 500) = 2 003 800.
   constexpr double served_obj = 2.0 * (1.0e6 + 600.0 + 800.0 + 500.0);
 
-  SUBCASE("check off (old behaviour): the gap accepts the shedding start")
+  // The start sheds 40 MW in both blocks; within the 5 % gap the solver
+  // may return it as is (CPLEX, CBC) or improve one block before it stops
+  // (HiGHS 1.16): either way at least one block sheds.  One shedding block
+  // costs 40 MW × 1000 $/MWh minus B's avoided cost (40 · 20 + 500).
+  constexpr double block_shed_cost = (40.0 * 1000.0) - ((40.0 * 20.0) + 500.0);
+
+  SUBCASE("check off (old behaviour): the gap accepts a shedding result")
   {
     CHECK_FALSE(off.check.has_value());
-    // 2 × 40 MW × 1000 $/MWh of failure cost, minus B's avoided cost.
-    CHECK(off.obj > served_obj + 70000.0);
+    CHECK(off.obj > served_obj + (0.9 * block_shed_cost));
   }
 
   SUBCASE("check on (default): re-solved, no unserved energy")
@@ -996,7 +1001,9 @@ TEST_CASE(  // NOLINT
     const auto rep = on.check.value_or(UnservedCheckReport {});
     CHECK(rep.ran);
     CHECK(rep.relaxation_reference);
-    CHECK(rep.initial_unserved_mwh == doctest::Approx(80.0));
+    // 40 MWh (one block) or 80 MWh (both), as above.
+    CHECK(rep.initial_unserved_mwh >= 40.0 - 1e-3);
+    CHECK(rep.initial_unserved_mwh <= 80.0 + 1e-3);
     CHECK(rep.rounds >= 1);
     CHECK(rep.final_unserved_mwh == doctest::Approx(0.0));
     CHECK_FALSE(rep.accepted_with_unserved);

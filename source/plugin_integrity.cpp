@@ -55,7 +55,7 @@ std::string to_hex(std::span<const unsigned char> bytes)
   std::string out;
   out.reserve(bytes.size() * 2);
   for (const auto b : bytes) {
-    out.push_back(digits[(b >> 4U) & 0xFU]);
+    out.push_back(digits[(static_cast<unsigned>(b) >> 4U) & 0xFU]);
     out.push_back(digits[b & 0xFU]);
   }
   return out;
@@ -343,7 +343,7 @@ int find_object_cb(dl_phdr_info* info, std::size_t /*size*/, void* data)
       ? std::filesystem::path("/proc/self/exe")
       : std::filesystem::path(name);
   std::error_code ec;
-  auto canon = std::filesystem::canonical(p, ec);
+  const auto canon = std::filesystem::canonical(p, ec);
   obj.path = ec ? p : canon;
   ctx->found = std::move(obj);
   return 1;
@@ -938,7 +938,7 @@ std::filesystem::path resolve_in_runpath(
     const auto candidate = std::filesystem::path(dir) / soname;
     std::error_code ec;
     if (std::filesystem::exists(candidate, ec)) {
-      auto canon = std::filesystem::canonical(candidate, ec);
+      const auto canon = std::filesystem::canonical(candidate, ec);
       return ec ? candidate : canon;
     }
   }
@@ -1067,7 +1067,7 @@ std::string plugin_ownership_problem(const std::filesystem::path& path,
           st.st_uid,
           euid);
     }
-    if ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+    if ((st.st_mode & (mode_t {S_IWGRP} | mode_t {S_IWOTH})) != 0) {
       return std::format("its {} '{}' is writable by {}",
                          what,
                          p.string(),
@@ -1092,7 +1092,7 @@ parse_plugin_allowlist(std::string_view text)
   std::size_t line_no = 0;
   constexpr std::string_view ws = " \t\r";
   constexpr std::size_t sha256_hex_len = 64;
-  for (auto part : text | std::views::split('\n')) {
+  for (const auto part : text | std::views::split('\n')) {
     ++line_no;
     std::string_view line {part.begin(), part.end()};
     const auto b = line.find_first_not_of(ws);

@@ -976,7 +976,7 @@ TEST_CASE("LineCommitment JSON round-trip — startup_cost + shutdown_cost")
     if (!starts_scope_str.empty()) {
       out += R"(, "starts_scope": ")";
       out += starts_scope_str;
-      out += R"(")";
+      out += '\"';
     }
   }
   out += R"( }

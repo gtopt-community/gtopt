@@ -25,7 +25,7 @@ TEST_CASE("Simulation - Constructor initialization")
 {
   using namespace gtopt;
 
-  using Uid = gtopt::Uid;
+  using gtopt::Uid;
 
   // Create arrays for system components
   const Array<Bus> bus_array = {{.uid = Uid {1}, .name = "b1"}};
@@ -74,7 +74,7 @@ TEST_CASE("Simulation - Constructor initialization")
 TEST_CASE("Simulation - Basic LP run without solving")
 {
   using namespace gtopt;
-  using Uid = gtopt::Uid;
+  using gtopt::Uid;
 
   // Create arrays for system components
   const Array<Bus> bus_array = {{.uid = Uid {1}, .name = "b1"}};

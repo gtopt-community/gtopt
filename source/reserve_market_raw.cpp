@@ -434,7 +434,7 @@ CsvRows raw_offer_rejects_rows(const std::vector<RawOfferReject>& rejects)
 std::string raw_offer_rejects_csv(const std::vector<RawOfferReject>& rejects)
 {
   // Written by Arrow (quoting / escaping are the library's).
-  auto rows = raw_offer_rejects_rows(rejects);
+  const auto rows = raw_offer_rejects_rows(rejects);
   auto text = rows.csv();
   if (!text) {
     throw std::runtime_error(

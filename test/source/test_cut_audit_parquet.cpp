@@ -265,7 +265,7 @@ TEST_CASE("cut_audit parquet: verify is identical on text and Parquet")
     CHECK(r.problems.empty());
     CHECK(r.manifest_sha256 == sha256_hex(s.manifest));
     CHECK(r.payload_sha256 == p2_expected("basic_payload_sha256"));
-    CHECK(r.to_json().contains(std::string {cuts::cut_file_format_name(fmt)}));
+    CHECK(r.to_json().contains(cuts::cut_file_format_name(fmt)));
 
     SUBCASE("no trusted key")
     {

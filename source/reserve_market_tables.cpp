@@ -185,7 +185,7 @@ private:
     throw std::runtime_error(
         std::format("table '{}': {}", name, plain.error()));
   }
-  auto input = std::make_shared<arrow::io::BufferReader>(
+  const auto input = std::make_shared<arrow::io::BufferReader>(
       std::make_shared<PlainArrowBuffer>(std::move(*plain)));
   auto reader = parquet::arrow::OpenFile(input, arrow::default_memory_pool());
   if (!reader.ok()) {
@@ -365,7 +365,7 @@ void check_raw_schema(std::string_view tag,
   const std::string_view text {chars, static_cast<std::size_t>(buf->size())};
   constexpr std::string_view tag_prefix = "# gtopt_schema:";
   bool skip_first = false;
-  if (text.starts_with("#")) {
+  if (text.starts_with('#')) {
     const auto nl = text.find('\n');
     auto line = text.substr(0, nl);
     if (line.ends_with('\r')) {
@@ -459,7 +459,7 @@ void check_raw_schema(std::string_view tag,
       throw std::runtime_error(
           std::format("table '{}': {}", name, plain.error()));
     }
-    auto t =
+    const auto t =
         parse_raw_csv(std::make_shared<PlainArrowBuffer>(std::move(*plain)),
                       name,
                       offer_quantity);

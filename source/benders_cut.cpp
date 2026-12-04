@@ -349,7 +349,7 @@ auto build_feasibility_cut_physical(std::span<const StateVarLink> links,
       .uppb = LinearProblem::DblMax,
   };
 
-  auto duals = rc_source.get_row_dual();
+  const auto duals = rc_source.get_row_dual();
   const auto sol_raw = rc_source.get_col_sol_raw();
 
   // Box-edge degeneracy diagnostic.  See `BoxEdgeStats` for the
@@ -555,7 +555,7 @@ auto build_strengthened_benders_cut(ColIndex alpha_col,
 
   const bool can_use_manual = target_li.has_decompressed_snapshot()
       && target_li.low_memory_mode() != LowMemoryMode::off;
-  const auto make_clone = [&]() -> LinearInterface
+  const auto make_clone = [&] -> LinearInterface
   {
     return can_use_manual
         ? target_li.clone_from_flat(LinearInterface::CloneKind::shallow)
@@ -571,7 +571,7 @@ auto build_strengthened_benders_cut(ColIndex alpha_col,
   // ignored, leaving zeros/stale values — investigation doc §1), so
   // the relaxation must be explicit.
   lp_clone.relax_integers();
-  auto r_lp = lp_clone.resolve(lp_opts);
+  const auto r_lp = lp_clone.resolve(lp_opts);
   if (!r_lp.has_value() || !lp_clone.is_optimal()) {
     SPDLOG_WARN(
         "build_strengthened_benders_cut: LP-relaxation solve failed "
@@ -662,7 +662,7 @@ auto build_strengthened_benders_cut(ColIndex alpha_col,
     mip_clone.set_obj_coeff(dep, old_phys - rc_phys);
   }
 
-  auto r_mip = mip_clone.resolve(mip_opts);
+  const auto r_mip = mip_clone.resolve(mip_opts);
   if (r_mip.has_value() && mip_clone.is_optimal()) {
     const double m_star = mip_clone.get_obj_value();
     // `max(b_LP, m*)`: Corollary SB2 guarantees m* ≥ b_LP for exact
@@ -1414,7 +1414,7 @@ auto elastic_filter_solve(const LinearInterface& li,
   result.fcut_infos = apply_fcut_relaxations(cloned, elastic_fcut_rows);
 
   // Solve the clone with elastic slack variables
-  auto r = cloned.resolve(opts);
+  const auto r = cloned.resolve(opts);
   result.solved = r.has_value() && cloned.is_optimal();
   if (result.solved) {
     spdlog::trace("elastic_filter_solve: solved clone (obj={:.4f})",
@@ -1493,7 +1493,7 @@ auto chinneck_filter_solve(const LinearInterface& li,
   // forcing the elastic equation `dep + sup − sdn = trial_value` to
   // hold strictly (sup = sdn = 0 ⇒ dep = trial_value).
   for (const auto i : non_essential) {
-    auto& info = infos[i];
+    const auto& info = infos[i];
     if (info.sup_col != ColIndex {unknown_index}) {
       clone.set_col_upp_raw(info.sup_col, 0.0);
     }
@@ -1503,7 +1503,7 @@ auto chinneck_filter_solve(const LinearInterface& li,
   }
 
   // Phase 4 — re-solve to confirm the IIS.
-  auto r = clone.resolve(opts);
+  const auto r = clone.resolve(opts);
   const bool refixed_ok = r.has_value() && clone.is_optimal();
 
   if (!refixed_ok) {
@@ -1517,7 +1517,7 @@ auto chinneck_filter_solve(const LinearInterface& li,
         non_essential.size(),
         clone.get_status());
     for (const auto i : non_essential) {
-      auto& info = infos[i];
+      const auto& info = infos[i];
       if (info.sup_col != ColIndex {unknown_index}) {
         clone.set_col_upp_raw(info.sup_col, LinearProblem::DblMax);
       }
@@ -1527,7 +1527,7 @@ auto chinneck_filter_solve(const LinearInterface& li,
     }
     // Re-solve once more to restore a consistent optimal basis for cut
     // construction.  If even this fails we propagate the failure.
-    auto r2 = clone.resolve(opts);
+    const auto r2 = clone.resolve(opts);
     if (!r2.has_value() || !clone.is_optimal()) {
       return std::nullopt;
     }
@@ -1641,7 +1641,7 @@ auto build_multi_cuts(ElasticSolveResult& elastic,
   // physical trial values (`state_var->col_sol_physical()`), so
   // `add_row` on the prev-phase LP can fold col_scales + row-max
   // equilibration uniformly.
-  auto duals = elastic.clone.get_row_dual();
+  const auto duals = elastic.clone.get_row_dual();
   const auto sol_raw = elastic.clone.get_col_sol_raw();
   // Per-column raw objective coefficients on the elastic clone.
   // The slack columns ``info.sup_col`` / ``info.sdn_col`` were
@@ -2036,7 +2036,7 @@ auto build_plp_feasibility_cuts(ElasticSolveResult& elastic,
   constexpr double kTwoPowM36 = 0x1p-36;
   const double ray_eps = fact_eps + kTwoPowM36;
 
-  auto duals = elastic.clone.get_row_dual();
+  const auto duals = elastic.clone.get_row_dual();
   const auto sol_raw = elastic.clone.get_col_sol_raw();
   const auto& link_infos = elastic.link_infos;
 
@@ -2224,7 +2224,7 @@ auto build_farkas_recursive_cut(ElasticSolveResult& elastic,
   constexpr double kTwoPowM36 = 0x1p-36;
   const double dual_eps = fact_eps + kTwoPowM36;
 
-  auto duals = elastic.clone.get_row_dual();
+  const auto duals = elastic.clone.get_row_dual();
   const auto sol_raw = elastic.clone.get_col_sol_raw();
   const auto& link_infos = elastic.link_infos;
 
@@ -2569,7 +2569,7 @@ auto BendersCut::elastic_filter_solve(
   // level CPU/active-worker monitoring no longer sees the elastic solve
   // as a discrete task — that's an acceptable trade-off (the elastic
   // path is rare, ~1 in 100+ forward solves on convergent runs).
-  auto r = cloned.resolve(opts);
+  const auto r = cloned.resolve(opts);
   const bool solved = r.has_value() && cloned.is_optimal();
 
   if (solved) {

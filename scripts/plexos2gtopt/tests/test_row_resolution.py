@@ -498,7 +498,7 @@ def test_e2e_scenario_tagged_battery_rows(tmp_path: Path) -> None:
 
 
 def test_e2e_solve_plexos_mode(tmp_path: Path) -> None:
-    """Optional LP solve of the converted mini case (CLP, LP only)."""
+    """Optional LP solve of the converted mini case (HiGHS; never CLP)."""
     from gtopt_shared.testing.roundtrip import (  # pylint: disable=import-outside-toplevel
         gtopt_binary,
     )
@@ -508,7 +508,7 @@ def test_e2e_solve_plexos_mode(tmp_path: Path) -> None:
         pytest.skip("gtopt binary not available (set GTOPT_BIN)")
     _convert(tmp_path, "plexos")
     proc = subprocess.run(
-        [binary, "mini.json", "--solver", "clp", "-d", "res"],
+        [binary, "mini.json", "--solver", "highs", "-d", "res"],
         cwd=tmp_path / "plexos",
         capture_output=True,
         text=True,

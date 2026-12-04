@@ -462,7 +462,7 @@ auto parquet_write_table(const auto& fpath,
     status = parquet::arrow::WriteTable(
         *table, arrow::default_memory_pool(), output, 4 * 1024 * 1024, props);
   } else {
-    status = [&]() -> arrow::Status
+    status = [&] -> arrow::Status
     {
       ARROW_ASSIGN_OR_RAISE(
           auto writer,
@@ -517,9 +517,10 @@ auto csv_write_table_compressed(const auto& fpath,
     return arrow::Status::IOError(maybe_output.error());
   }
   const auto file_output = std::move(*maybe_output);
-  ARROW_ASSIGN_OR_RAISE(auto codec, arrow::util::Codec::Create(compression));
+  ARROW_ASSIGN_OR_RAISE(const auto codec,
+                        arrow::util::Codec::Create(compression));
   ARROW_ASSIGN_OR_RAISE(
-      auto compressed_output,
+      const auto compressed_output,
       arrow::io::CompressedOutputStream::Make(codec.get(), file_output));
 
   const auto write_options = arrow::csv::WriteOptions::Defaults();

@@ -137,7 +137,7 @@ SpliceTarget splice_target_of(const PlanningLP& planning_lp)
     });
   }
   const auto& sys = planning_lp.planning().system;
-  auto add = [&](std::string_view cls, const auto& arr)
+  const auto add = [&](std::string_view cls, const auto& arr)
   {
     for (const auto& e : arr) {
       t.elements.push_back(SpliceTarget::Element {
@@ -171,7 +171,7 @@ void fill_run_context(const PlanningLP& planning_lp,
 
   const auto& planning = planning_lp.planning();
   m.case_name = planning.system.name;
-  auto& rm = RunManifest::instance();
+  const auto& rm = RunManifest::instance();
   if (rm.enabled()) {
     m.case_hash = rm.model_input_hash();
     m.options_sha256 = rm.options_sha256();
@@ -661,7 +661,7 @@ std::expected<std::string, Error> prepare_boundary_cuts_file(
         "integrity_options.cut_verify '{}': expected off, warn or strict",
         integrity.cut_verify.value_or(""))));
   }
-  auto fail = [&](std::string msg) -> std::expected<std::string, Error>
+  const auto fail = [&](std::string msg) -> std::expected<std::string, Error>
   { return std::unexpected(input_error(std::move(msg))); };
 
   // ── 1. verification ─────────────────────────────────────────────────
@@ -841,7 +841,7 @@ std::expected<std::vector<StoredCut>, std::string> table_to_stored_cuts(
   }
   // element name → (class, uid), in the boundary loader's lookup priority
   const auto target = splice_target_of(planning_lp);
-  auto element_uid =
+  const auto element_uid =
       [&](const StateKey& k) -> std::optional<std::pair<std::string, int>>
   {
     for (const auto& e : target.elements) {
@@ -912,9 +912,8 @@ std::expected<std::vector<StoredCut>, std::string> table_to_stored_cuts(
       ++bad_iteration;
     }
     for (const auto& [si, scene_uid] : dests) {
-      const auto alpha_uid = static_cast<Uid>(
-          sddp_alpha_uid
-          + (multicut ? static_cast<Uid>(to_size(si)) : Uid {0}));
+      const auto alpha_uid =
+          sddp_alpha_uid + (multicut ? static_cast<Uid>(to_size(si)) : Uid {0});
       const auto alpha_col = find_phase_state_col(
           sim,
           first_scene_index(),
@@ -995,7 +994,7 @@ std::expected<std::string, Error> prepare_hot_start_cuts_file(
     const PlanningLP& planning_lp, const std::string& resolved_path)
 {
   const auto& integrity = planning_lp.planning().options.integrity_options;
-  auto fail = [&](std::string msg) -> std::expected<std::string, Error>
+  const auto fail = [&](std::string msg) -> std::expected<std::string, Error>
   { return std::unexpected(input_error(std::move(msg))); };
 
   const auto peek = peek_cut_file(resolved_path);

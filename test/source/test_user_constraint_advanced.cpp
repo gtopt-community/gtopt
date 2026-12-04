@@ -2419,7 +2419,7 @@ TEST_CASE("User constraint - unknown penalty_class string throws runtime_error")
   // time, not a silent fallback to `raw`.  The 2026-04 fail-fast audit
   // explicitly listed this pattern as the kind of silent behaviour
   // that must be eliminated.
-  const auto build = [&]()
+  const auto build = [&]
   {
     auto planning = parse_planning_json(soft_le_bad_class_json);
     PlanningLP planning_lp(std::move(planning));

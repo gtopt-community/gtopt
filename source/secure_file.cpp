@@ -183,8 +183,10 @@ namespace
 {
   return {
       .uid = static_cast<unsigned>(st.st_uid),
-      .group_or_world_writable = (st.st_mode & (S_IWGRP | S_IWOTH)) != 0,
-      .group_or_world_accessible = (st.st_mode & (S_IRWXG | S_IRWXO)) != 0,
+      .group_or_world_writable =
+          (st.st_mode & (mode_t {S_IWGRP} | mode_t {S_IWOTH})) != 0,
+      .group_or_world_accessible =
+          (st.st_mode & (mode_t {S_IRWXG} | mode_t {S_IRWXO})) != 0,
   };
 }
 

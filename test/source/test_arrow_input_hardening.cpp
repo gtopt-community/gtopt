@@ -53,7 +53,7 @@ namespace
 
 void write_table(const arrow::Table& table,
                  const std::filesystem::path& path,
-                 int64_t row_group_rows = int64_t {1} << 20)
+                 int64_t row_group_rows = int64_t {1'048'576})
 {
   std::filesystem::create_directories(path.parent_path());
   auto out = arrow::io::FileOutputStream::Open(path.string());
@@ -242,10 +242,10 @@ TEST_CASE("Compressed input respects max_decompressed_bytes")  // NOLINT
 
   // 4 MiB of CSV rows compress to a few KiB.
   std::string csv = "block,uid:1\n";
-  while (csv.size() < (std::size_t {4} << 20)) {
+  while (csv.size() < (std::size_t {4} << 20U)) {
     csv += "1,0.0\n";
   }
-  constexpr std::uint64_t cap = std::uint64_t {1} << 20;
+  constexpr std::uint64_t cap = std::uint64_t {1} << 20U;
 
   SUBCASE("csv.gz")
   {
@@ -255,20 +255,20 @@ TEST_CASE("Compressed input respects max_decompressed_bytes")  // NOLINT
     const auto capped = csv_read_table(dir / "t", {}, cap);
     REQUIRE_FALSE(capped.has_value());
     CHECK(capped.error().find("max_input_file_size") != std::string::npos);
-    CHECK(csv_read_table(dir / "t", {}, cap << 6).has_value());
+    CHECK(csv_read_table(dir / "t", {}, cap << 6U).has_value());
   }
 
   SUBCASE("csv.zst")
   {
     write_compressed_file(dir / "t.csv.zst", csv, arrow::Compression::ZSTD);
     CHECK_FALSE(csv_read_table(dir / "t", {}, cap).has_value());
-    CHECK(csv_read_table(dir / "t", {}, cap << 6).has_value());
+    CHECK(csv_read_table(dir / "t", {}, cap << 6U).has_value());
   }
 
   SUBCASE("parquet.zst")
   {
     // A valid parquet payload that is larger than the cap once expanded.
-    std::vector<double> values(std::size_t {1} << 19, 0.0);
+    std::vector<double> values(std::size_t {1} << 19U, 0.0);
     const auto table = arrow::Table::Make(
         arrow::schema({arrow::field("uid:1", arrow::float64())}),
         {make_array<arrow::DoubleBuilder, double>(values)});
@@ -281,7 +281,7 @@ TEST_CASE("Compressed input respects max_decompressed_bytes")  // NOLINT
                      ->disable_dictionary()
                      ->build();
     REQUIRE(parquet::arrow::WriteTable(
-                *table, arrow::default_memory_pool(), *out, 1 << 20, props)
+                *table, arrow::default_memory_pool(), *out, 1'048'576, props)
                 .ok());
     REQUIRE((*out)->Close().ok());
     std::ifstream in(plain, std::ios::binary);
@@ -296,7 +296,7 @@ TEST_CASE("Compressed input respects max_decompressed_bytes")  // NOLINT
     const auto capped = parquet_read_table(dir / "p", {}, cap);
     REQUIRE_FALSE(capped.has_value());
     CHECK(capped.error().find("max_input_file_size") != std::string::npos);
-    CHECK(parquet_read_table(dir / "p", {}, cap << 6).has_value());
+    CHECK(parquet_read_table(dir / "p", {}, cap << 6U).has_value());
   }
 
   std::filesystem::remove_all(dir);
@@ -335,7 +335,7 @@ void write_plain_double_column(const std::filesystem::path& path,
                    ->disable_statistics()
                    ->build();
   REQUIRE(parquet::arrow::WriteTable(
-              *table, arrow::default_memory_pool(), *out, 1 << 20, props)
+              *table, arrow::default_memory_pool(), *out, 1'048'576, props)
               .ok());
   REQUIRE((*out)->Close().ok());
 }
@@ -444,7 +444,7 @@ TEST_CASE("parquet_read_table refuses an over-deep nested schema")  // NOLINT
     auto out = arrow::io::FileOutputStream::Open(path.string());
     REQUIRE(out.ok());
     REQUIRE(parquet::arrow::WriteTable(
-                *table, arrow::default_memory_pool(), *out, 1 << 20)
+                *table, arrow::default_memory_pool(), *out, 1'048'576)
                 .ok());
     REQUIRE((*out)->Close().ok());
   };

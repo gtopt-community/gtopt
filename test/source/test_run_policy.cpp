@@ -822,7 +822,7 @@ TEST_CASE("run policy: gtopt_main verifies and enforces")  // NOLINT
     rp_write(policy_file, text);
     rp_write(base / "policy.json.minisig", gtopt::test::ms_sign(text, key));
   };
-  const auto run = [&]()
+  const auto run = [&]
   {
     // `--policy` (MainOptions::policy_file) and
     // `--set integrity_options.policy_file=` are the same option.
@@ -833,7 +833,7 @@ TEST_CASE("run policy: gtopt_main verifies and enforces")  // NOLINT
     opts.policy_file = policy_file.string();
     return gtopt_main(opts);
   };
-  const auto manifest = [&]() { return rp_read(out / RunManifest::file_name); };
+  const auto manifest = [&] { return rp_read(out / RunManifest::file_name); };
   // No subcase may hash the test executable itself (GBs under coverage):
   // the binary_sha256 rule goes through the test seam.
   const int exe_hashes_before = self_exe_sha256_computations();

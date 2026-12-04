@@ -7,7 +7,7 @@ using namespace gtopt;
 
 TEST_CASE("Demand daw json test")
 {
-  using Uid = gtopt::Uid;
+  using gtopt::Uid;
 
   const std::string_view json_data = R"({
     "uid":5,
@@ -48,7 +48,7 @@ TEST_CASE("Demand daw json test 2")
 
 TEST_CASE("Demand daw json test 3")
 {
-  using Name = gtopt::Name;
+  using gtopt::Name;
 
   const std::string_view json_data = R"({
     "uid":5,

@@ -94,9 +94,9 @@ struct Fixture
   int uid = 1;
   for (const auto& uc : ucs) {
     if (!out.empty()) {
-      out += ",";
+      out += ',';
     }
-    if (uc.starts_with("{")) {
+    if (uc.starts_with('{')) {
       out +=
           std::format(R"({{"uid":{},"name":"uc{}",{})", uid, uid, uc.substr(1));
     } else {

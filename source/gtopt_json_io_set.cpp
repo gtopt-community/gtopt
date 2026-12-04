@@ -359,6 +359,9 @@ solver_field_setters()
 
 /// Set a single field on a SolverOptions struct via the registry.
 /// @return true if the field was recognised and set.
+// clang-tidy 23 false positive: `so` is mutated through the setter
+// function pointer (`it->second(so, ...)`), which the analysis misses.
+// NOLINTNEXTLINE(misc-const-correctness)
 [[nodiscard]] bool try_set_solver_field(SolverOptions& so,
                                         std::string_view field,
                                         const std::string& value)

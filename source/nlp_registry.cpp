@@ -208,7 +208,7 @@ bool NlpRegistry::load(const std::filesystem::path& path)
   // Sealed: an unlisted file is refused before any check below opens or
   // parses it (the hash is verified at dlopen).
   if (sealed::active()) {
-    if (auto why = sealed::running_listing_problem(path); !why.empty()) {
+    if (const auto why = sealed::running_listing_problem(path); !why.empty()) {
       return refuse(sealed::load_refusal("NLP plugin", path, why));
     }
   }
@@ -302,7 +302,7 @@ bool NlpRegistry::load(const std::filesystem::path& path)
 
 void NlpRegistry::load_pending()
 {
-  auto pending = std::exchange(m_pending_, {});
+  const auto pending = std::exchange(m_pending_, {});
   for (const auto& p : pending) {
     std::ignore = load(p);
   }

@@ -225,7 +225,7 @@ void ensure_async_thread_pool()
 /// the already-async default logger.
 void ensure_default_logger_async()
 {
-  auto current = spdlog::default_logger();
+  const auto current = spdlog::default_logger();
   if (current && current->name() == kAsyncLoggerName) {
     return;  // already async
   }
@@ -246,7 +246,7 @@ void ensure_default_logger_async()
   // overrun window only opens during truly sustained bursts
   // (level transitions × 16 scenes × many LP-element log lines);
   // normal iteration logging fits comfortably.
-  auto async = std::make_shared<spdlog::async_logger>(
+  const auto async = std::make_shared<spdlog::async_logger>(
       std::string {kAsyncLoggerName},
       sinks.begin(),
       sinks.end(),
@@ -311,7 +311,7 @@ void setup_trace_log(const MainOptions& opts)
     // never carried source-location anyway, so this is a no-op for them.
     trace_sink->set_formatter(
         make_log_formatter("[%Y-%m-%d %H:%M:%S.%e] [%l] %v"));
-    auto logger = spdlog::default_logger();
+    const auto logger = spdlog::default_logger();
     logger->sinks().push_back(std::move(trace_sink));
     logger->set_level(spdlog::level::trace);
     spdlog::info("trace log file: {}", trace_path);
@@ -499,10 +499,10 @@ void apply_deterministic_mode(PlanningOptions& options)
   }
 
   // Apply --set key=value overrides (before specific CLI flags)
-  if (!opts.set_options.empty()) {
-    if (!apply_set_options(planning, opts.set_options)) {
-      return EXIT_FAILURE;
-    }
+  if (!opts.set_options.empty()
+      && !apply_set_options(planning, opts.set_options))
+  {
+    return EXIT_FAILURE;
   }
 
   // Specific CLI flags override --set
@@ -608,7 +608,7 @@ void install_async_default_logger()
 
 void switch_to_sync_default_logger()
 {
-  auto current = spdlog::default_logger();
+  const auto current = spdlog::default_logger();
   if (!current) {
     return;
   }
@@ -629,7 +629,7 @@ void switch_to_sync_default_logger()
     const auto& current_sinks = current->sinks();
     sinks.assign(current_sinks.begin(), current_sinks.end());
   }
-  auto sync = std::make_shared<spdlog::logger>(
+  const auto sync = std::make_shared<spdlog::logger>(
       "gtopt_sync", sinks.begin(), sinks.end());
   sync->set_level(previous_level);
   spdlog::set_default_logger(sync);
@@ -673,7 +673,7 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
     // the previous `ensure_default_logger_async()` call did (this is a
     // public API that may run standalone, e.g. from the webservice).
     ensure_async_thread_pool();
-    auto current = spdlog::default_logger();
+    const auto current = spdlog::default_logger();
     const auto level = current ? current->level() : spdlog::level::info;
 
     std::vector<spdlog::sink_ptr> sinks;
@@ -703,7 +703,7 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
       }
     }
 
-    auto async = std::make_shared<spdlog::async_logger>(
+    const auto async = std::make_shared<spdlog::async_logger>(
         std::string {kAsyncLoggerName},
         sinks.begin(),
         sinks.end(),
@@ -1024,7 +1024,7 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
       namespace fs = std::filesystem;
       const auto json_dir = fs::path(opts.planning_files.front()).parent_path();
       if (!json_dir.empty() && json_dir != ".") {
-        auto resolve_if_relative =
+        const auto resolve_if_relative =
             [&](std::optional<std::string>& json_dir_opt,
                 const std::optional<std::string>& cli_opt,
                 std::string_view set_key,

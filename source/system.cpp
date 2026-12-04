@@ -42,7 +42,7 @@ template<typename T>
   if (arr.empty()) {
     return 1;
   }
-  auto max_it = std::ranges::max_element(
+  const auto max_it = std::ranges::max_element(
       arr, {}, [](const auto& elem) { return elem.uid; });
   return max_it->uid + 1;
 }
@@ -118,7 +118,7 @@ namespace
           for (const auto& row : v) {
             std::vector<double> nrow;
             nrow.reserve(row.size());
-            for (auto x : row) {
+            for (const auto x : row) {
               nrow.push_back(-x);
             }
             negated.push_back(std::move(nrow));
@@ -252,7 +252,7 @@ void System::expand_batteries(bool uniform_commitment,
       // Find the referenced source generator and set its bus to the internal
       // bus, overwriting any previously set bus value.
       const auto src_id = *battery.source_generator;  // captured by value
-      auto it =
+      const auto it =
           std::ranges::find_if(generator_array,
                                [src_id](const Generator& g)
                                {
@@ -743,7 +743,7 @@ void System::fold_legacy_fuel_emission_factors()
     }
 
     // Name-or-uid match: an existing row may write `"emission": "co2"`.
-    auto fef_it = std::ranges::find_if(
+    const auto fef_it = std::ranges::find_if(
         f.emission_factors,
         [this, co2_uid](const FuelEmissionFactor& fef)
         {
@@ -888,7 +888,7 @@ void System::expand_fuel_emission_sources()
           continue;
         }
 
-        auto sname = as_label(
+        const auto sname = as_label(
             gen.name, emission_label(fef.emission), "via_fuel", zone.name);
         // Skip auto-generated duplicates — keeps the pass idempotent
         // under repeated invocation (e.g. merge → re-expand).
@@ -943,7 +943,7 @@ void System::fold_legacy_emission_rate()
   auto co2_it = std::ranges::find_if(
       emission_array, [](const Emission& e) { return e.name == "co2"; });
   if (co2_it == emission_array.end()) {
-    auto next = next_uid(emission_array);
+    const auto next = next_uid(emission_array);
     emission_array.push_back(Emission {
         .uid = next,
         .name = "co2",
@@ -969,7 +969,7 @@ void System::fold_legacy_emission_rate()
                                    });
       });
   if (zone_it == emission_zone_array.end()) {
-    auto next = next_uid(emission_zone_array);
+    const auto next = next_uid(emission_zone_array);
     emission_zone_array.push_back(EmissionZone {
         .uid = next,
         .name = "default_co2",

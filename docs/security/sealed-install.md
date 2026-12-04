@@ -260,7 +260,7 @@ no other solver, so the public asset carries HiGHS today.
 least **one LP solver** and the **built-in sparse LU**.
 
 - LP solver: HiGHS is the guaranteed one. Only when the build produced
-  no solver plugin at all, the script builds the pinned HiGHS (1.16.0,
+  no solver plugin at all, the script builds the pinned HiGHS (1.16.1,
   commit-verified, `tools/build_sealed_deps.sh --highs-only`, shared) and
   its plugin: the only extra build it ever does (`--no-fetch-highs`
   turns it off; then no solver = failure; `--highs-src` for an offline

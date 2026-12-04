@@ -84,7 +84,7 @@ template<typename LabelT>
   out.reserve(num_entries);
 
   std::size_t pos = 0;
-  const auto read_u16 = [&]() -> uint16_t
+  const auto read_u16 = [&] -> uint16_t
   {
     // unsigned int locals so the left-shift stays in unsigned space
     // (avoids hicpp-signed-bitwise on the implicit-promotion-to-int).
@@ -93,7 +93,7 @@ template<typename LabelT>
     pos += 2;
     return static_cast<uint16_t>(lo | (hi << 8U));
   };
-  const auto read_sv = [&]() -> std::string_view
+  const auto read_sv = [&] -> std::string_view
   {
     const auto n = read_u16();
     const auto bytes = data.subspan(pos, n);

@@ -914,7 +914,7 @@ std::optional<std::vector<PolicyCaseCredential>> policy_case_credentials()
   for (const auto& r : guard.reports()) {
     out.push_back(PolicyCaseCredential {
         .path = r.path.string(),
-        .signature = r.signature_state(),
+        .signature = std::string {r.signature_state()},
         .key_id = r.key_id,
         .signer_public_key = r.signer_public_key,
     });

@@ -71,6 +71,32 @@ SEALED_SUMMARY_COLUMN = "offered_mw"
 PUBLIC_DUAL_CLASSES = ("Bus", "Line")
 METADATA = ("solution.csv", "solver_status.json", "pricing.csv", "README.md")
 MODEL_SUFFIXES = (".lp", ".mps", ".ilp", ".iis", ".lp.gz", ".lp.zst")
+# Outputs that pin ONE optimal vertex of the market MIP: the rm_4b_* cases
+# have alternate optima of the same objective (tied offers, BESS timing,
+# the relaxed commitment of the evening blocks), and CPLEX and HiGHS (even
+# one HiGHS release on two machines) return different awards, payments,
+# bidder MW, commitment and dispatch.  Against the generic output/ golden
+# (not the running solver's own) they are checked for shape (header,
+# finite values) and, for the SUMMED ones, their total over the day (the
+# same at every optimum seen: CPLEX 22.1, HiGHS 1.16.0 / 1.16.1 on several
+# machines); a per-solver output_<solver>/ golden compares them in full.
+# Everything else (objective, status, clearing prices, priority duals,
+# requirements, audit, public summary) is compared in full always.
+VERTEX_OUTPUTS = (
+    "generation_sol",
+    "award_sol",
+    "payment_sol",
+    "payment_total_sol",
+    "bidder_mw_sol",
+    "status_sol",
+)
+VERTEX_SUMMED = (
+    "generation_sol",
+    "payment_sol",
+    "payment_total_sol",
+    "bidder_mw_sol",
+    "status_sol",
+)
 TOL = 1e-6
 
 
@@ -299,6 +325,25 @@ def _award_subset_ok(public: str, golden: str) -> bool:
     return all(abs(v) <= TOL for k, v in gold.items() if k[key] not in shown)
 
 
+def _same_shape(a: str, b: str, *, total: bool) -> bool:
+    """Same header and finite values (long-form outputs drop zero cells, so
+    the row sets of two optima differ); ``total``: the same sum of
+    ``value`` too.  The part of a vertex-specific output every optimum
+    shares."""
+    ha, ra = _read_csv(a)
+    hb, rb = _read_csv(b)
+    if ha != hb or "value" not in ha:
+        return ha == hb and len(ra) == len(rb)
+    val = ha.index("value")
+    va = [float(r[val]) for r in ra]
+    if not all(math.isfinite(v) for v in va):
+        return False
+    if not total:
+        return True
+    vb = sum(float(r[val]) for r in rb)
+    return math.isclose(sum(va), vb, rel_tol=1e-6, abs_tol=1e-4)
+
+
 def _solution_equal(a: str, b: str, *, confidential: bool = False) -> bool:
     """Status and objective of ``solution.csv`` (timings, versions vary).
     ``confidential``: ``a`` is a confidential-mode run, whose objective is
@@ -320,10 +365,14 @@ def _solution_equal(a: str, b: str, *, confidential: bool = False) -> bool:
     return True
 
 
-def _compare_public(out: Path, golden: Path, *, plaintext: bool = False) -> list[str]:
+def _compare_public(
+    out: Path, golden: Path, *, plaintext: bool = False, vertex_exact: bool = True
+) -> list[str]:
     """Public outputs of ``out`` against ``golden``.  ``plaintext``: ``out``
     is a run in the clear (every output compared, but the audit, whose
-    prices carry the sentinel)."""
+    prices carry the sentinel).  ``vertex_exact=False``: ``golden`` comes
+    from another solver or machine, so the ``VERTEX_OUTPUTS`` are compared
+    for shape and day totals only (``_same_shape``)."""
     fails = []
     for g in sorted(golden.rglob("*.csv")):
         rel = g.relative_to(golden)
@@ -340,6 +389,12 @@ def _compare_public(out: Path, golden: Path, *, plaintext: bool = False) -> list
         if g.name == "solution.csv":
             ok = _solution_equal(
                 o.read_text(), g.read_text(), confidential=not plaintext
+            )
+        elif not vertex_exact and any(v in g.name for v in VERTEX_OUTPUTS):
+            ok = _same_shape(
+                o.read_text(),
+                g.read_text(),
+                total=any(v in g.name for v in VERTEX_SUMMED),
             )
         elif "award_sol" in g.name and not plaintext:
             ok = _award_subset_ok(o.read_text(), g.read_text())
@@ -620,8 +675,9 @@ def _three_runs(
 # ── small e2e: rm_4b_* ────────────────────────────────────────────────────
 
 
-def _removed_offer(case_dir: Path, market: str) -> tuple[str, str, str] | None:
-    audit = _find_table(case_dir / "output" / "ReserveMarket" / f"{market}_offer_audit")
+def _removed_offer(out: Path, market: str) -> tuple[str, str, str] | None:
+    """An offer the market rules removed, from the offer audit of ``out``."""
+    audit = _find_table(out / "ReserveMarket" / f"{market}_offer_audit")
     if audit is None:
         return None
     for r in _table_rows(audit.read_bytes(), audit.name):
@@ -630,10 +686,30 @@ def _removed_offer(case_dir: Path, market: str) -> tuple[str, str, str] | None:
     return None
 
 
-def _golden_dirs(case_dir: Path) -> list[Path]:
+def _probe_removed_offer(
+    gtopt: str, case_json: Path, work: Path, market: str
+) -> tuple[str, str, str] | None:
+    """Solve the case as committed and read the removed offer from its own
+    audit: the sentinel does not depend on a committed golden."""
+    probe = work / "probe"
+    probe.mkdir()
+    out = probe / "out"
+    proc = _run(gtopt, [case_json], out, None, [])
+    if proc.returncode != 0:
+        raise RuntimeError(f"probe run failed: {proc.stderr[-2000:]}")
+    return _removed_offer(out, market)
+
+
+def _golden(case_dir: Path) -> tuple[Path | None, bool]:
+    """The golden directory, and whether it is the running solver's own
+    (``output_<solver>/``: every output compared) or the generic
+    ``output/`` (``VERTEX_OUTPUTS`` compared for shape and totals)."""
     solver = os.environ.get("GTOPT_SOLVER", "cplex")
-    dirs = [case_dir / f"output_{solver}", case_dir / "output"]
-    return [d for d in dirs if d.is_dir()]
+    own = case_dir / f"output_{solver}"
+    if own.is_dir():
+        return own, True
+    generic = case_dir / "output"
+    return (generic, False) if generic.is_dir() else (None, False)
 
 
 def run_case(gtopt: str, case_json: Path, work: Path) -> list[str]:
@@ -643,7 +719,7 @@ def run_case(gtopt: str, case_json: Path, work: Path) -> list[str]:
     work.mkdir(parents=True)
     planning = json.loads(case_json.read_text())
     markets = planning["system"]["reserve_market_array"]
-    sentinel = _removed_offer(case_json.parent, markets[0]["name"])
+    sentinel = _probe_removed_offer(gtopt, case_json, work, markets[0]["name"])
     for o in markets[0]["offer_array"]:
         if sentinel and (o["configuration"], o["service"], o["block"]) == sentinel:
             o["price"] = SENTINEL_PRICE
@@ -668,15 +744,16 @@ def run_case(gtopt: str, case_json: Path, work: Path) -> list[str]:
         fails.append("no removed offer to carry the price sentinel")
     out_book = dirs["book"] / "out"
     out_sealed = dirs["raw_sealed"] / "out"
-    goldens = _golden_dirs(case_json.parent)
-    fails += [
-        f"book vs golden: {f}"
-        for f in min(
-            (_compare_public(out_book, g, plaintext=True) for g in goldens),
-            key=len,
-            default=["no golden"],
-        )
-    ]
+    golden, vertex_exact = _golden(case_json.parent)
+    if golden is None:
+        fails.append("book vs golden: no golden (output_<solver>/ or output/)")
+    else:
+        fails += [
+            f"book vs golden {golden.name}/: {f}"
+            for f in _compare_public(
+                out_book, golden, plaintext=True, vertex_exact=vertex_exact
+            )
+        ]
 
     # The sealed audit decrypts (Python twin of the C++ writer) and holds
     # the sentinels.

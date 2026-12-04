@@ -193,7 +193,7 @@ TEST_CASE("Commitment JSON round-trip")
 TEST_CASE("Commitment starts_scope resolves both name AND int hours")  // NOLINT
 {
   // Helper for terser test construction.
-  auto make = []() -> Commitment
+  auto make = [] -> Commitment
   {
     return {
         .uid = Uid {1},

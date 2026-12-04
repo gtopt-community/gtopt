@@ -1,6 +1,6 @@
 name: clang-tidy
 
-# Static analysis with clang-tidy 22 over a configure-only, non-unity
+# Static analysis with clang-tidy 23 over a configure-only, non-unity
 # compile DB (tools/run_tidy.sh --configure: one entry per file, test
 # files included, no PCH).  Nothing is compiled.
 #
@@ -76,7 +76,7 @@ env:
   CTCACHE_DIR: ${{ github.workspace }}/.ctcache
   # Fail instead of silently running uncached if ctcache is missing.
   GTOPT_TIDY_REQUIRE_CACHE: '1'
-  TIDY_VERSION: '22'
+  TIDY_VERSION: '23'
 
 jobs:
   clang-tidy:
@@ -152,10 +152,10 @@ jobs:
         with:
           coinor: ${{ steps.mode.outputs.coinor }}
 
-      # Only this job moves to clang 22; the build/test jobs keep their
-      # own compiler.  clang-22 provides the compiler the DB is
-      # configured with (and its resource headers); clang-tidy-22 ships
-      # run-clang-tidy-22.
+      # Only this job moves to clang 23; the build/test jobs keep their
+      # own compiler (clang 22).  clang-23 provides the compiler the DB
+      # is configured with (and its resource headers); clang-tidy-23
+      # ships run-clang-tidy-23.
       - name: install clang + clang-tidy ${{ env.TIDY_VERSION }}
         uses: ./.github/actions/install-clang
         with:

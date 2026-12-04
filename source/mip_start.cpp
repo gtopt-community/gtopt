@@ -111,7 +111,7 @@ void apply_seed_and_domain_rules(const MipStartContext& ctx,
 [[nodiscard]] std::vector<double> rounded_start_with_rules(
     const MipStartContext& ctx, std::string_view generator_name)
 {
-  auto& li = ctx.li;
+  const auto& li = ctx.li;
   const auto sol = ctx.relax_sol.empty() ? li.get_col_sol_raw() : ctx.relax_sol;
   std::vector<double> start(sol.begin(), sol.end());
   if (sol.empty()) {
@@ -602,8 +602,8 @@ std::expected<SeedCommitmentMap, Error> load_seed_commitment(
   }
   record_input_file(manifest_role::mip_start, path, "seed_csv");
 
-  auto read_options = arrow::csv::ReadOptions::Defaults();
-  auto parse_options = arrow::csv::ParseOptions::Defaults();
+  const auto read_options = arrow::csv::ReadOptions::Defaults();
+  const auto parse_options = arrow::csv::ParseOptions::Defaults();
   auto convert_options = arrow::csv::ConvertOptions::Defaults();
   convert_options.column_types["generator_uid"] = arrow::int32();
   convert_options.column_types["block_uid"] = arrow::int32();

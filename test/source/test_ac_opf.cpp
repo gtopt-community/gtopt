@@ -976,12 +976,15 @@ TEST_CASE("AC-OPF backend factories never throw out of a route")  // NOLINT
   // NlpRegistry::create used to be called bare by the NLP route: a throw
   // escaped acopf::solve().  The shared helpers turn it into an error.
   const auto thrown = acopf::detail::guarded_create(
-      []() -> std::unique_ptr<int> { throw std::runtime_error("boom"); });
+      [] -> std::unique_ptr<int> { throw std::runtime_error("boom"); });
   REQUIRE_FALSE(thrown.has_value());
   CHECK(thrown.error() == "boom");
   const auto odd = acopf::detail::guarded_create(
-      []() -> std::unique_ptr<int>
-      { throw 7; });  // NOLINT(hicpp-exception-baseclass)
+      [] -> std::unique_ptr<int>
+      {
+        // NOLINTNEXTLINE(bugprone-std-exception-baseclass,hicpp-exception-baseclass)
+        throw 7;
+      });
   REQUIRE_FALSE(odd.has_value());
   CHECK(odd.error().contains("non-standard"));
   const auto null =

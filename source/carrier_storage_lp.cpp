@@ -24,6 +24,12 @@
 namespace gtopt
 {
 
+// clang-tidy 23 false positive: every use of the reference template
+// parameter `Defaults` (const StorageStateDefaults&) is reported as
+// "redundant parentheses around expression", and its fix-it deletes the
+// name.  There are no parentheses in the source.
+// NOLINTBEGIN(readability-redundant-parentheses)
+
 template<typename Storage,
          typename NodeLP,
          auto NodeRef,
@@ -212,5 +218,7 @@ template class CarrierStorageLP<AmmoniaStorage,
                                 AmmoniaNodeLP,
                                 &AmmoniaStorage::ammonia_node,
                                 storage_state_defaults::ammonia_storage>;
+
+// NOLINTEND(readability-redundant-parentheses)
 
 }  // namespace gtopt

@@ -867,7 +867,7 @@ void add_tangents(LinearProblem& lp,
     if (fn_col) {
       trow[*fn_col] = coef;
     }
-    [[maybe_unused]] auto idx = lp.add_row(std::move(trow));
+    [[maybe_unused]] const auto idx = lp.add_row(std::move(trow));
   }
 }
 
@@ -1502,7 +1502,7 @@ BlockResult add_piecewise_shared(const LossConfig& config,
       ovrow.reserve(2);
       ovrow[loss_col] = +config.loss_row_scale;
       ovrow[ov_col] = -config.loss_row_scale;
-      [[maybe_unused]] auto idx = lp.add_row(std::move(ovrow));
+      [[maybe_unused]] const auto idx = lp.add_row(std::move(ovrow));
     }
     // Capacity rows (expandable lines): the tangent path returns before
     // the segment path's rows below, so emit them here too — otherwise
@@ -1600,8 +1600,8 @@ BlockResult add_piecewise_shared(const LossConfig& config,
           ? std::max(block_tmax_ab, block_tmax_ba)
           : LinearProblem::DblMax);
 
-  [[maybe_unused]] auto linkrow_idx = lp.add_row(std::move(linkrow));
-  [[maybe_unused]] auto lossrow_idx = lp.add_row(std::move(lossrow));
+  [[maybe_unused]] const auto linkrow_idx = lp.add_row(std::move(linkrow));
+  [[maybe_unused]] const auto lossrow_idx = lp.add_row(std::move(lossrow));
 
   // Capacity constraints (only for expansion lines).
   if (capacity_col) {
@@ -1841,8 +1841,8 @@ DirResult add_direction(const LossConfig& config,
     }
   }
 
-  [[maybe_unused]] auto linkrow_idx = lp.add_row(std::move(linkrow));
-  [[maybe_unused]] auto lossrow_idx = lp.add_row(std::move(lossrow));
+  [[maybe_unused]] const auto linkrow_idx = lp.add_row(std::move(linkrow));
+  [[maybe_unused]] const auto lossrow_idx = lp.add_row(std::move(lossrow));
 
   std::optional<RowIndex> cap_row;
   if (capacity_col) {
@@ -1973,7 +1973,7 @@ void add_tsf_secant_rows(LinearProblem& lp,
 
   const double scale = config.loss_row_scale;
   int k = 0;
-  auto emit = [&](double slope, double intercept, auto&& stamp_x)
+  const auto emit = [&](double slope, double intercept, auto&& stamp_x)
   {
     ++k;
     const int ctx_k = (k <= nseg) ? k : k + 1;
@@ -1989,7 +1989,7 @@ void add_tsf_secant_rows(LinearProblem& lp,
     row.reserve(abs_cols.size() + 1);
     row[loss_col] = +scale;
     stamp_x(row, -slope * scale);
-    [[maybe_unused]] auto idx = lp.add_row(std::move(row));
+    [[maybe_unused]] const auto idx = lp.add_row(std::move(row));
   };
 
   for (const auto& [lo, hi] : pieces) {
@@ -2521,7 +2521,7 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
       for (const auto& lc : lambda_cols) {
         crow[lc] = +1.0;
       }
-      [[maybe_unused]] auto idx = lp.add_row(std::move(crow));
+      [[maybe_unused]] const auto idx = lp.add_row(std::move(crow));
     }
 
     // Flow row: Σ b_l · λ_l − f = 0   ⇔   Σ b_l · λ_l = f
@@ -2543,7 +2543,7 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
         }
       }
       frow[flow_col] = -1.0;
-      [[maybe_unused]] auto idx = lp.add_row(std::move(frow));
+      [[maybe_unused]] const auto idx = lp.add_row(std::move(frow));
     }
 
     // Chord row: Σ c·b_l² · λ_l − ℓ ≥ 0   (ℓ ≤ Σ c·b_l² · λ_l).
@@ -2571,7 +2571,7 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
         }
       }
       ubrow[loss_col] = -config.loss_row_scale;
-      [[maybe_unused]] auto idx = lp.add_row(std::move(ubrow));
+      [[maybe_unused]] const auto idx = lp.add_row(std::move(ubrow));
     }
 
     if (config.sos2_binary) {
@@ -2614,7 +2614,7 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
         for (const auto& zc : seg_cols) {
           srow[zc] = +1.0;
         }
-        [[maybe_unused]] auto idx = lp.add_row(std::move(srow));
+        [[maybe_unused]] const auto idx = lp.add_row(std::move(srow));
       }
       for (int l = 0; l < lambda_count; ++l) {
         auto arow =
@@ -2633,7 +2633,7 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
         if (l < seg_count) {
           arow[seg_cols[static_cast<std::size_t>(l)]] = -1.0;
         }
-        [[maybe_unused]] auto idx = lp.add_row(std::move(arow));
+        [[maybe_unused]] const auto idx = lp.add_row(std::move(arow));
       }
     } else {
       // SOS2 on the full lambda ladder.  Backends without SOS2 (HiGHS,
@@ -2692,7 +2692,7 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
     // ``…flow_abs_<scen>_<stage>_<block>`` unchanged; L > 1 appends
     // the 1-based segment index so cols distinguish as
     // ``…flow_abs_l1`` / ``…flow_abs_l2`` / ….
-    auto v_ctx_for = [&](int l) -> LpContext
+    const auto v_ctx_for = [&](int l) -> LpContext
     {
       if (L == 1) {
         return block_ctx;
@@ -2715,7 +2715,7 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
               .greater_equal(0.0);
       ubrow[flow_col] = s_dir * k_loss * seg_width * config.loss_row_scale;
       ubrow[loss_col] = -config.loss_row_scale;
-      [[maybe_unused]] auto idx = lp.add_row(std::move(ubrow));
+      [[maybe_unused]] const auto idx = lp.add_row(std::move(ubrow));
     } else {
       std::vector<ColIndex> v_cols;
       v_cols.reserve(static_cast<std::size_t>(L));
@@ -2780,7 +2780,7 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
       // Helper: emit one abs row ``Σ v_l + flow_sign · f ≥ 0``.
       //   flow_sign = -1  ⇒  Σ v_l ≥ +f  (seg tag 1)
       //   flow_sign = +1  ⇒  Σ v_l ≥ −f  (seg tag 2)
-      auto emit_abs_row = [&](int seg_tag, double flow_sign)
+      const auto emit_abs_row = [&](int seg_tag, double flow_sign)
       {
         auto row =
             SparseRow {
@@ -2796,7 +2796,7 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
           row[vc] = +1.0;
         }
         row[flow_col] = flow_sign;
-        [[maybe_unused]] auto idx = lp.add_row(std::move(row));
+        [[maybe_unused]] const auto idx = lp.add_row(std::move(row));
       };
       if (one_sided) {
         // One-way: ``Σ v_l = s·f`` (exact |f|; no inflation of v past |f|).
@@ -2814,7 +2814,7 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
           row[vc] = +1.0;
         }
         row[flow_col] = -s_dir;
-        [[maybe_unused]] auto idx = lp.add_row(std::move(row));
+        [[maybe_unused]] const auto idx = lp.add_row(std::move(row));
       } else {
         emit_abs_row(1, -1.0);  // Σ v_l ≥ +f
         emit_abs_row(2, +1.0);  // Σ v_l ≥ −f
@@ -2854,7 +2854,7 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
           lo = hi;
         }
         ubrow[loss_col] = -config.loss_row_scale;
-        [[maybe_unused]] auto idx = lp.add_row(std::move(ubrow));
+        [[maybe_unused]] const auto idx = lp.add_row(std::move(ubrow));
       }
     }  // !(one_sided && L == 1 && n_over == 0)
   }
@@ -2954,7 +2954,7 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
     trow.reserve(2);
     trow[loss_col] = +config.loss_row_scale;
     trow[flow_col] = -scaled_slope;
-    [[maybe_unused]] auto idx = lp.add_row(std::move(trow));
+    [[maybe_unused]] const auto idx = lp.add_row(std::move(trow));
   }
 
   // ── Capacity row (expandable lines only) ────────────────────────────

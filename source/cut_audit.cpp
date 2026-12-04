@@ -279,7 +279,7 @@ std::expected<CutTable, std::string> parse_cut_csv(std::string_view text)
     const auto cell = [&](int idx)
     { return trim(cells[static_cast<std::size_t>(idx)]); };
     CutRow row;
-    auto get_int =
+    const auto get_int =
         [&](int idx) -> std::expected<std::optional<int>, std::string>
     {
       if (idx < 0) {
@@ -1100,7 +1100,7 @@ load_trusted_cut_keys(const std::filesystem::path& trust_dir)
   return keys;
 }
 
-std::string CutVerifyReport::signature_state() const
+std::string_view CutVerifyReport::signature_state() const
 {
   if (!has_manifest) {
     return "no-manifest";
@@ -1127,7 +1127,7 @@ std::string CutVerifyReport::to_json() const
       "\"payload_ok\": {}, \"signature\": {}, \"key_id\": {}, \"origin\": {}, "
       "\"status\": {}, \"problems\": [{}], \"notes\": [{}]}}",
       q(path.string()),
-      q(std::string {cut_file_format_name(format)}),
+      q(cut_file_format_name(format)),
       q(manifest_sha256),
       q(payload_sha256),
       payload_ok ? "true" : "false",
@@ -1188,7 +1188,7 @@ CutVerifyReport verify_cut_file(const std::filesystem::path& path,
         r.payload_sha256));
   }
   // every unit of the manifest must be a strict catalog expression
-  auto check_unit = [&](std::string_view what, std::string_view u)
+  const auto check_unit = [&](std::string_view what, std::string_view u)
   {
     if (u.empty()) {
       return;
@@ -1772,7 +1772,7 @@ std::expected<SplicePlan, std::string> plan_splice(const CutTable& table,
     if (manifest != nullptr && manifest->probability_folded
         && !manifest->scenes.empty() && !target.scenes.empty())
     {
-      auto norm = [](const std::vector<CutSceneInfo>& v)
+      const auto norm = [](const std::vector<CutSceneInfo>& v)
       {
         double tot = 0.0;
         for (const auto& s : v) {
@@ -1833,7 +1833,7 @@ std::expected<SplicePlan, std::string> plan_splice(const CutTable& table,
   }
   for (const auto& h : table.states) {
     std::string cur = h;
-    if (auto it = manual.find(h); it != manual.end()) {
+    if (const auto it = manual.find(h); it != manual.end()) {
       if (it->second.empty()) {
         plan.drops.push_back(h);
         plan.log.push_back(
@@ -1841,14 +1841,14 @@ std::expected<SplicePlan, std::string> plan_splice(const CutTable& table,
         continue;
       }
       cur = it->second;
-    } else if (auto it2 = manual.find(parse_state_header(h).name);
+    } else if (const auto it2 = manual.find(parse_state_header(h).name);
                it2 != manual.end())
     {
       if (it2->second.empty()) {
         plan.drops.push_back(h);
         continue;
       }
-      auto k = parse_state_header(h);
+      const auto k = parse_state_header(h);
       auto nk = parse_state_header(it2->second);
       if (nk.cls.empty()) {
         nk.cls = k.cls;
@@ -2036,7 +2036,7 @@ std::expected<CutTable, std::string> apply_splice(const CutTable& table,
     } else {
       double sf = 1.0;
       if (r.scene) {
-        if (auto it = plan.scene_factor.find(*r.scene);
+        if (const auto it = plan.scene_factor.find(*r.scene);
             it != plan.scene_factor.end())
         {
           sf = it->second;

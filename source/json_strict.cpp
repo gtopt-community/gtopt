@@ -331,7 +331,7 @@ constexpr std::size_t k_max_plain_number_length = 300;
   if (is_digit(c)) {
     return static_cast<unsigned>(c - '0');
   }
-  return static_cast<unsigned>((c | 0x20) - 'a' + 10);
+  return (static_cast<unsigned char>(c) | 0x20U) - unsigned {'a'} + 10U;
 }
 
 /// One pass over the document against a `Shape` tree.

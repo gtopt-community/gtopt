@@ -383,16 +383,15 @@ bool FuelLP::add_to_lp(const SystemContext& sc,
         const auto coefs_it = gen_coefs.find(buid);
         const bool has_gens =
             coefs_it != gen_coefs.end() && !coefs_it->second.empty();
-        if (!has_gens) {
-          // No active gens on this block — floor is unreachable
-          // without slack; skip when soft (the per-block slack alone
-          // would satisfy a `0 + slack ≥ floor` row at full price),
-          // emit the hard row so the LP errors loudly when the user
-          // mis-configured an unreachable floor.
-          if (floor_slack_cost_per_unit > 0.0) {
-            continue;
-          }
+        // No active gens on this block — floor is unreachable
+        // without slack; skip when soft (the per-block slack alone
+        // would satisfy a `0 + slack ≥ floor` row at full price),
+        // emit the hard row so the LP errors loudly when the user
+        // mis-configured an unreachable floor.
+        if (!has_gens && floor_slack_cost_per_unit > 0.0) {
+          continue;
         }
+
         const auto block_ctx = make_block_context(scen_uid, stage_uid, buid);
         SparseRow brow {
             // Fuel-offtake floor dual = $/fuel-unit (Energy time-basis).

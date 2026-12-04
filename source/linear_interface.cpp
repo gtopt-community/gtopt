@@ -921,7 +921,7 @@ void LinearInterface::open_log_handler(const int log_level)
   }
 
   if (!m_log_file_ptr_) {
-    auto file = std::format("{}.log", m_log_file_);
+    const auto file = std::format("{}.log", m_log_file_);
     sandbox_require_write(file, "solver log file");
     m_log_file_ptr_ = log_file_ptr_t(std::fopen(file.c_str(), "ae"));
 
@@ -1381,7 +1381,7 @@ void LinearInterface::load_flat(const FlatLinearProblem& flat_lp)
     SPDLOG_CRITICAL(msg);
     throw std::runtime_error(msg);
   }
-  for (auto i : flat_lp.colint) {
+  for (const auto i : flat_lp.colint) {
     m_backend_->set_integer(i);
   }
 
@@ -1429,9 +1429,9 @@ void LinearInterface::load_flat(const FlatLinearProblem& flat_lp)
 
   // Build name maps — clear first so reconstruction doesn't accumulate
   // duplicates from a previous load_flat() call.
-  auto build_name_map = []<typename IndexType>(const auto& names_vec,
-                                               auto& name_map,
-                                               auto& index_to_name)
+  const auto build_name_map = []<typename IndexType>(const auto& names_vec,
+                                                     auto& name_map,
+                                                     auto& index_to_name)
   {
     name_map.clear();
     index_to_name.assign(names_vec.begin(), names_vec.end());
@@ -1738,7 +1738,7 @@ ColIndex LinearInterface::add_col_disposable(const SparseCol& col)
   // cols (empty class/variable + unknown_uid + monostate context) are
   // skipped, matching the production path.
   if (!is_empty_col_label(meta)) {
-    if (auto pit = m_post_flatten_col_meta_index_.find(meta);
+    if (const auto pit = m_post_flatten_col_meta_index_.find(meta);
         pit != m_post_flatten_col_meta_index_.end())
     {
       throw std::runtime_error(std::format(
@@ -1799,7 +1799,7 @@ RowIndex LinearInterface::add_row_disposable(const SparseRow& row,
   };
 
   if (!is_empty_row_label(meta)) {
-    if (auto pit = m_post_flatten_row_meta_index_.find(meta);
+    if (const auto pit = m_post_flatten_row_meta_index_.find(meta);
         pit != m_post_flatten_row_meta_index_.end())
     {
       throw std::runtime_error(std::format(
@@ -2322,9 +2322,9 @@ RowIndex LinearInterface::emit_row_to_backend(const SparseRow& row,
     }
 
     const double lb =
-        (is_finite_bound(row.lowb, infy)) ? row.lowb * inv_rs : row.lowb;
+        is_finite_bound(row.lowb, infy) ? row.lowb * inv_rs : row.lowb;
     const double ub =
-        (is_finite_bound(row.uppb, infy)) ? row.uppb * inv_rs : row.uppb;
+        is_finite_bound(row.uppb, infy) ? row.uppb * inv_rs : row.uppb;
 
     return add_row(name, columns.size(), columns, elements, lb, ub);
   }
@@ -2453,7 +2453,7 @@ void LinearInterface::add_rows(const std::span<const SparseRow> rows,
       const double inv_rs_so = 1.0 / composite_scale;
       double norm = 0.0;
       if (row.pivot_col != unknown_index) {
-        if (auto it = c.cmap.find(row.pivot_col); it != c.cmap.end()) {
+        if (const auto it = c.cmap.find(row.pivot_col); it != c.cmap.end()) {
           norm = std::abs(it->second * inv_rs_so);
         }
       }

@@ -643,7 +643,7 @@ TEST_CASE(  // NOLINT
   // The throw is raised inside VolumeRightLP::add_to_lp, which runs
   // from the PlanningLP constructor.  Wrap the construction in a
   // lambda so CHECK_THROWS_AS can capture the exception.
-  const auto construct = []()
+  const auto construct = []
   {
     auto planning = make_reset_test_planning(
         MonthType::april,  // reset_month on the VR

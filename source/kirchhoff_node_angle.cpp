@@ -159,14 +159,14 @@ BIndexHolder<RowIndex> add_line_kvl_rows(
       for (const auto& col : fp_seg_it->second) {
         trow[col] = +x_tau;
       }
-    } else if (auto fit = fpcols.find(buid); fit != fpcols.end()) {
+    } else if (const auto fit = fpcols.find(buid); fit != fpcols.end()) {
       trow[fit->second] = +x_tau;
     }
     if (fn_seg_n != 0) {
       for (const auto& col : fn_seg_it->second) {
         trow[col] = -x_tau;
       }
-    } else if (auto fit = fncols.find(buid); fit != fncols.end()) {
+    } else if (const auto fit = fncols.find(buid); fit != fncols.end()) {
       trow[fit->second] = -x_tau;
     }
     // ``tangent_signed_flow`` mode: single signed flow column carries
@@ -174,7 +174,7 @@ BIndexHolder<RowIndex> add_line_kvl_rows(
     // pair).  Mutually exclusive with the fp/fn aggregator + seg paths
     // above — at most one of {fp, fn, segs, signed} is populated on
     // any given block per line.
-    if (auto fit = fscols.find(buid); fit != fscols.end()) {
+    if (const auto fit = fscols.find(buid); fit != fscols.end()) {
       trow[fit->second] = +x_tau;
     }
 

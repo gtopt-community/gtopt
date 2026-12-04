@@ -22,22 +22,22 @@
 # the prefix instead:
 #
 #   cmake ... -DUSE_SANITIZER=Thread \
-#     -Dhighs_DIR=$HOME/opt/highs-1.16.0-tsan/lib/cmake/highs \
-#     -DCMAKE_PREFIX_PATH=$HOME/opt/highs-1.16.0-tsan
+#     -Dhighs_DIR=$HOME/opt/highs-1.16.1-tsan/lib/cmake/highs \
+#     -DCMAKE_PREFIX_PATH=$HOME/opt/highs-1.16.1-tsan
 #
 # The nightly run's TSan stage does that automatically when the
 # prefix exists (override: GTOPT_TSAN_HIGHS_PREFIX; empty = stock HiGHS).
 # Never use this prefix for a non-TSan build.  No HiPO: the plugin falls
 # back to IPX when the library has none.
 #
-# Usage: tools/build_tsan_highs.sh [--version 1.16.0] [--prefix DIR]
+# Usage: tools/build_tsan_highs.sh [--version 1.16.1] [--prefix DIR]
 #                                  [--src DIR] [--cc clang-22]
 #                                  [--cxx clang++-22] [-j N]
 # Defaults: prefix = $HOME/opt/highs-<version>-tsan;
 #           src    = ${TMPDIR:-/tmp}/highs-tsan-src-<version>.
 set -euo pipefail
 
-VERSION=1.16.0
+VERSION=1.16.1
 PREFIX=""
 SRC=""
 CC_BIN=clang-22

@@ -821,7 +821,7 @@ bool LineCommitmentLP::add_to_lp(SystemContext& sc,
           has_min_starts ? static_cast<double>(*lc.min_starts) : 0.0;
 
       BIndexHolder<RowIndex> ms_rows;
-      auto fresh_row = [&]() -> SparseRow
+      auto fresh_row = [&] -> SparseRow
       {
         SparseRow r;
         r.pin_scale = true;  // pure commitment logic (Σ v vs a count)
@@ -835,7 +835,7 @@ bool LineCommitmentLP::add_to_lp(SystemContext& sc,
       double acc_hours = 0.0;
       BlockUid window_end_block {};
 
-      auto flush_window = [&]()
+      const auto flush_window = [&]
       {
         if (!row_open) {
           return;

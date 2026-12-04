@@ -1,0 +1,2 @@
+scene,phase,status,status_name,obj_value,kappa,max_kappa,gap,gap_change,solve_ticks,solve_time_s,solve_calls,infeasible_count,scale_objective,gtopt_version,gtopt_revision
+0,0,0,optimal,16384030.693509718,152.13625631444998,152.13625631444998,0,1,0.0908660888671875,0.092776,1,0,1000,1.3.0-dev,unknown

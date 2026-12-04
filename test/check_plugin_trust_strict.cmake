@@ -44,6 +44,19 @@ if(NOT EXISTS "${PLUGIN}.build-id")
   message(FATAL_ERROR "check_plugin_trust_strict: ${PLUGIN}.build-id missing")
 endif()
 file(READ "${PLUGIN}.build-id" _manifest)
+# The solver library the plugin needs, when it sits next to the plugin:
+# CI ships the pinned libhighs.so.1 in build/plugins (the plugin's RUNPATH
+# starts with $ORIGIN, and the test shards have no HiGHS prefix), so the
+# copied plugin only loads with a copy of it beside it.
+get_filename_component(_plugin_src_dir "${PLUGIN}" DIRECTORY)
+file(GLOB _sibling_libs "${_plugin_src_dir}/lib*.so*")
+list(FILTER _sibling_libs EXCLUDE REGEX "/libgtopt_[^/]*$")
+foreach(_lib IN LISTS _sibling_libs)
+  get_filename_component(_lib_name "${_lib}" NAME)
+  file(COPY_FILE "${_lib}" "${_pdir}/${_lib_name}")
+  file(CHMOD "${_pdir}/${_lib_name}" PERMISSIONS OWNER_READ OWNER_WRITE
+             OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+endforeach()
 file(SHA256 "${_plugin}" _sha)
 foreach(_d "${WORK}/lib" "${WORK}/lib/gtopt" "${_pdir}")
   file(CHMOD "${_d}" DIRECTORY_PERMISSIONS ${_dir_perms})

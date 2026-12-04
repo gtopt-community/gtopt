@@ -263,7 +263,7 @@ void SolverRegistry::discover_plugins(const std::filesystem::path& dir)
   }
 }
 
-std::string insecure_plugin_location(const std::filesystem::path& path)
+std::string_view insecure_plugin_location(const std::filesystem::path& path)
 {
   std::error_code ec;
   const auto st = std::filesystem::status(path, ec);
@@ -578,8 +578,8 @@ const std::expected<std::vector<PluginAllowEntry>, std::string>*
 plugin_allowlist()
 {
   static const auto list =
-      []() -> std::optional<
-               std::expected<std::vector<PluginAllowEntry>, std::string>>
+      [] -> std::optional<
+             std::expected<std::vector<PluginAllowEntry>, std::string>>
   {
     const auto* f = std::getenv(std::string {k_plugin_allowlist_env}.c_str());
     if (f == nullptr || *f == '\0') {
@@ -1294,7 +1294,7 @@ void SolverRegistry::reset_default_logger_after_fork() noexcept
     spdlog::drop_all();
     // Fd2Sink, NOT stderr_color_sink_mt: the latter locks spdlog's static
     // console mutex, which a parent thread may have held at fork() time.
-    auto sink = std::make_shared<Fd2Sink>();
+    const auto sink = std::make_shared<Fd2Sink>();
     auto child_logger =
         std::make_shared<spdlog::logger>("gtopt_child_validator", sink);
     child_logger->set_level(spdlog::level::warn);
@@ -1612,7 +1612,7 @@ bool SolverRegistry::ensure_solver_loaded_impl(std::string_view solver_name,
       ++it;
       continue;
     }
-    auto path = std::move(*it);
+    const auto path = std::move(*it);
     it = m_pending_paths_.erase(it);
     load_plugin(path);
     // Validate only the newly loaded plugin.

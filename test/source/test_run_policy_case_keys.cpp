@@ -327,7 +327,7 @@ TEST_CASE(  // NOLINT
   const auto policy = rk_parse(rk_policy(
       std::format(R"(, "case_signing_keys": ["{}"])", rk_key_line(pinned))));
   auto& guard = case_cred::CaseCredentialGuard::instance();
-  const auto facts = [&]()
+  const auto facts = [&]
   {
     PolicyRunState s;
     s.input_verify = "strict";

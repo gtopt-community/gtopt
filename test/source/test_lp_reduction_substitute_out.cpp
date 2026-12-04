@@ -132,7 +132,7 @@ std::vector<double> generation_of(const SystemLP& sys,
 /// 1000 $/MWh.  The tank starts empty, so the delivery caps the gas
 /// burn at 100 MW in both blocks: gas = 100 + 200 MWh,
 /// backup = 20 + 40 MWh, obj = 300 + 60000 + 600 = 60900.
-std::string lng_system()
+std::string_view lng_system()
 {
   return R"({
     "name": "lng_fold",
@@ -219,8 +219,8 @@ TEST_CASE(
 {
   const auto solve = [](bool reduce)
   {
-    PlanningLP planning_lp(parse_planning_json(
-        planning_json(two_blocks_one_stage, lng_system(), reduce)));
+    PlanningLP planning_lp(parse_planning_json(planning_json(
+        two_blocks_one_stage, std::string {lng_system()}, reduce)));
     REQUIRE(planning_lp.resolve().has_value());
     auto& sys = planning_lp.systems().front().front();
     auto& li = sys.linear_interface();
@@ -264,7 +264,7 @@ TEST_CASE(
 {
   // fuel ≤ 0.5 · delivery caps the gas burn at 50 MW in both blocks;
   // folded, `delivery` resolves to the constant rate (no column).
-  auto sys_json = lng_system();
+  auto sys_json = std::string {lng_system()};
   const auto pos = sys_json.rfind('}');
   sys_json.insert(pos,
                   R"(, "user_constraint_array": [{"uid": 1, "name": "half",

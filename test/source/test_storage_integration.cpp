@@ -666,8 +666,8 @@ TEST_CASE(  // NOLINT
         lmax += std::format("{}{}", k == 0 ? "" : ", ", d == 0 ? 0 : 20);
         pmax += std::format("{}{}", k == 0 ? "" : ", ", d == 0 ? 100 : 0);
       }
-      lmax += "]";
-      pmax += "]";
+      lmax += ']';
+      pmax += ']';
     }
     const auto n = g.t.size();
     return std::format(

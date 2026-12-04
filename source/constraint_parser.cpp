@@ -972,7 +972,7 @@ ConstraintExpr ConstraintParser::Parser::parse_constraint()
   {
     // This is a range constraint
     advance();
-    auto rhs2_terms = parse_add_expr();
+    const auto rhs2_terms = parse_add_expr();
 
     // For range: lower <= expr <= upper
     // lhs_terms should be a constant (the lower bound)
@@ -981,7 +981,7 @@ ConstraintExpr ConstraintParser::Parser::parse_constraint()
     double lower_val = 0.0;
     double upper_val = 0.0;
 
-    auto is_non_const = [](const ConstraintTerm& t)
+    const auto is_non_const = [](const ConstraintTerm& t)
     {
       return t.element.has_value() || t.sum_ref.has_value()
           || t.param_name.has_value() || t.abs_expr || t.minmax_expr
@@ -1036,7 +1036,7 @@ ConstraintExpr ConstraintParser::Parser::parse_constraint()
 
     // Helper: true if a term references a variable, named parameter,
     // or nonlinear wrapper (abs/min/max/if).
-    auto is_non_constant = [](const ConstraintTerm& t)
+    const auto is_non_constant = [](const ConstraintTerm& t)
     {
       return t.element.has_value() || t.sum_ref.has_value()
           || t.param_name.has_value() || t.abs_expr || t.minmax_expr

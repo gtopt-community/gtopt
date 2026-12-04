@@ -106,7 +106,7 @@ bool run_external(const std::string& bin,
 [[nodiscard]] std::string absolute_arg(const std::string& path)
 {
   std::error_code ec;
-  auto abs = std::filesystem::absolute(path, ec);
+  const auto abs = std::filesystem::absolute(path, ec);
   return ec ? path : abs.string();
 }
 
@@ -274,11 +274,9 @@ std::string gzip_lp_file_inline(const std::string& src_path)
   while (src) {
     src.read(buf.data(), static_cast<std::streamsize>(kBufSize));
     const auto n = static_cast<unsigned int>(src.gcount());
-    if (n > 0) {
-      if (gzwrite(gz, buf.data(), n) == 0) {
-        ok = false;
-        break;
-      }
+    if (n > 0 && gzwrite(gz, buf.data(), n) == 0) {
+      ok = false;
+      break;
     }
   }
   gzclose(gz);

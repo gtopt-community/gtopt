@@ -1807,14 +1807,15 @@ bool LineLP::add_to_output(OutputContext& out) const
   // segment slope's gap and not a single scalar per (line, block);
   // for the saturation signal we use the smallest |rc| across the
   // segments in the active direction.
-  const auto fill_segments_signed_flow = [&]()
+  const auto fill_segments_signed_flow = [&]
   {
     if (flowp_seg_cols.empty() && flown_seg_cols.empty()) {
       return;
     }
-    auto sum_segs = [&](const STBIndexHolder<std::vector<ColIndex>>& holder,
-                        std::tuple<ScenarioUid, StageUid> st_key,
-                        BlockUid buid) -> std::pair<double, double>
+    const auto sum_segs =
+        [&](const STBIndexHolder<std::vector<ColIndex>>& holder,
+            std::tuple<ScenarioUid, StageUid> st_key,
+            BlockUid buid) -> std::pair<double, double>
     {
       double f = 0.0;
       double rc_min_abs = std::numeric_limits<double>::infinity();
@@ -1847,12 +1848,16 @@ bool LineLP::add_to_output(OutputContext& out) const
     }
     for (const auto& st_key : st_keys) {
       std::set<BlockUid> buids;
-      if (auto it = flowp_seg_cols.find(st_key); it != flowp_seg_cols.end()) {
+      if (const auto it = flowp_seg_cols.find(st_key);
+          it != flowp_seg_cols.end())
+      {
         for (const auto& [b, _] : it->second) {
           buids.insert(b);
         }
       }
-      if (auto it = flown_seg_cols.find(st_key); it != flown_seg_cols.end()) {
+      if (const auto it = flown_seg_cols.find(st_key);
+          it != flown_seg_cols.end())
+      {
         for (const auto& [b, _] : it->second) {
           buids.insert(b);
         }
@@ -1920,7 +1925,7 @@ bool LineLP::add_to_output(OutputContext& out) const
   // class-level compound `line.loss = +lossp + lossn`.
   if (!lossp_cols.empty() || !lossn_cols.empty()) {
     STBIndexHolder<std::vector<ColIndex>> loss_combined;
-    auto merge_in = [&loss_combined](const auto& src)
+    const auto merge_in = [&loss_combined](const auto& src)
     {
       for (const auto& [st_key, blocks] : src) {
         auto& dst_blocks = loss_combined[st_key];

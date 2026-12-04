@@ -51,7 +51,7 @@ struct CorridorGraph
       continue;
     }
     const auto key = std::minmax(e.bus_a, e.bus_b);
-    auto it = index.find(key);
+    const auto it = index.find(key);
     std::size_t cid {};
     if (it == index.end()) {
       cid = g.corridors.size();

@@ -626,21 +626,21 @@ std::size_t add_kvl_rows(
       // flowp / flown aggregators are absent and segments stamp
       // directly with the same per-edge coefficient.
       const auto& fpc = rl.line->flowp_cols_at(scenario, stage);
-      if (auto it = fpc.find(buid); it != fpc.end()) {
+      if (const auto it = fpc.find(buid); it != fpc.end()) {
         flow_coeffs[it->second] += coef_base;
       }
       const auto& fnc = rl.line->flown_cols_at(scenario, stage);
-      if (auto it = fnc.find(buid); it != fnc.end()) {
+      if (const auto it = fnc.find(buid); it != fnc.end()) {
         flow_coeffs[it->second] -= coef_base;
       }
       const auto& fpsegc = rl.line->flowp_seg_cols_at(scenario, stage);
-      if (auto it = fpsegc.find(buid); it != fpsegc.end()) {
+      if (const auto it = fpsegc.find(buid); it != fpsegc.end()) {
         for (const auto& col : it->second) {
           flow_coeffs[col] += coef_base;
         }
       }
       const auto& fnsegc = rl.line->flown_seg_cols_at(scenario, stage);
-      if (auto it = fnsegc.find(buid); it != fnsegc.end()) {
+      if (const auto it = fnsegc.find(buid); it != fnsegc.end()) {
         for (const auto& col : it->second) {
           flow_coeffs[col] -= coef_base;
         }
@@ -648,7 +648,7 @@ std::size_t add_kvl_rows(
       // ``tangent_signed_flow`` mode: single signed flow column carries
       // its own sign, so use a single ``+`` stamp.
       const auto& fsc = rl.line->flows_cols_at(scenario, stage);
-      if (auto it = fsc.find(buid); it != fsc.end()) {
+      if (const auto it = fsc.find(buid); it != fsc.end()) {
         flow_coeffs[it->second] += coef_base;
       }
     }

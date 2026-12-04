@@ -86,7 +86,7 @@ inline constexpr std::string_view k_solver_fallback_on_refused_env =
 
 /// Why the plugin at @p path must not be loaded (the file or its directory
 /// is world-writable), or an empty string when its location is acceptable.
-[[nodiscard]] std::string insecure_plugin_location(
+[[nodiscard]] std::string_view insecure_plugin_location(
     const std::filesystem::path& path);
 
 /**

@@ -219,7 +219,7 @@ struct CaseVerifyReport
   {
     return has_credential && signature_ok && problems.empty();
   }
-  [[nodiscard]] std::string signature_state() const;
+  [[nodiscard]] std::string_view signature_state() const;
   [[nodiscard]] std::string to_json() const;
 };
 

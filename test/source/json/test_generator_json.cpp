@@ -7,7 +7,7 @@ using namespace gtopt;
 
 TEST_CASE("Generator daw json test 1")
 {
-  using Uid = gtopt::Uid;
+  using gtopt::Uid;
 
   std::string_view test_001_t_json_data = R"({
     "uid":5,
@@ -33,7 +33,7 @@ TEST_CASE("Generator daw json test 1")
 
 TEST_CASE("Generator daw json test 2")
 {
-  using Name = gtopt::Name;
+  using gtopt::Name;
 
   std::string_view test_001_t_json_data = R"({
     "uid":5,
@@ -58,7 +58,7 @@ TEST_CASE("Generator daw json test 2")
 
 TEST_CASE("Generator JSON type field round-trip")
 {
-  using Uid = gtopt::Uid;
+  using gtopt::Uid;
 
   std::string_view json_data = R"({
     "uid": 7,

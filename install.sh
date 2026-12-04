@@ -366,9 +366,9 @@ find_cmake() {
 # 26.04 / Debian 13 package 1.12, older than the pin).
 # Keep tag= in sync with .github/actions/install-highs (CI pin, BUILDING.md).
 install_highs() {
-  local sudo=$1 cmake=$2 prefix=$3 jobs=$4 tag=v1.16.0
+  local sudo=$1 cmake=$2 prefix=$3 jobs=$4 tag=v1.16.1
   # The commit $tag must point to (tags can move); keep in sync with tag.
-  local commit=f3f113d230429a8c0014b12ab0dd1a3847e58c55
+  local commit=ae2dc9ee986af5687dc9c0bf2759f3d5e8b558da
   local apt_ver
   apt_ver=$(apt-cache policy libhighs-dev 2>/dev/null \
     | awk '/Candidate:/ {print $2}')

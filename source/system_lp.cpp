@@ -180,7 +180,7 @@ constexpr auto add_to_lp(auto& collections,
 {
   const bool use_single_bus = system_context.options().use_single_bus();
 
-  auto visitor = [&](auto& e) -> bool
+  const auto visitor = [&](auto& e) -> bool
   {
     using T = std::decay_t<decltype(e)>;
 
@@ -210,7 +210,7 @@ constexpr auto add_to_lp(auto& collections,
     }
   };
 
-  auto count = visit_elements(collections, visitor);
+  const auto count = visit_elements(collections, visitor);
   if (count == 0) [[unlikely]] {
     SPDLOG_WARN(
         std::format("No active elements found for scenario {} in stage {}",
@@ -242,7 +242,7 @@ constexpr auto add_to_planning_lp(
     [[maybe_unused]] const PhaseLP& phase,
     [[maybe_unused]] LinearProblem& lp)
 {
-  auto phase_visitor = [&](auto& e) -> bool
+  const auto phase_visitor = [&](auto& e) -> bool
   {
     using T = std::decay_t<decltype(e)>;
     if constexpr (HasAddToPhaseLp<T>) {
@@ -251,7 +251,7 @@ constexpr auto add_to_planning_lp(
       return true;
     }
   };
-  auto global_visitor = [&](auto& e) -> bool
+  const auto global_visitor = [&](auto& e) -> bool
   {
     using T = std::decay_t<decltype(e)>;
     if constexpr (HasAddToGlobalLp<T>) {
@@ -280,7 +280,7 @@ constexpr auto add_cell_cols_to_lp(auto& collections,
                                    const PhaseLP& phase,
                                    LinearProblem& lp)
 {
-  auto visitor = [&](auto& e) -> bool
+  const auto visitor = [&](auto& e) -> bool
   {
     using T = std::decay_t<decltype(e)>;
     if constexpr (HasAddCellCols<T>) {
@@ -2359,22 +2359,24 @@ void SystemLP::write_out()
                    phase().is_continuous());
   const auto t_oc = clock::now();
 
-  auto count = visit_elements(collections(),
-                              [&oc](const auto& e)
-                              {
-                                using T = std::decay_t<decltype(e)>;
-                                // Skip at compile time any element without an
-                                // `add_to_output`; the `HasAddToOutput`
-                                // capability is the discriminator (mirrors the
-                                // `HasAddToLp` gating in `add_to_lp`).  This
-                                // also picks up output-only / planning-level
-                                // elements that have no per-block `add_to_lp`.
-                                if constexpr (!HasAddToOutput<T>) {
-                                  return true;
-                                } else {
-                                  return e.add_to_output(oc);
-                                }
-                              });
+  const auto count = visit_elements(collections(),
+                                    [&oc](const auto& e)
+                                    {
+                                      using T = std::decay_t<decltype(e)>;
+                                      // Skip at compile time any element
+                                      // without an `add_to_output`; the
+                                      // `HasAddToOutput` capability is the
+                                      // discriminator (mirrors the `HasAddToLp`
+                                      // gating in `add_to_lp`).  This also
+                                      // picks up output-only / planning-level
+                                      // elements that have no per-block
+                                      // `add_to_lp`.
+                                      if constexpr (!HasAddToOutput<T>) {
+                                        return true;
+                                      } else {
+                                        return e.add_to_output(oc);
+                                      }
+                                    });
   const auto t_visit = clock::now();
 
   if (count <= 0) {

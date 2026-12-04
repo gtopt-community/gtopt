@@ -71,7 +71,7 @@ auto build_effective_apertures(std::span<const Aperture> aperture_defs,
   // Preserving order of first appearance keeps results deterministic.
   std::vector<std::pair<Uid, int>> uid_counts;
   for (const auto ap_uid : phase_apertures) {
-    auto it = std::ranges::find_if(
+    const auto it = std::ranges::find_if(
         uid_counts, [ap_uid](const auto& p) { return p.first == ap_uid; });
     if (it != uid_counts.end()) {
       ++it->second;
@@ -82,9 +82,9 @@ auto build_effective_apertures(std::span<const Aperture> aperture_defs,
 
   // Map each unique UID to its aperture definition
   for (const auto& [uid, cnt] : uid_counts) {
-    auto it = std::ranges::find_if(aperture_defs,
-                                   [uid](const auto& ap)
-                                   { return ap.uid == uid && ap.is_active(); });
+    const auto it = std::ranges::find_if(
+        aperture_defs,
+        [uid](const auto& ap) { return ap.uid == uid && ap.is_active(); });
     if (it != aperture_defs.end()) {
       result.push_back({
           .aperture = std::cref(*it),
@@ -261,14 +261,12 @@ auto dual_shared_bound_correction(std::span<const double> rep_reduced_costs,
         }
         corr += d * (ap_low[j] - rep_low[j]);
       }
-    } else if (d < 0.0) {
+    } else if (d < 0.0 && rep_upp[j] != ap_upp[j]) {
       // −μ_j = d⁻ prices the upper bound:  corr += d · (u_j^a − u_j^rep).
-      if (rep_upp[j] != ap_upp[j]) {
-        if (!ds_bound_usable(rep_upp[j]) || !ds_bound_usable(ap_upp[j])) {
-          return std::nullopt;
-        }
-        corr += d * (ap_upp[j] - rep_upp[j]);
+      if (!ds_bound_usable(rep_upp[j]) || !ds_bound_usable(ap_upp[j])) {
+        return std::nullopt;
       }
+      corr += d * (ap_upp[j] - rep_upp[j]);
     }
     // d == 0: λ = μ = 0 — the column contributes nothing regardless of
     // its bound delta (equal-sentinel bounds are skipped BEFORE any
@@ -482,7 +480,7 @@ auto solve_apertures_for_phase(
   }
 
   // Build the effective aperture list for this phase
-  auto effective_apertures =
+  const auto effective_apertures =
       build_effective_apertures(aperture_defs, phase_apertures);
 
   if (effective_apertures.empty()) {
@@ -659,8 +657,8 @@ auto solve_apertures_for_phase(
     const bool do_capture = capture_basis && chunk_idx == 0;
     const bool do_capture_last = last_basis_out != nullptr && chunk_idx == 0;
     futures.push_back(submit_fn(
-        [&, chunk, clone_mutex, use_manual_clone, do_capture, do_capture_last]()
-            -> ApertureChunkResult
+        [&, chunk, clone_mutex, use_manual_clone, do_capture, do_capture_last]
+        -> ApertureChunkResult
         {
           const auto chunk_start = std::chrono::steady_clock::now();
           const auto task_tid = std::this_thread::get_id();
@@ -827,7 +825,8 @@ auto solve_apertures_for_phase(
           // `sys.collections()` is populated on the main thread BEFORE
           // chunk tasks are dispatched.  Read-only access from many
           // threads is safe; mutating it here would race.
-          auto apply_aperture_update = [&](const PreparedAperture& prep) -> bool
+          const auto apply_aperture_update =
+              [&](const PreparedAperture& prep) -> bool
           {
             const auto& aperture = prep.aperture.get();
             const bool has_scen = prep.scenario_idx >= 0;
@@ -836,7 +835,7 @@ auto solve_apertures_for_phase(
                 : nullptr;
             bool non_bound_write = false;
 
-            auto visitor = [&](auto& e) -> bool
+            const auto visitor = [&](auto& e) -> bool
             {
               using E = std::remove_cvref_t<decltype(e)>;
               if constexpr (HasUpdateAperture<E>) {
@@ -864,7 +863,7 @@ auto solve_apertures_for_phase(
                   // `update_aperture` (a template on the profile
                   // elements), so the per-block value lookup is a
                   // direct call instead of a `std::function` hop.
-                  auto update_with = [&](const auto& value_fn)
+                  const auto update_with = [&](const auto& value_fn)
                   {
                     if (track_writes) {
                       [[maybe_unused]] const auto ok = e.update_aperture(
@@ -940,7 +939,7 @@ auto solve_apertures_for_phase(
                 static_cast<double>(prep.count) * effective_pf;
 
             // Per-chunk UID memo hit.
-            if (auto it = std::ranges::find_if(
+            if (const auto it = std::ranges::find_if(
                     seen, [ap_uid](const auto& e) { return e.uid == ap_uid; });
                 it != seen.end())
             {
@@ -1152,7 +1151,8 @@ auto solve_apertures_for_phase(
             }
             const SolverOptions& solve_opts = *solve_opts_ptr;
             const auto solve_t0 = std::chrono::steady_clock::now();
-            [[maybe_unused]] auto solve_result = clone.resolve(solve_opts);
+            [[maybe_unused]] const auto solve_result =
+                clone.resolve(solve_opts);
             auto solve_s = std::chrono::duration<double>(
                                std::chrono::steady_clock::now() - solve_t0)
                                .count();
@@ -1188,7 +1188,8 @@ auto solve_apertures_for_phase(
                       std::max(aperture_timeout - solve_s, 1.0);
                 }
                 const auto retry_t0 = std::chrono::steady_clock::now();
-                [[maybe_unused]] auto retry_result = clone.resolve(retry_opts);
+                [[maybe_unused]] const auto retry_result =
+                    clone.resolve(retry_opts);
                 const auto retry_s =
                     std::chrono::duration<double>(
                         std::chrono::steady_clock::now() - retry_t0)
@@ -1409,7 +1410,7 @@ auto solve_apertures_for_phase(
               const SolverOptions& re_opts =
                   clone_has_basis ? warm_opts : aperture_opts;
               const auto solve_t0 = std::chrono::steady_clock::now();
-              [[maybe_unused]] auto solve_result = clone.resolve(re_opts);
+              [[maybe_unused]] const auto solve_result = clone.resolve(re_opts);
               warm_solve_s += std::chrono::duration<double>(
                                   std::chrono::steady_clock::now() - solve_t0)
                                   .count();
@@ -1541,7 +1542,7 @@ auto solve_apertures_for_phase(
     // counts it as "active", and once the gate threshold trips the
     // pool wedges (every cell task waiting on chunk futures, no chunk
     // worker dispatched).  No-op when `pool_for_slot_release == nullptr`.
-    auto slot_guard = (pool_for_slot_release != nullptr)
+    const auto slot_guard = (pool_for_slot_release != nullptr)
         ? pool_for_slot_release->release_slot_while_blocking()
         : SDDPWorkPool::SlotReleaseGuard {nullptr};
 

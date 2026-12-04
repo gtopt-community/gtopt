@@ -514,7 +514,7 @@ TEST_CASE(
   // ran at -j16), which says nothing about the registry's locking.
   const auto solvers = reg.available_solvers();
   REQUIRE_FALSE(solvers.empty());
-  const auto pick = [&]() -> std::string
+  const auto pick = [&] -> std::string
   {
     for (const auto* name : {"clp", "highs", "cbc", "scip"}) {
       if (std::ranges::contains(solvers, std::string {name})) {

@@ -519,7 +519,7 @@ std::string ConfidentialMode::output_role(const fs::path& p) const
   if (!root.empty()) {
     auto r = p.lexically_normal().lexically_relative(root.lexically_normal());
     if (!r.empty() && !r.string().starts_with("..")) {
-      rel = r;
+      rel = std::move(r);
     }
   }
   return std::format("output:{}", rel.generic_string());
@@ -779,7 +779,7 @@ private:
 std::expected<std::shared_ptr<arrow::io::OutputStream>, std::string>
 open_output_stream(std::string& path, bool confidential)
 {
-  auto& mode = ConfidentialMode::instance();
+  const auto& mode = ConfidentialMode::instance();
   auto policy = mode.output_policy(path);
   if (confidential && mode.active()) {
     policy = mode.audit_sealed() ? ConfidentialMode::OutputPolicy::sealed
@@ -810,7 +810,7 @@ open_output_stream(std::string& path, bool confidential)
   }
   auto stream = std::make_shared<SealingOutputStream>(std::move(hashed),
                                                       std::move(*writer));
-  if (auto st = stream->Init(); !st.ok()) {
+  if (const auto st = stream->Init(); !st.ok()) {
     return std::unexpected(st.ToString());
   }
   return stream;
@@ -819,7 +819,7 @@ open_output_stream(std::string& path, bool confidential)
 std::expected<fs::path, std::string> write_output_text(const fs::path& path,
                                                        std::string_view text)
 {
-  auto& mode = ConfidentialMode::instance();
+  const auto& mode = ConfidentialMode::instance();
   switch (mode.output_policy(path)) {
     case ConfidentialMode::OutputPolicy::sealed:
       return mode.write_sealed(path, text);

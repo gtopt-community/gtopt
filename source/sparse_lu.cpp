@@ -1090,7 +1090,7 @@ namespace
   const auto mix = [&h](std::uint64_t v)
   {
     h = (h ^ v) * 0xBF58476D1CE4E5B9ULL;
-    h ^= h >> 31;
+    h ^= h >> 31U;
   };
   const auto mix_real = [&](double x)
   { mix(std::bit_cast<std::uint64_t>(x + 0.0)); };

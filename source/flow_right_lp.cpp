@@ -301,7 +301,7 @@ template<typename Context>
         ? LinearProblem::DblMax
         : std::max(0.0, fmax - *target);
     const Real fail_uppb = std::max(0.0, *target - fmin);
-    auto excess_col = lp.add_col(SparseCol {
+    const auto excess_col = lp.add_col(SparseCol {
         .lowb = 0.0,
         .uppb = excess_uppb,
         .cost = sp_cost_cf,
@@ -310,7 +310,7 @@ template<typename Context>
         .variable_uid = variable_uid,
         .context = ctx,
     });
-    auto fail_col = lp.add_col(SparseCol {
+    const auto fail_col = lp.add_col(SparseCol {
         .lowb = 0.0,
         .uppb = fail_uppb,
         .cost = sn_cost_cf,
@@ -387,7 +387,7 @@ bool FlowRightLP::add_to_lp(const SystemContext& sc,
     const auto axis_value = resolve_bound_rule_axis_value(
         *opt_rule,
         stage.month(),
-        [&]() -> Real
+        [&] -> Real
         {
           if (!axis_uses_reservoir(opt_rule->axis)) {
             return 0.0;
@@ -755,7 +755,7 @@ bool FlowRightLP::add_to_lp(const SystemContext& sc,
     const bool return_flow = !flow_right().consumptive.value_or(true);
     // An inactive `junction_b` has no balance row: the credit is omitted
     // (the water leaves at `junction_a`, never created).
-    const auto ret_rows = [&]() -> const BIndexHolder<RowIndex>&
+    const auto ret_rows = [&] -> const BIndexHolder<RowIndex>&
     {
       const auto& ret_lp = sc.element(JunctionLPSId(*ret_ref));
       const auto* rows = ret_lp.find_balance_rows(scenario, stage);
@@ -792,8 +792,8 @@ bool FlowRightLP::add_to_lp(const SystemContext& sc,
       const auto& my_fcols = flow_cols[st_key];
       for (auto&& block : blocks) {
         const auto buid = block.uid();
-        auto brow_it = j_brows.find(buid);
-        auto fcol_it = my_fcols.find(buid);
+        const auto brow_it = j_brows.find(buid);
+        const auto fcol_it = my_fcols.find(buid);
         if (brow_it != j_brows.end() && fcol_it != my_fcols.end()) {
           lp.row_at(brow_it->second)[fcol_it->second] = -1.0;
         }
@@ -802,8 +802,8 @@ bool FlowRightLP::add_to_lp(const SystemContext& sc,
         const auto& ret_brows = ret_rows();
         for (auto&& block : blocks) {
           const auto buid = block.uid();
-          auto rit = ret_brows.find(buid);
-          auto fcol_it = my_fcols.find(buid);
+          const auto rit = ret_brows.find(buid);
+          const auto fcol_it = my_fcols.find(buid);
           if (rit != ret_brows.end() && fcol_it != my_fcols.end()) {
             lp.row_at(rit->second)[fcol_it->second] = +1.0;
           }
@@ -867,10 +867,10 @@ bool FlowRightLP::add_to_lp(const SystemContext& sc,
           .context = block_ctx,
       });
       bcols[buid] = bypass_col;
-      if (auto src_it = src_brows.find(buid); src_it != src_brows.end()) {
+      if (const auto src_it = src_brows.find(buid); src_it != src_brows.end()) {
         lp.row_at(src_it->second)[bypass_col] = -1.0;
       }
-      if (auto dst_it = dst_brows.find(buid); dst_it != dst_brows.end()) {
+      if (const auto dst_it = dst_brows.find(buid); dst_it != dst_brows.end()) {
         lp.row_at(dst_it->second)[bypass_col] = +1.0;
       }
     }
@@ -1172,7 +1172,7 @@ int FlowRightLP::update_lp(SystemLP& sys,
   const auto axis_value = resolve_bound_rule_axis_value(
       *opt_rule,
       stage.month(),
-      [&]() -> Real
+      [&] -> Real
       {
         // Stage-start volume, as PLP's FijaMaule zone test
         // (`VolMauleUtil = VarMaulePrev(IVMUTIL)`, genpdmaule.f:757).

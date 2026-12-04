@@ -862,7 +862,7 @@ SolverTestResult test_resolve(std::string_view solver)
     const auto flat = make_2x2_flat(1.0, 1.0, 4.0);
     LinearInterface lp(solver, flat);
 
-    auto r1 = lp.initial_solve(SolverOptions {
+    const auto r1 = lp.initial_solve(SolverOptions {
         .log_level = 0,
     });
     TC_REQUIRE(ctx, r1.has_value());
@@ -1481,7 +1481,7 @@ std::vector<std::string> identify_all_available_solvers()
 
 int check_all_solvers(bool verbose)
 {
-  auto& registry = SolverRegistry::instance();
+  const auto& registry = SolverRegistry::instance();
   // Test only solvers that are usable on this machine (plugin loaded AND the
   // hardware can actually solve), not merely plugin-present.
   const auto available = identify_all_available_solvers();

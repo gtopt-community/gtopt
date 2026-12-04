@@ -156,7 +156,8 @@ using ArrayPtr = std::shared_ptr<arrow::Array>;
   auto options = arrow::csv::WriteOptions::Defaults();
   options.quoting_style = values;
   options.quoting_header = header;
-  ARROW_ASSIGN_OR_RAISE(auto sink, arrow::io::BufferOutputStream::Create());
+  ARROW_ASSIGN_OR_RAISE(const auto sink,
+                        arrow::io::BufferOutputStream::Create());
   ARROW_RETURN_NOT_OK(arrow::csv::WriteCSV(table, options, sink.get()));
   return sink->Finish();
 }
@@ -238,9 +239,9 @@ using ArrayPtr = std::shared_ptr<arrow::Array>;
   // Pass 1: the column names (types inferred, unused).
   std::vector<std::string> names;
   {
-    ARROW_ASSIGN_OR_RAISE(auto input, open());
+    ARROW_ASSIGN_OR_RAISE(const auto input, open());
     ARROW_ASSIGN_OR_RAISE(
-        auto reader,
+        const auto reader,
         arrow::csv::TableReader::Make(arrow::io::default_io_context(),
                                       input,
                                       read_options,
@@ -254,9 +255,9 @@ using ArrayPtr = std::shared_ptr<arrow::Array>;
   for (const auto& name : names) {
     convert_options.column_types[name] = arrow::utf8();
   }
-  ARROW_ASSIGN_OR_RAISE(auto input, open());
+  ARROW_ASSIGN_OR_RAISE(const auto input, open());
   ARROW_ASSIGN_OR_RAISE(
-      auto reader,
+      const auto reader,
       arrow::csv::TableReader::Make(arrow::io::default_io_context(),
                                     input,
                                     read_options,
@@ -299,13 +300,14 @@ open_csv_file(const std::filesystem::path& path)
     return std::shared_ptr<arrow::io::InputStream> {std::move(file)};
   }
   ARROW_ASSIGN_OR_RAISE(
-      auto codec,
+      const auto codec,
       arrow::util::Codec::Create(ext == ".gz" ? arrow::Compression::GZIP
                                               : arrow::Compression::ZSTD));
   ARROW_ASSIGN_OR_RAISE(
-      auto stream, arrow::io::CompressedInputStream::Make(codec.get(), file));
+      const auto stream,
+      arrow::io::CompressedInputStream::Make(codec.get(), file));
   arrow::BufferBuilder builder;
-  constexpr int64_t chunk_size = int64_t {1} << 20;
+  constexpr auto chunk_size = static_cast<int64_t>(1U << 20U);
   while (true) {
     ARROW_ASSIGN_OR_RAISE(const auto chunk, stream->Read(chunk_size));
     if (chunk->size() == 0) {
@@ -338,7 +340,7 @@ open_csv_file(const std::filesystem::path& path)
   }
   ARROW_ASSIGN_OR_RAISE(auto input, open());
   ARROW_ASSIGN_OR_RAISE(
-      auto reader,
+      const auto reader,
       arrow::csv::TableReader::Make(arrow::io::default_io_context(),
                                     std::move(input),
                                     read_options,
@@ -510,7 +512,7 @@ std::expected<std::shared_ptr<arrow::Table>, std::string> CsvRows::table() const
   if (m_cell_ != 0) {
     return std::unexpected(std::string {"CsvRows: incomplete last row"});
   }
-  const auto build = [&]() -> arrow::Result<std::shared_ptr<arrow::Table>>
+  const auto build = [&] -> arrow::Result<std::shared_ptr<arrow::Table>>
   {
     arrow::FieldVector fields;
     arrow::ArrayVector arrays;
@@ -609,7 +611,7 @@ std::expected<CsvStrings, std::string> read_csv_strings(std::string_view text)
 {
   const auto buffer = arrow::Buffer::FromString(std::string {text});
   auto result = read_all_text(
-      [&]() -> arrow::Result<std::shared_ptr<arrow::io::InputStream>>
+      [&] -> arrow::Result<std::shared_ptr<arrow::io::InputStream>>
       {
         return std::shared_ptr<arrow::io::InputStream> {
             std::make_shared<arrow::io::BufferReader>(buffer)};
@@ -638,7 +640,7 @@ std::expected<std::shared_ptr<arrow::Table>, std::string> read_csv_table(
 {
   const auto buffer = arrow::Buffer::FromString(std::string {text});
   auto result = read_typed(
-      [&]() -> arrow::Result<std::shared_ptr<arrow::io::InputStream>>
+      [&] -> arrow::Result<std::shared_ptr<arrow::io::InputStream>>
       {
         return std::shared_ptr<arrow::io::InputStream> {
             std::make_shared<arrow::io::BufferReader>(buffer)};

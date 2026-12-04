@@ -68,7 +68,7 @@ void register_run_once(const std::string& filepath)
 {
   static std::once_flag once;
   std::call_once(once,
-                 [&filepath]() noexcept
+                 [&filepath] noexcept
                  {
                    try {
                      const auto dir = runs_registry_dir();
@@ -99,7 +99,7 @@ void register_run_once(const std::string& filepath)
                      // atexit returning non-zero just means "could not
                      // register" — registry cleanup is best-effort.
                      static_cast<void>(std::atexit(
-                         []() noexcept
+                         [] noexcept
                          {
                            std::error_code ec;
                            std::filesystem::remove(entry_to_remove, ec);
@@ -199,7 +199,7 @@ std::string build_iteration_status_json(
   json += std::format("  \"gtopt_version\": \"{}\",\n", build.version);
   json += std::format("  \"gtopt_revision\": \"{}\",\n", build.git_revision);
   // Run-manifest audit block (empty unless the manifest is on).
-  if (auto audit = RunManifest::instance().audit_json_member("  ");
+  if (const auto audit = RunManifest::instance().audit_json_member("  ");
       !audit.empty())
   {
     json += audit;

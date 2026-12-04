@@ -52,8 +52,9 @@ namespace
                                           arrow::Compression::type codec_type)
     -> arrow::Result<std::shared_ptr<arrow::io::InputStream>>
 {
-  ARROW_ASSIGN_OR_RAISE(auto raw_file, sandbox_open_readable(filename));
-  ARROW_ASSIGN_OR_RAISE(auto codec, arrow::util::Codec::Create(codec_type));
+  ARROW_ASSIGN_OR_RAISE(const auto raw_file, sandbox_open_readable(filename));
+  ARROW_ASSIGN_OR_RAISE(const auto codec,
+                        arrow::util::Codec::Create(codec_type));
   return arrow::io::CompressedInputStream::Make(codec.get(), raw_file);
 }
 
@@ -65,14 +66,14 @@ namespace
     std::optional<std::uint64_t> max_bytes = std::nullopt)
     -> arrow::Result<std::shared_ptr<arrow::io::RandomAccessFile>>
 {
-  ARROW_ASSIGN_OR_RAISE(auto stream,
+  ARROW_ASSIGN_OR_RAISE(const auto stream,
                         open_compressed_stream(filename, codec_type));
 
   // Read compressed stream in chunks into a buffer builder
   arrow::BufferBuilder builder;
   constexpr auto chunk_size = static_cast<int64_t>(1024 * 1024);  // 1 MB chunks
   while (true) {
-    ARROW_ASSIGN_OR_RAISE(auto chunk, stream->Read(chunk_size));
+    ARROW_ASSIGN_OR_RAISE(const auto chunk, stream->Read(chunk_size));
     if (chunk->size() == 0) {
       break;
     }
@@ -87,7 +88,7 @@ namespace
     }
     ARROW_RETURN_NOT_OK(builder.Append(chunk->data(), chunk->size()));
   }
-  ARROW_ASSIGN_OR_RAISE(auto buffer, builder.Finish());
+  ARROW_ASSIGN_OR_RAISE(const auto buffer, builder.Finish());
   return std::make_shared<arrow::io::BufferReader>(buffer);
 }
 
@@ -158,7 +159,7 @@ namespace
       [&](std::shared_ptr<arrow::io::InputStream> stream,
           std::string_view source_label) -> arrow::Result<ArrowTable>
   {
-    ARROW_ASSIGN_OR_RAISE(auto reader,
+    ARROW_ASSIGN_OR_RAISE(const auto reader,
                           arrow::csv::TableReader::Make(io_context,
                                                         std::move(stream),
                                                         read_options,
@@ -631,7 +632,8 @@ template<typename CType>
         : nullptr;
   };
 
-  auto uid_arr = as_int32_array(first_chunk(table->GetColumnByName("uid")));
+  const auto uid_arr =
+      as_int32_array(first_chunk(table->GetColumnByName("uid")));
   if (!uid_arr) {
     throw std::runtime_error("pivot_long_to_wide: 'uid' column is not integer");
   }
@@ -657,7 +659,7 @@ template<typename CType>
   const auto vtid = value_col->type()->id();
 
   if (is_compatible_double_type(vtid)) {
-    auto va = cast_to_double_array(value_chunk);
+    const auto va = cast_to_double_array(value_chunk);
     if (!va) {
       throw std::runtime_error("pivot_long_to_wide: 'value' column is empty");
     }
@@ -668,7 +670,7 @@ template<typename CType>
     return assemble_wide<double>(n_rows, idx_names, idx_arrs, uid_arr, vals);
   }
 
-  if (auto va = as_int32_array(value_chunk)) {
+  if (const auto va = as_int32_array(value_chunk)) {
     std::vector<int32_t> vals(static_cast<std::size_t>(n_rows));
     for (int64_t r = 0; r < n_rows; ++r) {
       vals[static_cast<std::size_t>(r)] = va->IsNull(r) ? 0 : va->Value(r);

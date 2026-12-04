@@ -94,6 +94,14 @@
 #   hicpp-signed-bitwise        – POSIX ``WIFEXITED/WIFSIGNALED/
 #                                  WEXITSTATUS`` macros expand to signed
 #                                  bitwise ops; no portable alternative.
+#                                  clang-tidy 23 drops the hicpp-* module
+#                                  (the entry is a no-op there, kept for
+#                                  clang-tidy 22); its successor
+#                                  bugprone-signed-bitwise stays ENABLED:
+#                                  genuine signed shifts / char XORs use
+#                                  unsigned operands, and the int-typed
+#                                  POSIX open(2) / st_mode flag sites
+#                                  carry a NOLINT with the reason.
 #   concurrency-mt-unsafe       – all current uses are ``getenv``
 #                                  (startup), ``dlerror`` (post-dlopen),
 #                                  ``::_exit`` (single-threaded child of
@@ -335,4 +343,13 @@ CheckOptions:
     value: 'true'
   - key: 'readability-redundant-access-specifiers.CheckFirstDeclaration'
     value: 'true'
+# clang-tidy 23 added the "pointee of variable 'p' of type 'T *' can be
+# declared 'const'" diagnostic.  Almost every hit (33 at the switch,
+# 31 of them) is a solver handle -- CPLEX CPXENVptr / CPXLPptr, COIN-OR
+# OsiClp / OsiCbc / ClpSimplex / CbcModel -- or a dlopen / dl_iterate_phdr
+# pointer, whose const-ness the C / COIN APIs do not express;
+# const-qualifying the pointee only forces const_casts at the next
+# call.  Value / reference const-correctness stays on.
+  - key: 'misc-const-correctness.AnalyzePointers'
+    value: 'false'
 ...

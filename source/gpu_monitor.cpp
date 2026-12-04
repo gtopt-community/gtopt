@@ -97,7 +97,7 @@ std::shared_ptr<GpuMonitor::Nvml> GpuMonitor::open_nvml(int& out_count)
     return nullptr;  // no driver / GPU-less host — behave as before
   }
 
-  auto sym = [handle](const char* name) { return ::dlsym(handle, name); };
+  const auto sym = [handle](const char* name) { return ::dlsym(handle, name); };
 
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
   auto* init = reinterpret_cast<nvmlInit_fn>(sym("nvmlInit_v2"));

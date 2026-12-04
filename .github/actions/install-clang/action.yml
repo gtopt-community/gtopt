@@ -8,8 +8,9 @@ description: >
   without a version suffix.
 
   NOTE: every GitHub workflow uses clang 22 (llvm-toolchain-<codename>-22
-  from apt.llvm.org): clang-tidy-22, clang-format-22, the clang build /
-  coverage / profile / TSan jobs.  apt-get runs with Acquire::Retries and
+  from apt.llvm.org): clang-format-22, the clang build / coverage /
+  profile / TSan jobs.  The clang-tidy job alone installs clang 23
+  (clang-tidy-23; TIDY_VERSION in clang-tidy.yml).  apt-get runs with Acquire::Retries and
   the repository bootstrap retries, as apt.llvm.org is intermittently
   unreachable.
 

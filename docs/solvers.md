@@ -84,7 +84,7 @@ note above).
 | Solver | Versions developed / tested with | Notes |
 |--------|----------------------------------|-------|
 | CPLEX | 22.1.1 | |
-| HiGHS | 1.16.0; 1.15.0; 1.12.0 | 1.16.0 is the CI pin (parallel MIP by default) and the version `install.sh` builds from source when the distribution package is older (Ubuntu 26.04 / Debian 13 ship 1.12.0) |
+| HiGHS | 1.16.1; 1.16.0; 1.15.0; 1.12.0 | 1.16.1 is the CI pin (parallel MIP by default) and the version `install.sh` builds from source when the distribution package is older (Ubuntu 26.04 / Debian 13 ship 1.12.0) |
 | MindOpt | 2.3.0 | `algorithm: barrier` applies to LP solves only: 2.3.0 crashes with barrier on a model with integer columns, so a MIP solves with MindOpt's automatic method (logged once) |
 | SCIP | 9.1.1 | `install.sh` installs the SCIP Opt Suite 10.1.0 package, not yet covered by the test suites |
 | CBC / CLP | 2.10.12 / 1.17.10 | Ubuntu/Debian `coinor-libcbc-dev` / `coinor-libclp-dev` |
@@ -101,7 +101,7 @@ type, so this table can grow.
 `gtopt --solvers` lists the plugins that load and, for each, which solver
 library it actually uses (see [Plugin integrity](#plugin-integrity)); each
 solve logs the solver name and the version of the library loaded at run
-time in the run log (for example `solver=highs/1.16.0`).
+time in the run log (for example `solver=highs/1.16.1`).
 
 ## Choosing a solver
 
@@ -321,7 +321,7 @@ found through `LD_LIBRARY_PATH`).
 | **RUNPATH shadowing** | gtopt compares the loaded solver library with the one the plugin's RUNPATH points to (`LD_LIBRARY_PATH` takes precedence over RUNPATH). |
 | **Missing identity** | A plugin without a manifest, a build-id or the identity entry points (built by an older gtopt). |
 | **Solver library identity** (every plugin) | At build time CMake records the GNU build-id (else the SHA-256) of every shared library the plugin links and compiles it into the plugin (`gtopt_plugin_linked_libraries`).  At load gtopt reads the build-id of the solver library actually mapped in the process (the object that defines the solver's version function) and compares: a library the plugin was not linked against, or one with another build-id, is **foreign**, even when it reports the right version.  See [Solver library identity](#solver-library-identity). |
-| **Solver version pin** (HiGHS) | The plugin reports the release gtopt is pinned to (`gtopt_solver_version_pin`; CMake `GTOPT_HIGHS_PIN_VERSION`, 1.16.0) and gtopt compares it with the version of the library loaded at run time.  Unlike the check above, the patch counts: another release can end on another optimal vertex of a degenerate LP.  See [Solver version pin](#solver-version-pin-highs). |
+| **Solver version pin** (HiGHS) | The plugin reports the release gtopt is pinned to (`gtopt_solver_version_pin`; CMake `GTOPT_HIGHS_PIN_VERSION`, 1.16.1) and gtopt compares it with the version of the library loaded at run time.  Unlike the check above, the patch counts: another release can end on another optimal vertex of a degenerate LP.  See [Solver version pin](#solver-version-pin-highs). |
 
 One option decides what a failed check does:
 
@@ -434,7 +434,7 @@ libClp (1.7 MB) 11 ms, libCbc (1.2 MB) 8 ms.  `gtopt
 
 ### Solver version pin (HiGHS)
 
-gtopt pins HiGHS to one release, `GTOPT_HIGHS_PIN_VERSION` (1.16.0): the
+gtopt pins HiGHS to one release, `GTOPT_HIGHS_PIN_VERSION` (1.16.1): the
 version CI builds and the goldens are generated with.  Another HiGHS can
 end on another optimal vertex of a degenerate LP, so the duals and costs
 differ from the goldens even though both solutions are optimal.  The pin
@@ -445,13 +445,13 @@ is enforced twice:
 - at **run** time, the HiGHS plugin carries the pin (and whether it was
   built with `GTOPT_HIGHS_ALLOW_UNPINNED=ON`), and gtopt refuses it when the
   `libhighs` loaded at run time is not exactly that release, for example
-  a distro `libhighs` 1.12 found instead of `~/opt/highs-1.16.0`.  HiGHS is
+  a distro `libhighs` 1.12 found instead of `~/opt/highs-1.16.1`.  HiGHS is
   then not available; an explicit `--solver highs` fails with the reason
   instead of switching to another solver:
 
 ```text
 Solver 'highs' not available.
-  Plugin /path/to/libgtopt_solver_highs.so: Solver 'highs': the loaded library /usr/lib/x86_64-linux-gnu/libhighs.so.1.12.0 is highs 1.12.0, but this gtopt pins highs 1.16.0 (the release CI builds and the goldens are generated with; another release can end on another optimal vertex of a degenerate LP and change duals and costs). Fix: rebuild gtopt against a highs 1.16.0 prefix (-DHIGHS_ROOT_DIR=, e.g. ~/opt/highs-1.16.0) and do not shadow that library through LD_LIBRARY_PATH. Refused (plugin check mode 'error'; set GTOPT_HIGHS_ALLOW_UNPINNED=1, rebuild with -DGTOPT_HIGHS_ALLOW_UNPINNED=ON, or use --plugin-check=warning to load it anyway).
+  Plugin /path/to/libgtopt_solver_highs.so: Solver 'highs': the loaded library /usr/lib/x86_64-linux-gnu/libhighs.so.1.12.0 is highs 1.12.0, but this gtopt pins highs 1.16.1 (the release CI builds and the goldens are generated with; another release can end on another optimal vertex of a degenerate LP and change duals and costs). Fix: rebuild gtopt against a highs 1.16.1 prefix (-DHIGHS_ROOT_DIR=, e.g. ~/opt/highs-1.16.1) and do not shadow that library through LD_LIBRARY_PATH. Refused (plugin check mode 'error'; set GTOPT_HIGHS_ALLOW_UNPINNED=1, rebuild with -DGTOPT_HIGHS_ALLOW_UNPINNED=ON, or use --plugin-check=warning to load it anyway).
 Available solvers: clp, cbc
 ```
 

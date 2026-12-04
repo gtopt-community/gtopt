@@ -824,17 +824,15 @@ RouteOut Slp::run(std::vector<double> x0, const WarmStart* start)
       return out;
     }
     double rho = (phi - phi_n) / pred;
-    if (rho < 0.1 && o_.second_order_correction) {
-      // second-order correction: values at the candidate, Jacobian at c
-      if (solve_lp(cand)) {
-        Point soc = read_point(*lp);
-        const double phi_s = merit(soc);
-        const double rho_s = (phi - phi_s) / pred;
-        if (rho_s >= 0.1) {
-          cand = std::move(soc);
-          phi_n = phi_s;
-          rho = rho_s;
-        }
+    // second-order correction: values at the candidate, Jacobian at c
+    if (rho < 0.1 && o_.second_order_correction && solve_lp(cand)) {
+      Point soc = read_point(*lp);
+      const double phi_s = merit(soc);
+      const double rho_s = (phi - phi_s) / pred;
+      if (rho_s >= 0.1) {
+        cand = std::move(soc);
+        phi_n = phi_s;
+        rho = rho_s;
       }
     }
     if (rho >= 0.1) {
@@ -875,11 +873,9 @@ RouteOut Slp::run(std::vector<double> x0, const WarmStart* start)
       break;
     }
   }
-  if (!have_duals || out.iterations >= o_.max_iterations) {
-    // the duals of the final centre
-    if (solve_lp(c)) {
-      read_duals(*lp, c, r, out);
-    }
+  // the duals of the final centre
+  if ((!have_duals || out.iterations >= o_.max_iterations) && solve_lp(c)) {
+    read_duals(*lp, c, r, out);
   }
   out.x = c.x;
   // slack / shed at the AC point itself
@@ -912,7 +908,7 @@ RouteOut Slp::run(std::vector<double> x0, const WarmStart* start)
                             out.rejected,
                             r,
                             stalled ? ", stalled" : "");
-  out.warm_out.lp_basis = basis;
+  out.warm_out.lp_basis = std::move(basis);
   out.warm_out.radius = std::max(r, 1e-3);
   out.warm_out.signature = sig_;
   return out;

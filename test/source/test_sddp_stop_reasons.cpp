@@ -83,7 +83,7 @@ constexpr std::string_view stop_case_json = R"js({
 [[nodiscard]] Planning stop_planning()
 {
   Planning base;
-  base.merge(parse_planning_json(std::string {stop_case_json}));
+  base.merge(parse_planning_json(stop_case_json));
   return base;
 }
 

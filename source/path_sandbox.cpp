@@ -98,6 +98,8 @@ struct FdGuard
 #if GTOPT_HAVE_OPENAT2
   open_how how {};
   how.flags = static_cast<std::uint64_t>(flags);
+  // open(2) flags are a signed int by POSIX; O_* are int constants.
+  // NOLINTNEXTLINE(bugprone-signed-bitwise)
   how.mode = (flags & O_CREAT) != 0 ? mode : 0U;
   how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS;
   // syscall/open/openat are variadic C APIs by POSIX; there is no
@@ -408,6 +410,9 @@ std::expected<int, std::string> PathSandbox::open_fd(const fs::path& path,
     rel = ".";
   }
 
+  // open(2) flags are a signed int by POSIX and the O_* constants are
+  // int: the flag arithmetic below cannot use unsigned operands.
+  // NOLINTBEGIN(bugprone-signed-bitwise)
   flags |= O_CLOEXEC;
   if (access == SandboxAccess::write) {
     flags |= O_NOFOLLOW;
@@ -440,6 +445,7 @@ std::expected<int, std::string> PathSandbox::open_fd(const fs::path& path,
     fd = try_open(flags);
     created = fd >= 0 && (flags & O_CREAT) != 0;
   }
+  // NOLINTEND(bugprone-signed-bitwise)
   if (fd < 0) {
     const int err = errno;
     if (err == ELOOP || err == EXDEV) {
@@ -611,7 +617,7 @@ std::optional<PathSandboxConfig> path_sandbox_config_from_env()
           std::getenv(std::string {k_sandbox_read_roots_env}.c_str());
       rr != nullptr)
   {
-    for (auto part : std::string_view {rr} | std::views::split(':')) {
+    for (const auto part : std::string_view {rr} | std::views::split(':')) {
       const std::string_view s {part.begin(), part.end()};
       if (!s.empty()) {
         cfg.read_roots.emplace_back(s);
@@ -691,7 +697,8 @@ std::expected<int, std::string> sandbox_open_fd(const fs::path& path,
     return sb->open_fd(path, flags, access);
   }
   constexpr unsigned default_mode = 0666;
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
+  // open(2) flags are a signed int by POSIX (O_* are int constants).
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,bugprone-signed-bitwise)
   const int fd = ::open(path.c_str(), flags | O_CLOEXEC, default_mode);
   if (fd < 0) {
     return std::unexpected(

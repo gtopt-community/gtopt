@@ -254,7 +254,7 @@ struct LowerCtx
   return ctx.sc.simulation().prev_stage(ctx.stage).second != nullptr;
 }
 
-void report_unreachable_column(LowerCtx& ctx,
+void report_unreachable_column(const LowerCtx& ctx,
                                std::string_view element_type,
                                std::string_view element_id,
                                std::string_view attribute,
@@ -313,7 +313,9 @@ void report_unreachable_column(LowerCtx& ctx,
 // scope mismatch (element active here, column registered at an earlier
 // stage of this LP but not here) is an error in strict / debug mode and a
 // once-per-term warning otherwise.
-void handle_dropped_term(LowerCtx& ctx, const ElementRef& ref, bool suppressed)
+void handle_dropped_term(const LowerCtx& ctx,
+                         const ElementRef& ref,
+                         bool suppressed)
 {
   const auto kind = classify_dropped_term(
       ctx.sc, ctx.scenario, ctx.stage, ctx.block, ref, suppressed);
@@ -372,7 +374,7 @@ void handle_dropped_term(LowerCtx& ctx, const ElementRef& ref, bool suppressed)
 // A single-term typo throws unconditionally; inside a sum the id list is
 // often generated, so it is a warning (once per id and constraint) and the
 // id contributes 0.
-void warn_unknown_sum_id(LowerCtx& ctx,
+void warn_unknown_sum_id(const LowerCtx& ctx,
                          std::string_view element_type,
                          std::string_view element_id,
                          std::string_view attribute)
@@ -1172,7 +1174,7 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
         reject_nested_wrappers(ctx, arg, is_max ? "max" : "min");
 
         SparseRow ar = make_aux_row(ctx, row);
-        auto arg_res = build_row_from_terms(ctx, arg, 1.0, ar);
+        const auto arg_res = build_row_from_terms(ctx, arg, 1.0, ar);
 
         if (is_max) {
           // arg_vars + arg_shift ≤ t  ⟹  arg_vars − t ≤ −arg_shift
@@ -1209,7 +1211,7 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
           [&](const IfCondAtom& atom) { return eval_if_atom(ctx, atom); });
       const auto& branch =
           cond ? term.if_expr->then_branch : term.if_expr->else_branch;
-      auto sub = build_row_from_terms(ctx, branch, coef, row);
+      const auto sub = build_row_from_terms(ctx, branch, coef, row);
       if (sub.has_vars) {
         out.has_vars = true;
       }
@@ -1585,7 +1587,7 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
     // factory (rather than reusing a single object via reset) keeps the
     // post-flush state obviously moved-from + reassigned, so no
     // use-after-move can arise across loop iterations.
-    auto fresh_day_row = [&]() -> SparseRow
+    const auto fresh_day_row = [&] -> SparseRow
     {
       SparseRow r;
       r.class_name = uc.name;

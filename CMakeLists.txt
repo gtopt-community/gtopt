@@ -681,6 +681,22 @@ add_custom_target(
   COMMENT "Refreshing gtopt git revision"
   VERBATIM
 )
+# Seed the header at configure time when it does not exist yet: a
+# configure-only tree (the clang-tidy compile DB of tools/run_tidy.sh,
+# clangd) never runs the target above, and build_info.cpp /
+# plugin_build_tag.cpp would then fail with "file not found".  The
+# target still refreshes it on every build.
+if(NOT EXISTS "${GTOPT_GIT_REVISION_HEADER}")
+  execute_process(
+    COMMAND
+      ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+      -DTEMPLATE=${CMAKE_CURRENT_SOURCE_DIR}/include/gtopt/git_revision.hpp.in
+      -DOUTPUT=${GTOPT_GIT_REVISION_HEADER}
+      -DBUILD_TREE_ID=${GTOPT_BUILD_TREE_ID} -P
+      ${CMAKE_CURRENT_SOURCE_DIR}/cmake_local/GitRevision.cmake
+    COMMAND_ERROR_IS_FATAL ANY
+  )
+endif()
 set_source_files_properties(
   "${CMAKE_CURRENT_SOURCE_DIR}/source/build_info.cpp"
   PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON

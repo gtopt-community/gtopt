@@ -81,7 +81,8 @@ private:
 void put_u16(std::vector<unsigned char>& out, std::uint16_t v)
 {
   out.push_back(static_cast<unsigned char>(v & 0xFFU));
-  out.push_back(static_cast<unsigned char>((v >> 8U) & 0xFFU));
+  out.push_back(
+      static_cast<unsigned char>((static_cast<unsigned>(v) >> 8U) & 0xFFU));
 }
 
 void put_u32(std::vector<unsigned char>& out, std::uint32_t v)

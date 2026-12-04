@@ -1066,7 +1066,7 @@ TEST_CASE(  // NOLINT
   std::size_t active_after_guard = 0;
 
   auto fut = pool.submit(std::function<int()> {
-      [&]() -> int
+      [&] -> int
       {
         // Inside a worker: tasks_active_ is at least 1 (this task).
         {
@@ -1145,7 +1145,7 @@ TEST_CASE(  // NOLINT
   std::size_t observed_active_inside = 999;
 
   auto fut = pool.submit(std::function<int()> {
-      [&]() -> int
+      [&] -> int
       {
         observed_active_before = pool.get_statistics().tasks_active;
         {

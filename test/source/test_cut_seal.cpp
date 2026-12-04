@@ -295,10 +295,10 @@ TEST_CASE("cut seal: sealed SDDP cut files (rows digest)")  // NOLINT
   CHECK(seal_mode_bits(sealed) == 0600U);
   const auto kv = seal_read(sealed)->schema()->metadata();
   REQUIRE(kv != nullptr);
-  CHECK(kv->Contains(std::string {kv_seal_run_id}));
-  CHECK(kv->Contains(std::string {kv_seal_digest}));
-  CHECK(kv->Contains(std::string {kv_seal_hmac}));
-  CHECK(kv->Get(std::string {kv_seal_run_id}).ValueOr("") == key.run_id());
+  CHECK(kv->Contains(kv_seal_run_id));
+  CHECK(kv->Contains(kv_seal_digest));
+  CHECK(kv->Contains(kv_seal_hmac));
+  CHECK(kv->Get(kv_seal_run_id).ValueOr("") == key.run_id());
 
   auto load = [&](const std::filesystem::path& p, const CutSealKey* expect)
   {

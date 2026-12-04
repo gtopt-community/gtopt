@@ -30,7 +30,7 @@ void reject_with(std::string_view expr, std::string_view needle)
 {
   CAPTURE(expr);
   try {
-    (void)ConstraintParser::parse(std::string {expr});
+    (void)ConstraintParser::parse(expr);
     FAIL("expression parsed but should have been rejected");
   } catch (const ConstraintParseError& e) {
     const std::string msg = e.what();

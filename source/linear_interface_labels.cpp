@@ -116,9 +116,10 @@ void LinearInterface::generate_labels_from_maps(
     } else {
       // Linear scan over per-clone extras (≤ 20 entries in practice).
       const auto target = ColIndex {i};
-      auto it = std::ranges::find(m_post_clone_col_metas_,
-                                  target,
-                                  &std::pair<ColIndex, SparseColLabel>::first);
+      const auto it =
+          std::ranges::find(m_post_clone_col_metas_,
+                            target,
+                            &std::pair<ColIndex, SparseColLabel>::first);
       if (it == m_post_clone_col_metas_.end()) {
         // Labels intentionally dropped (low-memory build without name
         // output): the entire frozen label vector is empty.  Emit a generic
@@ -199,9 +200,10 @@ void LinearInterface::generate_labels_from_maps(
       meta = *row_meta;
     } else {
       const auto target = RowIndex {i};
-      auto it = std::ranges::find(m_post_clone_row_metas_,
-                                  target,
-                                  &std::pair<RowIndex, SparseRowLabel>::first);
+      const auto it =
+          std::ranges::find(m_post_clone_row_metas_,
+                            target,
+                            &std::pair<RowIndex, SparseRowLabel>::first);
       if (it == m_post_clone_row_metas_.end()) {
         // Labels intentionally dropped (low-memory build without name
         // output) — generic positional name rather than throw (see col side).

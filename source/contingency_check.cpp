@@ -486,7 +486,7 @@ std::expected<Topology*, Error> Screener::topology(const ScenarioLP& scenario,
     }
   }
   auto key = std::pair {Uid {stage.uid()}, std::move(status)};
-  if (auto it = m_topo_.find(key); it != m_topo_.end()) {
+  if (const auto it = m_topo_.find(key); it != m_topo_.end()) {
     return &it->second;
   }
   const auto& st = key.second;
@@ -1059,7 +1059,7 @@ std::expected<ContingencyStats, Error> contingency_refine(
         "pre-contingency flows do not follow KVL, the LODF estimate is "
         "approximate");
   }
-  auto& li = system.linear_interface();
+  const auto& li = system.linear_interface();
   if (cfg->mode == ContingencyMode::preventive && li.has_integer_cols()) {
     return std::unexpected(Error {
         .code = ErrorCode::InvalidInput,

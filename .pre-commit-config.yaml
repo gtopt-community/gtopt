@@ -63,12 +63,14 @@ repos:
         # third-party licences and PAMPL documentation templates.
         exclude: ^(docs/analysis|docs/irrigation/analysis|docs/scripts/plans|docs/tasks|\.claude)/|LICENSE|^scripts/gtopt_expand/templates/
 
-  # Clang-format pinned to the same major version used by CI (Clang 21).
-  # pre-commit/mirrors-clang-format ships clang-format as a self-contained
-  # Python wheel, so every developer and CI job gets the exact same binary
-  # regardless of what is installed on the host system.
+  # Clang-format pinned to the same major version used by CI and the
+  # project (clang-format-22; clang-tidy runs 23, but clang-format-23
+  # re-indents the closing brace of some brace-init lists, so formatting
+  # stays at 22).  pre-commit/mirrors-clang-format ships clang-format as
+  # a self-contained Python wheel, so every developer and CI job gets the
+  # exact same binary regardless of what is installed on the host system.
   - repo: https://github.com/pre-commit/mirrors-clang-format
-    rev: v21.1.6
+    rev: v22.1.8
     hooks:
       - id: clang-format
         types_or: [c, c++]

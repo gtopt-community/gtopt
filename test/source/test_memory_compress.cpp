@@ -30,7 +30,7 @@ auto make_payload(std::size_t n) -> std::vector<char>
 {
   std::vector<char> buf(n);
   for (std::size_t i = 0; i < n; ++i) {
-    buf[i] = static_cast<char>(i & 0xFF);
+    buf[i] = static_cast<char>(i & 0xFFU);
   }
   return buf;
 }
@@ -429,8 +429,10 @@ TEST_CASE("FlatLpDedupRegistry — XOR delta round trips")  // NOLINT
   // Sibling cells: same length, a few bytes differ (the inflow bounds).
   const auto base = random_bytes(std::size_t {512} << 10U, 5);
   auto sibling = base;
-  sibling[10] = static_cast<char>(sibling[10] ^ 0x5A);
-  sibling[200000] = static_cast<char>(sibling[200000] ^ 0x01);
+  sibling[10] =
+      static_cast<char>(static_cast<unsigned char>(sibling[10]) ^ 0x5AU);
+  sibling[200000] =
+      static_cast<char>(static_cast<unsigned char>(sibling[200000]) ^ 0x01U);
   const auto& identical = base;
   // Different length: must fall back to a plain buffer.
   auto longer = base;
@@ -481,7 +483,7 @@ TEST_CASE("FlatLpDedupRegistry — bases are per key and freed")  // NOLINT
     CHECK(reg.live_bases() == 2);
     // Mutating a decompressed copy never leaks into a sibling.
     auto copy = ba.decompress_data();
-    copy[0] = static_cast<char>(copy[0] ^ 0x7F);
+    copy[0] = static_cast<char>(static_cast<unsigned char>(copy[0]) ^ 0x7FU);
     CHECK(ba.decompress_data() == a);
     CHECK(bb.decompress_data() == b);
   }

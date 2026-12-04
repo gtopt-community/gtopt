@@ -26,8 +26,8 @@
 # configures + builds gtopt with -DGTOPT_STATIC_BUILD=ON, then runs:
 #   1. the sealed ctests (licence gate, static ELF, built-in solvers,
 #      refused plugin dir) and the sealed doctests;
-#   2. the small e2e cases on the static binary with built-in HiGHS and
-#      CLP (LP cases only for CLP);
+#   2. the small e2e cases on the static binary with built-in HiGHS
+#      (smoke solves never use CLP);
 #   3. cmake --install + gtopt --verify-binary + SBOM check;
 #   4. the sealed Python install e2e (plp2gtopt, run_gtopt on IEEE 9-bus,
 #      tamper -> refusal) and, with --slow, IEEE 118-bus.
@@ -208,11 +208,10 @@ say "sealed ctests + doctests"
 ctest --output-on-failure -R 'gtopt_sealed|licence_gate'
 ./test/gtoptTests -tc='*ealed*,*uiltin*'
 
-say "e2e on the static binary: built-in HiGHS, then CLP (LP cases)"
+# Smoke solves use HiGHS only (CLP is listed, never used to solve).
+say "e2e on the static binary: built-in HiGHS"
 GTOPT_SOLVER=highs ctest --output-on-failure -j "$jobs" \
   -R '^e2e_(ieee_4b_ori|ieee_9b_ori|ieee_9b|ieee_14b_ori|ieee_14b|c0)_'
-GTOPT_SOLVER=clp ctest --output-on-failure -j "$jobs" \
-  -R '^e2e_(ieee_4b_ori|ieee_9b_ori|ieee_9b|ieee_14b_ori|ieee_14b)_'
 
 say "install + --verify-binary + SBOM"
 rm -rf "$prefix"

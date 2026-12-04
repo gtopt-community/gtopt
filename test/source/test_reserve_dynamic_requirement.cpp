@@ -92,7 +92,7 @@ std::string rdr_cpf10s_planes_json()
   std::string out = "[";
   for (const auto& [a, b, g, d] : kRdrCpf10s) {
     if (out.size() > 1) {
-      out += ",";
+      out += ',';
     }
     out += rdr_cen_plane(a, b, g, d);
   }

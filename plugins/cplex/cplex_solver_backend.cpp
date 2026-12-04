@@ -178,7 +178,7 @@ using CplexParams = std::vector<CplexParam>;
     const auto* first = text.data();
     const auto* last =
         std::next(first, static_cast<std::ptrdiff_t>(text.size()));
-    const auto parse = [&]<typename T>() -> std::optional<CplexParam>
+    const auto parse = [&]<typename T> -> std::optional<CplexParam>
     {
       T v {};
       const auto [ptr, ec] = std::from_chars(first, last, v);
@@ -1557,7 +1557,7 @@ int CplexSolverBackend::fix_mip_and_resolve_duals(
   // Duals remain UNAVAILABLE on the restored MILP — `CPXgetpi` fails on
   // a MIP by design; that is the correct, explicit contract of a bail
   // (the caller reports "MIP primal preserved; duals unavailable").
-  const auto bail_restore_mip = [&]() -> int
+  const auto bail_restore_mip = [&] -> int
   {
     if (const int rc = CPXchgprobtype(env, lp, cplex_type); rc != 0) {
       // Should be impossible (FIXEDMILP -> MILP is always legal); log
@@ -2871,7 +2871,7 @@ void CplexSolverBackend::push_names(const std::vector<std::string>& col_names,
   // Fix: pack non-empty (index, name) pairs into a single bulk-array
   // call.  Empty entries are skipped to preserve the previous "leave
   // unnamed columns blank" behaviour.
-  auto push =
+  const auto push =
       [&](const std::vector<std::string>& names, auto chg_fn, const char* kind)
   {
     std::vector<int> indices;

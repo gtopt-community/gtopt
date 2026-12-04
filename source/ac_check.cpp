@@ -1076,7 +1076,7 @@ public:
   CheckResult check(const DerateState* st, bool store)
   {
     const auto t_sol = std::chrono::steady_clock::now();
-    auto& li = m_system_.linear_interface();
+    const auto& li = m_system_.linear_interface();
     const auto view = li.get_col_sol();
     std::vector<double> sol(view.size());
     for (std::size_t i = 0; i < sol.size(); ++i) {
@@ -2193,7 +2193,7 @@ public:
   /// coefficient changes applied to the LP (0: converged).
   int calibrate(int pass, std::vector<CalRecord>& records)
   {
-    auto& li = m_system_.linear_interface();
+    const auto& li = m_system_.linear_interface();
     const auto view = li.get_col_sol();
     std::vector<double> sol(view.size());
     for (std::size_t i = 0; i < sol.size(); ++i) {
@@ -2592,7 +2592,7 @@ private:
     const bool slack_mode = m_cfg_.calibrate_slack_q && flags.empty() && raise
         && rep0.converged && rep0.slack_q_over > slack_qtol && !cands.empty();
     if (slack_mode) {
-      auto f = *std::ranges::min_element(
+      const auto f = *std::ranges::min_element(
           cands, {}, [&](const Flag& c) { return vm(c.bus); });
       // raise again only while the excess falls (by >= 10 % per pass):
       // a zone whose sources do not relieve the slack stops here
@@ -2610,7 +2610,7 @@ private:
     // Q–V effectiveness factors at the first breach of each zone
     int changes = 0;
     if (raise && pass == 1) {
-      for (auto& f : flags) {
+      for (const auto& f : flags) {
         if (!f.cz->weighted) {
           changes += set_weights(tpl, *f.cz, bd, f.bus);
         }
@@ -2741,7 +2741,7 @@ private:
     const auto n = m_buses_.size();
     const auto& gens = m_system_.elements<GeneratorLP>();
     int changes = 0;
-    for (auto& cz : m_cal_) {
+    for (const auto& cz : m_cal_) {
       const auto row = cz.zone->lookup_ac_row(q, scenario, stage, bu);
       if (!row) {
         continue;
@@ -3103,7 +3103,7 @@ private:
                        const std::vector<double>& sol,
                        const DerateState* st)
   {
-    auto& li = m_system_.linear_interface();
+    const auto& li = m_system_.linear_interface();
     const auto bu = block.uid();
     const auto nb = m_buses_.size();
     const auto at = [&](ColIndex c)
@@ -5768,7 +5768,7 @@ std::expected<AcCheckStats, Error> ac_check_refine(
       auto col_base = std::move(state.col_base);
       auto row_base = std::move(state.row_base);
       auto coef_base = std::move(state.coef_base);
-      auto shifted = std::move(state.row_shift);
+      const auto shifted = std::move(state.row_shift);
       state = last;
       state.vslack = std::move(vslack);
       state.vexcess = std::move(vexcess);

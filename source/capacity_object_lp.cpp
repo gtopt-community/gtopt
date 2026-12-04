@@ -167,7 +167,7 @@ bool CapacityObjectBase::add_to_lp(SystemContext& sc,
 
       if (prev_phase_publishes) {
         const auto stg_ctx = make_stage_context(scenario.uid(), stage.uid());
-        auto make_dependent_col =
+        const auto make_dependent_col =
             [&](const std::string_view state_name,
                 const std::string_view dep_name) -> ColIndex
         {

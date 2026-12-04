@@ -43,7 +43,7 @@ namespace
     blocks += (b > 1 ? ", " : "") + std::string {R"({"uid": )"}
         + std::to_string(b) + R"(, "duration": 1})";
   }
-  blocks += "]";
+  blocks += ']';
   return R"({
   "options": {"annual_discount_rate": 0.0,
     "model_options": {"use_single_bus": true, "demand_fail_cost": 1.0e5,

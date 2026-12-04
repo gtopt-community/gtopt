@@ -330,6 +330,10 @@ std::string format_throttle_summary(const ThrottleCounts& c)
 // codebase.  Adding a new key type means adding a new explicit
 // instantiation here (otherwise the out-of-line members above will
 // fail to link).
+// They must name the exact specialisation the pools use (the class's
+// default comparator `std::less<Key>`): `std::less<>` would instantiate a
+// different type and leave the real one unresolved at link time.
+// NOLINTBEGIN(modernize-use-transparent-functors)
 template void
 BasicWorkPool<std::int64_t, std::less<std::int64_t>>::log_periodic_stats();
 template void
@@ -344,5 +348,6 @@ template void
 BasicWorkPool<SDDPTaskKey, std::less<SDDPTaskKey>>::log_periodic_stats();
 template void
 BasicWorkPool<SDDPTaskKey, std::less<SDDPTaskKey>>::log_final_stats() const;
+// NOLINTEND(modernize-use-transparent-functors)
 
 }  // namespace gtopt

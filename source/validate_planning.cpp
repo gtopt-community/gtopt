@@ -4837,10 +4837,10 @@ void check_storage_activation(ValidationResult& result,
   if (const auto* flag = std::get_if<IntBool>(&*active)) {
     return *flag != 0;
   }
-  if (const auto* flags = std::get_if<std::vector<IntBool>>(&*active)) {
-    if (i < flags->size()) {
-      return (*flags)[i] != 0;
-    }
+  if (const auto* flags = std::get_if<std::vector<IntBool>>(&*active);
+      flags != nullptr && i < flags->size())
+  {
+    return (*flags)[i] != 0;
   }
   return std::nullopt;
 }

@@ -800,7 +800,7 @@ constexpr std::string_view bound_stall_case_json = R"js({
     StationaryBound mode)
 {
   Planning base;
-  base.merge(parse_planning_json(std::string {bound_stall_case_json}));
+  base.merge(parse_planning_json(bound_stall_case_json));
   PlanningLP plp(std::move(base));
   SDDPOptions opts;
   opts.max_iterations = 30;

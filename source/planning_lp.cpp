@@ -1401,7 +1401,7 @@ void PlanningLP::auto_scale_theta(Planning& planning)
 void PlanningLP::renormalize_scenario_probabilities(Planning& planning)
 {
   auto& scenario_array = planning.simulation.scenario_array;
-  auto& scene_array = planning.simulation.scene_array;
+  const auto& scene_array = planning.simulation.scene_array;
 
   if (scenario_array.empty()) {
     return;
@@ -1721,10 +1721,10 @@ void PlanningLP::build_aperture_systems(const LpMatrixOptions& flat_opts)
   // Load + preprocess each distinct reduced System once, keyed by resolved
   // path.  unordered_map gives reference stability, so the `System&` handed
   // to each SystemLP stays valid as more files are inserted.
-  auto get_system = [&](const Name& file) -> System&
+  const auto get_system = [&](const Name& file) -> System&
   {
     const auto key = resolve_system_file(file, input_dir).string();
-    if (auto it = m_aperture_owned_systems_.find(key);
+    if (const auto it = m_aperture_owned_systems_.find(key);
         it != m_aperture_owned_systems_.end())
     {
       return it->second;

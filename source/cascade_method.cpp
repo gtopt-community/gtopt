@@ -625,7 +625,7 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
   // cascade, `--recover` (= `recovery_mode != none`) loads this file,
   // identifies the first non-done level, and skips earlier ones by
   // reusing their persisted cuts — no LP rebuild for the completed prefix.
-  const std::filesystem::path progress_path = [&]() -> std::filesystem::path
+  const std::filesystem::path progress_path = [&] -> std::filesystem::path
   {
     if (m_base_opts_.cuts_output_file.empty()) {
       return {};  // no output dir → checkpointing disabled
@@ -1525,7 +1525,7 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
     // tail may be the simulation pass).
     const auto conv_it = std::ranges::find_if(
         *result, [](const SDDPIterationResult& r) { return r.converged; });
-    const std::string stop_why = [&]() -> std::string
+    const std::string stop_why = [&] -> std::string
     {
       if (conv_it != result->end()) {
         if (conv_it->statistical_converged) {
@@ -1596,33 +1596,31 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
     }
 
     // ── 4. Check convergence ──
-    if (last.converged) {
-      if (level_idx == m_cascade_opts_.level_array.size() - 1) {
-        // Flush progress to disk before breaking — the post-loop flush at
-        // line ~1451 is skipped on this path, so without this an
-        // `--recover` after a happy-path converged cascade would see the
-        // final level still marked `in_progress` and re-solve it (the
-        // upstream save happened at level *entry* — `:852` — but the
-        // post-convergence `status = done` assignment at `:1165` only
-        // lives in memory).  Captured by the
-        // `test_cascade_recover.cpp` "final-level converges" assertion
-        // — synthesized sidecar there documents the historical
-        // pre-fix shape too.
-        if (progress_enabled) {
-          if (auto save = save_cascade_progress(progress, progress_path);
-              !save.has_value())
-          {
-            SPDLOG_WARN(
-                "Cascade: could not flush progress file '{}' "
-                "after final-level convergence: {}",
-                progress_path.string(),
-                save.error().message);
-          }
+    if (last.converged && level_idx == m_cascade_opts_.level_array.size() - 1) {
+      // Flush progress to disk before breaking — the post-loop flush at
+      // line ~1451 is skipped on this path, so without this an
+      // `--recover` after a happy-path converged cascade would see the
+      // final level still marked `in_progress` and re-solve it (the
+      // upstream save happened at level *entry* — `:852` — but the
+      // post-convergence `status = done` assignment at `:1165` only
+      // lives in memory).  Captured by the
+      // `test_cascade_recover.cpp` "final-level converges" assertion
+      // — synthesized sidecar there documents the historical
+      // pre-fix shape too.
+      if (progress_enabled) {
+        if (auto save = save_cascade_progress(progress, progress_path);
+            !save.has_value())
+        {
+          SPDLOG_WARN(
+              "Cascade: could not flush progress file '{}' "
+              "after final-level convergence: {}",
+              progress_path.string(),
+              save.error().message);
         }
-        break;  // converged at final level
       }
-      // Converged at intermediate level — continue to next level
+      break;  // converged at final level
     }
+    // Converged at intermediate level — continue to next level
 
     // Check if global budget is exhausted
     if (remaining_budget == 0) {
@@ -1672,7 +1670,7 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
         // (probability-weighted aperture duals accumulated across
         // iterations) is not implemented.  Feasibility cuts are not
         // inherited; the next level's forward pass regenerates them.
-        auto stored_cuts = current_solver->stored_cuts();
+        const auto stored_cuts = current_solver->stored_cuts();
         const auto& trans = *next_level.transition;
         const int opt_cut_mode = trans.inherit_optimality_cuts.value_or(
             default_cascade_inherit_optimality_cuts);
@@ -1976,9 +1974,9 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
   // channel so `write_out()` forwards to it, producing the full
   // per-(scene, phase) output.
   if (current_lp != nullptr && current_lp != &planning_lp) {
-    auto it = std::ranges::find_if(m_owned_lps_,
-                                   [current_lp](const auto& p)
-                                   { return p.get() == current_lp; });
+    const auto it = std::ranges::find_if(m_owned_lps_,
+                                         [current_lp](const auto& p)
+                                         { return p.get() == current_lp; });
     if (it != m_owned_lps_.end()) {
       auto owned = std::move(*it);
       m_owned_lps_.erase(it);

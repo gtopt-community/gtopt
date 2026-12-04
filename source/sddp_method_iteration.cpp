@@ -288,7 +288,7 @@ int SDDPMethod::update_lp_for_phase(SceneIndex scene_index,
   // made the LP infeasible).
   if (phase_index) {
     const auto prev_phase_index = previous(phase_index);
-    auto& prev_sys = planning_lp().system(scene_index, prev_phase_index);
+    const auto& prev_sys = planning_lp().system(scene_index, prev_phase_index);
     sys.set_prev_phase_sys(&prev_sys);
     // NOTE: we deliberately do NOT rebuild prev_sys's collections here.
     //
@@ -511,7 +511,7 @@ auto SDDPMethod::backward_pass_single_phase(SceneIndex scene_index,
     }
 
     const auto t_tgt_resolve = Clock::now();
-    auto r = tgt_li.resolve(tgt_opts);
+    const auto r = tgt_li.resolve(tgt_opts);
     dt_tgt_resolve = elapsed_s(t_tgt_resolve);
 
     // A degenerate basis can hand back a non-finite objective under an
@@ -645,7 +645,7 @@ auto SDDPMethod::backward_pass_single_phase(SceneIndex scene_index,
   if (m_options_.integer_cuts == IntegerCutsMode::strengthened) {
     auto& tgt_sys = planning_lp().system(scene_index, phase_index);
     tgt_sys.ensure_lp_built();
-    auto& tgt_li = tgt_sys.linear_interface();
+    const auto& tgt_li = tgt_sys.linear_interface();
     if (tgt_li.has_integer_cols()) {
       // The tightening MIP gets a tight gap (a positive gap makes the
       // incumbent value over-tighten the intercept by up to
@@ -924,7 +924,7 @@ auto SDDPMethod::backward_pass_single_phase(SceneIndex scene_index,
                                 uid_of(scene_index),
                                 uid_of(prev_phase_index)));
     const auto t_resolve = Clock::now();
-    auto r = src_li.resolve(opts);
+    const auto r = src_li.resolve(opts);
     dt_resolve = elapsed_s(t_resolve);
     if (r.has_value() && src_li.is_optimal()) {
       const auto t_kappa = Clock::now();
@@ -1698,7 +1698,7 @@ auto SDDPMethod::run_backward_pass_synchronized(
                             offset,
                             &opts,
                             iteration_index,
-                            use_apertures]() -> std::expected<int, Error>
+                            use_apertures] -> std::expected<int, Error>
       {
         return use_apertures
             ? backward_pass_with_apertures_single_phase(scene_index,
@@ -1852,7 +1852,7 @@ auto SDDPMethod::run_backward_pass_synchronized(
       for (const auto si : iota_range<SceneIndex>(0, num_scenes)) {
         rel_futures.push_back(submit_or_run_inline(
             pool,
-            [this, si, src_phase_index]() -> int
+            [this, si, src_phase_index] -> int
             {
               planning_lp().system(si, src_phase_index).release_backend();
               return 0;

@@ -86,8 +86,8 @@ const StateVariable* find_alpha_state_var(const SimulationLP& sim,
 {
   // Multicut: the α column dedicated to `source_scene` is keyed by
   // `uid = sddp_alpha_uid + source_scene` (offset 0 == the legacy single α).
-  const auto alpha_uid = static_cast<Uid>(
-      sddp_alpha_uid + static_cast<Uid>(to_size(source_scene)));
+  const auto alpha_uid =
+      sddp_alpha_uid + static_cast<Uid>(to_size(source_scene));
   auto svar = sim.state_variable(StateVariable::Key {
       .uid = alpha_uid,
       .col_name = sddp_alpha_col_name,
@@ -556,7 +556,7 @@ SDDPMethod::SDDPMethod(PlanningLP& planning_lp, SDDPOptions opts) noexcept
     : m_planning_lp_(planning_lp)
     , m_options_(std::move(opts))
     , m_aperture_cache_(
-          [&]() -> ApertureDataCache
+          [&] -> ApertureDataCache
           {
             // Skip aperture cache in simulation mode (no backward pass)
             if (m_options_.max_iterations <= 0) {

@@ -35,7 +35,7 @@ NlpBackend* create_throws(const char* /*name*/)
 
 NlpBackend* create_throws_int(const char* /*name*/)
 {
-  throw 42;  // NOLINT(hicpp-exception-baseclass)
+  throw 42;  // NOLINT(bugprone-std-exception-baseclass,hicpp-exception-baseclass)
 }
 
 NlpBackend* create_bad_alloc(const char* /*name*/)

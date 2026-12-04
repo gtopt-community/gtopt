@@ -724,7 +724,7 @@ void resolve_solver_setup(Planning& planning, const MainOptions& opts)
       auto& so = planning.options.solver_options;
       auto conf = it->second;
       conf.overlay(so);
-      so = conf;
+      so = std::move(conf);
     }
   }
 
@@ -735,23 +735,22 @@ void resolve_solver_setup(Planning& planning, const MainOptions& opts)
   // plp2gtopt next to the case JSON so backend-native tuning travels
   // with the case data.
   if (auto& so = planning.options.solver_options;
-      !so.param_file.has_value() || so.param_file->empty())
+      (!so.param_file.has_value() || so.param_file->empty())
+      && !solver_key.empty())
   {
-    if (!solver_key.empty()) {
-      const std::filesystem::path candidate =
-          std::filesystem::path(
-              planning.options.input_directory.value_or(std::string {"input"}))
-          / "solvers" / (solver_key + ".prm");
-      std::error_code ec;
-      if (std::filesystem::exists(candidate, ec) && !ec) {
-        // Absolute, so the relative-path resolution below cannot re-anchor
-        // it (a relative input_directory is relative to the working dir).
-        const auto abs = std::filesystem::absolute(candidate, ec);
-        so.param_file = (ec ? candidate : abs.lexically_normal()).string();
-        spdlog::info("Auto-loaded {} parameter file: {}",
-                     solver_key,
-                     so.param_file.value());
-      }
+    const std::filesystem::path candidate =
+        std::filesystem::path(
+            planning.options.input_directory.value_or(std::string {"input"}))
+        / "solvers" / (solver_key + ".prm");
+    std::error_code ec;
+    if (std::filesystem::exists(candidate, ec) && !ec) {
+      // Absolute, so the relative-path resolution below cannot re-anchor
+      // it (a relative input_directory is relative to the working dir).
+      const auto abs = std::filesystem::absolute(candidate, ec);
+      so.param_file = (ec ? candidate : abs.lexically_normal()).string();
+      spdlog::info("Auto-loaded {} parameter file: {}",
+                   solver_key,
+                   so.param_file.value());
     }
   }
 

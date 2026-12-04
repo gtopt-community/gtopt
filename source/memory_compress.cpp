@@ -69,6 +69,16 @@ int XXH_featureTest();
 namespace gtopt
 {
 
+namespace
+{
+/// Byte-wise XOR on unsigned operands (`char` may be signed).
+[[nodiscard]] constexpr char xor_byte(char a, char b) noexcept
+{
+  return static_cast<char>(static_cast<unsigned char>(a)
+                           ^ static_cast<unsigned char>(b));
+}
+}  // namespace
+
 bool is_codec_available(CompressionCodec codec) noexcept
 {
   // The lz4/snappy case bodies collapse to `return true;` (matching the
@@ -415,7 +425,7 @@ void for_each_codec(F f) noexcept
       CompressionCodec::brotli,
       CompressionCodec::lzo,
   };
-  for (auto c : all_codecs) {
+  for (const auto c : all_codecs) {
     f(c, accum_for(c));
   }
 }
@@ -691,7 +701,7 @@ void maybe_test_corrupt([[maybe_unused]] std::vector<char>& raw) noexcept
 #ifdef GTOPT_TEST_HOOKS
   if (raw.size() >= 8 && test_corrupt_decompressed()) {
     auto& byte = raw[raw.size() - 8];
-    byte = static_cast<char>(byte ^ 1);
+    byte = static_cast<char>(static_cast<unsigned char>(byte) ^ 1U);
   }
 #endif
 }
@@ -746,7 +756,7 @@ std::vector<char> reconstruct(const CompressedBuffer& buf)
   if (!buf.data.empty()) {
     const auto diff = gtopt::decompress(buf.data, buf.original_size, buf.codec);
     for (std::size_t i = 0; i < raw.size(); ++i) {
-      raw[i] = static_cast<char>(raw[i] ^ diff[i]);
+      raw[i] = xor_byte(raw[i], diff[i]);
     }
   }
   return raw;
@@ -849,7 +859,7 @@ CompressedBuffer FlatLpDedupRegistry::compress(const std::string& key,
   auto diff = base->decompress_data();
   bool identical = true;
   for (std::size_t i = 0; i < diff.size(); ++i) {
-    diff[i] = static_cast<char>(diff[i] ^ raw[i]);
+    diff[i] = xor_byte(diff[i], raw[i]);
     identical = identical && diff[i] == 0;
   }
   CompressedBuffer out {
@@ -888,7 +898,7 @@ CompressedBuffer compress_flat_lp(FlatLinearProblem& flp,
     return {};
   }
 
-  auto bytes_of = [](const auto& vec) -> size_t
+  const auto bytes_of = [](const auto& vec) -> size_t
   {
     return vec.size()
         * sizeof(typename std::decay_t<decltype(vec)>::value_type);
@@ -912,7 +922,7 @@ CompressedBuffer compress_flat_lp(FlatLinearProblem& flp,
   std::vector<char> buf(total_bytes);
   auto* dst = buf.data();
 
-  auto append = [&dst](const auto& vec)
+  const auto append = [&dst](const auto& vec)
   {
     const auto sz =
         vec.size() * sizeof(typename std::decay_t<decltype(vec)>::value_type);
@@ -1054,7 +1064,7 @@ void decompress_flat_lp(FlatLinearProblem& flp, const CompressedBuffer& buf)
   }
   const auto* src = raw.data();
 
-  auto restore = [&src]<typename T>(std::vector<T>& vec)
+  const auto restore = [&src]<typename T>(std::vector<T>& vec)
   {
     const auto sz = vec.size() * sizeof(T);
     if (sz == 0) {

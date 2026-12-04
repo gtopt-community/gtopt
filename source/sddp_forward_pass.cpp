@@ -82,7 +82,7 @@ void SDDPMethod::apply_sampled_realization(SceneIndex scene_index,
   // equality-row RHS) keep any resident simplex basis dual-repairable,
   // so the forward warm-start chain (`basis_cross_mode`) stays
   // effective under resampling.
-  auto visitor = [&](auto& e) -> bool
+  const auto visitor = [&](auto& e) -> bool
   {
     using E = std::remove_cvref_t<decltype(e)>;
     if constexpr (HasUpdateAperture<E>) {
@@ -435,7 +435,7 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
                   gtopt::uid_of(iteration_index),
                   uid_of(scene_index),
                   uid_of(phase_index));
-    auto result = li.resolve(fwd_opts);
+    const auto result = li.resolve(fwd_opts);
     spdlog::trace("SDDP Forward [i{} s{} p{}]: resolve end status={}",
                   gtopt::uid_of(iteration_index),
                   uid_of(scene_index),

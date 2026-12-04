@@ -130,7 +130,7 @@ runs it and the full installer in clean containers.
 | Graphviz | 2.40+ | `gtopt_diagram` rendering (`dot`, `neato`); its tests skip without it | `graphviz` (+ `libgvplugin-neato-layout8` on Ubuntu 26.04+) |
 | cairo | — | SVG→PNG via `cairosvg` (scripts) | `libcairo2-dev` |
 | mdbtools | — | `cen2gtopt` / `plexos2gtopt` read MS Access `.accdb` | `mdbtools` |
-| clang-tidy | 21 + 22 | Pre-commit tidy; CI `clang-tidy.yml` runs 22 | apt.llvm.org `clang-tidy-21 clang-tidy-22` |
+| clang-tidy | 23 | Pre-commit tidy; CI `clang-tidy.yml` runs 23 (`tools/run_tidy.sh` picks the newest installed) | apt.llvm.org `clang-23 clang-tidy-23` |
 | ctcache | pinned | clang-tidy result cache for `tools/run_tidy.sh` | `bash tools/install_ctcache.sh` |
 | Python tools | see `scripts/pyproject.toml` | ruff, ty (exact pin), actionlint, shellcheck, pre-commit | `uv tool install <name>` (fallback `pip install --user`) |
 | Python test/lint env | see `scripts/pyproject.toml` | pylint, mypy, pytest(-cov,-xdist) + scripts deps | `uv pip install -e "./scripts[dev]"` |
@@ -422,7 +422,7 @@ sudo apt-get install -y libhighs-dev highs   # `highs` is needed by the package'
 On Ubuntu 24.04, build from source:
 
 ```bash
-git clone --depth 1 --branch v1.16.0 https://github.com/ERGO-Code/HiGHS.git /tmp/HiGHS
+git clone --depth 1 --branch v1.16.1 https://github.com/ERGO-Code/HiGHS.git /tmp/HiGHS
 cmake -S /tmp/HiGHS -B /tmp/HiGHS/build \
   -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_SHARED_LIBS=ON -DFAST_BUILD=ON -DBUILD_TESTING=OFF \
@@ -459,13 +459,13 @@ it: its METIS is not thread safe); CI and `install.sh`'s source build use
 the flags above (`install.sh` still takes a distribution package that is
 at least the pinned release, which then runs `barrier` with IPX).
 
-**Reference version: HiGHS 1.16.0.**  CI (`ubuntu.yml`, via
+**Reference version: HiGHS 1.16.1.**  CI (`ubuntu.yml`, via
 `.github/actions/install-highs`) builds exactly this tag, and `install.sh`
 builds it whenever the distribution package is older (Ubuntu 26.04 /
 Debian 13 ship `libhighs-dev` 1.12.0).  Tests that compare HiGHS primal
-values (goldens) are only guaranteed against 1.16.0: other releases may
+values (goldens) are only guaranteed against 1.16.1: other releases may
 return a different vertex of the same optimal face or different duals.
-The `cases/*/output_highs/` goldens are checked against 1.16.0, and CI
+The `cases/*/output_highs/` goldens are checked against 1.16.1, and CI
 re-runs the e2e cases with
 `GTOPT_SOLVER=highs` against them.  Bump all three places together and
 regenerate the `output_highs/` goldens with the new version.
@@ -677,10 +677,10 @@ cmake -S standalone -B build -DCMAKE_INSTALL_PREFIX=/opt/gtopt
 cmake -S standalone -B build -DHIGHS_ROOT_DIR=$HOME/.local
 ```
 
-gtopt pins HiGHS to `GTOPT_HIGHS_PIN_VERSION` (1.16.0, the version CI
+gtopt pins HiGHS to `GTOPT_HIGHS_PIN_VERSION` (1.16.1, the version CI
 builds in `.github/actions/install-highs` and the goldens are generated
 with).  `HIGHS_ROOT_DIR` defaults to `$HIGHS_ROOT_DIR`, else
-`~/opt/highs-1.16.0` when it exists, else `/opt/highs`.  Configuring
+`~/opt/highs-1.16.1` when it exists, else `/opt/highs`.  Configuring
 against any other HiGHS version is an error, because another HiGHS can
 end on another optimal vertex of a degenerate LP and fail the dual/cost
 goldens; pass `-DGTOPT_HIGHS_ALLOW_UNPINNED=ON` to build against it

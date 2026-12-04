@@ -116,7 +116,7 @@ struct PsRun
     std::optional<std::string> equilibration = std::nullopt)
 {
   Planning planning;
-  planning.merge(parse_planning_json(std::string {ps_feeder_json}));
+  planning.merge(parse_planning_json(ps_feeder_json));
   planning.options.model_options.power_scale_mode = std::move(mode);
   if (equilibration) {
     planning.options.lp_matrix_options.equilibration_method =

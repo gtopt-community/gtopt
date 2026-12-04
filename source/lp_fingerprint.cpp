@@ -424,7 +424,7 @@ std::string fingerprint_summary_json(const LpFingerprint& fp)
   if (!fp.flat_hash.empty()) {
     out += std::format(R"(, "flat": "{}")", fp.flat_hash);
   }
-  out += "}";
+  out += '}';
   return out;
 }
 
@@ -456,7 +456,7 @@ void write_lp_fingerprint(const LpFingerprint& fingerprint,
                           int phase_uid)
 {
   // Ensure parent directory exists
-  if (auto parent = std::filesystem::path(filepath).parent_path();
+  if (const auto parent = std::filesystem::path(filepath).parent_path();
       !parent.empty())
   {
     sandbox_create_directories_or_throw(parent);

@@ -235,7 +235,7 @@ void log_stop_reason(StopReason reason,
   const int dropped = results.empty() ? 0 : results.back().apertures_dropped;
   const auto stalled =
       results.empty() ? StationaryBound::off : results.back().stalled_bound;
-  const std::string why = [reason, stalled]() -> std::string
+  const std::string why = [reason, stalled] -> std::string
   {
     switch (reason) {
       case StopReason::max_iterations:
@@ -308,7 +308,7 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
       pool_cpu_factor, m_options_.pool_memory_limit_mb, cell_task_headroom);
   const bool need_aux_pool =
       m_options_.apertures_requested() || !m_options_.log_directory.empty();
-  auto aux_pool = need_aux_pool
+  const auto aux_pool = need_aux_pool
       ? make_solver_work_pool(
             /*cpu_factor=*/2.0,
             /*cpu_threshold_override=*/0.0,
@@ -514,7 +514,7 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
       // pass itself.
       const auto bwd_stats_before = aggregate_backward_stats(planning_lp());
 
-      auto bwd = run_backward_pass_all_scenes(
+      const auto bwd = run_backward_pass_all_scenes(
           fwd->scene_feasible, *sddp_pool, bwd_opts, iteration_index);
       ir.cuts_added = bwd.total_cuts;
       ir.infeasible_cuts_added = m_benders_cut_.infeasible_cut_count();
@@ -1732,7 +1732,7 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
 
   // ── Main orchestration loop ──
 
-  auto is_future_ready = [](const auto& fut)
+  const auto is_future_ready = [](const auto& fut)
   {
     return fut.valid()
         && fut.wait_for(std::chrono::seconds(0)) == std::future_status::ready;

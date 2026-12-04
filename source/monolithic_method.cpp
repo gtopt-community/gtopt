@@ -502,7 +502,7 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
       json +=
           std::format("  \"gtopt_revision\": \"{}\",\n", build.git_revision);
       // Run-manifest audit block (empty unless the manifest is on).
-      if (auto audit = RunManifest::instance().audit_json_member("  ");
+      if (const auto audit = RunManifest::instance().audit_json_member("  ");
           !audit.empty())
       {
         json += audit;

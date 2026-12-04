@@ -163,8 +163,9 @@ bool InertiaProvisionLP::add_to_lp(const SystemContext& sc,
       }
 
       // Resolve provision_max: schedule > committed Pmin > gen_pmax
-      auto block_pmax = provision_max_.optval(stage.uid(), buid)
-                            .value_or(gen_pmin > 0.0 ? gen_pmin : gen_pmax);
+      const auto block_pmax =
+          provision_max_.optval(stage.uid(), buid)
+              .value_or(gen_pmin > 0.0 ? gen_pmin : gen_pmax);
 
       // LP-size: a zero provision ceiling fixes ``r_inertia`` at 0 — the
       // coupling row ``p − r_inertia ≥ 0`` reduces to ``p ≥ 0`` (already

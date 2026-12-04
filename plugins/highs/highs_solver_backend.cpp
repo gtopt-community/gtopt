@@ -311,7 +311,7 @@ void apply_log_filename_to_highs(Highs& highs,
 /// options may have been applied on another thread (SDDP clones), and a
 /// Highs instance that never saw apply_options() (threads = 0, default)
 /// still builds an executor that the next instance must match.
-void sync_thread_scheduler(Highs& highs)
+void sync_thread_scheduler(const Highs& highs)
 {
   static thread_local std::optional<HighsInt> tl_scheduler_threads;
   HighsInt threads = 0;
@@ -431,7 +431,7 @@ void HighsSolverBackend::load_problem(int ncols,
   // HiGHS warnings ("bounds >= 1e20 treated as +Infinity").
   // This is a safety net for callers that did not set
   // LinearProblem::set_infinity() before building.
-  auto clamp_inf = [](double v)
+  const auto clamp_inf = [](double v)
   {
     if (v >= kHighsInf) {
       return kHighsInf;
@@ -996,7 +996,7 @@ void HighsSolverBackend::engage_robust_solve()
 
   // Helper: query a HiGHS double option, falling back to the default
   // if HiGHS reports an error (older versions may rename the option).
-  auto get_double = [&](const std::string& key, double fallback) -> double
+  const auto get_double = [&](const std::string& key, double fallback) -> double
   {
     double v = fallback;
     if (m_highs_->getOptionValue(key, v) != HighsStatus::kOk) {

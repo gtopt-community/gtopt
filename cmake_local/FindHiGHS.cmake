@@ -35,7 +35,7 @@ Cache variables
 include_guard(GLOBAL)
 
 set(GTOPT_HIGHS_PIN_VERSION
-    "1.16.0"
+    "1.16.1"
     CACHE STRING "HiGHS release the goldens are generated with"
 )
 

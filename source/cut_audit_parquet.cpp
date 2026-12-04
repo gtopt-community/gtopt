@@ -139,7 +139,7 @@ struct ArrowFile
   if (!kv) {
     return std::nullopt;
   }
-  const auto i = kv->FindKey(std::string {key});
+  const auto i = kv->FindKey(key);
   if (i < 0) {
     return std::nullopt;
   }
@@ -190,7 +190,7 @@ struct ArrowFile
   for (int c = 0; c < tbl.num_columns(); ++c) {
     const auto& name = schema.field(c)->name();
     const auto& type = *schema.field(c)->type();
-    auto arr = chunk0(tbl.column(c));
+    const auto arr = chunk0(tbl.column(c));
     const bool is_int = type.id() == arrow::Type::INT32;
     if (name == "phase" || name == "iteration" || name == "scene") {
       if (!is_int) {
@@ -282,7 +282,7 @@ struct ArrowFile
 [[nodiscard]] std::expected<std::vector<InternalCutRow>, std::string>
 internal_rows(const arrow::Table& tbl)
 {
-  auto col = [&](std::string_view n)
+  const auto col = [&](std::string_view n)
   { return chunk0(tbl.GetColumnByName(std::string {n})); };
   // `type` is int8 on disk; the read boundary widened it to int32.
   const auto type = std::dynamic_pointer_cast<arrow::Int32Array>(col("type"));
@@ -412,7 +412,7 @@ std::expected<CutFilePeek, std::string> peek_cut_file(
   }
 #endif
   std::shared_ptr<arrow::Schema> schema;
-  if (auto st = reader->GetSchema(&schema); !st.ok()) {
+  if (const auto st = reader->GetSchema(&schema); !st.ok()) {
     return std::unexpected(std::format("{}: {}", path.string(), st.message()));
   }
   p.format = schema->GetFieldByName("coeffs") != nullptr
@@ -573,9 +573,9 @@ std::expected<std::shared_ptr<arrow::Table>, std::string> cut_table_to_arrow(
   auto* pool = arrow::default_memory_pool();
   std::vector<std::shared_ptr<arrow::Field>> fields;
   std::vector<std::shared_ptr<arrow::Array>> arrays;
-  auto fail = [](const arrow::Status& s)
+  const auto fail = [](const arrow::Status& s)
   { return std::unexpected(std::string {s.message()}); };
-  auto add_int = [&](std::string_view name, auto get) -> arrow::Status
+  const auto add_int = [&](std::string_view name, auto get) -> arrow::Status
   {
     arrow::Int32Builder b {pool};
     ARROW_RETURN_NOT_OK(b.Reserve(static_cast<std::int64_t>(t.rows.size())));
@@ -589,7 +589,8 @@ std::expected<std::shared_ptr<arrow::Table>, std::string> cut_table_to_arrow(
     arrays.push_back(std::move(a));
     return arrow::Status::OK();
   };
-  auto add_double = [&](const std::string& name, auto get) -> arrow::Status
+  const auto add_double = [&](const std::string& name,
+                              auto get) -> arrow::Status
   {
     arrow::DoubleBuilder b {pool};
     ARROW_RETURN_NOT_OK(b.Reserve(static_cast<std::int64_t>(t.rows.size())));
@@ -603,14 +604,15 @@ std::expected<std::shared_ptr<arrow::Table>, std::string> cut_table_to_arrow(
     return arrow::Status::OK();
   };
   if (t.has_phase) {
-    if (auto s = add_int("phase", [](const CutRow& r) { return r.phase; });
+    if (const auto s =
+            add_int("phase", [](const CutRow& r) { return r.phase; });
         !s.ok())
     {
       return fail(s);
     }
   }
   if (t.has_iteration) {
-    if (auto s =
+    if (const auto s =
             add_int("iteration", [](const CutRow& r) { return r.iteration; });
         !s.ok())
     {
@@ -618,19 +620,20 @@ std::expected<std::shared_ptr<arrow::Table>, std::string> cut_table_to_arrow(
     }
   }
   if (t.has_scene) {
-    if (auto s = add_int("scene", [](const CutRow& r) { return r.scene; });
+    if (const auto s =
+            add_int("scene", [](const CutRow& r) { return r.scene; });
         !s.ok())
     {
       return fail(s);
     }
   }
-  if (auto s = add_double("rhs", [](const CutRow& r) { return r.rhs; });
+  if (const auto s = add_double("rhs", [](const CutRow& r) { return r.rhs; });
       !s.ok())
   {
     return fail(s);
   }
   for (std::size_t k = 0; k < t.states.size(); ++k) {
-    if (auto s =
+    if (const auto s =
             add_double(t.states[k],
                        [k](const CutRow& r)
                        { return k < r.coeffs.size() ? r.coeffs[k] : 0.0; });
@@ -651,7 +654,7 @@ std::expected<void, std::string> write_cut_parquet(
     std::string_view signature_text)
 {
   auto* pool = arrow::default_memory_pool();
-  auto fail = [&](std::string_view msg)
+  const auto fail = [&](std::string_view msg)
   { return std::unexpected(std::format("{}: {}", path.string(), msg)); };
   auto base = cut_table_to_arrow(t);
   if (!base) {
@@ -667,7 +670,7 @@ std::expected<void, std::string> write_cut_parquet(
     keys.emplace_back(kv_cut_signature);
     vals.emplace_back(signature_text);
   }
-  auto table = (*base)->ReplaceSchemaMetadata(
+  const auto table = (*base)->ReplaceSchemaMetadata(
       arrow::KeyValueMetadata::Make(std::move(keys), std::move(vals)));
 
   std::error_code ec;
@@ -684,17 +687,17 @@ std::expected<void, std::string> write_cut_parquet(
   pb.disable_statistics();
   parquet::ArrowWriterProperties::Builder ab;
   ab.store_schema();
-  if (auto s = parquet::arrow::WriteTable(*table,
-                                          pool,
-                                          *out,
-                                          /*chunk_size=*/1024L * 1024L,
-                                          pb.build(),
-                                          ab.build());
+  if (const auto s = parquet::arrow::WriteTable(*table,
+                                                pool,
+                                                *out,
+                                                /*chunk_size=*/1024L * 1024L,
+                                                pb.build(),
+                                                ab.build());
       !s.ok())
   {
     return fail(s.message());
   }
-  if (auto s = (*out)->Close(); !s.ok()) {
+  if (const auto s = (*out)->Close(); !s.ok()) {
     return fail(s.message());
   }
   std::filesystem::rename(tmp, path, ec);
@@ -719,8 +722,9 @@ std::expected<void, std::string> write_cut_file(
     return std::unexpected(
         "the internal SDDP layout is written by the SDDP solver only");
   }
-  auto spit = [](const std::filesystem::path& p,
-                 std::string_view text) -> std::expected<void, std::string>
+  const auto spit =
+      [](const std::filesystem::path& p,
+         std::string_view text) -> std::expected<void, std::string>
   {
     std::error_code ec;
     if (p.has_parent_path()) {

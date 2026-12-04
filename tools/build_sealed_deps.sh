@@ -42,9 +42,9 @@ ARROW_VERSION=$(awk '$1 == "pkg-config:arrow" {print $2}' "$ROOT/tools/dep_audit
 # Apache publishes; bump together with the dep_audit.lock pin).
 # shellcheck disable=SC2034  # read indirectly: ${!var} below
 ARROW_SHA512_26_0_1=2ee7efc6ae5b1a2d2c4f2daa52110d16d2e64c02f27f341b462459341528bdcdc796c043c4834baa80dbcb4bac0219d1c705741485973e9207656124f83e74dd
-HIGHS_TAG=v1.16.0
+HIGHS_TAG=v1.16.1
 # Keep in sync with install.sh / .github/actions/install-highs.
-HIGHS_COMMIT=f3f113d230429a8c0014b12ab0dd1a3847e58c55
+HIGHS_COMMIT=ae2dc9ee986af5687dc9c0bf2759f3d5e8b558da
 
 PREFIX=""
 WORK=""

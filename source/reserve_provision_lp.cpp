@@ -546,8 +546,10 @@ bool ReserveProvisionLP::add_to_lp(const SystemContext& sc,
       return std::nullopt;
     };
 
-    auto uprov_row = [&](auto gcol, auto rcol, BlockUid buid, auto context)
-        -> std::optional<SparseRow>
+    const auto uprov_row = [&](auto gcol,
+                               auto rcol,
+                               BlockUid buid,
+                               auto context) -> std::optional<SparseRow>
     {
       // Offline (cold) reserve uses no online headroom; CommitmentLP
       // gates it with `r ≤ urmax·(1 − u)`.
@@ -579,8 +581,10 @@ bool ReserveProvisionLP::add_to_lp(const SystemContext& sc,
       return rrow;
     };
 
-    auto dprov_row = [&](auto gcol, auto rcol, BlockUid buid, auto context)
-        -> std::optional<SparseRow>
+    const auto dprov_row = [&](auto gcol,
+                               auto rcol,
+                               BlockUid buid,
+                               auto context) -> std::optional<SparseRow>
     {
       if (native_bess) {
         return std::nullopt;

@@ -723,10 +723,10 @@ private:
         if (gens[i].uid == *u) {
           return i;
         }
-      } else if (const auto* n = std::get_if<Name>(&id)) {
-        if (gens[i].name == *n) {
-          return i;
-        }
+      } else if (const auto* n = std::get_if<Name>(&id);
+                 n != nullptr && gens[i].name == *n)
+      {
+        return i;
       }
     }
     return std::nullopt;

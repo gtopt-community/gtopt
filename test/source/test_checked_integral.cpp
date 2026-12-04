@@ -116,7 +116,7 @@ TEST_CASE("checked_integral - integer to integer")  // NOLINT
       checked_integral<std::int32_t>(std::numeric_limits<std::uint64_t>::max())
           .has_value());
   CHECK(checked_integral<std::int64_t>(std::uint64_t {1} << 62U).value_or(0)
-        == std::int64_t {1} << 62U);
+        == static_cast<std::int64_t>(std::uint64_t {1} << 62U));
 }
 
 TEST_CASE("MATPOWER reader rejects non-integer numbers")  // NOLINT

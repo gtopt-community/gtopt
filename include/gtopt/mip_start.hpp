@@ -180,7 +180,7 @@ public:
 /// the flat LP is absent, or SCIP finds nothing feasible.  Defined in
 /// `mip_start_scip.cpp` — the core links no SCIP headers.
 [[nodiscard]] std::optional<std::vector<double>> scip_repair_candidate(
-    MipStartContext& ctx, std::vector<double> candidate);
+    const MipStartContext& ctx, std::vector<double> candidate);
 
 /// Run the two-stage MIP-start pipeline on `li` immediately before its MIP
 /// solve.  `base_opts` are the effective monolithic solver options (the

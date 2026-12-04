@@ -459,8 +459,7 @@ void conf_check_offered_mw(const fs::path& out_plain,
   const auto opened = seal::open(
       conf_bytes(conf_read(sealed)), std::format("output:{}", offered), *sk);
   REQUIRE(opened.has_value());
-  const auto q =
-      read_csv_strings(std::string {(*opened)->view()}).value_or(CsvStrings {});
+  const auto q = read_csv_strings((*opened)->view()).value_or(CsvStrings {});
   REQUIRE(q.rows.size() == plain.rows.size());
   for (std::size_t r = 0; r < plain.rows.size(); ++r) {
     for (const auto* col : {"day", "service", "block", "offered_mw"}) {
@@ -1204,7 +1203,8 @@ TEST_CASE("confidential mode: bidder signatures on sealed inputs")  // NOLINT
   SUBCASE("tampered after signing")
   {
     auto bytes = conf_read(offers);
-    bytes[bytes.size() / 2] ^= 0x01;
+    auto& mid = bytes[bytes.size() / 2];
+    mid = static_cast<char>(static_cast<unsigned char>(mid) ^ 0x01U);
     conf_write(offers, bytes);
     refused(conf_run(c.opts("sealed", out)), "rejected");
   }

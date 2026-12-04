@@ -327,7 +327,7 @@ private:
     bool pin)
 {
   Planning copy = planning;
-  auto mutate = [&](auto& elem_array, std::string_view class_name)
+  const auto mutate = [&](auto& elem_array, std::string_view class_name)
   {
     for (auto& elem : elem_array) {
       for (const auto& [i, c] : enumerate(cands)) {
@@ -620,7 +620,7 @@ auto solve_investment_master(const Planning& planning,
   // row `K_g − expcap · n_g = base` matches the operational recursion.
   std::vector<double> base_capacity;
   base_capacity.reserve(candidates.size());
-  auto base_of = [&](std::string_view class_name, Uid uid) -> double
+  const auto base_of = [&](std::string_view class_name, Uid uid) -> double
   {
     for (const auto& g : planning.system.generator_array) {
       if (class_name == "Generator" && g.uid == uid) {

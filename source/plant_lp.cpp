@@ -43,7 +43,7 @@ PlantLP::PlantLP(const Plant& plant, const InputContext& ic)
   generator_indices_.reserve(this->plant().generator_names.size());
   for (const auto& gname : this->plant().generator_names) {
     try {
-      auto idx = ic.element_index(ObjectSingleId<GeneratorLP> {gname});
+      const auto idx = ic.element_index(ObjectSingleId<GeneratorLP> {gname});
       generator_indices_.emplace_back(idx);
     } catch (const std::exception&) {
       warn_once_per_key(

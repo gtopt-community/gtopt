@@ -496,8 +496,8 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
 
   // Index name maps
   using fp_index_map_t = FlatLinearProblem::index_map_t;
-  auto build_name_map = [](const auto& names,
-                           std::string_view entity_type) -> fp_index_map_t
+  const auto build_name_map = [](const auto& names,
+                                 std::string_view entity_type) -> fp_index_map_t
   {
     fp_index_map_t map;
     map.reserve(names.size());
@@ -692,7 +692,7 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
     stats_min_col_idx.reset();
     stats_max_row_idx.reset();
     stats_min_row_idx.reset();
-    auto col_idx_view = iota_range<ColIndex>(0, ncols);
+    const auto col_idx_view = iota_range<ColIndex>(0, ncols);
     auto col_iter = col_idx_view.begin();
     for (size_t c = 0; c < ncols; ++c, ++col_iter) {
       const auto c_strong = *col_iter;  // ColIndex (constructed by iota_range)
@@ -1095,7 +1095,7 @@ std::vector<FlatLinearProblem::RowTypeStatsEntry> compute_row_type_stats(
     }
   }
 
-  auto extract_row_type = [](std::string_view name) -> std::string_view
+  const auto extract_row_type = [](std::string_view name) -> std::string_view
   {
     if (name.empty()) {
       return "unknown";
@@ -1172,22 +1172,18 @@ BoundEnvelopeReport scan_bound_envelope(std::span<const double> collb,
 
   BoundEnvelopeReport report;
   for (std::size_t c = 0; c < collb.size(); ++c) {
-    if (collb[c] <= -infinity && colub[c] >= infinity) {
-      if (report.free_cols++ == 0) {
-        report.first_free_col = c;
-      }
+    if (collb[c] <= -infinity && colub[c] >= infinity
+        && report.free_cols++ == 0)
+    {
+      report.first_free_col = c;
     }
-    if (is_big(collb[c]) || is_big(colub[c])) {
-      if (report.big_cols++ == 0) {
-        report.first_big_col = c;
-      }
+    if ((is_big(collb[c]) || is_big(colub[c])) && report.big_cols++ == 0) {
+      report.first_big_col = c;
     }
   }
   for (std::size_t r = 0; r < rowlb.size(); ++r) {
-    if (is_big(rowlb[r]) || is_big(rowub[r])) {
-      if (report.big_rows++ == 0) {
-        report.first_big_row = r;
-      }
+    if ((is_big(rowlb[r]) || is_big(rowub[r])) && report.big_rows++ == 0) {
+      report.first_big_row = r;
     }
   }
   return report;

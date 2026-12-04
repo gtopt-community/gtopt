@@ -212,7 +212,7 @@ namespace
   // 1. Convert element_id (Uid or Name) into a concrete Uid.  Names
   //    are looked up via the AMPL element-name registry populated by
   //    each element's `add_to_lp` on first invocation.
-  const auto uid_opt = [&]() -> std::optional<Uid>
+  const auto uid_opt = [&] -> std::optional<Uid>
   {
     if (std::holds_alternative<Uid>(single_id)) {
       return std::get<Uid>(single_id);
@@ -430,7 +430,7 @@ namespace
   // The simple "uid_opt has value" check isn't enough: a misspelled
   // attribute on a real element would otherwise leak through and
   // silently make the UC vacuous.
-  const auto element_known_silent_zero = [&]() -> bool
+  const auto element_known_silent_zero = [&] -> bool
   {
     if (!uid_opt.has_value()) {
       return false;
@@ -689,7 +689,7 @@ ResolveColResult resolve_col_to_row(const SystemContext& sc,
   // looked up via the AMPL element-name registry populated by each
   // element's `add_to_lp` on first invocation.  Same path as
   // `resolve_single_col` — see lookup_ampl_element_uid.
-  const auto uid_opt = [&]() -> std::optional<Uid>
+  const auto uid_opt = [&] -> std::optional<Uid>
   {
     if (std::holds_alternative<Uid>(single_id)) {
       return std::get<Uid>(single_id);
@@ -882,7 +882,7 @@ namespace
     return false;
   }
   for (const auto& pred : filters) {
-    auto it = std::ranges::find_if(
+    const auto it = std::ranges::find_if(
         *metadata, [&](const auto& kv) { return kv.first == pred.attr; });
     if (it == metadata->end()) {
       return false;

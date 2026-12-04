@@ -113,7 +113,7 @@ struct Case
       lmax += std::format("{}{}", k == 0 ? "" : ", ", st.load[k]);
       ++uid;
     }
-    lmax += "]";
+    lmax += ']';
     stages += std::format(
         R"({}{{"uid": {}, "first_block": {}, "count_block": {},
             "chronological": true{}{}}})",

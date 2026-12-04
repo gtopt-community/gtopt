@@ -127,7 +127,7 @@ void items(const JsonValue& arr, const F& f)
 [[nodiscard]] std::string absolute_normal(const fs::path& path)
 {
   std::error_code ec;
-  auto abs = fs::absolute(path, ec);
+  const auto abs = fs::absolute(path, ec);
   return (ec ? path : abs).lexically_normal().string();
 }
 
@@ -752,7 +752,7 @@ std::expected<CaseCredential, std::string> parse_credential(
 
 // ─── Report ───────────────────────────────────────────────────────────────
 
-std::string CaseVerifyReport::signature_state() const
+std::string_view CaseVerifyReport::signature_state() const
 {
   if (!has_credential) {
     return "no-credential";

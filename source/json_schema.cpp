@@ -260,7 +260,7 @@ private:
   std::vector<std::string> todo {root};
   constexpr std::string_view ref = "\"#/$defs/";
   while (!todo.empty()) {
-    auto name = std::move(todo.back());
+    const auto name = std::move(todo.back());
     todo.pop_back();
     if (!out.insert(name).second) {
       continue;

@@ -560,14 +560,14 @@ int print_builtin_defaults(std::ostream& out, std::ostream& err)
                           std::ostream& err,
                           bool stdout_is_tty)
 {
-  auto desc = make_options_description();
+  const auto desc = make_options_description();
 
   cli::positional_options_description pos_desc;
   pos_desc.add("system-file", -1);
 
   cli::variables_map vm;
   try {
-    auto parser =
+    const auto parser =
         cli::command_line_parser(args).options(desc).positional(pos_desc);
     cli::store(parser, vm);
     cli::notify(vm);

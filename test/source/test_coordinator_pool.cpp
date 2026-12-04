@@ -85,7 +85,7 @@ TEST_CASE("CoordinatorPool basic behavior")  // NOLINT
   {
     CoordinatorPool coord {2};
     auto fut =
-        coord.run_driver([]() -> int { throw std::runtime_error("boom"); });
+        coord.run_driver([] -> int { throw std::runtime_error("boom"); });
     CHECK_THROWS_AS(fut.get(), std::runtime_error);
   }
 }

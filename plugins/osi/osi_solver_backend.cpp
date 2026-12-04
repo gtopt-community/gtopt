@@ -1343,7 +1343,7 @@ bool OsiSolverBackend::write_lp_file_(const char* filename)
   // offset: re-reading such a file gives a different objective value
   // (gtopt stores constants such as the demand-curtailment baseline
   // there).
-  auto& writer = file_writer_();
+  const auto& writer = file_writer_();
   const auto names = collect_model_names(writer);
   const auto c_str = [](const std::string& n) { return n.c_str(); };
   const auto col_ptrs = names.cols | std::views::transform(c_str)
@@ -1408,7 +1408,7 @@ bool OsiSolverBackend::write_mps_file_(const char* filename)
   // `<name>.gz`.  Build the CoinMpsIO ourselves and write the exact,
   // uncompressed path; integer columns get MARKER INTORG/INTEND lines from
   // the integrality array.
-  auto& writer = file_writer_();
+  const auto& writer = file_writer_();
   const auto names = collect_model_names(writer);
 
   CoinMpsIO mps;

@@ -42,7 +42,7 @@ namespace
     const std::filesystem::path& p) noexcept
 {
   std::error_code ec;
-  auto abs = std::filesystem::absolute(p, ec);
+  const auto abs = std::filesystem::absolute(p, ec);
   return ec ? p : abs.lexically_normal();
 }
 

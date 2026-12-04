@@ -806,7 +806,7 @@ TEST_CASE(
     return li;
   };
 
-  auto make_cut_batch = []() -> std::vector<SparseRow>
+  auto make_cut_batch = [] -> std::vector<SparseRow>
   {
     auto mk = [](double a, double b, double c, double rhs)
     {

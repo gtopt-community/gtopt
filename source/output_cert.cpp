@@ -65,7 +65,7 @@ namespace fs = std::filesystem;
 [[nodiscard]] std::string absolute_normal(const fs::path& path)
 {
   std::error_code ec;
-  auto abs = fs::absolute(path, ec);
+  const auto abs = fs::absolute(path, ec);
   return (ec ? path : abs).lexically_normal().string();
 }
 
@@ -436,7 +436,7 @@ namespace
   if (root.empty()) {
     return abs.filename().generic_string();
   }
-  auto rel = fs::path(abs).lexically_normal().lexically_relative(
+  const auto rel = fs::path(abs).lexically_normal().lexically_relative(
       fs::path(root).lexically_normal());
   return rel.empty() ? abs.filename().generic_string() : rel.generic_string();
 }

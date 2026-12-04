@@ -55,10 +55,10 @@ namespace
   std::filesystem::path latest;
   for (const auto& entry : std::filesystem::directory_iterator(dir)) {
     const auto name = entry.path().filename().string();
-    if (name.starts_with("sddp_cuts_") && name.ends_with(".parquet")) {
-      if (latest.empty() || name > latest.filename().string()) {
-        latest = entry.path();
-      }
+    if (name.starts_with("sddp_cuts_") && name.ends_with(".parquet")
+        && (latest.empty() || name > latest.filename().string()))
+    {
+      latest = entry.path();
     }
   }
   REQUIRE_FALSE(latest.empty());

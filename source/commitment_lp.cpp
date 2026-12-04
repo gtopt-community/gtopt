@@ -812,8 +812,7 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
       && opt_cold_time.value_or(0.0) >= opt_hot_time.value_or(0.0);
   // Fallback for an unusable tier set: `startup_cost`, else the largest
   // given tier cost (never a free start).
-  const std::optional<double> tier_fallback_cost =
-      [&]() -> std::optional<double>
+  const std::optional<double> tier_fallback_cost = [&] -> std::optional<double>
   {
     if (!any_tier || has_startup_tiers) {
       return std::nullopt;
@@ -873,15 +872,15 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
 
   // Period grouping (see commitment_period_layout): period_starts[k] =
   // index into blocks[] where period k begins.
-  auto layout = commitment_period_layout(blocks,
-                                         ncyc,
-                                         point,
-                                         node_grid,
-                                         period_hours,
-                                         node_t,
-                                         step,
-                                         cyc_step,
-                                         cycle_len);
+  const auto layout = commitment_period_layout(blocks,
+                                               ncyc,
+                                               point,
+                                               node_grid,
+                                               period_hours,
+                                               node_t,
+                                               step,
+                                               cyc_step,
+                                               cycle_len);
   const auto& period_starts = layout.starts;
   const auto nperiods = period_starts.size();
   const auto& block_period = layout.block_period;
@@ -964,7 +963,7 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
     const auto [u_lowb, u_uppb] = status_bounds(
         fixed_status_.optval(stage.uid(), rep_buid), is_must_run, long_mode);
 
-    auto ucol =
+    const auto ucol =
         sc.add_integer_col(lp,
                            IntegerVariable::key(scenario,
                                                 stage,
@@ -1080,7 +1079,7 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
           rep_buid,
           std::span<const BlockUid> {period_block_uids[p]});
     };
-    auto vcol = add_transition_col(StartupName, v_cost);
+    const auto vcol = add_transition_col(StartupName, v_cost);
     vcols[rep_buid] = vcol;
     period_vcol[p] = vcol;
 
@@ -1091,7 +1090,7 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
         * CostHelper::cost_factor(scenario.probability_factor(),
                                   stage.discount_factor());
     // Shutdown ``w`` — same shape and integrality as startup.
-    auto wcol = add_transition_col(ShutdownName, w_cost);
+    const auto wcol = add_transition_col(ShutdownName, w_cost);
     wcols[rep_buid] = wcol;
     period_wcol[p] = wcol;
 
@@ -1903,15 +1902,15 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
       // or registry integers — see `add_tier_col`).  Per-event cost stays
       // no-Δt (see comment above).
       const auto h_cost = hot_cost * tier_factor;
-      auto hcol = add_tier_col(HotStartName, h_cost);
+      const auto hcol = add_tier_col(HotStartName, h_cost);
       hcols[rep_buid] = hcol;
 
       const auto wm_cost = warm_cost * tier_factor;
-      auto wmcol = add_tier_col(WarmStartName, wm_cost);
+      const auto wmcol = add_tier_col(WarmStartName, wm_cost);
       wmcols[rep_buid] = wmcol;
 
       const auto c_cost = cold_cost * tier_factor;
-      auto ccol = add_tier_col(ColdStartName, c_cost);
+      const auto ccol = add_tier_col(ColdStartName, c_cost);
       ccols[rep_buid] = ccol;
 
       // C8: v[p] - y_hot[p] - y_warm[p] - y_cold[p] = 0
@@ -2084,7 +2083,7 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
         has_min_starts ? static_cast<double>(*commitment().min_starts) : 0.0;
 
     BIndexHolder<RowIndex> ms_rows;
-    auto fresh_row = [&]() -> SparseRow
+    auto fresh_row = [&] -> SparseRow
     {
       SparseRow r;
       r.pin_scale = true;  // pure commitment logic (Σ v vs a count)
@@ -2098,7 +2097,7 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
     double acc_hours = 0.0;
     BlockUid window_end_block {};
 
-    auto flush_window = [&]()
+    const auto flush_window = [&]
     {
       if (!row_open) {
         return;

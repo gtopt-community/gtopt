@@ -903,7 +903,7 @@ UserParam parse_param(Scanner& sc,
   }
   message = printable_for_diagnostic(message);
   const auto [line, col] = line_col(source, offset);
-  auto formatted =
+  const auto formatted =
       std::format("PAMPL error at {}:{}:{}: {}", origin, line, col, message);
   return {formatted, std::move(message), line, col};
 }
@@ -1372,7 +1372,7 @@ PamplParseResult PamplParser::parse_file(std::string_view filepath,
   const std::size_t cap = max_bytes == std::numeric_limits<std::size_t>::max()
       ? max_bytes
       : max_bytes + 1;
-  std::array<char, 1 << 16> chunk {};
+  std::array<char, std::size_t {1} << 16U> chunk {};
   while (file && text.size() < cap) {
     const auto want =
         static_cast<std::streamsize>(std::min(chunk.size(), cap - text.size()));

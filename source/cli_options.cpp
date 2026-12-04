@@ -28,7 +28,7 @@ namespace gtopt::cli
 void options_description::adder::parse_name_spec(const std::string& spec,
                                                  option_definition& def)
 {
-  auto comma = spec.find(',');
+  const auto comma = spec.find(',');
   if (comma != std::string::npos) {
     def.long_name = spec.substr(0, comma);
     if (comma + 1 < spec.size()) {
@@ -67,13 +67,13 @@ void options_description::add(option_definition def)
 const option_definition* options_description::find_long(
     const std::string& name) const
 {
-  auto it = long_index_.find(name);
+  const auto it = long_index_.find(name);
   return it != long_index_.end() ? &options_[it->second] : nullptr;
 }
 
 const option_definition* options_description::find_short(char c) const
 {
-  auto it = short_index_.find(c);
+  const auto it = short_index_.find(c);
   return it != short_index_.end() ? &options_[it->second] : nullptr;
 }
 
@@ -89,7 +89,7 @@ std::ostream& operator<<(std::ostream& os, const options_description& desc)
         ? std::format("-{} [ --{} ]", opt.short_name, opt.long_name)
         : std::format("     --{}", opt.long_name);
 
-    const auto value_part = [&opt]() -> std::string_view
+    const auto value_part = [&opt] -> std::string_view
     {
       if (!opt.takes_value) {
         return "";
@@ -121,7 +121,7 @@ command_line_parser::command_line_parser(int argc, char** argv)
   const std::span args {argv, static_cast<std::size_t>(argc)};
 
   if (argc > 1) {
-    auto arg_view = args.subspan(1);
+    const auto arg_view = args.subspan(1);
     tokens_ = std::ranges::to<std::vector>(
         arg_view
         | std::views::transform([](const char* arg)
@@ -165,7 +165,7 @@ void command_line_parser::parse_into(variables_map& vm) const
 
     if (tok.starts_with("--")) {
       // Long option
-      auto eq = tok.find('=', 2);
+      const auto eq = tok.find('=', 2);
       std::string name = tok.substr(2, eq == std::string::npos ? eq : eq - 2);
       const auto* def = desc_->find_long(name);
 
@@ -182,7 +182,7 @@ void command_line_parser::parse_into(variables_map& vm) const
         vm[def->long_name].set(std::any {true});
       } else if (eq != std::string::npos) {
         // --name=value
-        auto raw = tok.substr(eq + 1);
+        const auto raw = tok.substr(eq + 1);
         store_value(vm, *def, raw, multi_tokens);
       } else if (def->has_implicit) {
         // Implicit value – check if next token looks like a value

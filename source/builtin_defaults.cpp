@@ -377,7 +377,7 @@ std::string_view embedded_defaults_sha256() noexcept
 
 const std::expected<DefaultsTable, std::string>& try_builtin_defaults()
 {
-  static const auto result = []() -> std::expected<DefaultsTable, std::string>
+  static const auto result = [] -> std::expected<DefaultsTable, std::string>
   {
     DefaultsLoadOptions opts;
     opts.expected_sha256 = std::string {k_defaults_file_sha256};

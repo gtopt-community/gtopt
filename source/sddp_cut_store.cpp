@@ -150,8 +150,8 @@ void SDDPCutManager::forget_first_cuts(std::ptrdiff_t count,
 
   auto resolve_key = [&](const StoredCut& cut) -> std::optional<ScenePhaseKey>
   {
-    auto pit = phase_map.find(cut.phase_uid);
-    auto sit = scene_map.find(cut.scene_uid);
+    const auto pit = phase_map.find(cut.phase_uid);
+    const auto sit = scene_map.find(cut.scene_uid);
     if (pit == phase_map.end() || sit == scene_map.end()) {
       return std::nullopt;
     }
@@ -194,10 +194,10 @@ void SDDPCutManager::forget_first_cuts(std::ptrdiff_t count,
     total_deleted += n;
   }
 
-  auto shift_row = [&](StoredCut& cut)
+  const auto shift_row = [&](StoredCut& cut)
   {
     if (auto key = resolve_key(cut)) {
-      if (auto it = deleted_count.find(*key); it != deleted_count.end()) {
+      if (const auto it = deleted_count.find(*key); it != deleted_count.end()) {
         cut.row -= RowIndex {it->second};
       }
     }
@@ -407,8 +407,8 @@ void SDDPCutManager::prune_inactive_cuts(
 
   auto resolve_key = [&](const StoredCut& cut) -> std::optional<ScenePhaseKey>
   {
-    auto pit = phase_map.find(cut.phase_uid);
-    auto sit = scene_map.find(cut.scene_uid);
+    const auto pit = phase_map.find(cut.phase_uid);
+    const auto sit = scene_map.find(cut.scene_uid);
     if (pit == phase_map.end() || sit == scene_map.end()) {
       return std::nullopt;
     }
@@ -418,7 +418,7 @@ void SDDPCutManager::prune_inactive_cuts(
   auto find_deleted = [&](const StoredCut& cut) -> const std::vector<Index>*
   {
     if (auto key = resolve_key(cut)) {
-      if (auto it = all_deleted.find(*key); it != all_deleted.end()) {
+      if (const auto it = all_deleted.find(*key); it != all_deleted.end()) {
         return &it->second;
       }
     }
@@ -435,7 +435,7 @@ void SDDPCutManager::prune_inactive_cuts(
         std::ranges::lower_bound(deleted, Index {row} + 1) - deleted.begin())};
   };
 
-  auto update_cuts = [&](std::vector<StoredCut>& cuts)
+  const auto update_cuts = [&](std::vector<StoredCut>& cuts)
   {
     std::erase_if(cuts,
                   [&](const StoredCut& cut)
@@ -533,7 +533,8 @@ void SDDPCutManager::save_cuts_for_iteration(
   double dt_rename = 0.0;
 
   // Helper: save all cuts to a file
-  auto save_all = [&](const std::string& filepath) -> std::expected<void, Error>
+  const auto save_all =
+      [&](const std::string& filepath) -> std::expected<void, Error>
   {
     // Always serialise from the per-scene union so feasibility cuts
     // (which live exclusively in `m_scene_cuts_` to avoid the

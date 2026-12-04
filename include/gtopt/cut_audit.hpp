@@ -439,7 +439,7 @@ struct CutVerifyReport
   {
     return has_manifest && payload_ok && signature_ok;
   }
-  [[nodiscard]] std::string signature_state() const;
+  [[nodiscard]] std::string_view signature_state() const;
   [[nodiscard]] std::string to_json() const;
 };
 

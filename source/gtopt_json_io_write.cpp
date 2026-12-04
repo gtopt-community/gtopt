@@ -47,7 +47,7 @@ namespace
     if (provenance != nullptr && !pub.provenance.has_value()
         && json_text.size() >= 2 && json_text.front() == '{')
     {
-      auto member =
+      const auto member =
           std::format("\"provenance\":{}", daw::json::to_json(*provenance));
       const bool empty_object =
           json_text.find_first_not_of(" \t\r\n", 1) == json_text.rfind('}');
@@ -66,7 +66,7 @@ namespace
   if (!split.any) {
     return {};
   }
-  auto& mode = ConfidentialMode::instance();
+  const auto& mode = ConfidentialMode::instance();
   if (!mode.audit_sealed()) {
     spdlog::info("  {}: confidential reserve-market data omitted",
                  jpath.string());
@@ -123,7 +123,7 @@ std::expected<void, std::string> write_json_output(const Planning& planning,
         && json_text.size() >= 2 && json_text.front() == '{')
     {
       // Splice the member in as the first key of the top-level object.
-      auto member =
+      const auto member =
           std::format("\"provenance\":{}", daw::json::to_json(*provenance));
       const bool empty_object =
           json_text.find_first_not_of(" \t\r\n", 1) == json_text.rfind('}');

@@ -521,7 +521,7 @@ std::expected<void, std::string> atomic_private_write(
   const std::filesystem::path tmp {templ};
   ::fchmod(fd, S_IRUSR | S_IWUSR);
   ::close(fd);
-  auto cleanup = [&]
+  const auto cleanup = [&]
   {
     std::error_code rm_ec;
     std::filesystem::remove(tmp, rm_ec);
@@ -541,7 +541,7 @@ std::expected<void, std::string> atomic_private_write(
   }
   struct stat st {};
   if (::fstat(wfd, &st) != 0 || !S_ISREG(st.st_mode)
-      || (st.st_mode & (S_IRWXG | S_IRWXO)) != 0)
+      || (st.st_mode & (mode_t {S_IRWXG} | mode_t {S_IRWXO})) != 0)
   {
     ::close(wfd);
     cleanup();

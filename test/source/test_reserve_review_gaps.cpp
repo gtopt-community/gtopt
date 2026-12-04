@@ -238,7 +238,7 @@ namespace
 {
 /// Three planes on D = 1 000 (exogenous `system_load`): {100}, {50 + 0.05·D}
 /// = 100 (two binding) and {20}.  μ = 10 (provider bid).
-[[nodiscard]] std::string rvg_dual_body()
+[[nodiscard]] std::string_view rvg_dual_body()
 {
   return R"(,
     "demand_array": [{"uid": 1, "name": "d1", "bus": 1, "capacity": 100}],

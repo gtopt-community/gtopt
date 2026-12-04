@@ -45,7 +45,7 @@ constexpr auto kMgaMipSolvers = std::to_array<std::string_view>({
 {
   auto& reg = SolverRegistry::instance();
   reg.load_all_plugins();
-  return reg.has_solver(std::string {name});
+  return reg.has_solver(name);
 }
 
 struct MgaResult

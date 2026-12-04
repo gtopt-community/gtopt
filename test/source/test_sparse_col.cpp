@@ -48,7 +48,7 @@ TEST_SUITE("SparseCol")
   TEST_CASE("Compile Time Evaluation")
   {
     // Test that methods can be called at compile time
-    constexpr double test_val = []()
+    constexpr double test_val = []
     {
       SparseCol c;
       c.equal(10.0);

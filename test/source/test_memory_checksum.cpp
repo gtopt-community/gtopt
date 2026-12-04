@@ -61,6 +61,13 @@ using namespace gtopt;
 namespace
 {
 
+/// `c` with the bits of `mask` toggled (unsigned operands: `char` may be
+/// signed).
+[[nodiscard]] constexpr char flip(char c, unsigned mask) noexcept
+{
+  return static_cast<char>(static_cast<unsigned char>(c) ^ mask);
+}
+
 /// Every in-memory codec available in this build (none always is).
 [[nodiscard]] std::vector<CompressionCodec> memck_codecs()
 {
@@ -169,7 +176,7 @@ TEST_CASE("memory_checksum - XXH3-64 reference values")  // NOLINT
   const auto a = memck_ramp(1000);
   CHECK(memory_checksum(a) == memory_checksum(a));
   auto b = a;
-  b[500] = static_cast<char>(b[500] ^ 0x10);
+  b[500] = flip(b[500], 0x10U);
   CHECK(memory_checksum(a) != memory_checksum(b));
   // Length is part of the hash (trailing zero byte).
   std::vector<char> z1(16, 0);
@@ -300,7 +307,7 @@ TEST_CASE(
           CAPTURE(pos);
           CAPTURE(bit);
           auto bad = buf;
-          bad.data[pos] = static_cast<char>(bad.data[pos] ^ (1 << bit));
+          bad.data[pos] = flip(bad.data[pos], 1U << static_cast<unsigned>(bit));
           // Either the codec / the hash rejects it, or (a flip in a field
           // the decoder ignores) the bytes are still exact.
           (void)memck_restores_or_throws(bad, raw);
@@ -323,8 +330,8 @@ TEST_CASE(  // NOLINT
     auto on = compress_buffer(raw, codec, /*checksum=*/true);
     auto off = compress_buffer(raw, codec, /*checksum=*/false);
     const auto mid = on.data.size() / 2;
-    on.data[mid] = static_cast<char>(on.data[mid] ^ 0x04);
-    off.data[mid] = static_cast<char>(off.data[mid] ^ 0x04);
+    on.data[mid] = flip(on.data[mid], 0x04U);
+    off.data[mid] = flip(off.data[mid], 0x04U);
 
     if (codec == CompressionCodec::gzip) {
       CHECK_THROWS_AS((void)on.decompress_data(), std::runtime_error);
@@ -363,7 +370,7 @@ TEST_CASE("memory checksum - test hook corrupts restored bytes")  // NOLINT
         diff += got[i] != raw[i] ? 1U : 0U;
       }
       CHECK(diff == 1);  // exactly one flipped bit, unnoticed when off
-      CHECK(got[raw.size() - 8] == static_cast<char>(raw[raw.size() - 8] ^ 1));
+      CHECK(got[raw.size() - 8] == flip(raw[raw.size() - 8], 1U));
     }
     // Hook released: clean again.
     CHECK(on.decompress_data() == raw);
@@ -379,7 +386,8 @@ TEST_CASE("memory checksum - corrupted stored hash is detected")  // NOLINT
     auto buf = compress_buffer(raw, codec, /*checksum=*/true);
     for (const int bit : {0, 31, 63}) {
       auto bad = buf;
-      bad.checksum = buf.checksum.value_or(0) ^ (std::uint64_t {1} << bit);
+      bad.checksum = buf.checksum.value_or(0)
+          ^ (std::uint64_t {1} << static_cast<unsigned>(bit));
       CHECK_THROWS_AS((void)bad.decompress_data(), MemoryChecksumError);
     }
     CHECK(buf.decompress_data() == raw);
@@ -417,8 +425,8 @@ TEST_CASE(
       const auto base_a = memck_ramp(30'000, 1);
       auto cell = base_a;
       if (!identical_cell) {
-        cell[100] = static_cast<char>(cell[100] ^ 0x55);
-        cell[29'000] = static_cast<char>(cell[29'000] ^ 0x01);
+        cell[100] = flip(cell[100], 0x55U);
+        cell[29'000] = flip(cell[29'000], 0x01U);
       }
       // The registry holds its bases WEAKLY: the buffer that published
       // base A must stay alive, or the next call republishes `cell` itself
@@ -468,7 +476,7 @@ TEST_CASE("memory checksum - corrupted shared base is detected")  // NOLINT
   CHECK_FALSE(delta.data.empty());
   // Corrupt the base's payload (same size, codec-valid for `none`).
   auto bad_base = std::make_shared<CompressedBuffer>(*delta.xor_base);
-  bad_base->data[5000] = static_cast<char>(bad_base->data[5000] ^ 0x02);
+  bad_base->data[5000] = flip(bad_base->data[5000], 0x02U);
   auto bad = delta;
   bad.xor_base = bad_base;
   CHECK_THROWS_AS((void)bad.decompress_data(), MemoryChecksumError);
@@ -601,8 +609,8 @@ TEST_CASE("memory checksum - corrupt byte of a non-empty XOR delta")  // NOLINT
   FlatLpDedupRegistry reg;
   const auto base = memck_ramp(40'000, 9);
   auto cell = base;
-  cell[1'000] = static_cast<char>(cell[1'000] ^ 0x10);
-  cell[39'000] = static_cast<char>(cell[39'000] ^ 0x80);
+  cell[1'000] = flip(cell[1'000], 0x10U);
+  cell[39'000] = flip(cell[39'000], 0x80U);
   const auto first = reg.compress(
       "k", base, CompressionCodec::uncompressed, /*checksum=*/true);
   for (const bool on : {true, false}) {
@@ -621,7 +629,7 @@ TEST_CASE("memory checksum - corrupt byte of a non-empty XOR delta")  // NOLINT
     {
       CAPTURE(pos);
       auto bad = delta;
-      bad.data[pos] = static_cast<char>(bad.data[pos] ^ 0x04);
+      bad.data[pos] = flip(bad.data[pos], 0x04U);
       if (on) {
         CHECK_THROWS_AS((void)bad.decompress_data(), MemoryChecksumError);
       } else {

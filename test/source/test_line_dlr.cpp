@@ -1595,7 +1595,7 @@ TEST_CASE("Overload slack bound modes: DLR emergency tier")  // NOLINT
                    per_block({60.0, 60.0, 60.0}),
                    per_block({120.0, 120.0, 120.0})),
     };
-    c.dlr = dlr;
+    c.dlr = std::move(dlr);
     c.overload_penalty = 10.0;
     return c;
   };

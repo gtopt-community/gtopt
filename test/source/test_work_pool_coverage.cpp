@@ -452,7 +452,7 @@ TEST_CASE("WorkPool task exception propagation via future")  // NOLINT
   pool.start();
 
   auto result = pool.submit(
-      []() -> int { throw std::logic_error("intentional test error"); });
+      [] -> int { throw std::logic_error("intentional test error"); });
   REQUIRE(result.has_value());
 
   CHECK_THROWS_AS(result.value().get(), std::logic_error);

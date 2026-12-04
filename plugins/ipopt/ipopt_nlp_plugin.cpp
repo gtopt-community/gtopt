@@ -292,13 +292,13 @@ public:
     const auto t0 = std::chrono::steady_clock::now();
     const Ipopt::SmartPtr<Ipopt::IpoptApplication> app =
         IpoptApplicationFactory();
-    auto opts = app->Options();
+    const auto opts = app->Options();
     opts->SetIntegerValue("print_level", o.print_level);
     opts->SetStringValue("sb", "yes");  // no banner
     opts->SetNumericValue("tol", o.tolerance);
     opts->SetIntegerValue("max_iter", o.max_iterations);
-    const auto ls = o.linear_solver.empty() || o.linear_solver == "auto"
-        ? default_linear_solver()
+    const std::string ls = o.linear_solver.empty() || o.linear_solver == "auto"
+        ? std::string {default_linear_solver()}
         : o.linear_solver;
     if (!opts->SetStringValue("linear_solver", ls)) {
       out.message = "unknown linear_solver '" + ls + "'";
@@ -323,10 +323,10 @@ public:
       char* end = nullptr;
       const double d = std::strtod(v.c_str(), &end);
       const bool numeric = end != nullptr && *end == '\0' && !v.empty();
-      if (numeric && v.find_first_of(".eE") == std::string::npos) {
-        if (opts->SetIntegerValue(k, static_cast<Index>(d))) {
-          continue;
-        }
+      if (numeric && v.find_first_of(".eE") == std::string::npos
+          && opts->SetIntegerValue(k, static_cast<Index>(d)))
+      {
+        continue;
       }
       if (numeric && opts->SetNumericValue(k, d)) {
         continue;
@@ -350,7 +350,7 @@ public:
   }
 
 private:
-  [[nodiscard]] static std::string default_linear_solver()
+  [[nodiscard]] static std::string_view default_linear_solver()
   {
     // SPRAL (re-entrant, BSD) when built in and the OpenMP runtime is
     // set up for it, else MUMPS.  SPRAL needs OMP_CANCELLATION=TRUE (read

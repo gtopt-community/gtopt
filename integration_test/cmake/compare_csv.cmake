@@ -184,12 +184,46 @@ if(DEFINED CASE_DIR AND DEFINED CSV_REL_PATH)
   endif()
 endif()
 
+# Degenerate duals (integration_test/golden_abs_tolerance.txt): an
+# absolute band of known width on top of TOLERANCE, for every solver and
+# golden kind (never the objective).
+set(_abs_args)
+if(DEFINED CASE_DIR AND DEFINED CSV_REL_PATH)
+  get_filename_component(_abs_case "${CASE_DIR}" NAME)
+  set(_abs_list "${_this_dir}/../golden_abs_tolerance.txt")
+  if(EXISTS "${_abs_list}")
+    file(STRINGS "${_abs_list}" _alines ENCODING UTF-8)
+    foreach(_aline IN LISTS _alines)
+      string(REGEX REPLACE "#.*" "" _aline "${_aline}")
+      string(STRIP "${_aline}" _aline)
+      if(_aline STREQUAL "")
+        continue()
+      endif()
+      string(REGEX REPLACE "[ \t]+" ";" _af "${_aline}")
+      list(LENGTH _af _an)
+      if(NOT _an EQUAL 3)
+        message(FATAL_ERROR
+          "golden_abs_tolerance.txt: malformed line '${_aline}' "
+          "(want '<case> <csv> <abs tolerance>')")
+      endif()
+      list(GET _af 0 _ac)
+      list(GET _af 1 _acsv)
+      list(GET _af 2 _atol)
+      if(_ac STREQUAL _abs_case AND _acsv STREQUAL CSV_REL_PATH)
+        set(_abs_args --abs-tolerance "${_atol}")
+        message(STATUS "degenerate dual: absolute tolerance ${_atol}")
+      endif()
+    endforeach()
+  endif()
+endif()
+
 execute_process(
   COMMAND "${_python}" "${_compare_tool}"
     "${ACTUAL_FILE}" "${_expected}"
     --tolerance "${TOLERANCE}"
     ${_strict}
     ${_tie_args}
+    ${_abs_args}
   RESULT_VARIABLE _rc
   OUTPUT_VARIABLE _stdout
   ERROR_VARIABLE _stderr

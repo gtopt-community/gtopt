@@ -310,8 +310,7 @@ void register_alpha_variables(PlanningLP& planning_lp,
       // pricing rule (`alpha_col_weights`): 1.0 for single-α, w_r = p_s for
       // multicut, w_{s,m'} for markov — see the accessor's doc.
       const double col_cost = register_as_state_variable ? col_weights[s] : 0.0;
-      const auto alpha_uid =
-          static_cast<Uid>(sddp_alpha_uid + static_cast<Uid>(s));
+      const auto alpha_uid = sddp_alpha_uid + static_cast<Uid>(s);
       // α bootstrap: bidirectional pin `lowb = uppb = 0` keeps α at 0 until an
       // installed cut triggers `bound_alpha` to compute a floor (see the long
       // rationale below the loop).  `variable_uid` avoids a `-` in the column

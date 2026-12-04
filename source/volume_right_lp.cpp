@@ -194,7 +194,7 @@ bool VolumeRightLP::add_to_lp(SystemContext& sc,
     const auto axis_value = resolve_bound_rule_axis_value(
         *opt_rule,
         stage.month(),
-        [&]() -> Real
+        [&] -> Real
         {
           if (!axis_uses_reservoir(opt_rule->axis)) {
             return 0.0;
@@ -557,13 +557,12 @@ bool VolumeRightLP::add_to_lp(SystemContext& sc,
                   .expected = "an active reservoir wherever the right is "
                               "active",
               });
-    } else {
-      const double r_ts = r_lp.balance_time_scale_at(scenario, stage);
-      for (auto&& block : blocks) {
-        const auto buid = block.uid();
-        const auto coeff = +flow_conversion_rate() * block.duration() * r_ts;
-        lp.row_at(r_erows->at(buid))[extraction_cols.at(buid)] = coeff;
-      }
+    }
+    const double r_ts = r_lp.balance_time_scale_at(scenario, stage);
+    for (auto&& block : blocks) {
+      const auto buid = block.uid();
+      const auto coeff = +flow_conversion_rate() * block.duration() * r_ts;
+      lp.row_at(r_erows->at(buid))[extraction_cols.at(buid)] = coeff;
     }
   }
 
@@ -705,7 +704,7 @@ int VolumeRightLP::update_lp(SystemLP& sys,
   const auto axis_value = resolve_bound_rule_axis_value(
       *opt_rule,
       stage.month(),
-      [&]() -> Real
+      [&] -> Real
       {
         // Stage-start volume, as PLP's FijaMaule regime test
         // (`VolMauleUtil = VarMaulePrev(IVMUTIL)`, genpdmaule.f:757).
@@ -738,41 +737,38 @@ int VolumeRightLP::update_lp(SystemLP& sys,
   // bound_rule value (PLP: DerRiego recomputed from reservoir volume).
   const bool is_reset_stage_update =
       matches_reset_month(stage, "reset_month (update_lp)");
-  if (is_reset_stage_update) {
-    // ``reset_value`` provisions are static — nothing to refresh.
-    if (!volume_right().reset_value.has_value()) {
-      // PLP provisions from the volume at the START of the reset stage
-      // (VolLajaM = VolIni(IVol), genpdlajam.f:575-576, evaluated at
-      // INICIOTEMP, genpdlajam.f:624-649) — not the (vini + vfin)/2
-      // average used for the per-stage rate cap above, whose vfin is
-      // the stage's own previous solution.
-      const auto provision_axis = resolve_bound_rule_axis_value(
-          *opt_rule,
-          stage.month(),
-          [&]() -> Real
-          {
-            return physical_eini_from_cache(
-                sys, scenario, stage, state.reservoir_cache);
-          });
-      const auto provision_bound =
-          evaluate_bound_rule(*opt_rule, provision_axis);
-      // Same [0, emax] clamp as the build-time provision.
-      const auto stage_cap =
-          param_emax(stage.uid(), stage.blocks().front().uid()).value_or(0.0);
-      const auto provision = std::clamp(provision_bound, 0.0, stage_cap);
-      if (const auto it = reset_debit_rows_.find({scenario.uid(), stage.uid()});
-          it != reset_debit_rows_.end())
-      {
-        // Debit-row provisioning: refresh the row RHS
-        // (eini + debit_eini = provision).
-        li.set_row_equal_to(it->second, provision);
-      } else {
-        const auto eini_col = eini_col_at(scenario, stage);
-        li.set_col_low(eini_col, provision);
-        li.set_col_upp(eini_col, provision);
-      }
-      ++total;
+  // ``reset_value`` provisions are static — nothing to refresh.
+  if (is_reset_stage_update && !volume_right().reset_value.has_value()) {
+    // PLP provisions from the volume at the START of the reset stage
+    // (VolLajaM = VolIni(IVol), genpdlajam.f:575-576, evaluated at
+    // INICIOTEMP, genpdlajam.f:624-649) — not the (vini + vfin)/2
+    // average used for the per-stage rate cap above, whose vfin is
+    // the stage's own previous solution.
+    const auto provision_axis = resolve_bound_rule_axis_value(
+        *opt_rule,
+        stage.month(),
+        [&] -> Real
+        {
+          return physical_eini_from_cache(
+              sys, scenario, stage, state.reservoir_cache);
+        });
+    const auto provision_bound = evaluate_bound_rule(*opt_rule, provision_axis);
+    // Same [0, emax] clamp as the build-time provision.
+    const auto stage_cap =
+        param_emax(stage.uid(), stage.blocks().front().uid()).value_or(0.0);
+    const auto provision = std::clamp(provision_bound, 0.0, stage_cap);
+    if (const auto it = reset_debit_rows_.find({scenario.uid(), stage.uid()});
+        it != reset_debit_rows_.end())
+    {
+      // Debit-row provisioning: refresh the row RHS
+      // (eini + debit_eini = provision).
+      li.set_row_equal_to(it->second, provision);
+    } else {
+      const auto eini_col = eini_col_at(scenario, stage);
+      li.set_col_low(eini_col, provision);
+      li.set_col_upp(eini_col, provision);
     }
+    ++total;
   }
 
   SPDLOG_TRACE(

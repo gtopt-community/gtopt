@@ -32,7 +32,7 @@ struct TempDir
     auto p = fs::temp_directory_path() / "gtopt_cascade_progress_test";
     p /= std::to_string(static_cast<std::int64_t>(std::random_device {}()));
     fs::create_directories(p);
-    path = p;
+    path = std::move(p);
   }
 
   ~TempDir()

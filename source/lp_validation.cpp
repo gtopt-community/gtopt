@@ -253,7 +253,7 @@ void LpValidationStats::log_summary(spdlog::logger& lg) const
 
 void LpValidationStats::log_summary() const
 {
-  if (auto logger = spdlog::default_logger(); logger) {
+  if (const auto logger = spdlog::default_logger(); logger) {
     log_summary(*logger);
   }
 }

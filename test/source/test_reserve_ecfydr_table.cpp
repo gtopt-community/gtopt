@@ -100,7 +100,7 @@ constexpr std::array<double, 3> kEcfPotDesc {400.0, 350.0, 300.0};
                     -g / 1000.0,
                     d);
   }
-  planes += "]";
+  planes += ']';
   return std::format(
       R"({{
   "options": {{"annual_discount_rate": 0.0,

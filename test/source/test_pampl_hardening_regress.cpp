@@ -62,9 +62,9 @@ TEST_CASE("hardening regress - constant-only constraint")  // NOLINT
 
 TEST_CASE("hardening regress - control character in a name")  // NOLINT
 {
-  CHECK_THROWS_AS((void)ConstraintParser::parse(
-                      std::string {"generator('a\x1b[2Jb').generation <= 1"}),
-                  std::invalid_argument);
+  CHECK_THROWS_AS(
+      (void)ConstraintParser::parse("generator('a\x1b[2Jb').generation <= 1"),
+      std::invalid_argument);
 }
 
 TEST_CASE("hardening regress - PAMPL semicolon in a comment")  // NOLINT
@@ -129,7 +129,7 @@ TEST_CASE("hardening regress - PAMPL stage set is not quadratic")  // NOLINT
   for (int i = 0; i < kN; ++i) {
     src += std::format(" {}", i);
   }
-  src += ";";
+  src += ';';
   const auto start = std::chrono::steady_clock::now();
   const auto r = PamplParser::parse(src);
   const auto secs =

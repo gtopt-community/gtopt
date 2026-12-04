@@ -1,0 +1,25 @@
+# Degenerate duals for integration_test/cmake/compare_csv.cmake.
+#
+# A dual (or a reduced cost derived from it) that is not unique at the
+# optimum: the solver's pick changes with its version, its build or the
+# machine, and a golden that pins one dual vertex keeps flipping while the
+# objective and the primal solution stay the same.  For each line the
+# csv is compared with this ABSOLUTE tolerance on top of the relative one
+# (still strict, for every solver; the objective is never relaxed):
+#
+#   <case> <csv path relative to output/> <abs tolerance>   # reason
+#
+# Only list a file whose dual range is known; the tolerance is its width.
+
+# exp_bat_4b_24: in the hours before the battery charges (blocks 1-16) the
+# battery's energy value is anchored to the 20 $/MWh marginal unit at
+# either end of the idle stretch, decaying only by the standing loss
+# (0.48 p.u./year: 20 * 0.48 / 8760 = 0.0011 $/MWh per block).  Any anchor
+# is optimal: 16 blocks span 0.018 $/MWh (0.019 through the 0.95
+# discharge efficiency).  Seen: HiGHS 1.16.0 here vs the CI runner, and
+# the generic output/ golden.  The battery energy, flows, the bus duals and
+# the objective stay strict.
+exp_bat_4b_24 Converter/demand_dual.csv       0.025   # degenerate battery value
+exp_bat_4b_24 Converter/generation_dual.csv   0.025   # degenerate battery value
+exp_bat_4b_24 Demand/load_cost.csv            0.025   # 20 - battery value
+exp_bat_4b_24 Generator/generation_cost.csv   0.025   # battery value reduced cost

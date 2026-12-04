@@ -286,7 +286,7 @@ auto SDDPMethod::install_aperture_backward_cut(
                                   uid_of(scene_index),
                                   uid_of(src_phase_index)));
       const auto t_resolve = Clock::now();
-      auto r = src_li.resolve(opts);
+      const auto r = src_li.resolve(opts);
       dt_resolve += elapsed_s(t_resolve);
       if (r.has_value() && src_li.is_optimal()) {
         const auto t_kappa = Clock::now();
@@ -394,7 +394,7 @@ auto SDDPMethod::install_aperture_backward_cut(
                                 uid_of(scene_index),
                                 uid_of(phase_index)));
     const auto t_tgt_resolve = Clock::now();
-    auto r = tgt_li.resolve(opts);
+    const auto r = tgt_li.resolve(opts);
     dt_resolve += elapsed_s(t_tgt_resolve);
     if (r.has_value() && tgt_li.is_optimal()) {
       Z = tgt_li.get_obj_value();
@@ -626,7 +626,7 @@ int SDDPMethod::commit_pending_aperture_fcuts(
     if (only_scene.has_value() && *only_scene != scene_index) {
       continue;
     }
-    auto pending = std::exchange(m_pending_afcuts_[scene_index], {});
+    const auto pending = std::exchange(m_pending_afcuts_[scene_index], {});
     for (const auto& p : pending) {
       if (share) {
         for (const auto dest : iota_range<SceneIndex>(0, num_scenes)) {

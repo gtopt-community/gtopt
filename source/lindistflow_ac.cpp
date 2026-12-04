@@ -339,7 +339,7 @@ public:
   /// AC power flow of every block at the current LP solution.
   CheckResult check(bool store_outputs)
   {
-    auto& li = m_system_.linear_interface();
+    const auto& li = m_system_.linear_interface();
     const auto view = li.get_col_sol();
     std::vector<double> sol(view.size());
     for (std::size_t i = 0; i < sol.size(); ++i) {
@@ -631,7 +631,7 @@ private:
                         const std::vector<double>& sol,
                         CheckResult& res)
   {
-    auto& li = m_system_.linear_interface();
+    const auto& li = m_system_.linear_interface();
     const auto& lines = m_system_.elements<LineLP>();
     const auto& caps = m_system_.elements<CapacitorLP>();
     const auto nb = m_buses_.size();

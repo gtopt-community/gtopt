@@ -665,7 +665,7 @@ TEST_CASE("SolverOptions - All algorithms solve correctly on 2x2 LP")  // NOLINT
   //        x, y >= 0
   // Optimal solution: any (x,y) with x+y=4, obj=4.
 
-  auto make_lp = []() -> LinearInterface
+  auto make_lp = [] -> LinearInterface
   {
     FlatLinearProblem flat_lp;
     flat_lp.name = "algo_test_2x2";

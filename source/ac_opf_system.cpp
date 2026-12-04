@@ -552,7 +552,7 @@ std::optional<BlockCase> AcOpfRunner::build(const ScenarioLP& scenario,
                                             const std::vector<double>& sol,
                                             const std::vector<double>& dual)
 {
-  auto& li = m_sys_.linear_interface();
+  const auto& li = m_sys_.linear_interface();
   const auto& opts = m_sys_.options();
   const auto suid = stage.uid();
   const auto bu = block.uid();

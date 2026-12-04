@@ -33,7 +33,7 @@
 #
 # Dependency groups (see also BUILDING.md):
 #   required  compilers (Clang 22 / GCC 14 fallback), clang-format-22,
-#             clang-tidy-22, ccache,
+#             clang-tidy-23 (+ clang-format-23), ccache,
 #             lld, ninja, COIN-OR CBC/CLP, Arrow/Parquet, Boost, spdlog,
 #             LAPACK/BLAS, jemalloc, zlib/zstd/lz4/snappy, libsodium, lcov,
 #             Graphviz (dot/neato: gtopt_diagram tests), cairo
@@ -223,7 +223,7 @@ APT_SPARSE_LU=(libsuitesparse-dev libsuperlu-dev libeigen3-dev)
 # shims in ~/.local/bin -- works where the system Python has no pip).
 UV_TOOLS=(ruff ty==0.0.107 actionlint-py shellcheck-py pre-commit)
 JULIA_PKGS='["JSON","JuMP","HiGHS","DataFrames","UnitCommitment","PowerSystems","PowerSimulations","PowerSystemCaseBuilder","HydroPowerSimulations","StorageSystemsSimulations"]'
-CLANG_TIDY_NEXT=22   # clang-tidy.yml TIDY_VERSION
+CLANG_TIDY_NEXT=23   # clang-tidy.yml TIDY_VERSION
 
 # ── --check: report only, install nothing ────────────────────────────────────
 if $CHECK_ONLY; then
@@ -519,9 +519,11 @@ if $INSTALL_PYTHON; then
   ok "standalone Python CLIs installed with uv tool (~/.local/bin)"
 fi
 
-# ── Step 4b: clang-tidy-22 (CI clang-tidy job) + ctcache ─────────────────────
+# ── Step 4b: clang-tidy-23 (CI clang-tidy job) + ctcache ─────────────────────
 # Best effort: clang-tidy-${CLANG_TIDY_NEXT} is installed versioned only (no
-# update-alternatives), so the default clang/clang-format stay at 21.
+# update-alternatives), so the default clang/clang-format stay at
+# ${CLANG_VERSION}.  clang-${CLANG_TIDY_NEXT} is installed too: run_tidy.sh
+# configures the tidy DB with the clang++ matching clang-tidy.
 if command -v "clang-tidy-${CLANG_TIDY_NEXT}" &>/dev/null; then
   ok "clang-tidy-${CLANG_TIDY_NEXT} already installed"
 elif (
@@ -535,7 +537,7 @@ elif (
     -o "Dir::Etc::sourcelist=/etc/apt/sources.list.d/llvm-${V}.list" \
     -o "Dir::Etc::sourceparts=-"
   sudo apt-get install -y --no-install-recommends \
-    "clang-tidy-${V}" "clang-format-${V}"
+    "clang-${V}" "clang-tidy-${V}" "clang-format-${V}"
 ); then
   ok "clang-tidy-${CLANG_TIDY_NEXT} installed"
 else

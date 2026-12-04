@@ -7,6 +7,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- HiGHS 1.16.1 is the reference version (was 1.16.0): it fixes MIP
+  presolve / solver bugs that could report a feasible MIP infeasible or
+  return a suboptimal "optimal" solution, user solutions lost in the MIP
+  solution callback, a slowdown reading the CPU topology, heap corruption
+  on clock steps and the `objective_bound` handling.  CI, `install.sh`,
+  the sealed packages and the configure-time pin all move to 1.16.1;
+  rebuild gtopt against a 1.16.1 prefix (`~/opt/highs-1.16.1`).
+
 ## [1.3.0] - 2026-12-03
 
 GTOpt 1.3.0 reaches below the transmission grid and around it:

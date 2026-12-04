@@ -315,7 +315,7 @@ std::expected<int, Error> LinearInterface::initial_solve(
         ? std::max(effective.log_level, 1)
         : effective.log_level;
 
-    auto timed_solve = [&]
+    const auto timed_solve = [&]
     {
       const auto t0 = Clock::now();
       if (log_mode != SolverLogMode::nolog && !m_log_file_.empty()) {
@@ -510,7 +510,7 @@ std::expected<int, Error> LinearInterface::resolve(
         ? std::max(effective.log_level, 1)
         : effective.log_level;
 
-    auto timed_solve = [&]
+    const auto timed_solve = [&]
     {
       const auto t0 = Clock::now();
       if (log_mode != SolverLogMode::nolog && !m_log_file_.empty()) {

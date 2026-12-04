@@ -108,10 +108,10 @@ auto load_one_file(const FileInfo& info) -> std::optional<FileResult>
     if (auto combined = lt->CombineChunks(); combined.ok()) {
       lt = *combined;  // single contiguous chunk per column → chunk(0) is safe
     }
-    auto ls_stage = lt->GetColumnByName("stage");
-    auto ls_block = lt->GetColumnByName("block");
-    auto ls_uid = lt->GetColumnByName("uid");  // scenario uid
-    auto ls_value = lt->GetColumnByName("value");
+    const auto ls_stage = lt->GetColumnByName("stage");
+    const auto ls_block = lt->GetColumnByName("block");
+    const auto ls_uid = lt->GetColumnByName("uid");  // scenario uid
+    const auto ls_value = lt->GetColumnByName("value");
     const bool direct_ok = ls_stage && ls_block && ls_uid && ls_value
         && ls_stage->type()->id() == arrow::Type::INT32
         && ls_block->type()->id() == arrow::Type::INT32
@@ -121,13 +121,13 @@ auto load_one_file(const FileInfo& info) -> std::optional<FileResult>
         && ls_uid->num_chunks() == 1 && ls_value->num_chunks() == 1;
     if (direct_ok) {
       const auto n_rows = lt->num_rows();
-      auto stage_a =
+      const auto stage_a =
           std::static_pointer_cast<arrow::Int32Array>(ls_stage->chunk(0));
-      auto block_a =
+      const auto block_a =
           std::static_pointer_cast<arrow::Int32Array>(ls_block->chunk(0));
-      auto uid_a =
+      const auto uid_a =
           std::static_pointer_cast<arrow::Int32Array>(ls_uid->chunk(0));
-      auto val_a =
+      const auto val_a =
           std::static_pointer_cast<arrow::DoubleArray>(ls_value->chunk(0));
       ApertureDataCache::ElementData data;
       data.reserve(static_cast<size_t>(n_rows));
@@ -181,8 +181,8 @@ auto load_one_file(const FileInfo& info) -> std::optional<FileResult>
     return col->chunk(0);
   };
 
-  auto stage_col = table->GetColumnByName("stage");
-  auto block_col = table->GetColumnByName("block");
+  const auto stage_col = table->GetColumnByName("stage");
+  const auto block_col = table->GetColumnByName("block");
   if (!stage_col || !block_col) {
     spdlog::warn("ApertureDataCache: {} missing stage/block columns",
                  info.path.string());
@@ -199,8 +199,8 @@ auto load_one_file(const FileInfo& info) -> std::optional<FileResult>
     };
   }
 
-  auto stage_arr = as_int32_array(single_chunk(stage_col));
-  auto block_arr = as_int32_array(single_chunk(block_col));
+  const auto stage_arr = as_int32_array(single_chunk(stage_col));
+  const auto block_arr = as_int32_array(single_chunk(block_col));
   if (!stage_arr || !block_arr) {
     spdlog::warn(
         "ApertureDataCache: {}: stage/block columns must be integer "
@@ -242,7 +242,7 @@ auto load_one_file(const FileInfo& info) -> std::optional<FileResult>
     const ScenarioUid scen_uid = make_uid<Scenario>(raw_uid);
 
     const auto val_chunk = single_chunk(table->column(c));
-    auto val_arr = cast_to_double_array(val_chunk);
+    const auto val_arr = cast_to_double_array(val_chunk);
     std::shared_ptr<arrow::Int32Array> ival_arr;
     if (!val_arr) {
       ival_arr = as_int32_array(val_chunk);
@@ -346,7 +346,7 @@ ApertureDataCache::ApertureDataCache(const std::filesystem::path& aperture_dir)
         break;
       }
       threads.emplace_back(
-          [&, begin, end]()
+          [&, begin, end]
           {
             for (size_t i = begin; i < end; ++i) {
               results[i] = load_one_file(file_list[i]);

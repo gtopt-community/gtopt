@@ -186,7 +186,7 @@ template<typename Builder, typename T>
 [[nodiscard]] auto write_parquet(const arrow::Table& table,
                                  const std::string& path) -> arrow::Status
 {
-  ARROW_ASSIGN_OR_RAISE(auto out, sandbox_open_output(path));
+  ARROW_ASSIGN_OR_RAISE(const auto out, sandbox_open_output(path));
   parquet::WriterProperties::Builder props;
   props.compression(parquet::Compression::ZSTD);
   props.disable_statistics();
@@ -300,11 +300,11 @@ template<typename Builder, typename T>
     ARROW_RETURN_NOT_OK(name_b.Append(r.name));
     ARROW_RETURN_NOT_OK(scale_b.Append(r.scale));
   }
-  ARROW_ASSIGN_OR_RAISE(auto scene_a, scene_b.Finish());
-  ARROW_ASSIGN_OR_RAISE(auto phase_a, phase_b.Finish());
-  ARROW_ASSIGN_OR_RAISE(auto index_a, index_b.Finish());
-  ARROW_ASSIGN_OR_RAISE(auto name_a, name_b.Finish());
-  ARROW_ASSIGN_OR_RAISE(auto scale_a, scale_b.Finish());
+  ARROW_ASSIGN_OR_RAISE(const auto scene_a, scene_b.Finish());
+  ARROW_ASSIGN_OR_RAISE(const auto phase_a, phase_b.Finish());
+  ARROW_ASSIGN_OR_RAISE(const auto index_a, index_b.Finish());
+  ARROW_ASSIGN_OR_RAISE(const auto name_a, name_b.Finish());
+  ARROW_ASSIGN_OR_RAISE(const auto scale_a, scale_b.Finish());
   const auto schema = arrow::schema({
       arrow::field("scene_uid", arrow::int32()),
       arrow::field("phase_uid", arrow::int32()),
@@ -587,9 +587,9 @@ std::expected<void, Error> write_lp_scales_tables(const LpScalesDetail& detail,
     if (auto dir = ensure_parent_dir(target); !dir) {
       return dir;
     }
-    auto status = [&]() -> arrow::Status
+    const auto status = [&] -> arrow::Status
     {
-      ARROW_ASSIGN_OR_RAISE(auto table, make_table());
+      ARROW_ASSIGN_OR_RAISE(const auto table, make_table());
       return write_parquet(*table, target);
     }();
     if (!status.ok()) {

@@ -47,7 +47,7 @@ constexpr int k_max_dependency_depth = 8;
 [[nodiscard]] fs::path absolute_normal(const fs::path& p)
 {
   std::error_code ec;
-  auto abs = fs::absolute(p, ec);
+  const auto abs = fs::absolute(p, ec);
   return (ec ? p : abs).lexically_normal();
 }
 
@@ -66,7 +66,7 @@ constexpr int k_max_dependency_depth = 8;
         st.st_uid,
         euid);
   }
-  if ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+  if ((st.st_mode & (mode_t {S_IWGRP} | mode_t {S_IWOTH})) != 0) {
     return std::format("{} {} is writable by {}",
                        what,
                        p.string(),
@@ -114,7 +114,7 @@ std::optional<std::expected<TrustedFiles, std::string>>& testing_trusted()
         std::format("{}: {}", file.path().string(), elf.error()));
   }
   for (const auto& needed : elf->needed) {
-    if (auto dep = trusted.find_by_name(needed); !dep.empty()) {
+    if (const auto dep = trusted.find_by_name(needed); !dep.empty()) {
       // Satisfies the plugin's DT_NEEDED by soname before it is loaded:
       // the dynamic loader matches an already loaded object, whatever
       // the plugin's RUNPATH says.
@@ -244,7 +244,7 @@ const std::expected<TrustedFiles, std::string>& running_trusted_files()
   if (const auto& t = testing_trusted(); t.has_value()) {
     return *t;
   }
-  static const auto files = []() -> std::expected<TrustedFiles, std::string>
+  static const auto files = [] -> std::expected<TrustedFiles, std::string>
   {
     const auto manifest = install_manifest::running_manifest_path();
     std::error_code ec;
@@ -398,7 +398,7 @@ std::expected<VerifiedFile, std::string> open_verified(
     const fs::path& path, const TrustedFiles& trusted, unsigned euid)
 {
   const auto abs = absolute_normal(path);
-  if (auto why = listing_problem(abs, trusted, euid); !why.empty()) {
+  if (const auto why = listing_problem(abs, trusted, euid); !why.empty()) {
     return std::unexpected(why);
   }
   const auto* want = trusted.digest_of(abs);
@@ -422,7 +422,7 @@ std::expected<VerifiedFile, std::string> open_verified(
     return std::unexpected(std::format(
         "{} was replaced while it was being checked", abs.string()));
   }
-  if (auto why = mode_problem(abs, st, "file", euid); !why.empty()) {
+  if (const auto why = mode_problem(abs, st, "file", euid); !why.empty()) {
     return std::unexpected(why);
   }
   Sha256 h;

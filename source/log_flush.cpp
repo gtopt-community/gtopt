@@ -158,7 +158,7 @@ void configure_log_flush(double interval_s)
 {
   const auto interval = to_interval(interval_s);
   const bool enabled = interval > std::chrono::milliseconds::zero();
-  auto logger = spdlog::default_logger();
+  const auto logger = spdlog::default_logger();
   if (logger) {
     logger->flush_on(enabled ? spdlog::level::warn : spdlog::level::off);
   }
@@ -197,7 +197,7 @@ void flush_log_phase_boundary() noexcept
 void flush_default_logger_best_effort() noexcept
 {
   try {
-    if (auto logger = spdlog::default_logger()) {
+    if (const auto logger = spdlog::default_logger()) {
       logger->flush();
     }
   } catch (...) {

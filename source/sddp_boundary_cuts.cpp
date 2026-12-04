@@ -203,7 +203,7 @@ using namespace gtopt::detail;
       }
 
       // Look up element name -> (class_name, uid)
-      if (auto it = name_to_class_uid.find(element_name);
+      if (const auto it = name_to_class_uid.find(element_name);
           it != name_to_class_uid.end())
       {
         const auto& [cname, elem_uid] = it->second;
@@ -271,10 +271,10 @@ using namespace gtopt::detail;
       std::vector<double> coeffs;
     };
 
-    auto iteration_col =
+    const auto iteration_col =
         has_iteration_col ? table->GetColumnByName("iteration") : nullptr;
-    auto scene_col = table->GetColumnByName("scene");
-    auto rhs_col = table->GetColumnByName("rhs");
+    const auto scene_col = table->GetColumnByName("scene");
+    const auto rhs_col = table->GetColumnByName("rhs");
     if (!scene_col || !rhs_col || (has_iteration_col && !iteration_col)) {
       return std::unexpected(Error {
           .code = ErrorCode::InvalidInput,
@@ -311,7 +311,7 @@ using namespace gtopt::detail;
     // State-variable columns may be int32 or float64 depending on
     // input data; cast each to float64 with the Compute kernel so the
     // downstream extraction is uniform.
-    auto cast_to_f64 = [](std::shared_ptr<arrow::ChunkedArray> col)
+    const auto cast_to_f64 = [](std::shared_ptr<arrow::ChunkedArray> col)
         -> arrow::Result<std::shared_ptr<arrow::ChunkedArray>>
     {
       if (col->type()->id() == arrow::Type::DOUBLE) {
@@ -319,7 +319,7 @@ using namespace gtopt::detail;
       }
       arrow::compute::CastOptions opts;
       opts.to_type = arrow::float64();
-      ARROW_ASSIGN_OR_RAISE(auto result, arrow::compute::Cast(col, opts));
+      ARROW_ASSIGN_OR_RAISE(const auto result, arrow::compute::Cast(col, opts));
       return result.chunked_array();
     };
     for (auto& col : state_cols) {
@@ -562,7 +562,7 @@ using namespace gtopt::detail;
         }
         source_scene = SceneIndex {static_cast<Index>(it->second)};
       } else if (separated || multicut) {
-        auto it = scene_uid_to_index.find(rc.scene_uid);
+        const auto it = scene_uid_to_index.find(rc.scene_uid);
         if (it == scene_uid_to_index.end()) {
           // Spdlog formats the structured cut-identity tuple
           // directly — no pre-baked name string.
@@ -821,7 +821,7 @@ using namespace gtopt::detail;
           continue;  // no α on this (scene, phase) → no shift
         }
         const auto alpha_col = alpha_svar->col();
-        auto& li = planning_lp.system(si, last_phase).linear_interface();
+        const auto& li = planning_lp.system(si, last_phase).linear_interface();
         const auto col_low_phys = li.get_col_low();
         const auto col_upp_phys = li.get_col_upp();
         const auto col_low_raw = li.get_col_low_raw();

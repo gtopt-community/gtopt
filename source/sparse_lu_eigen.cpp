@@ -135,7 +135,7 @@ Status factor(const void* /*s*/,
 
 Status solve(const void* /*s*/, void* np, double* rhs) noexcept
 {
-  auto& num = *static_cast<Num*>(np);
+  const auto& num = *static_cast<Num*>(np);
   try {
     Eigen::Map<Eigen::VectorXd> b(rhs, num.a.rows());
     b = num.lu.solve(b);

@@ -125,7 +125,7 @@ void parse_source(const JsonValue& deps, Manifest& m)
 {
 #ifdef __linux__
   std::error_code ec;
-  auto p = fs::read_symlink("/proc/self/exe", ec);
+  const auto p = fs::read_symlink("/proc/self/exe", ec);
   return ec ? fs::path {} : p;
 #else
   return {};
@@ -135,7 +135,7 @@ void parse_source(const JsonValue& deps, Manifest& m)
 [[nodiscard]] fs::path canonical_or_empty(const fs::path& p)
 {
   std::error_code ec;
-  auto c = fs::weakly_canonical(p, ec);
+  const auto c = fs::weakly_canonical(p, ec);
   return ec ? fs::path {} : c;
 }
 

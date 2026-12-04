@@ -209,3 +209,39 @@ def test_tie_group_cli_and_wide_layout(tmp_path):
     wide.write_text("scenario,stage,block,obj\n1,1,1,3\n")
     errors, _ = gtopt_compare_csv.compare_csv(str(wide), str(wide), tie_groups=[[5, 7]])
     assert errors
+
+
+def test_abs_tolerance_accepts_a_degenerate_dual_band(tmp_path):
+    """--abs-tolerance: a small absolute shift (a degenerate dual, or a
+    reduced cost near zero where the relative check is meaningless)
+    passes; a larger one still fails in strict mode."""
+    hdr = '"scenario","stage","block","uid","value"\n'
+    expected = hdr + "1,1,2,1,19.984663\n1,1,2,3,0.015337\n"
+    shifted = hdr + "1,1,2,1,19.991234\n1,1,2,3,0.0087654\n"
+    errors, _ = _compare(tmp_path, shifted, expected, strict=True)
+    assert len(errors) == 2
+    errors, _ = _compare(tmp_path, shifted, expected, strict=True, abs_tolerance=0.02)
+    assert not errors
+    far = hdr + "1,1,2,1,19.9\n1,1,2,3,0.015337\n"
+    errors, _ = _compare(tmp_path, far, expected, strict=True, abs_tolerance=0.02)
+    assert len(errors) == 1
+
+
+def test_abs_tolerance_cli_and_wide_layout(tmp_path):
+    actual = tmp_path / "a.csv"
+    expected = tmp_path / "e.csv"
+    actual.write_text("scenario,stage,block,uid:1\n1,1,1,20.0\n")
+    expected.write_text("scenario,stage,block,uid:1\n1,1,1,19.99\n")
+    assert gtopt_compare_csv.main([str(actual), str(expected), "--strict"]) == 1
+    assert (
+        gtopt_compare_csv.main(
+            [str(actual), str(expected), "--strict", "--abs-tolerance", "0.05"]
+        )
+        == 0
+    )
+
+
+def test_abs_tolerance_never_relaxes_the_objective(tmp_path):
+    actual = _GOLDEN.replace("23163.424133184083", "23163.9")
+    errors, _ = _compare(tmp_path, actual, _GOLDEN, strict=True, abs_tolerance=1.0)
+    assert errors

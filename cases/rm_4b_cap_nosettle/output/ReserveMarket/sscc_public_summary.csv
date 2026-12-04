@@ -1,0 +1,10 @@
+day,service,block,offered_mw,requirement,kept,removed,discarded,pivotal_groups
+0,R+,night,80,40,3,0,0,
+0,R+,day,80,40,3,0,0,
+0,R+,evening,80,40,2,1,0,GA;GB;GD
+0,R-,night,35,20,2,0,0,
+0,R-,day,35,20,2,0,0,
+0,R-,evening,35,20,2,0,0,
+0,RS+,night,20,15,1,0,0,
+0,RS+,day,20,15,1,0,0,
+0,RS+,evening,20,15,1,0,0,

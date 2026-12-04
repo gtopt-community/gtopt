@@ -44,7 +44,7 @@ namespace
     -> std::vector<std::string_view>
 {
   std::vector<std::string_view> out;
-  for (auto part : std::views::split(s, sep)) {
+  for (const auto part : std::views::split(s, sep)) {
     out.emplace_back(part.begin(), part.end());
   }
   return out;
@@ -163,7 +163,7 @@ constexpr std::array<std::string_view, 7> state_map_columns {
 {
   std::string out;
   out.reserve(text.size());
-  for (auto raw : std::views::split(text, '\n')) {
+  for (const auto raw : std::views::split(text, '\n')) {
     const std::string_view line {raw.begin(), raw.end()};
     if (!trim(line).starts_with('#')) {
       out += line;
@@ -308,7 +308,7 @@ auto CutFingerprint::decode(std::string_view text)
 {
   CutFingerprint fp;
   fp.cut_space.clear();
-  for (auto raw : std::views::split(text, '\n')) {
+  for (const auto raw : std::views::split(text, '\n')) {
     const std::string_view line {raw.begin(), raw.end()};
     if (trim(line).empty()) {
       continue;

@@ -137,8 +137,8 @@ auto make_coeff_struct_type() -> std::shared_ptr<arrow::DataType>
 auto make_cuts_schema(const CutFingerprint& fingerprint)
     -> std::shared_ptr<arrow::Schema>
 {
-  auto coeff_struct_type = make_coeff_struct_type();
-  auto kv = arrow::KeyValueMetadata::Make(
+  const auto coeff_struct_type = make_coeff_struct_type();
+  const auto kv = arrow::KeyValueMetadata::Make(
       {"version", "scale_objective", std::string {cut_fingerprint_meta_key}},
       {"4",
        std::format("{:.17g}", fingerprint.scale_objective),
@@ -304,7 +304,7 @@ auto cut_rows_digest(const arrow::Table& table)
   std::shared_ptr<arrow::RecordBatch> batch;
   std::string line;
   while (true) {
-    if (auto st = reader.ReadNext(&batch); !st.ok()) {
+    if (const auto st = reader.ReadNext(&batch); !st.ok()) {
       return std::unexpected(st.ToString());
     }
     if (!batch) {
@@ -379,19 +379,19 @@ auto check_cut_seal(const arrow::Table& table,
                     const CutSealKey* expect) -> std::expected<void, Error>
 {
   const auto kv = table.schema()->metadata();
-  auto get = [&](std::string_view key) -> std::optional<std::string>
+  const auto get = [&](std::string_view key) -> std::optional<std::string>
   {
     if (!kv) {
       return std::nullopt;
     }
-    const auto i = kv->FindKey(std::string {key});
+    const auto i = kv->FindKey(key);
     return i < 0 ? std::nullopt : std::optional {kv->value(i)};
   };
   const auto digest = get(kv_seal_digest);
   if (!digest && expect == nullptr) {
     return {};
   }
-  auto fail = [&](std::string msg) -> std::expected<void, Error>
+  const auto fail = [&](std::string msg) -> std::expected<void, Error>
   {
     return std::unexpected(Error {
         .code = ErrorCode::InvalidInput,
@@ -463,12 +463,12 @@ auto build_cuts_table(
 
   // List<Struct<cls, var, uid, val>> for coefficients (schema v4 —
   // typed columns replace the v2/v3 packed "cls:var:uid" key string).
-  auto coeff_struct_type = make_coeff_struct_type();
-  auto coeff_cls_b = std::make_shared<arrow::StringBuilder>(pool);
-  auto coeff_var_b = std::make_shared<arrow::StringBuilder>(pool);
-  auto coeff_uid_b = std::make_shared<arrow::Int32Builder>(pool);
-  auto coeff_val_b = std::make_shared<arrow::DoubleBuilder>(pool);
-  auto coeff_struct_b = std::make_shared<arrow::StructBuilder>(
+  const auto coeff_struct_type = make_coeff_struct_type();
+  const auto coeff_cls_b = std::make_shared<arrow::StringBuilder>(pool);
+  const auto coeff_var_b = std::make_shared<arrow::StringBuilder>(pool);
+  const auto coeff_uid_b = std::make_shared<arrow::Int32Builder>(pool);
+  const auto coeff_val_b = std::make_shared<arrow::DoubleBuilder>(pool);
+  const auto coeff_struct_b = std::make_shared<arrow::StructBuilder>(
       coeff_struct_type,
       pool,
       std::vector<std::shared_ptr<arrow::ArrayBuilder>> {
@@ -520,36 +520,40 @@ auto build_cuts_table(
     // Store the CutType enum directly as its underlying uint8_t
     // (matches the ``int8`` schema field); see
     // :enum:`gtopt::CutType`.
-    if (auto s = type_b.Append(
+    if (const auto s = type_b.Append(
             static_cast<int8_t>(static_cast<std::uint8_t>(cut.type)));
         !s.ok())
     {
       return std::unexpected(make_io_error(filepath_for_error, s.ToString()));
     }
-    if (auto s = phase_b.Append(static_cast<int32_t>(cut.phase_uid)); !s.ok()) {
+    if (const auto s = phase_b.Append(static_cast<int32_t>(cut.phase_uid));
+        !s.ok())
+    {
       return std::unexpected(make_io_error(filepath_for_error, s.ToString()));
     }
-    if (auto s = scene_b.Append(static_cast<int32_t>(cut.scene_uid)); !s.ok()) {
+    if (const auto s = scene_b.Append(static_cast<int32_t>(cut.scene_uid));
+        !s.ok())
+    {
       return std::unexpected(make_io_error(filepath_for_error, s.ToString()));
     }
-    if (auto s =
+    if (const auto s =
             iter_b.Append(static_cast<int32_t>(uid_of(cut.iteration_index)));
         !s.ok())
     {
       return std::unexpected(make_io_error(filepath_for_error, s.ToString()));
     }
-    if (auto s = extra_b.Append(cut.extra); !s.ok()) {
+    if (const auto s = extra_b.Append(cut.extra); !s.ok()) {
       return std::unexpected(make_io_error(filepath_for_error, s.ToString()));
     }
-    if (auto s = rhs_b.Append(cut.rhs); !s.ok()) {
+    if (const auto s = rhs_b.Append(cut.rhs); !s.ok()) {
       return std::unexpected(make_io_error(filepath_for_error, s.ToString()));
     }
 
     // Start a new list element for this cut's coefficient vector.
-    if (auto s = coeff_list_b.Append(); !s.ok()) {
+    if (const auto s = coeff_list_b.Append(); !s.ok()) {
       return std::unexpected(make_io_error(filepath_for_error, s.ToString()));
     }
-    auto pit = phase_map.find(cut.phase_uid);
+    const auto pit = phase_map.find(cut.phase_uid);
     if (pit == phase_map.end()) {
       // Cut targets an unknown phase — write a non-resolving placeholder
       // for each coefficient so the file round-trips its structure but
@@ -558,25 +562,26 @@ auto build_cuts_table(
       // these — the same "surface the issue" semantics as the legacy
       // ``"{col}"`` packed key, now expressed in typed columns.
       for (const auto& [col, coeff] : cut.coefficients) {
-        if (auto s = coeff_struct_b->Append(); !s.ok()) {
+        if (const auto s = coeff_struct_b->Append(); !s.ok()) {
           return std::unexpected(
               make_io_error(filepath_for_error, s.ToString()));
         }
-        if (auto s = coeff_cls_b->Append(std::string_view {}); !s.ok()) {
+        if (const auto s = coeff_cls_b->Append(std::string_view {}); !s.ok()) {
           return std::unexpected(
               make_io_error(filepath_for_error, s.ToString()));
         }
-        if (auto s = coeff_var_b->Append(std::string_view {}); !s.ok()) {
+        if (const auto s = coeff_var_b->Append(std::string_view {}); !s.ok()) {
           return std::unexpected(
               make_io_error(filepath_for_error, s.ToString()));
         }
-        if (auto s = coeff_uid_b->Append(static_cast<int32_t>(col.value_of()));
+        if (const auto s =
+                coeff_uid_b->Append(static_cast<int32_t>(col.value_of()));
             !s.ok())
         {
           return std::unexpected(
               make_io_error(filepath_for_error, s.ToString()));
         }
-        if (auto s = coeff_val_b->Append(coeff); !s.ok()) {
+        if (const auto s = coeff_val_b->Append(coeff); !s.ok()) {
           return std::unexpected(
               make_io_error(filepath_for_error, s.ToString()));
         }
@@ -607,19 +612,21 @@ auto build_cuts_table(
       // three are needed to resolve the column: `uid` is namespaced by
       // (class, var), not globally unique.
       const auto& [cls, var, uid] = it->second;
-      if (auto s = coeff_struct_b->Append(); !s.ok()) {
+      if (const auto s = coeff_struct_b->Append(); !s.ok()) {
         return std::unexpected(make_io_error(filepath_for_error, s.ToString()));
       }
-      if (auto s = coeff_cls_b->Append(cls); !s.ok()) {
+      if (const auto s = coeff_cls_b->Append(cls); !s.ok()) {
         return std::unexpected(make_io_error(filepath_for_error, s.ToString()));
       }
-      if (auto s = coeff_var_b->Append(var); !s.ok()) {
+      if (const auto s = coeff_var_b->Append(var); !s.ok()) {
         return std::unexpected(make_io_error(filepath_for_error, s.ToString()));
       }
-      if (auto s = coeff_uid_b->Append(static_cast<int32_t>(uid)); !s.ok()) {
+      if (const auto s = coeff_uid_b->Append(static_cast<int32_t>(uid));
+          !s.ok())
+      {
         return std::unexpected(make_io_error(filepath_for_error, s.ToString()));
       }
-      if (auto s = coeff_val_b->Append(coeff); !s.ok()) {
+      if (const auto s = coeff_val_b->Append(coeff); !s.ok()) {
         return std::unexpected(make_io_error(filepath_for_error, s.ToString()));
       }
       if (chain.on()) {
@@ -638,31 +645,31 @@ auto build_cuts_table(
   std::shared_ptr<arrow::Array> extra_a;
   std::shared_ptr<arrow::Array> rhs_a;
   std::shared_ptr<arrow::Array> coeffs_a;
-  if (auto s = type_b.Finish(&type_a); !s.ok()) {
+  if (const auto s = type_b.Finish(&type_a); !s.ok()) {
     return std::unexpected(make_io_error(filepath_for_error, s.ToString()));
   }
-  if (auto s = phase_b.Finish(&phase_a); !s.ok()) {
+  if (const auto s = phase_b.Finish(&phase_a); !s.ok()) {
     return std::unexpected(make_io_error(filepath_for_error, s.ToString()));
   }
-  if (auto s = scene_b.Finish(&scene_a); !s.ok()) {
+  if (const auto s = scene_b.Finish(&scene_a); !s.ok()) {
     return std::unexpected(make_io_error(filepath_for_error, s.ToString()));
   }
-  if (auto s = iter_b.Finish(&iter_a); !s.ok()) {
+  if (const auto s = iter_b.Finish(&iter_a); !s.ok()) {
     return std::unexpected(make_io_error(filepath_for_error, s.ToString()));
   }
-  if (auto s = extra_b.Finish(&extra_a); !s.ok()) {
+  if (const auto s = extra_b.Finish(&extra_a); !s.ok()) {
     return std::unexpected(make_io_error(filepath_for_error, s.ToString()));
   }
-  if (auto s = rhs_b.Finish(&rhs_a); !s.ok()) {
+  if (const auto s = rhs_b.Finish(&rhs_a); !s.ok()) {
     return std::unexpected(make_io_error(filepath_for_error, s.ToString()));
   }
-  if (auto s = coeff_list_b.Finish(&coeffs_a); !s.ok()) {
+  if (const auto s = coeff_list_b.Finish(&coeffs_a); !s.ok()) {
     return std::unexpected(make_io_error(filepath_for_error, s.ToString()));
   }
 
   auto schema = make_cuts_schema(fingerprint);
   if (chain.on()) {
-    auto kv = schema->metadata()->Copy();
+    const auto kv = schema->metadata()->Copy();
     kv->Append("gtopt.cut_chain", chain.head());
     kv->Append("gtopt.cut_count", std::format("{}", chain.count()));
     schema = schema->WithMetadata(kv);
@@ -738,7 +745,7 @@ auto resolve_save_path(const std::string& filepath, bool append_mode)
           "Parquet writer (pass the key there)"));
     }
     if (!extras.manifest_json.empty() || extras.seal != nullptr) {
-      auto kv = table->schema()->metadata()->Copy();
+      const auto kv = table->schema()->metadata()->Copy();
       if (!extras.manifest_json.empty()) {
         kv->Append("gtopt.cut_manifest", extras.manifest_json);
       }
@@ -798,17 +805,18 @@ auto resolve_save_path(const std::string& filepath, bool append_mode)
     arrow_props_builder.store_schema();
     const auto arrow_props = arrow_props_builder.build();
 
-    if (auto s = parquet::arrow::WriteTable(*table,
-                                            arrow::default_memory_pool(),
-                                            out,
-                                            /*chunk_size=*/1024UL * 1024UL,
-                                            props,
-                                            arrow_props);
+    if (const auto s =
+            parquet::arrow::WriteTable(*table,
+                                       arrow::default_memory_pool(),
+                                       out,
+                                       /*chunk_size=*/1024UL * 1024UL,
+                                       props,
+                                       arrow_props);
         !s.ok())
     {
       return std::unexpected(make_io_error(out_path, s.ToString()));
     }
-    if (auto s = out->Close(); !s.ok()) {
+    if (const auto s = out->Close(); !s.ok()) {
       return std::unexpected(make_io_error(out_path, s.ToString()));
     }
 
@@ -885,17 +893,18 @@ auto resolve_save_path(const std::string& filepath, bool append_mode)
     parquet::ArrowWriterProperties::Builder arrow_props_builder;
     arrow_props_builder.store_schema();
     const auto arrow_props = arrow_props_builder.build();
-    if (auto s = parquet::arrow::WriteTable(*table,
-                                            arrow::default_memory_pool(),
-                                            out,
-                                            /*chunk_size=*/1024UL * 1024UL,
-                                            props,
-                                            arrow_props);
+    if (const auto s =
+            parquet::arrow::WriteTable(*table,
+                                       arrow::default_memory_pool(),
+                                       out,
+                                       /*chunk_size=*/1024UL * 1024UL,
+                                       props,
+                                       arrow_props);
         !s.ok())
     {
       return std::unexpected(make_io_error(filepath, s.ToString()));
     }
-    if (auto s = out->Close(); !s.ok()) {
+    if (const auto s = out->Close(); !s.ok()) {
       return std::unexpected(make_io_error(filepath, s.ToString()));
     }
 
@@ -988,11 +997,11 @@ auto read_parquet_table(const std::string& filepath,
   };
 
   parquet::arrow::FileReaderBuilder builder;
-  if (auto st = builder.Open(input, reader_props); !st.ok()) {
+  if (const auto st = builder.Open(input, reader_props); !st.ok()) {
     return std::unexpected(crc_error(st.ToString()));
   }
   std::unique_ptr<parquet::arrow::FileReader> reader;
-  if (auto st =
+  if (const auto st =
           builder.memory_pool(arrow::default_memory_pool())->Build(&reader);
       !st.ok())
   {
@@ -1231,7 +1240,7 @@ struct CellCuts
       if (!table_result.has_value()) {
         return std::unexpected(table_result.error());
       }
-      auto& table = *table_result;
+      const auto& table = *table_result;
       if (auto sealed = check_cut_seal(*table, fname, rows_seal); !sealed) {
         return std::unexpected(std::move(sealed.error()));
       }
@@ -1240,7 +1249,7 @@ struct CellCuts
       // then uid-only matching, no name check, no α re-routing).
       std::optional<CutFingerprint> fingerprint;
       if (const auto& meta = table->schema()->metadata()) {
-        const auto idx = meta->FindKey(std::string {cut_fingerprint_meta_key});
+        const auto idx = meta->FindKey(cut_fingerprint_meta_key);
         if (idx >= 0) {
           auto decoded = CutFingerprint::decode(meta->value(idx));
           if (!decoded) {
@@ -1294,8 +1303,7 @@ struct CellCuts
               fp.scene_uids[static_cast<std::size_t>(offset)];
           for (const auto si : iota_range<SceneIndex>(0, num_scenes)) {
             if (static_cast<Uid>(sim.uid_of(si)) == scene_uid) {
-              return static_cast<Uid>(sddp_alpha_uid
-                                      + static_cast<Uid>(to_size(si)));
+              return sddp_alpha_uid + static_cast<Uid>(to_size(si));
             }
           }
           return std::nullopt;
@@ -1304,13 +1312,13 @@ struct CellCuts
       const CutFingerprint* const fp_ptr =
           fingerprint ? &*fingerprint : nullptr;
 
-      auto type_col = table->GetColumnByName("type");
-      auto phase_col = table->GetColumnByName("phase");
-      auto scene_col = table->GetColumnByName("scene");
-      auto iter_col = table->GetColumnByName("iteration");
-      auto extra_col = table->GetColumnByName("extra");
-      auto rhs_col = table->GetColumnByName("rhs");
-      auto coeffs_col = table->GetColumnByName("coeffs");
+      const auto type_col = table->GetColumnByName("type");
+      const auto phase_col = table->GetColumnByName("phase");
+      const auto scene_col = table->GetColumnByName("scene");
+      const auto iter_col = table->GetColumnByName("iteration");
+      const auto extra_col = table->GetColumnByName("extra");
+      const auto rhs_col = table->GetColumnByName("rhs");
+      const auto coeffs_col = table->GetColumnByName("coeffs");
       if (!type_col || !phase_col || !rhs_col || !coeffs_col) {
         return std::unexpected(make_io_error(
             fname, "missing one of required columns (type/phase/rhs/coeffs)"));
@@ -1333,7 +1341,7 @@ struct CellCuts
       std::shared_ptr<arrow::RecordBatch> batch;
       int64_t row_base = 0;
       while (true) {
-        if (auto st = batch_reader.ReadNext(&batch); !st.ok()) {
+        if (const auto st = batch_reader.ReadNext(&batch); !st.ok()) {
           return std::unexpected(make_io_error(fname, st.ToString()));
         }
         if (!batch) {
@@ -1343,14 +1351,14 @@ struct CellCuts
         // uint8_t); legacy files used a 1-char utf8 string ("f"/"o").
         // Detect both at runtime so old parquet files still load.
         const auto type_batch_col = batch->GetColumnByName("type");
-        auto type_int_arr =
+        const auto type_int_arr =
             std::dynamic_pointer_cast<arrow::Int8Array>(type_batch_col);
         std::shared_ptr<arrow::StringArray> type_str_arr;
         if (!type_int_arr) {
           type_str_arr =
               std::dynamic_pointer_cast<arrow::StringArray>(type_batch_col);
         }
-        auto phase_arr = std::dynamic_pointer_cast<arrow::Int32Array>(
+        const auto phase_arr = std::dynamic_pointer_cast<arrow::Int32Array>(
             batch->GetColumnByName("phase"));
         std::shared_ptr<arrow::Int32Array> scene_arr;
         if (scene_col) {
@@ -1367,9 +1375,9 @@ struct CellCuts
           extra_arr = std::dynamic_pointer_cast<arrow::Int32Array>(
               batch->GetColumnByName("extra"));
         }
-        auto rhs_arr = std::dynamic_pointer_cast<arrow::DoubleArray>(
+        const auto rhs_arr = std::dynamic_pointer_cast<arrow::DoubleArray>(
             batch->GetColumnByName("rhs"));
-        auto coeffs_arr = std::dynamic_pointer_cast<arrow::ListArray>(
+        const auto coeffs_arr = std::dynamic_pointer_cast<arrow::ListArray>(
             batch->GetColumnByName("coeffs"));
         if ((!type_int_arr && !type_str_arr) || !phase_arr || !rhs_arr
             || !coeffs_arr || (scene_col && !scene_arr)
@@ -1378,7 +1386,7 @@ struct CellCuts
           return std::unexpected(make_io_error(
               fname, "unexpected column types — schema mismatch"));
         }
-        auto coeffs_struct =
+        const auto coeffs_struct =
             std::dynamic_pointer_cast<arrow::StructArray>(coeffs_arr->values());
         if (!coeffs_struct) {
           return std::unexpected(
@@ -1387,13 +1395,16 @@ struct CellCuts
         // Schema v4 typed coeff columns (cls/var/uid/val).  Looked up by
         // NAME (no positional assumptions).  Cut files are internal,
         // single-version temporaries — no legacy (packed-key) fallback.
-        auto coeff_val_arr = std::dynamic_pointer_cast<arrow::DoubleArray>(
-            coeffs_struct->GetFieldByName("val"));
-        auto coeff_cls_arr = std::dynamic_pointer_cast<arrow::StringArray>(
-            coeffs_struct->GetFieldByName("cls"));
-        auto coeff_var_arr = std::dynamic_pointer_cast<arrow::StringArray>(
-            coeffs_struct->GetFieldByName("var"));
-        auto coeff_uid_arr = std::dynamic_pointer_cast<arrow::Int32Array>(
+        const auto coeff_val_arr =
+            std::dynamic_pointer_cast<arrow::DoubleArray>(
+                coeffs_struct->GetFieldByName("val"));
+        const auto coeff_cls_arr =
+            std::dynamic_pointer_cast<arrow::StringArray>(
+                coeffs_struct->GetFieldByName("cls"));
+        const auto coeff_var_arr =
+            std::dynamic_pointer_cast<arrow::StringArray>(
+                coeffs_struct->GetFieldByName("var"));
+        const auto coeff_uid_arr = std::dynamic_pointer_cast<arrow::Int32Array>(
             coeffs_struct->GetFieldByName("uid"));
         if (!coeff_val_arr || !coeff_cls_arr || !coeff_var_arr
             || !coeff_uid_arr)
@@ -1494,7 +1505,7 @@ struct CellCuts
           }
           ++result.rows_read;
 
-          auto pit = phase_uid_to_index.find(phase_uid);
+          const auto pit = phase_uid_to_index.find(phase_uid);
           if (pit == phase_uid_to_index.end()) {
             // Counted and reported by the caller's transfer report.
             ++result.cuts_phase_lost;
@@ -1641,7 +1652,7 @@ struct CellCuts
           // destination LP — one per origin scene — carry distinct
           // ``(scene_uid, phase_uid, iter_uid, extra)`` contexts and so
           // never collide on the duplicate-label invariant.
-          auto build_dest_row = [&](SceneIndex dest_scene, int ctx_extra)
+          const auto build_dest_row = [&](SceneIndex dest_scene, int ctx_extra)
           {
             auto scene_row = row;
             scene_row.context = make_iteration_context(sim.uid_of(dest_scene),
@@ -1654,9 +1665,9 @@ struct CellCuts
             return scene_row;
           };
 
-          auto push_to = [&](flat_map<CellKey, CellCuts>& dst,
-                             SceneIndex scene_idx,
-                             SparseRow&& scene_row)
+          const auto push_to = [&](flat_map<CellKey, CellCuts>& dst,
+                                   SceneIndex scene_idx,
+                                   SparseRow&& scene_row)
           {
             auto& cell =
                 dst[CellKey {.scene = scene_idx, .phase = phase_index}];

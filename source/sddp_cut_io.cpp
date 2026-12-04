@@ -85,8 +85,8 @@ namespace gtopt
   if (!maybe_infile.ok()) {
     return std::unexpected(maybe_infile.status().ToString());
   }
-  auto read_options = arrow::csv::ReadOptions::Defaults();
-  auto parse_options = arrow::csv::ParseOptions::Defaults();
+  const auto read_options = arrow::csv::ReadOptions::Defaults();
+  const auto parse_options = arrow::csv::ParseOptions::Defaults();
   auto convert_options = arrow::csv::ConvertOptions::Defaults();
   convert_options.column_types["iteration"] = arrow::int32();
   convert_options.column_types["scene"] = arrow::int32();

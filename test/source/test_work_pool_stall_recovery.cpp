@@ -56,18 +56,18 @@ TEST_CASE(
   std::atomic<int> ran {0};
   for (int i = 0; i < 4; ++i) {
     [[maybe_unused]] auto fut =
-        pool.submit([&ran]() { ran.fetch_add(1, std::memory_order_relaxed); });
+        pool.submit([&ran] { ran.fetch_add(1, std::memory_order_relaxed); });
   }
 
   // Submit a poison task that throws an std::runtime_error.
   [[maybe_unused]] auto poison_fut =
-      pool.submit([]() { throw std::runtime_error {"poison task"}; });
+      pool.submit([] { throw std::runtime_error {"poison task"}; });
 
   // Followed by more good tasks — these must still run after the
   // poison task crashed inside the inner task.execute() catch.
   for (int i = 0; i < 4; ++i) {
     [[maybe_unused]] auto fut =
-        pool.submit([&ran]() { ran.fetch_add(1, std::memory_order_relaxed); });
+        pool.submit([&ran] { ran.fetch_add(1, std::memory_order_relaxed); });
   }
 
   // Wait up to 5 s for all 8 good tasks to complete.
@@ -107,7 +107,7 @@ TEST_CASE(
   pool.start();
   std::atomic<bool> ran {false};
   [[maybe_unused]] auto fut =
-      pool.submit([&ran]() { ran.store(true, std::memory_order_relaxed); });
+      pool.submit([&ran] { ran.store(true, std::memory_order_relaxed); });
   const auto deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(2);
   while (!ran.load() && std::chrono::steady_clock::now() < deadline) {
@@ -136,7 +136,7 @@ TEST_CASE(
   std::atomic<int> ran {0};
   for (int i = 0; i < kTasks; ++i) {
     [[maybe_unused]] auto fut = pool.submit(
-        [&ran]()
+        [&ran]
         {
           // Small work to give the gate-check loop a chance to fire.
           std::this_thread::sleep_for(std::chrono::milliseconds(2));

@@ -60,7 +60,7 @@ constexpr auto kappa_backends = std::to_array<std::string_view>({
 {
   auto& reg = SolverRegistry::instance();
   reg.load_all_plugins();
-  return reg.has_solver(std::string {name});
+  return reg.has_solver(name);
 }
 
 /// min x + 2y  s.t.  x + y >= 1,  x - y <= 0.5,  x, y in [0, 10].

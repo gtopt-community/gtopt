@@ -72,7 +72,7 @@ std::atomic<double> g_quota_pct {0.0};
         continue;
       }
 
-      auto read_int = [](const fs::path& path) -> int
+      const auto read_int = [](const fs::path& path) -> int
       {
         std::ifstream ifs(path);
         std::string buf;

@@ -707,11 +707,11 @@ TEST_CASE("PamplParser - deeply nested param value is rejected")  // NOLINT
     CAPTURE(open);
     std::string src = "param p = ";
     src.append(200'000, open);
-    src += "1";
+    src += '1';
     if (open == '(') {
       src.append(200'000, ')');
     }
-    src += ";";
+    src += ';';
     CHECK_THROWS_WITH_AS((void)PamplParser::parse(src),
                          doctest::Contains("nested too deeply"),
                          std::invalid_argument);

@@ -379,7 +379,7 @@ struct GarverRun
   std::map<Uid, std::string> corridor;
   for (const auto& l : planning.system.line_array) {
     // candidate names "c<a>_<b>_<k>"
-    if (l.name.starts_with("c")) {
+    if (l.name.starts_with('c')) {
       const auto rest = l.name.substr(1);
       corridor[l.uid] = rest.substr(0, rest.rfind('_'));
     }

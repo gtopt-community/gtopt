@@ -155,7 +155,10 @@ configure_db() {
     -DGTOPT_BUILD_GUISERVICE=OFF \
     ${GTOPT_TIDY_CMAKE_ARGS:-} > /dev/null
   # The only build-time generated header (git_revision.hpp, included by
-  # build_info.cpp); without it that TU fails with clang-diagnostic-error.
+  # build_info.cpp and plugins/common/plugin_build_tag.cpp).  The
+  # configure step seeds it when missing (CMakeLists.txt), so a DB that
+  # was re-configured by plain cmake has it too; this refreshes it to
+  # the current revision.
   cmake --build "$dir" --target gtopt_git_revision > /dev/null
   echo "run_tidy: tidy DB at $dir/compile_commands.json ($cxx)"
   # clangd / IDEs look for ./compile_commands.json; point it at the

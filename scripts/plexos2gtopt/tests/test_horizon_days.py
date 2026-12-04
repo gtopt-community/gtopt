@@ -532,7 +532,7 @@ def test_e2e_day1_free_keeps_cut(tmp_path: Path) -> None:
     assert (out / "boundary_cuts.csv").exists()
 
 
-# ── solves (CLP, LP relaxation) ──────────────────────────────────────
+# ── solves (LP relaxation) ───────────────────────────────────────────
 
 
 def _gtopt_binary() -> Path | None:
@@ -598,7 +598,7 @@ def test_solve_reproduces_hard_daily_cycle_infeasibility(tmp_path: Path) -> None
     (out / "legacy.json").write_text(json.dumps(planning))
     proc = _solve(out, "legacy.json")
     assert proc.returncode != 0
-    # Primal infeasible (CLP), not some other failure.
+    # Primal infeasible, not some other failure.
     logs = "".join(p.read_text() for p in (out / "output" / "logs").glob("*.log"))
     assert "infeasible" in logs.lower()
 

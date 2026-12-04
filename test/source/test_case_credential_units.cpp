@@ -334,7 +334,7 @@ TEST_CASE(  // NOLINT
           .empty());
   REQUIRE(fs::exists(cuts::manifest_path_for(csv)));
 
-  const auto target = [&]()
+  const auto target = [&]
   {
     auto p = make_nphase_simple_hydro_planning(2);
     p.options.output_directory = (dir / "out2").string();

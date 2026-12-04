@@ -118,7 +118,7 @@ namespace
 // ── Tier 2: two-day LP case ─────────────────────────────────────────────
 
 /// Offer rows of the two-day case: `per_day` = different books per day.
-[[nodiscard]] std::string two_day_offers(bool per_day)
+[[nodiscard]] std::string_view two_day_offers(bool per_day)
 {
   if (!per_day) {
     return R"(
@@ -421,7 +421,8 @@ TEST_CASE("ReserveMarket day scope: per-day caps use the scoped set")  // NOLINT
 
 TEST_CASE("ReserveMarket day scope: different books per day")  // NOLINT
 {
-  const auto s = solve_two_day(two_day_case(two_day_offers(/*per_day=*/true)));
+  const auto s = solve_two_day(
+      two_day_case(std::string {two_day_offers(/*per_day=*/true)}));
   REQUIRE(s.clearings.size() == 2);
   const auto& d0 = s.clearings.at(0);
   const auto& d1 = s.clearings.at(1);
@@ -457,10 +458,11 @@ TEST_CASE("ReserveMarket day scope: unscoped book unchanged")  // NOLINT
 {
   // The unscoped book is today's: every offer on both days; option ON
   // or OFF gives the same LP.
-  const auto on =
-      solve_two_day(two_day_case(two_day_offers(/*per_day=*/false)));
-  const auto off = solve_two_day(two_day_case(
-      two_day_offers(/*per_day=*/false), R"(, "offer_time_scope": false)"));
+  const auto on = solve_two_day(
+      two_day_case(std::string {two_day_offers(/*per_day=*/false)}));
+  const auto off = solve_two_day(
+      two_day_case(std::string {two_day_offers(/*per_day=*/false)},
+                   R"(, "offer_time_scope": false)"));
   check_same_lp(on, off);
   CHECK(on.bidders.size() == 10);
 }
@@ -500,7 +502,7 @@ TEST_CASE("ReserveMarket day scope: option OFF reproduces today")  // NOLINT
 {
   // A scoped book with one offer per key, run with the option OFF, is
   // the same LP as the unscoped (today's) book.
-  std::string scoped = two_day_offers(/*per_day=*/false);
+  std::string scoped {two_day_offers(/*per_day=*/false)};
   for (std::size_t pos = 0;
        (pos = scoped.find(R"("price": )", pos)) != std::string::npos;)
   {
@@ -508,8 +510,8 @@ TEST_CASE("ReserveMarket day scope: option OFF reproduces today")  // NOLINT
     scoped.insert(pos, R"(, "day": 1)");
     pos += 10;
   }
-  const auto today =
-      solve_two_day(two_day_case(two_day_offers(/*per_day=*/false)));
+  const auto today = solve_two_day(
+      two_day_case(std::string {two_day_offers(/*per_day=*/false)}));
   const auto off =
       solve_two_day(two_day_case(scoped, R"(, "offer_time_scope": false)"));
   check_same_lp(today, off);
@@ -539,8 +541,8 @@ TEST_CASE("ReserveMarket day scope: a day outside the horizon")  // NOLINT
 
 TEST_CASE("ReserveMarket day scope: JSON round trip")  // NOLINT
 {
-  auto planning =
-      parse_planning_json(two_day_case(two_day_offers(/*per_day=*/true)));
+  auto planning = parse_planning_json(
+      two_day_case(std::string {two_day_offers(/*per_day=*/true)}));
   const auto& m = planning.system.reserve_market_array.front();
   REQUIRE(m.offer_array.size() == 7);
   CHECK(m.offer_array.back().day.value_or(-1) == 1);

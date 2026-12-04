@@ -483,7 +483,7 @@ TEST_CASE("cut seal file: text cut file")  // NOLINT
   REQUIRE(cuts::export_text_cuts(c.cuts, *c.planning_lp, plain, "sddp")
               .has_value());
   const auto exported = fseal_slurp(plain);
-  REQUIRE(exported.contains("\n"));
+  REQUIRE(exported.contains('\n'));
   const auto csv = c.dir / "cuts.csv";
   REQUIRE(fseal_write_text(csv, key, exported).has_value());
   CHECK(fseal_slurp(csv) == exported);
