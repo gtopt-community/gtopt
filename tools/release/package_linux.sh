@@ -191,6 +191,38 @@ for elf in "$stage/bin/gtopt" "$stage"/lib/gtopt/plugins/*.so; do
   fi
 done
 
+say "Refreshing the install manifest after stripping and patchelf"
+# The install step hashed the binaries before they were stripped and their
+# RUNPATHs rewritten; gtopt refuses an install whose files differ from
+# share/gtopt/install-manifest.json.  Re-hash every listed file (the rest
+# of the manifest -- provenance, build-ids -- is unchanged: strip keeps the
+# GNU build-id note).  A signature over the old manifest would no longer
+# verify, so an unsigned package carries none.
+python3 - "$stage" <<'PY'
+import hashlib, json, pathlib, sys
+prefix = pathlib.Path(sys.argv[1])
+gdir = prefix / "share" / "gtopt"
+man_p = gdir / "install-manifest.json"
+if not man_p.exists():
+    sys.exit(0)
+def sha(rel):
+    return hashlib.sha256((prefix / rel).read_bytes()).hexdigest()
+man = json.loads(man_p.read_text(encoding="utf-8"))
+for subj in man.get("subject", []):
+    subj["digest"]["sha256"] = sha(subj["name"])
+man_p.write_text(json.dumps(man, indent=2) + "\n", encoding="utf-8")
+sums_p = gdir / "install-SHA256SUMS"
+if sums_p.exists():
+    lines = []
+    for line in sums_p.read_text(encoding="utf-8").splitlines():
+        _, rel = line.split("  ", 1)
+        lines.append(f"{sha(rel)}  {rel}")
+    sums_p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+for sig in gdir.glob("install-*.minisig"):
+    sig.unlink()
+    print(f"removed stale signature {sig.name}", file=sys.stderr)
+PY
+
 say "Adding licences, docs and the c0 example"
 for f in LICENSE LICENSE-APACHE-2.0 LICENSE-EXCEPTION.md LICENSE-COMMERCIAL.md \
   LICENSING.md THIRD_PARTY_NOTICES.md TRADEMARKS.md CHANGELOG.md README.md \
