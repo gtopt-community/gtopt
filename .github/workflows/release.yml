@@ -41,7 +41,7 @@ permissions:
   contents: read
 
 env:
-  HIGHS_VERSION: v1.12.0
+  HIGHS_VERSION: v1.16.0  # = the pin in .github/actions/install-highs and plugins/CMakeLists.txt
   CPM_SOURCE_CACHE: ${{ github.workspace }}/cpm_modules
   CCACHE_BASEDIR: ${{ github.workspace }}
 
