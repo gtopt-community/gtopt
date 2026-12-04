@@ -104,6 +104,9 @@ permissions:
 
 jobs:
   build:
+    permissions:
+      contents: read
+      actions: write  # prune superseded ccache snapshots
     runs-on: ubuntu-latest
     # A cold-ccache build (a large dev->public sync, or an evicted cache)
     # plus building the pinned HiGHS took > 30 min on a 4-vCPU runner
@@ -138,6 +141,15 @@ jobs:
           # and evicted the master snapshot that every PR restores (cache
           # restores fall back from the PR scope to the base branch).
           save: ${{ github.event_name != 'pull_request' && env.ENABLE_COVERAGE != 'true' }}
+          # Keep only what this job used: no stale objects in the saved snapshot.
+          evict-old-files: job
+
+      # Older timestamped ccache snapshots are superseded by the newest one;
+      # keep one so they don't fill the 10 GB repo cache and evict others.
+      - name: prune superseded ccache snapshots
+        uses: ./.github/actions/prune-ccache
+        with:
+          prefix: "ccache-gtopt-clang-${{ github.workflow }}-${{ env.ACTIVE_COMPILER }}-"
 
       # CPM cache key hashes only the files that drive dependency resolution
       # (CPM.cmake and the top-level CMakeLists with CPMAddPackage calls).

@@ -1,0 +1,50 @@
+name: prune superseded ccache snapshots
+description: >
+  hendrikmuhs/ccache-action saves a new snapshot under a timestamped key on
+  every run (<prefix><timestamp>).  The older snapshots are superseded by the
+  newest one but stay in the repository's Actions cache, which is capped at
+  10 GB; once full, GitHub evicts the least recently used entries, including
+  other workflows' caches.  This step keeps only the newest snapshot of one
+  key prefix on the current ref and deletes the older ones.  Run it right
+  after the ccache restore: the newest snapshot (the one just restored) is
+  kept, and the job then saves one more, so at most two remain.
+  Needs `permissions: actions: write` on the job.  Skipped on pull requests
+  (fork tokens are read-only, and a PR must not prune the base ref's cache).
+  Best effort: a failure here never fails the job.
+
+inputs:
+  prefix:
+    description: >
+      Saved-key prefix, e.g. `ccache-gtopt-clang-Ubuntu-gcc-` (the action
+      saves `ccache-<key>-<timestamp>`).
+    required: true
+  keep:
+    description: Number of newest snapshots to keep.
+    required: false
+    default: "1"
+
+runs:
+  using: composite
+  steps:
+    - name: prune superseded ccache snapshots
+      if: github.event_name != 'pull_request'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PREFIX: ${{ inputs.prefix }}
+        KEEP: ${{ inputs.keep }}
+      run: |
+        set +e
+        ids=$(gh cache list -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" \
+                --key "$PREFIX" --sort created_at --order desc -L 100 \
+                --json id,key -q ".[${KEEP}:][] | .id")
+        if [ -z "$ids" ]; then
+          echo "no superseded snapshots for '$PREFIX' on $GITHUB_REF"
+          exit 0
+        fi
+        for id in $ids; do
+          gh cache delete "$id" -R "$GITHUB_REPOSITORY" \
+            && echo "deleted cache id $id" \
+            || echo "::warning::could not delete cache id $id"
+        done
+        exit 0

@@ -139,6 +139,8 @@ jobs:
           restore-keys: |
             gtopt-release-linux-x86_64-gcc14-
           max-size: 2G
+          # Keep only what this job used: no stale objects in the saved snapshot.
+          evict-old-files: job
 
       - name: cache CPM sources
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -160,9 +162,12 @@ jobs:
 
       # HiGHS is not packaged for Ubuntu 24.04: build the same release
       # install.sh uses, as a shared library, and cache it.
+      # Restore and save separately: the save right after the HiGHS build
+      # keeps it cached even when a later step of the job fails (a plain
+      # actions/cache saves only at the end of a successful job).
       - name: cache HiGHS
         id: highs-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/highs
           key: highs-${{ env.HIGHS_VERSION }}-ubuntu-24.04-gcc14
@@ -178,6 +183,13 @@ jobs:
           cmake --build "$RUNNER_TEMP/HiGHS-build" -j"$(nproc)"
           cmake --install "$RUNNER_TEMP/HiGHS-build"
           cp "$RUNNER_TEMP/HiGHS-src/LICENSE.txt" "$RUNNER_TEMP/highs/LICENSE.txt"
+
+      - name: save HiGHS cache
+        if: steps.highs-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/highs
+          key: highs-${{ env.HIGHS_VERSION }}-ubuntu-24.04-gcc14
 
       - name: configure
         run: |
@@ -301,6 +313,19 @@ jobs:
           if ! grep -q '[^[:space:]]' notes.md; then
             echo "::error::empty CHANGELOG section for $VERSION"
             exit 1
+          fi
+          # GitHub refuses a release body over 125,000 characters: a long
+          # section keeps its summary (everything before "### Added") and
+          # points to CHANGELOG.md for the full list.
+          if [ "$(wc -c < notes.md)" -gt 100000 ]; then
+            awk '/^### Added/ { exit } { print }' notes.md > notes.short
+            {
+              cat notes.short
+              echo
+              echo "The complete list of additions, changes and fixes is in"
+              echo "[CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md)."
+            } > notes.md
+            rm -f notes.short
           fi
           compare=$(grep -m1 "^\[$VERSION\]: " CHANGELOG.md | sed 's/^\[[^]]*\]: //' || true)
           {

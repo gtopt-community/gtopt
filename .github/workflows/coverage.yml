@@ -45,6 +45,9 @@ permissions:
 
 jobs:
   coverage:
+    permissions:
+      contents: write
+      actions: write  # prune superseded ccache snapshots
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -70,6 +73,15 @@ jobs:
             coverage-${{ inputs.compiler || 'gcc' }}-
             Ubuntu-${{ inputs.compiler || 'gcc' }}-
           max-size: 2G
+          # Keep only what this job used: no stale objects in the saved snapshot.
+          evict-old-files: job
+
+      # Older timestamped ccache snapshots are superseded by the newest one;
+      # keep one so they don't fill the 10 GB repo cache and evict others.
+      - name: prune superseded ccache snapshots
+        uses: ./.github/actions/prune-ccache
+        with:
+          prefix: "ccache-gtopt-clang-coverage-${{ inputs.compiler || 'gcc' }}-"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
