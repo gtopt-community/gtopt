@@ -85,6 +85,11 @@ GTOpt is pronounced *G-top* (/ˈdʒiː tɒp/). The command-line binary is
   loop-flow (cycle-basis) Kirchhoff formulations, line losses with
   several piecewise formulations, transmission expansion and optional
   optimal transmission switching.
+- **Transmission and distribution together**: medium-voltage feeders
+  in LinDistFlow (voltages, reactive power, losses) next to a DC
+  transmission grid in one LP, with a Newton AC power flow that checks
+  the dispatch block by block
+  ([Distribution Expansion](docs/methods/distribution-expansion.md)).
 - **Reduce, solve, project back**: networks can be reduced automatically
   for long-term studies (`gtopt-net`), with dispatch and investment
   decisions mapped back onto the full network.
@@ -373,6 +378,12 @@ GTOpt dispatch, prices and losses compared against the PLEXOS solutions
 the CEN publishes alongside them (we do not run PLEXOS; only the
 published inputs and outputs are used; the comparison is in
 `scripts/plexos2gtopt/compare_with_plexos.py`).
+**The Aysén medium-size system (SEA)**, Chile's second system in GTOpt:
+a hybrid transmission + distribution case rebuilt from public data
+(geolocated distribution transformers, plant lists, published
+generation), with the backbone in DC, every feeder in LinDistFlow and
+an AC check of the dispatch, compared with the published energy, peak,
+generation mix and losses ([`cases/aysen_sea`](cases/aysen_sea/README.md)).
 The same cases, and others from Australia, Guatemala, Ireland, Peru and
 Poland, together with standard benchmark systems and published case
 studies, are published in [gtopt-cases](#cases-and-benchmarks-gtopt-cases).
@@ -404,6 +415,7 @@ regulators:
 |---|---|---|
 | <img src="https://flagcdn.com/w40/au.png" width="20" align="absmiddle" alt="Australia"> [Australia](https://github.com/gtopt-community/gtopt-cases/tree/main/australia) | NEM · AEMO | 4 weekly dispatches, one per season of 2027 (2026 ISP PLEXOS model) |
 | <img src="https://flagcdn.com/w40/cl.png" width="20" align="absmiddle" alt="Chile"> [Chile](https://github.com/gtopt-community/gtopt-cases/tree/main/chile) | SEN · CEN | 14 daily operation programmes (one week each, PLEXOS); SDDP of 2, 5 and 23 years (PLP); PET 2027 transmission planning bases (PLP) |
+| <img src="https://flagcdn.com/w40/cl.png" width="20" align="absmiddle" alt="Chile"> [Chile](https://github.com/gtopt-community/gtopt-cases/tree/main/chile) | SEA (Aysén) · SEC, CNE | Hybrid transmission + distribution system: DC backbone, LinDistFlow feeders, AC check; ships with GTOpt in [`cases/aysen_sea`](cases/aysen_sea/README.md) |
 | <img src="https://flagcdn.com/w40/gt.png" width="20" align="absmiddle" alt="Guatemala"> [Guatemala](https://github.com/gtopt-community/gtopt-cases/tree/main/guatemala) | SNI · AMM, EOR | NCP daily/weekly dispatch; 6 PSS®E snapshots; 6 annual SDDP programmes |
 | <img src="https://flagcdn.com/w40/ie.png" width="20" align="absmiddle" alt="Ireland"> [Ireland](https://github.com/gtopt-community/gtopt-cases/tree/main/ireland) | SEM · SEM Committee | 4 weekly unit commitments, one per season of 2025 (PLEXOS), downloaded and converted on demand |
 | <img src="https://flagcdn.com/w40/pe.png" width="20" align="absmiddle" alt="Peru"> [Peru](https://github.com/gtopt-community/gtopt-cases/tree/main/peru) | SEIN · COES | 4 annual SDDP cases (2026-2029) |
