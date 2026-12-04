@@ -192,19 +192,23 @@ else()
   )
 endif()
 
-# Upload limits (_zip_helpers.py) use scripts/gtopt_shared/safe_archive.py,
-# a standard-library-only module: install it next to gtopt_diagram so the
-# installed layout imports it as ``gtopt_shared.safe_archive``.
-set(_gtopt_safe_archive "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/gtopt_shared/safe_archive.py")
-if(EXISTS "${_gtopt_safe_archive}")
+# guiservice imports two gtopt_shared modules: safe_archive (upload
+# limits, _zip_helpers.py; standard library only) and dataframe
+# (int32-normalised Parquet writes; numpy / pandas / pyarrow, already in
+# requirements.txt).  Install them next to gtopt_diagram so the installed
+# layout imports them as ``gtopt_shared.<module>``.
+foreach(_gtopt_shared_mod IN ITEMS safe_archive dataframe)
+  set(_gtopt_shared_src
+    "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/gtopt_shared/${_gtopt_shared_mod}.py")
+  if(NOT EXISTS "${_gtopt_shared_src}")
+    message(FATAL_ERROR "scripts/gtopt_shared/${_gtopt_shared_mod}.py not "
+      "found: the installed guiservice imports it")
+  endif()
   install(
-    FILES "${_gtopt_safe_archive}"
+    FILES "${_gtopt_shared_src}"
     DESTINATION share/gtopt/scripts/gtopt_shared
   )
-else()
-  message(FATAL_ERROR "scripts/gtopt_shared/safe_archive.py not found: "
-    "the guiservice upload limits need it")
-endif()
+endforeach()
 
 # Install the gtopt_gui launcher script (Unix-like systems)
 if(UNIX)
