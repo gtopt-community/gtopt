@@ -39,6 +39,17 @@ that may happen concurrently.  Set ``GTOPT_TEST_HOME_GUARD=0`` to skip
 the guard (e.g. while a converter is legitimately refreshing the real
 cache on the same box).
 
+xdist worker cap
+----------------
+``addopts`` carries ``-n auto``, which xdist resolves to one worker per
+CPU: 40 workers on the 40-core nsv hosts, more than the suite can use
+(its tests spawn gtopt / Python subprocesses of their own).
+``pytest_xdist_auto_num_workers`` resolves ``-n auto`` to
+``min(cpus, 16)`` (``gtopt_shared/testing/xdist_workers.py``).
+``GTOPT_PYTEST_WORKERS=N`` sets the auto count explicitly (``all`` = one
+per CPU, the old behaviour).  An explicit ``-n N`` (and ``-n logical``)
+is never touched.
+
 Keep in sync with ``guiservice/tests/conftest.py``.
 """
 
@@ -54,6 +65,12 @@ from pathlib import Path
 
 import pytest
 from gtopt_shared.testing.built_gtopt import install_built_gtopt
+from gtopt_shared.testing.xdist_workers import (
+    WORKERS_ENV,
+    WorkerCountError,
+    auto_num_workers,
+    cpu_count,
+)
 
 for _var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_var, "1")
@@ -129,6 +146,17 @@ _REAL_HOME, _FAKE_HOME = _install_fake_home()
 # gtopt_shared/testing/built_gtopt.py.
 install_built_gtopt()
 _GUARD_STASH = pytest.StashKey[dict[str, tuple[int, int]]]()
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_auto_num_workers(config: pytest.Config) -> int | None:
+    """Resolve ``-n auto`` to a capped count (see the module docstring)."""
+    if getattr(config.option, "numprocesses", None) == "logical":
+        return None  # -n logical: xdist's own (psutil) count
+    try:
+        return auto_num_workers(os.environ.get(WORKERS_ENV), cpu_count())
+    except WorkerCountError as exc:
+        raise pytest.UsageError(str(exc)) from exc
 
 
 def _guard_active(session: pytest.Session) -> bool:

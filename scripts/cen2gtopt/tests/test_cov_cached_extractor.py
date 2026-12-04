@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import pytest
 
 from cen2gtopt import _cached_extractor as ce
 from cen2gtopt._cen_client import CenNotFoundError, CenServerError
@@ -106,7 +107,13 @@ def test_clear_cache_variants(tmp_path: Path) -> None:
     assert ce.clear_cache(cache_root=tmp_path) == 1
 
 
-def test_fetch_by_name_extra_params_and_prefetch(tmp_path: Path) -> None:
+def test_fetch_by_name_extra_params_and_prefetch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # prefetch_date retries the failing endpoint with the default 5 s
+    # back-off (sleep_on_fail_seconds); record the sleeps instead.
+    sleeps: list[float] = []
+    monkeypatch.setattr(ce.time, "sleep", sleeps.append)
     client: Any = _ScriptedClient([{"data": []}])
     ce.fetch_by_name(
         client,
@@ -126,3 +133,4 @@ def test_fetch_by_name_extra_params_and_prefetch(tmp_path: Path) -> None:
         cache_root=tmp_path,
     )
     assert out == {"cmg_real": 1, "nonexistent_endpoint": -1}
+    assert sleeps == [5.0, 5.0]

@@ -46,6 +46,8 @@
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/solver_options.hpp>
 
+#include "test_paths.hpp"
+
 #ifndef GTOPT_TEST_CASES_DIR
 #  error "GTOPT_TEST_CASES_DIR must point at the in-tree cases/ directory"
 #endif

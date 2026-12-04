@@ -466,3 +466,38 @@ def test_plausible_heat_rates_no_warning(caplog):
         rep = em.apply_emission_defaults(planning, em.load_emission_defaults())
     assert not rep.implausible_heat_rates
     assert "Heat rate x fuel heat content" not in caplog.text
+
+
+def test_bundled_biomass_by_use_ch4():
+    """Energy-industry vs residential biomass CH4 (IPCC 2006 Vol 2 Ch 2).
+
+    ``biomass`` (and its leña / biomasa aliases) keeps the
+    energy-industries factor of Table 2.2 (30 kg CH4/TJ); the separate
+    ``biomass_residential`` entry carries Tables 2.4 / 2.5 (300 kg/TJ).
+    N2O is 4 kg/TJ in both, CO2 is biogenic-zero in both.
+    """
+    d = em.load_emission_defaults()
+    for name in ("biomass", "lena", "Leña", "Biomasa_Celco_B1"):
+        hit = d.lookup(name)
+        assert hit is not None and hit.name == "biomass"
+        assert hit.ch4_combustion == pytest.approx(30e-6)
+    for name in ("biomass_residential", "leña residencial", "firewood"):
+        hit = d.lookup(name)
+        assert hit is not None and hit.name == "biomass_residential"
+    res = d.lookup("x", subtype_hint="biomass_residential")
+    assert res is not None and res.name == "biomass_residential"
+    assert res.ch4_combustion == pytest.approx(300e-6)
+    assert res.n2o_combustion == pytest.approx(4e-6)
+    assert res.co2_combustion == 0.0
+    assert res.heat_content == pytest.approx(15.6)
+    energy = d.lookup("biomass")
+    assert energy is not None
+    assert res.ch4_combustion == pytest.approx(10.0 * energy.ch4_combustion)
+    assert res.n2o_combustion == pytest.approx(energy.n2o_combustion)
+
+
+def test_bundled_defaults_have_no_alias_collisions(caplog):
+    """The bundled file must not log an alias collision."""
+    with caplog.at_level(logging.WARNING, logger=em.__name__):
+        em.load_emission_defaults()
+    assert "collides" not in caplog.text

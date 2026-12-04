@@ -10,6 +10,8 @@ Files in the output directory:
   miss, fallback, mean price);
 * ``lines.parquet``  -- one row per (step, line) with ``network.check``;
 * ``events.parquet`` -- the applied scenario events;
+* ``telemetry.parquet`` -- failed reads / set points of a protocol
+  transport (``scada.transport``), when there were any;
 * ``summary.json``   -- the metrics (:mod:`gtopt_opsim.metrics`);
 * ``report.md``      -- the human-readable summary.
 """
@@ -26,7 +28,7 @@ import pyarrow.parquet as pq
 
 from gtopt_opsim.simulator import SimResult
 
-TABLES = ("system", "units", "engine", "lines", "events")
+TABLES = ("system", "units", "engine", "lines", "events", "telemetry")
 
 
 def write_parquet(result: SimResult, out_dir: Path) -> list[Path]:
@@ -107,6 +109,14 @@ def report_markdown(
                 f"{e['calls']} / {e['missed']} / {_fmt(e['wall_p95_s'], 3)} / "
                 f"{_fmt(e['deadline_s'], 1)} |"
             )
+    if "telemetry" in m:
+        tm = m["telemetry"]
+        lines.append(
+            f"| Telemetry ({tm['transport']}): reads failed / set points "
+            f"rejected / failed / reconnects | {tm['failed_reads']} of "
+            f"{tm['reads']} / {tm['rejected_writes']} / {tm['failed_writes']} of "
+            f"{tm['writes']} / {tm['reconnects']} |"
+        )
     if "network" in m:
         lines.append(
             f"| Network overload [MWh] (steps; islanded) | "

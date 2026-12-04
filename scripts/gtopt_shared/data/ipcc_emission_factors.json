@@ -6,7 +6,7 @@
     "co2_combustion": "tCO2 / GJ \u2014 multiplies `Generator.heat_rate` (GJ / MWh) at LP build to recover per-MWh tCO2 (gtopt convention).",
     "co2_upstream": "tCO2 / GJ \u2014 fuel-cycle upstream factor (extraction / processing / transport). IPCC stationary-combustion default = 0; populate from a fuel-cycle LCA when available.",
     "heat_content": "GJ per fuel-unit (net calorific value, NCV / LHV). Carried through to `Fuel.heat_content` for downstream tooling; gtopt does not consume it directly when factors are already in tCO2/GJ.",
-    "ch4_combustion": "tCH4 / GJ \u2014 IPCC 2006 Vol 2 Ch 2 Table 2.2 stationary-combustion default. Mass-basis, NOT CO2-equivalent (no GWP weighting); EmissionZone basket applies weights if needed.",
+    "ch4_combustion": "tCH4 / GJ \u2014 IPCC 2006 Vol 2 Ch 2 Table 2.2 stationary-combustion default (energy industries; `biomass_residential` uses Tables 2.4 / 2.5). Mass-basis, NOT CO2-equivalent (no GWP weighting); EmissionZone basket applies weights if needed.",
     "ch4_upstream": "tCH4 / GJ \u2014 fuel-cycle upstream methane (extraction/processing leakage). IPCC stationary-combustion default = 0; LNG and gas transport can add substantial values from a project-specific LCA.",
     "n2o_combustion": "tN2O / GJ \u2014 IPCC 2006 Vol 2 Ch 2 Table 2.2 stationary-combustion default. Mass-basis.",
     "n2o_upstream": "tN2O / GJ \u2014 fuel-cycle upstream N2O. IPCC stationary-combustion default = 0."
@@ -19,7 +19,8 @@
     "Geothermal: stationary-combustion default = 0 (non-combustion). Non-condensable-gas (NCG) releases at individual fields can be material but are site-specific and not part of an IPCC default.",
     "Aliases are normalized identically to fuel names: case folded, all of space / underscore / dash stripped. So `gas-natural`, `Gas Natural`, `GAS_NATURAL` all match the same entry.",
     "CH4 / N2O factors are ~10^5 smaller than CO2 \u2014 kept in the same t/GJ mass basis (no GWP weighting at the factor level). Apply GWP weights via the EmissionZone basket if running a CO2-equivalent scenario (CH4=28, N2O=265 per IPCC AR5 GWP-100).",
-    "Biomass / biogas CH4 + N2O are NOT biogenic-zero (unlike CO2): they are combustion byproducts. The default carries non-zero values per IPCC Table 2.2."
+    "Biomass / biogas CH4 + N2O are NOT biogenic-zero (unlike CO2): they are combustion byproducts. The default carries non-zero values per IPCC Table 2.2.",
+    "Biomass by use: `biomass` carries the energy-industries CH4 factor (IPCC 2006 Vol 2 Table 2.2, 30 kg CH4/TJ), right for power plants and cogeneration, which are what plp2gtopt / plexos2gtopt / cen2gtopt convert. `biomass_residential` carries the residential / commercial factor (Tables 2.4 / 2.5, 300 kg CH4/TJ; N2O 4 kg/TJ in both). Pick it by fuel name / alias or by `Fuel.subtype = \"biomass_residential\"`; plain `lena` / `biomasa` names keep the energy-industries entry. The `sector` field is metadata (ignored by the loader)."
   ],
   "fuels": [
     {
@@ -272,6 +273,30 @@
       "heat_content": 15.6,
       "ipcc_reference": "Table 1.4 \u2014 Wood/Wood Waste (112000 kg CO2/TJ gross); biogenic-zero default per AFOLU-sector accounting (combustion CO2 offset by sustainable uptake). Use co2_combustion_gross for a non-zero biomass scenario.; Table 2.2 \u2014 Wood/Wood Waste (30 kg CH4/TJ, 4 kg N2O/TJ \u2014 NOT biogenic-zero like CO2: combustion byproducts)",
       "ch4_combustion": 3e-05,
+      "n2o_combustion": 4e-06,
+      "sector": "energy_industries"
+    },
+    {
+      "name": "biomass_residential",
+      "aliases": [
+        "biomasa residencial",
+        "biomass residential",
+        "residential biomass",
+        "residential wood",
+        "wood residential",
+        "le\u00f1a residencial",
+        "lena residencial",
+        "firewood",
+        "biomasa comercial",
+        "commercial biomass"
+      ],
+      "sector": "residential_commercial",
+      "co2_combustion": 0.0,
+      "co2_combustion_gross": 0.112,
+      "co2_upstream": 0.0,
+      "heat_content": 15.6,
+      "ipcc_reference": "Table 1.4 \u2014 Wood/Wood Waste (112000 kg CO2/TJ gross, biogenic-zero default as for `biomass`); Table 1.2 NCV 15.6 TJ/Gg; Table 2.5 (residential) and Table 2.4 (commercial/institutional) \u2014 Wood/Wood Waste (300 kg CH4/TJ, 4 kg N2O/TJ). Household stoves and small boilers: CH4 is 10x the energy-industries value of the `biomass` entry (Table 2.2, 30 kg CH4/TJ); N2O is the same.",
+      "ch4_combustion": 0.0003,
       "n2o_combustion": 4e-06
     },
     {

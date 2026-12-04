@@ -23,6 +23,8 @@
 #include <gtopt/solver_registry.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "test_paths.hpp"
+
 using namespace gtopt;
 
 namespace cheby_small_test
@@ -39,11 +41,7 @@ namespace
 
 [[nodiscard]] std::filesystem::path library_dir()
 {
-  return std::filesystem::path(__FILE__)
-             .parent_path()
-             .parent_path()
-             .parent_path()
-      / "cases" / "cheby_small";
+  return std::filesystem::path {GTOPT_TEST_CASES_DIR} / "cheby_small";
 }
 
 [[nodiscard]] double solve_case(const std::string& rel)

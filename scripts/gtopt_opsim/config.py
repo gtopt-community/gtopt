@@ -31,6 +31,7 @@ import copy
 import json
 import math
 from dataclasses import dataclass, field, fields
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +53,16 @@ ENGINES = ("merit", "participation", "sced")
 NETWORK_CHECKS = ("none", "dc")
 #: Forecast correction of the stub engine.
 CORRECTIONS = ("none", "persist")
+#: Telemetry transports between the field (truth) and the control centre.
+TRANSPORTS = ("emulated", "iec104", "dnp3")
+#: DNP3 control sequences for the analog-output set points.
+DNP3_CONTROLS = ("select_operate", "direct_operate")
+#: Keys of a telemetry point map.
+POINT_MAP_KEYS = ("measurements", "setpoints")
+#: Measurement prefixes carried as binary (single-point) telemetry.
+BINARY_PREFIXES = ("status:", "line:")
+#: Hosts the in-process mock stations may bind to (localhost only).
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 
 class ConfigError(ValueError):
@@ -129,6 +140,163 @@ class SystemSpec:
         )
 
 
+def _check_point_map(
+    points: dict[str, Any], where: str, lo: int, hi: int, *, one_space: bool
+) -> None:
+    """Shape of a point map: ``{measurements: {key: addr}, setpoints: {...}}``.
+
+    ``one_space``: measurements and set points share one address space
+    (IEC 104 information object addresses); otherwise (DNP3) analog
+    inputs, binary inputs and analog outputs are separate index spaces.
+    """
+    _check(isinstance(points, dict), f"{where} must be an object")
+    unknown = sorted(set(points) - set(POINT_MAP_KEYS))
+    _check(not unknown, f"{where}: unknown key(s) {unknown}")
+    spaces: dict[str, set[int]] = {}
+    for part in POINT_MAP_KEYS:
+        table = points.get(part, {})
+        _check(isinstance(table, dict), f"{where}.{part} must be an object")
+        for key, addr in table.items():
+            _check(bool(key), f"{where}.{part}: empty signal name")
+            _check(
+                isinstance(addr, int)
+                and not isinstance(addr, bool)
+                and lo <= addr <= hi,
+                f"{where}.{part}.{key}: address must be an integer in [{lo}, {hi}]",
+            )
+            if one_space:
+                space = "all"
+            elif part == "setpoints":
+                space = "outputs"
+            else:
+                space = "binary" if key.startswith(BINARY_PREFIXES) else "analog"
+            used = spaces.setdefault(space, set())
+            _check(addr not in used, f"{where}: address {addr} used twice")
+            used.add(addr)
+
+
+def _check_endpoint(where: str, host: str, port: int, serve: bool) -> None:
+    _check(isinstance(host, str) and bool(host), f"{where}.host must be set")
+    _check(0 <= port <= 65535, f"{where}.port must be in [0, 65535]")
+    if serve:
+        _check(
+            host in LOOPBACK_HOSTS,
+            f"{where}: the in-process mock station binds to localhost only "
+            f"(host must be one of {LOOPBACK_HOSTS})",
+        )
+    else:
+        _check(port > 0, f"{where}: an external station needs port > 0")
+
+
+@dataclass(slots=True)
+class Iec104Options:
+    """IEC 60870-5-104 client (controlling station) and in-process mock.
+
+    Timers and windows of IEC 60870-5-104 clause 5 (defaults of the
+    standard: t0 = 30 s, t1 = 15 s, t2 = 10 s, t3 = 20 s, k = 12,
+    w = 8).  They bound protocol administration only (connection set-up,
+    confirmations, keep-alive); the dispatch engine never runs under them.
+    """
+
+    host: str = "127.0.0.1"
+    port: int = 0  # 0 = ephemeral port of the in-process mock (serve)
+    serve: bool = True  # run the mock controlled station fed by the truth
+    common_address: int = 1  # ASDU common address of the station
+    originator_address: int = 0
+    k: int = 12  # max unacknowledged I-frames sent
+    w: int = 8  # acknowledge after w received I-frames
+    t0_s: float = 30.0  # connection establishment
+    t1_s: float = 15.0  # send / test APDU confirmation
+    t2_s: float = 10.0  # acknowledgement without data
+    t3_s: float = 20.0  # idle -> TESTFR
+    retries: int = 2  # reconnect + retry of a failed read / command
+    select_before_operate: bool = False  # set point: select, then execute
+    command_termination: bool = True  # ACTTERM after a set point
+    spontaneous: bool = True  # station sends changed values (COT 3)
+    time_tagged: bool = True  # spontaneous values carry CP56Time2a
+    time_base: str = "2026-01-01T00:00:00"  # calendar date of the day origin
+    points: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """Validate."""
+        where = "scada.iec104"
+        _check_endpoint(where, self.host, self.port, self.serve)
+        _check(
+            1 <= self.common_address <= 65534,
+            f"{where}.common_address must be in [1, 65534]",
+        )
+        _check(
+            0 <= self.originator_address <= 255,
+            f"{where}.originator_address must be in [0, 255]",
+        )
+        _check(1 <= self.k <= 32767, f"{where}.k must be in [1, 32767]")
+        _check(1 <= self.w <= self.k, f"{where}.w must be in [1, k]")
+        _check(
+            min(self.t0_s, self.t1_s, self.t2_s, self.t3_s) > 0.0,
+            f"{where}: timers must be > 0",
+        )
+        _check(self.t2_s < self.t1_s, f"{where}: t2 must be < t1")
+        _check(self.retries >= 0, f"{where}.retries must be >= 0")
+        try:
+            year = datetime.fromisoformat(self.time_base).year
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"{where}.time_base: {exc}") from exc
+        # CP56Time2a carries the year as 0..99 (2000-2099); keep a margin
+        # for runs that cross the end of a year.
+        _check(2000 <= year <= 2098, f"{where}.time_base: year in 2000..2098")
+        _check_point_map(self.points, f"{where}.points", 1, 0xFFFFFF, one_space=True)
+
+    def epoch(self) -> datetime:
+        """The calendar time of the day origin (``t = -options.start_s``)."""
+        return datetime.fromisoformat(self.time_base)
+
+
+@dataclass(slots=True)
+class Dnp3Options:
+    """DNP3 (IEEE 1815) master over TCP and in-process mock outstation."""
+
+    host: str = "127.0.0.1"
+    port: int = 0  # 0 = ephemeral port of the in-process mock (serve)
+    serve: bool = True  # run the mock outstation fed by the truth
+    master_address: int = 1
+    outstation_address: int = 10
+    connect_timeout_s: float = 30.0
+    response_timeout_s: float = 5.0  # application response
+    select_timeout_s: float = 5.0  # outstation: SELECT -> OPERATE window
+    retries: int = 2  # reconnect + retry of a failed poll / command
+    control: str = "select_operate"  # select_operate | direct_operate
+    points: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """Validate."""
+        where = "scada.dnp3"
+        _check_endpoint(where, self.host, self.port, self.serve)
+        for name in ("master_address", "outstation_address"):
+            _check(
+                0 <= getattr(self, name) <= 0xFFEF,
+                f"{where}.{name} must be in [0, 65519]",
+            )
+        _check(
+            self.master_address != self.outstation_address,
+            f"{where}: master and outstation addresses must differ",
+        )
+        _check(
+            min(
+                self.connect_timeout_s,
+                self.response_timeout_s,
+                self.select_timeout_s,
+            )
+            > 0.0,
+            f"{where}: timeouts must be > 0",
+        )
+        _check(self.retries >= 0, f"{where}.retries must be >= 0")
+        _check(
+            self.control in DNP3_CONTROLS,
+            f"{where}.control must be one of {DNP3_CONTROLS}",
+        )
+        _check_point_map(self.points, f"{where}.points", 0, 0xFFFF, one_space=False)
+
+
 @dataclass(slots=True)
 class ScadaOptions:
     """Measurement chain from the truth to the engine snapshot."""
@@ -138,6 +306,9 @@ class ScadaOptions:
     noise_rel: float = 0.0  # std dev as a fraction of the value
     noise_hz: float = 0.0  # std dev of the frequency measurement
     dropout: float = 0.0  # probability a value is stale (last good kept)
+    transport: str = "emulated"  # emulated | iec104 | dnp3
+    iec104: dict[str, Any] = field(default_factory=dict)
+    dnp3: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """Validate."""
@@ -147,6 +318,30 @@ class ScadaOptions:
             "scada noise must be >= 0",
         )
         _check(0.0 <= self.dropout < 1.0, "scada.dropout must be in [0, 1)")
+        _check(
+            self.transport in TRANSPORTS,
+            f"scada.transport must be one of {TRANSPORTS}",
+        )
+        self.iec104_options()
+        self.dnp3_options()
+
+    def iec104_options(self) -> Iec104Options:
+        """The ``iec104`` section as a dataclass."""
+        opts: Iec104Options = _from_dict(Iec104Options, self.iec104, "scada.iec104")
+        return opts
+
+    def dnp3_options(self) -> Dnp3Options:
+        """The ``dnp3`` section as a dataclass."""
+        opts: Dnp3Options = _from_dict(Dnp3Options, self.dnp3, "scada.dnp3")
+        return opts
+
+    def point_map(self) -> dict[str, Any]:
+        """The explicit point map of the selected transport (empty: automatic)."""
+        if self.transport == "iec104":
+            return self.iec104_options().points
+        if self.transport == "dnp3":
+            return self.dnp3_options().points
+        return {}
 
 
 @dataclass(slots=True)
@@ -439,6 +634,13 @@ class Scenario:
                     spec.bus in self.network.buses,
                     f"{spec.name}: unknown bus {spec.bus!r}",
                 )
+        points = self.scada.point_map()
+        if points:
+            signals = set(scada_signals(self))
+            bad = sorted(set(points.get("measurements", {})) - signals)
+            _check(not bad, f"scada point map: unknown measurement(s) {bad}")
+            bad = sorted(set(points.get("setpoints", {})) - set(names))
+            _check(not bad, f"scada point map: unknown set-point unit(s) {bad}")
 
     def unit(self, name: str) -> UnitSpec:
         """Unit by name."""
@@ -446,6 +648,22 @@ class Scenario:
             if u.name == name:
                 return u
         raise KeyError(name)
+
+
+def scada_signals(sc: Scenario) -> list[str]:
+    """The SCADA keys the simulator records, sorted.
+
+    ``demand:<d>``, ``gen_avail:<renewable>``, ``gen_mw:<unit>``,
+    ``status:<unit>``, ``line:<line>`` (with a network check), ``freq``.
+    """
+    keys = [f"demand:{d.name}" for d in sc.demands]
+    keys += [f"gen_avail:{u.name}" for u in sc.units if u.renewable]
+    keys += [f"gen_mw:{u.name}" for u in sc.units]
+    keys += [f"status:{u.name}" for u in sc.units]
+    if sc.network.check != "none":
+        keys += [f"line:{ln.name}" for ln in sc.network.lines]
+    keys.append("freq")
+    return sorted(keys)
 
 
 def scenario_from_dict(data: dict[str, Any]) -> Scenario:

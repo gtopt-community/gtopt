@@ -219,9 +219,12 @@ On Ubuntu 24.04+ or Debian 13+:
 curl -fsSL https://raw.githubusercontent.com/gtopt-community/gtopt/master/install.sh | bash
 ```
 
-The script installs the system packages and the open-source solvers HiGHS
-and CBC/CLP, builds GTOpt from source and installs it in `/usr/local` (it
-asks for `sudo`). Useful options:
+The script installs GTOpt in `/usr/local` (it asks for `sudo`).  On Ubuntu
+LTS x86_64 it downloads the prebuilt release (HiGHS + CBC/CLP bundled) in
+about a minute; elsewhere, or with a solver the release does not bundle, it
+installs the system packages and the open-source solvers HiGHS and CBC/CLP
+and builds GTOpt from source (`--from-source` forces that, `--with-tests`
+also runs the unit tests). Useful options:
 
 ```bash
 # Install in your home directory, plus the Python tools (plp2gtopt, plexos2gtopt, ...)

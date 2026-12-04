@@ -158,7 +158,11 @@ SolveFn = Callable[[dict[str, Any], str, bool], Solved]
 
 @dataclass
 class GtoptRunner:
-    """Run the gtopt binary on a planning dict (one sub-directory per tag)."""
+    """Run the gtopt binary on a planning dict (one sub-directory per tag).
+
+    ``solver=""`` passes no ``--solver``: gtopt picks its own backend
+    (``GTOPT_SOLVER`` or the auto-detect priority).
+    """
 
     binary: str
     workdir: Path
@@ -170,16 +174,10 @@ class GtoptRunner:
 
     def command(self, case: Path, out: Path, mip: bool) -> list[str]:
         """The gtopt command line of one solve."""
-        cmd = [
-            self.binary,
-            str(case),
-            "-d",
-            str(out),
-            "--solver",
-            self.solver,
-            "--set",
-            f"solver_options.threads={self.threads}",
-        ]
+        cmd = [self.binary, str(case), "-d", str(out)]
+        if self.solver:
+            cmd += ["--solver", self.solver]
+        cmd += ["--set", f"solver_options.threads={self.threads}"]
         if mip:
             cmd += ["--mip-gap", str(self.mip_gap)]
         else:

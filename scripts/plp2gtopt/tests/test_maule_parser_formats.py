@@ -477,12 +477,29 @@ class TestEndToEnd2026:
         assert "- qmne - qmoe" in pampl
 
 
+# The converter's default method (a four-level cascade) runs its full
+# iteration budget on this case (~200 s); five SDDP iterations over all
+# 12 stages and both scenarios (~1 s) prove the same thing: every phase
+# LP of the converted case solves.  The full default run stays in the
+# slow tier (nightly).
+_SOLVE_2026_FAST = ("--set", "method=sddp", "--set", "sddp_options.max_iterations=5")
+
+
 @pytest.mark.integration
-def test_2026_case_solves(converted_2026, gtopt_bin: str) -> None:
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        pytest.param(_SOLVE_2026_FAST, id="sddp-5-iterations"),
+        pytest.param((), id="converter-default", marks=pytest.mark.slow),
+    ],
+)
+def test_2026_case_solves(
+    converted_2026, gtopt_bin: str, extra_args: tuple[str, ...]
+) -> None:
     """The converted 2026-10 case solves to optimality with gtopt."""
     out, _ = converted_2026
     res = subprocess.run(
-        [gtopt_bin, f"{out.name}.json"],
+        [gtopt_bin, f"{out.name}.json", *extra_args],
         cwd=out,
         capture_output=True,
         text=True,

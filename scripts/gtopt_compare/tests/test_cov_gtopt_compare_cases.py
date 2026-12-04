@@ -9,10 +9,13 @@ pandapower result itself (matching → PASS, perturbed → FAIL).
 import runpy
 import sys
 from pathlib import Path
+from typing import Any
 
 import pandapower as pp
+import pandas as pd
 import pytest
 
+from gtopt_compare import main as main_mod
 from gtopt_compare.main import (
     _CASES,
     _NET_BUILDERS,
@@ -248,6 +251,38 @@ def test_static_case_from_pandapower_file(tmp_path):
 # ── bat_4b_24 ────────────────────────────────────────────────────────────
 
 
+# One bat_4b_24 block, keyed by the builder's arguments (block, fout,
+# finp): the same arguments build the same net with the same solution.
+# Building a net costs ~0.3 s (pandapower create_*), so the test builds
+# and solves each block once instead of four times (the reference rows
+# plus the ok and bad comparisons).  The comparison reads only res_gen.
+_BAT_NETS: dict[tuple[int, float, float], Any] = {}
+_BAT_SOLVED: dict[tuple[int, float, float], pd.DataFrame] = {}
+_MEMO_KEY = "_gtopt_test_memo_key"
+
+
+def _memo_build_net_bat_4b_24(block: int, fout: float, finp: float):
+    key = (block, fout, finp)
+    if key not in _BAT_NETS:
+        net = build_net_bat_4b_24(block, fout, finp)
+        net[_MEMO_KEY] = key
+        _BAT_NETS[key] = net
+    return _BAT_NETS[key]
+
+
+def _memo_rundcopp(net, **kwargs) -> None:
+    key = net.get(_MEMO_KEY)
+    if key in _BAT_SOLVED:
+        net["res_gen"] = _BAT_SOLVED[key].copy()
+        return
+    _REAL_RUNDCOPP(net, **kwargs)
+    if key is not None:
+        _BAT_SOLVED[key] = net["res_gen"].copy()
+
+
+_REAL_RUNDCOPP = pp.rundcopp
+
+
 def _bat_output(out_dir: Path, delta: float, n_blocks: int = 24) -> None:
     fout = [0.0] * n_blocks
     finp = [0.0] * n_blocks
@@ -257,13 +292,19 @@ def _bat_output(out_dir: Path, delta: float, n_blocks: int = 24) -> None:
     _wide(out_dir / "Battery" / "finp_sol.csv", [[v] for v in finp])
     rows = []
     for b in range(min(n_blocks, 24)):
-        net = build_net_bat_4b_24(b, fout[b], finp[b])
-        pp.rundcopp(net, verbose=False)
+        net = _memo_build_net_bat_4b_24(b, fout[b], finp[b])
+        _memo_rundcopp(net, verbose=False)
         rows.append([float(v) + delta for v in net.res_gen["p_mw"].values[:3]])
     _wide(out_dir / "Generator" / "generation_sol.csv", rows)
 
 
-def test_compare_bat_4b_24_pass_and_fail(tmp_path, capsys):
+def test_compare_bat_4b_24_pass_and_fail(
+    tmp_path, capsys, monkeypatch: pytest.MonkeyPatch
+):
+    # _compare_bat_4b_24 still walks all 24 blocks per call; the memo
+    # hands it the already built and solved net of each block.
+    monkeypatch.setattr(main_mod, "build_net_bat_4b_24", _memo_build_net_bat_4b_24)
+    monkeypatch.setattr(pp, "rundcopp", _memo_rundcopp)
     ok_dir, bad_dir = tmp_path / "ok", tmp_path / "bad"
     _bat_output(ok_dir, 0.0)
     _bat_output(bad_dir, 5.0)

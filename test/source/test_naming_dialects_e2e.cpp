@@ -23,6 +23,8 @@
 #include <gtopt/json/json_line.hpp>
 #include <gtopt/names_registry.hpp>
 
+#include "test_paths.hpp"
+
 using namespace gtopt;
 
 namespace

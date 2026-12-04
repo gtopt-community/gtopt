@@ -28,6 +28,7 @@
 #include <gtopt/reservoir_lp.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "test_paths.hpp"
 #include "typical_period_helpers.hpp"
 
 using namespace gtopt;
@@ -39,11 +40,7 @@ namespace
 
 [[nodiscard]] std::filesystem::path cases_dir()
 {
-  return std::filesystem::path(__FILE__)
-             .parent_path()
-             .parent_path()
-             .parent_path()
-      / "cases";
+  return std::filesystem::path {GTOPT_TEST_CASES_DIR};
 }
 
 [[nodiscard]] Planning load(std::string_view rel)

@@ -382,11 +382,18 @@ testpaths = [
     "mpdist2gtopt/tests",
     "tests",
 ]
-addopts = "-v --import-mode=importlib -n auto"
+# -m "not slow": a plain `pytest` skips the slow tier.  Any explicit -m
+# replaces it (argparse: the last -m wins), so `pytest -m slow` runs only
+# the slow tests, `pytest -m ""` runs everything (the old default), and the
+# coverage tier (-m "not integration and not wheel": CI) keeps running the
+# slow tests that are not integration; run the slow integration tests with
+# -m "slow and integration".
+# -n auto is capped at 16 workers (GTOPT_PYTEST_WORKERS; scripts/conftest.py).
+addopts = "-v --import-mode=importlib -n auto -m 'not slow'"
 pythonpath = ["."]
 markers = [
     "integration: end-to-end tests that use sample PLP case files",
-    "slow: tests that take >60s (pandapower full-network conversion, etc.)",
+    "slow: tests that take >15s of one worker; skipped by a plain `pytest` (-m 'not slow' in addopts), run with -m slow or -m ''",
     "wheel: builds the gtopt_scripts wheel and installs it into a throwaway venv (pytest -m wheel)",
 ]
 

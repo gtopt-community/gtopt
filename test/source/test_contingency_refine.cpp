@@ -36,6 +36,7 @@
 #include <gtopt/ptdf_lodf.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "test_paths.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;

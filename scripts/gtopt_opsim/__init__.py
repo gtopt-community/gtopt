@@ -10,7 +10,10 @@ measured snapshot in, set points / regulation bands / prices out, under
 a deadline with fallbacks.  Engines: stub merit order / participation
 factors (built in) or ``gtopt_sced`` (:mod:`gtopt_opsim.sced_engine`).
 
-Nothing here opens a network connection or listens on a socket.
+By default nothing here opens a network connection or listens on a
+socket; ``scada.transport = iec104 | dnp3`` carries the measurements
+and set points over IEC 60870-5-104 or DNP3 on TCP
+(:mod:`gtopt_opsim.telemetry`; the mock stations bind to localhost).
 See ``docs/scripts/gtopt_opsim.md``.
 """
 

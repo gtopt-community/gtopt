@@ -51,6 +51,7 @@
 #include <gtopt/solver_registry.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "test_paths.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
@@ -1300,9 +1301,8 @@ TEST_CASE("AC check: reactive investment persists across stages")  // NOLINT
 {
   // the two-stage Garver case: a bank built in stage 1 is still there in
   // stage 2 (C_2 ≥ C_1), which adds only its increment
-  const auto path =
-      std::filesystem::path(__FILE__).parent_path().parent_path().parent_path()
-      / "cases" / "ac_check_garver_qinv" / "ac_check_garver_qinv.json";
+  const auto path = std::filesystem::path {GTOPT_TEST_CASES_DIR}
+      / "ac_check_garver_qinv" / "ac_check_garver_qinv.json";
   REQUIRE(std::filesystem::exists(path));
   const auto r = run(read_file(path));
   REQUIRE(r.error.empty());
@@ -1361,11 +1361,7 @@ namespace
 
 [[nodiscard]] std::filesystem::path cases_dir()
 {
-  return std::filesystem::path(__FILE__)
-             .parent_path()
-             .parent_path()
-             .parent_path()
-      / "cases";
+  return std::filesystem::path {GTOPT_TEST_CASES_DIR};
 }
 
 /// Everything the AC check writes or changes, for bit-for-bit compares.

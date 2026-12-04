@@ -41,6 +41,7 @@
 #include <gtopt/validate_planning.hpp>
 
 #include "solver_test_helpers.hpp"
+#include "test_paths.hpp"
 
 using namespace gtopt;
 

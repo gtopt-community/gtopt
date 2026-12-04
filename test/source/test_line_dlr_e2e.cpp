@@ -31,6 +31,8 @@
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/sddp_method.hpp>
 
+#include "test_paths.hpp"
+
 using namespace gtopt;
 
 namespace test_line_dlr_e2e_ns

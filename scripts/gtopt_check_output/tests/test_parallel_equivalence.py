@@ -185,7 +185,8 @@ def test_attribution_parallel_equals_serial_bitwise(tmp_path: Path) -> None:
     exposure = compute_loss_eps_exposure(res, plan)
     simul = compute_battery_simultaneity(res, plan)
     assert exposure["status"] != "N/A" and simul["status"] != "N/A"
-    for workers in (2, 3, 4):
+    # 13 scenes split unevenly over both counts: the remainder path runs.
+    for workers in (2, 4):
         assert na.compute_negative_dual_attribution(res, plan, workers=workers) == (
             serial
         )

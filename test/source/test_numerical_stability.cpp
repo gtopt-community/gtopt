@@ -60,6 +60,8 @@
 #include <gtopt/solver_options.hpp>
 #include <gtopt/solver_registry.hpp>
 
+#include "test_paths.hpp"
+
 #ifndef GTOPT_TEST_CASES_DIR
 #  error "GTOPT_TEST_CASES_DIR must point at the in-tree cases/ directory"
 #endif

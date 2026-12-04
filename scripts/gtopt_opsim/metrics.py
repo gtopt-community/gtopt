@@ -220,6 +220,8 @@ def compute(result: SimResult) -> dict[str, Any]:
         },
         "engine": engine_stats(result),
     }
+    if result.telemetry:
+        metrics["telemetry"] = dict(result.telemetry)
     if result.logs.lines:
         lines = result.logs.lines
         over = _col(lines, "overload_mw")

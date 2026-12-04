@@ -7,6 +7,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **`gtopt_opsim`: IEC 60870-5-104 and DNP3 telemetry transports.**
+  `scada.transport` = `iec104` / `dnp3` (default `emulated`: the loop
+  is unchanged) carries the measured snapshots and the engine set points
+  over a real telecontrol protocol on TCP, behind a transport-agnostic
+  `TelemetryAdapter`; the emulated latency / noise / drop-out chain
+  stays in front.  Pure-Python subset: IEC 104 APCI (I / S / U frames,
+  sequence numbers, k / w, t0-t3) with `M_SP_NA_1`, `M_SP_TB_1`,
+  `M_ME_NC_1`, `M_ME_TF_1` (CP56Time2a), `C_SE_NC_1` (select / execute)
+  and `C_IC_NA_1`; DNP3 link (CRC-16/DNP), transport and application
+  layers with the class 0 integrity poll, g1 / g30 inputs, g41 analog
+  outputs by SELECT / OPERATE or DIRECT_OPERATE, and IIN.  In-process
+  mock station and outstation on localhost (or `serve: false` for an
+  external one), a configurable point map, reconnect-and-retry recovery
+  with stale-value and `hold` / `participation` fallbacks, link
+  counters in `summary.json` and `telemetry.parquet`.  No IEC 62351 /
+  DNP3 Secure Authentication.  See
+  [docs/scripts/gtopt_opsim.md](docs/scripts/gtopt_opsim.md#9-scada-telemetry-transports-iec-60870-5-104-and-dnp3).
+
 ### Changed
 
 - HiGHS 1.16.1 is the reference version (was 1.16.0): it fixes MIP

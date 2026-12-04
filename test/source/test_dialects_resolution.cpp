@@ -25,6 +25,7 @@
 #include <gtopt/units_builtin.hpp>
 
 #include "config_test_helpers.hpp"
+#include "test_paths.hpp"
 
 using namespace gtopt;
 

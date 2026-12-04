@@ -577,6 +577,36 @@ TEST_CASE(
   }
 }
 
+TEST_CASE(
+    "SolverMonitor stop wakes the sampler without waiting out the "
+    "interval")  // NOLINT
+{
+  using namespace gtopt;
+  using namespace std::chrono_literals;
+
+  // The sampler used to sleep a full interval (default 500 ms) between
+  // ticks, so destroying a monitor blocked up to one interval: every
+  // in-process solve paid it.  With a 30 s interval, stop + join must
+  // return long before the interval ends.
+  for (int round = 0; round < 3; ++round) {
+    FakeMonitorPool pool;
+    const auto t0 = std::chrono::steady_clock::now();
+    {
+      SolverMonitor monitor(SolverMonitor::Interval {30'000});
+      monitor.start(pool, std::chrono::steady_clock::now(), "TestMonitor");
+      while (pool.calls.load() < 1) {
+        std::this_thread::sleep_for(100us);
+      }
+      if (round == 1) {
+        monitor.stop();
+      }
+    }
+    const auto elapsed = std::chrono::steady_clock::now() - t0;
+    CHECK(pool.calls.load() == 1);
+    CHECK(elapsed < 10s);
+  }
+}
+
 TEST_CASE(  // NOLINT
     "write_solver_status final_status is terminal: label written and "
     "never overwritten by the periodic refresh")

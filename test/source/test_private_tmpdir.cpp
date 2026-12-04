@@ -23,6 +23,7 @@
 #include <doctest/doctest.h>
 #include <unistd.h>
 
+#include "test_paths.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;

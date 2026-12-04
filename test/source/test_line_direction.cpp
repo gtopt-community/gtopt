@@ -40,6 +40,8 @@
 #include <gtopt/solver_options.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "test_paths.hpp"
+
 using namespace gtopt;
 using line_direction::BusInjection;
 using line_direction::Edge;

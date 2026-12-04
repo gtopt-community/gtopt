@@ -33,7 +33,8 @@ def _runner(tmp_path: Path) -> vr.GtoptRunner:
     return vr.GtoptRunner(
         binary=str(BIN),
         workdir=tmp_path,
-        solver=os.environ.get("GTOPT_SOLVER", "highs"),
+        # GTOPT_SOLVER, else gtopt's own pick (cplex > highs > ...).
+        solver=os.environ.get("GTOPT_SOLVER", ""),
         threads=1,
     )
 
@@ -106,12 +107,22 @@ def test_head_voltage_dual_finite_difference(tmp_path: Path) -> None:
     assert fd == pytest.approx(pred, rel=2e-2)
 
 
-def test_mip_decomposition_consistent_with_monolithic(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("n_bus", "max_iter"),
+    [
+        pytest.param(6, 3, id="6bus-3it"),
+        # the original size (~80 s on HiGHS, ~20 s on CPLEX): slow tier
+        pytest.param(12, 6, id="12bus-6it", marks=pytest.mark.slow),
+    ],
+)
+def test_mip_decomposition_consistent_with_monolithic(
+    tmp_path: Path, n_bus: int, max_iter: int
+) -> None:
     """Integer candidates: LP-relaxed feeder cuts + a final feeder MIP at
     the master's head imports give a feasible plan whose cost is no
     better than the monolithic MIP (up to the MIP gaps) and close to it."""
     opt = vd.DecompOptions(integer=True)
-    net = build_network(DssParser().parse_text(synthetic_feeder_dss(12, seed=1)))
+    net = build_network(DssParser().parse_text(synthetic_feeder_dss(n_bus, seed=1)))
     cases = [
         vd.build_feeder_case(vd.FeederSpec("a", net, "residential"), opt),
         _case(opt, 10),
@@ -122,7 +133,7 @@ def test_mip_decomposition_consistent_with_monolithic(tmp_path: Path) -> None:
         _runner(tmp_path),
         methods=["monolithic", "two-pass", "benders"],
         mip=True,
-        max_iter=6,
+        max_iter=max_iter,
     )
     mono, tp, bd = res[0], res[1], res[2]
     gap = 2e-3  # two MIP gaps of 1e-3

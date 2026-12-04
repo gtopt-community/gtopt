@@ -909,6 +909,14 @@ if(NOT MSVC)
                COMPILE_OPTIONS "-O2"
   )
 endif()
+# SHA-NI backend of sha256.cpp (x86 SHA extensions, picked at run time
+# when the CPU has them; ~10x the portable code).  OFF = portable only.
+# GTOPT_SHA256_BACKEND=portable forces the portable one at run time.
+option(GTOPT_SHA256_SHANI "SHA-256 with the x86 SHA extensions when the CPU has them" ON)
+if(GTOPT_SHA256_SHANI)
+  set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/sha256.cpp"
+               APPEND PROPERTY COMPILE_DEFINITIONS GTOPT_SHA256_SHANI=1)
+endif()
 # ---- Sparse LU layer: optional Eigen backend (compiled in) ----
 # Opt-in (-DGTOPT_SPARSE_LU_EIGEN=ON): the builtin LU is the `auto`
 # choice and matched or beat the external backends in the bake-off.

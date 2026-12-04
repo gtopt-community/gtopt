@@ -7,7 +7,8 @@ Per simulation step ``t`` (``options.step_s``):
    engine outages, SCADA freezes);
 2. truth: actual demand and renewable availability (profiles + error
    models, or a replayed record);
-3. SCADA records the truth;
+3. SCADA records the truth; measurements and set points cross the
+   telemetry transport (``scada.transport``: in memory, IEC 104 or DNP3);
 4. engine call when due (every ``engine.period_s``): a snapshot of the
    *measured* state (aged by the SCADA latency, noisy) goes through the
    :class:`~gtopt_opsim.engine.EngineAdapter`; the result is applied
@@ -27,7 +28,7 @@ from __future__ import annotations
 import copy
 import math
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -52,6 +53,7 @@ from gtopt_opsim.physics import Frequency, Plant, frequency_response
 from gtopt_opsim.processes import Profile, TruthSeries
 from gtopt_opsim.replay import ReplaySource
 from gtopt_opsim.scada import Scada
+from gtopt_opsim.telemetry import TelemetryAdapter, make_telemetry
 
 _EPS = 1e-9
 Row = dict[str, Any]
@@ -66,6 +68,7 @@ class SimLogs:
     engine: list[Row] = field(default_factory=list)
     lines: list[Row] = field(default_factory=list)
     events: list[Row] = field(default_factory=list)
+    telemetry: list[Row] = field(default_factory=list)  # link failures
 
 
 @dataclass(slots=True)
@@ -78,6 +81,8 @@ class SimResult:
     scenario: Scenario
     events: list[Event]
     calls: list[CallRecord]
+    #: link counters of a protocol transport (empty: ``emulated``)
+    telemetry: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -94,8 +99,13 @@ class Simulator:
         scenario: Scenario,
         engine: DispatchEngine | None = None,
         clock: Callable[[], float] | None = None,
+        telemetry: TelemetryAdapter | None = None,
     ) -> None:
-        """Build the truth, the plant, the measurement chain and the engine."""
+        """Build the truth, the plant, the measurement chain and the engine.
+
+        ``telemetry`` replaces the transport of ``scada.transport``
+        (tests inject a transport with faults).
+        """
         sc = copy.deepcopy(scenario)
         self.sc = sc
         self.opts = sc.options
@@ -138,6 +148,10 @@ class Simulator:
         self.fallback_engine = ParticipationEngine(sc.units, sc.engine)
         self.network = DcNetwork(sc.network) if sc.network.check == "dc" else None
         self.scada = Scada(sc.scada, sc.options.seed)
+        self.telemetry: TelemetryAdapter = (
+            telemetry if telemetry is not None else make_telemetry(sc)
+        )
+        self._delivered: dict[str, float] = {}  # last values that crossed the link
         n = len(sc.units)
         self.load_offset: dict[str, float] = {}
         self.base_from = np.zeros(n)
@@ -230,8 +244,71 @@ class Simulator:
             return self.profiles[spec_profile].forecast(t)
         return measured  # replay without a profile: persistence
 
-    def _snapshot(self, t: float, period: float) -> EngineSnapshot:
+    def _measure(self, t: float) -> dict[str, float]:
+        """Measured values as the control centre receives them.
+
+        The emulated chain (latency, noise, drop-outs) gives the RTU
+        values; they cross the telemetry transport (unchanged with
+        ``emulated``).  A failed read keeps the last delivered values
+        (stale telemetry); signals outside the point map come from the
+        emulated chain directly.
+        """
         meas = self.scada.measure(t)
+        self.telemetry.publish(t, meas)
+        got = self.telemetry.read_snapshot(t)
+        if got is None:
+            self._log_link(t, "read", "failed", "")
+            got = self._delivered
+        else:
+            self._delivered = got
+        if not got:
+            return meas
+        out = dict(meas)
+        out.update(got)
+        return out
+
+    def _log_link(self, t: float, op: str, status: str, units: str) -> None:
+        health = self.telemetry.health()
+        self.logs.telemetry.append(
+            {
+                "time_s": t,
+                "op": op,
+                "status": status,
+                "units": units,
+                "reconnects": health.reconnects,
+                "error": health.last_error,
+            }
+        )
+
+    def _deliver(self, t: float, res: EngineResult, snap: EngineSnapshot) -> str:
+        """Send the set points over the transport, apply what the field took.
+
+        Units whose set point was refused or not delivered keep their
+        base point (``hold``).  When nothing could be delivered and
+        ``engine.fallback = participation``, the participation dispatch
+        is sent instead.  Returns the fallback applied (``""``: none).
+        """
+        sent = self.telemetry.write_setpoints(t, res.setpoints)
+        lost = sorted(name for name, v in sent.items() if v is None)
+        applied = replace(
+            res, setpoints={n: v for n, v in sent.items() if v is not None}
+        )
+        if not lost:
+            self._apply_dispatch(t, applied)
+            return ""
+        self._log_link(t, "write", "not applied", ",".join(lost))
+        if len(lost) == len(sent) and self.sc.engine.fallback == "participation":
+            fb = self.fallback_engine.dispatch(snap)
+            sent = self.telemetry.write_setpoints(t, fb.setpoints)
+            fb.setpoints = {n: v for n, v in sent.items() if v is not None}
+            if fb.setpoints:
+                self._apply_dispatch(t, fb)
+                return "participation"
+        self._apply_dispatch(t, applied)
+        return "hold"
+
+    def _snapshot(self, t: float, period: float) -> EngineSnapshot:
+        meas = self._measure(t)
         snap = EngineSnapshot(
             time_s=t,
             minute=(self.opts.start_s + t) / 60.0,
@@ -313,7 +390,7 @@ class Simulator:
             fallback = ""
             if rec.kind == "dispatch":
                 if rec.result is not None:
-                    self._apply_dispatch(t, rec.result)
+                    fallback = self._deliver(t, rec.result, p.snap)
                 elif self.sc.engine.fallback == "participation":
                     fallback = "participation"
                     self._apply_dispatch(t, self.fallback_engine.dispatch(p.snap))
@@ -381,7 +458,7 @@ class Simulator:
     def _agc(self, t: float, next_regulate: float) -> float:
         """One AGC cycle; returns the next time the engine AGC is due."""
         agc = self.sc.agc
-        meas = self.scada.measure(t)
+        meas = self._measure(t)
         ace = -10.0 * self.bias * (meas["freq"] - self.sc.system.f0_hz)
         a = 1.0 - math.exp(-agc.cycle_s / agc.filter_s) if agc.filter_s > 0 else 1.0
         self.ace_f += a * (ace - self.ace_f)
@@ -483,7 +560,20 @@ class Simulator:
         return rep, imb_sum / n_sub, df_min
 
     def run(self) -> SimResult:
-        """Simulate ``options.duration_s``; return the logs."""
+        """Simulate ``options.duration_s``; return the logs.
+
+        The telemetry transport is open for the duration of the run.
+        """
+        self.telemetry.start()
+        try:
+            result = self._run()
+            if self.telemetry.name != "emulated":
+                result.telemetry = self.telemetry.health().as_dict()
+        finally:
+            self.telemetry.close()
+        return result
+
+    def _run(self) -> SimResult:
         dt = self.opts.step_s
         n_steps = int(round(self.opts.duration_s / dt))
         demand, avail = self._truth(0.0)

@@ -22,9 +22,23 @@ including dependency installation, build configuration, and verification steps.
 
 ## One-line installer
 
-`install.sh` (repository root) does everything below for Ubuntu 24.04+ and
-Debian 13+ (x86_64, arm64): apt dependencies, Apache Arrow, the solvers,
-a Release build of the standalone binary and `cmake --install`.
+`install.sh` (repository root) installs gtopt on Ubuntu 24.04+ and
+Debian 13+ (x86_64, arm64), the fast way when it can:
+
+- **Prebuilt release** (about a minute): on Ubuntu LTS (24.04 or newer)
+  x86_64, native or WSL, when only HiGHS and CBC/CLP are selected (the
+  release bundles exactly those), it downloads the latest release
+  tarball, checks it against `SHA256SUMS`, unpacks it into
+  `PREFIX/opt/gtopt-<version>-linux-x86_64` and links `PREFIX/bin/gtopt`.
+- **Source build** otherwise, or with `--from-source`, `--ref`, `--repo`
+  or `--with-tests`: apt dependencies, Apache Arrow, the solvers, a
+  Release build of the standalone binary and `cmake --install`.  It
+  compiles with every CPU, capped at one job per 2 GiB of available
+  memory (`--jobs N` overrides), and links with lld (installed when
+  missing; HiGHS's own source build uses it too).
+
+The test suite is **not** run by default.  `--with-tests` also builds and
+runs the C++ unit tests after a source build (about an hour on 4 cores).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/gtopt-community/gtopt/master/install.sh | bash
@@ -33,8 +47,10 @@ curl -fsSL .../install.sh | bash -s -- --help      # all options
 curl -fsSL .../install.sh | bash -s -- --dry-run   # show the plan only
 ```
 
-Re-running it updates the checkout (`~/.cache/gtopt/src`) and rebuilds
-incrementally.
+Re-running a source build updates the checkout (`~/.cache/gtopt/src`) and
+rebuilds incrementally.  When a commercial solver is found or an NVIDIA GPU
+is present, the default selection includes it, so the installer builds
+from source; `--solvers highs,cbc` keeps the prebuilt path.
 
 ### Solver selection
 

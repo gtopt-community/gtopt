@@ -101,8 +101,9 @@ std::string SecurityChecksResolution::describe() const
   // the debug-level log only (log_security_checks_marker()).
   std::string why;
   if (requested == SecurityChecksMode::automatic) {
-    why = installed ? std::string {"auto: installed gtopt"}
-                    : std::string {"auto: no install marker"};
+    // Assign the literal, not a std::string temporary: g++-14 -O2 reports
+    // a false -Warray-bounds on moving a 23-char temporary into `why`.
+    why = installed ? "auto: installed gtopt" : "auto: no install marker";
     if (source != SecurityChecksSource::default_value) {
       why += std::format(", from {}", to_string(source));
     }

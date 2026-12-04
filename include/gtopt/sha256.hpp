@@ -14,6 +14,12 @@
  * digest with `hex_digest`); `sha256_hex` hashes one buffer and
  * `sha256_file_hex` streams a file in fixed-size chunks, so hashing a
  * multi-GB input never holds it in memory.
+ *
+ * Two block-compression backends (option GTOPT_SHA256_SHANI, default
+ * ON): `shani`, the x86 SHA extensions (SHA-NI), picked at run time when
+ * the CPU has them; and `portable`, plain C++ (the only one when the
+ * option is OFF, on other CPUs, or with GTOPT_SHA256_BACKEND=portable in
+ * the environment).  Both give the same digest.
  */
 
 #pragma once
@@ -51,7 +57,8 @@ public:
   }
 
 private:
-  void process_block(std::span<const std::byte, 64> block) noexcept;
+  /// Compress whole 64-byte blocks (`blocks.size()` a multiple of 64).
+  void process_blocks(std::span<const std::byte> blocks) noexcept;
 
   static constexpr std::array<std::uint32_t, 8> k_init_ {
       0x6a09e667,
@@ -80,5 +87,28 @@ private:
 /// `std::nullopt` when the file cannot be opened or read.
 [[nodiscard]] std::optional<std::string> sha256_file_hex(
     const std::filesystem::path& path);
+
+/// Name of the block-compression backend in use: "shani" or "portable".
+[[nodiscard]] std::string_view sha256_backend() noexcept;
+
+namespace detail
+{
+/// SHA-256 block-compression backends (see the file comment).
+enum class Sha256Backend : std::uint8_t
+{
+  portable,
+  shani,
+};
+
+/// True when @p backend is compiled in and this CPU can run it.
+[[nodiscard]] bool sha256_backend_available(Sha256Backend backend) noexcept;
+
+/// Compress the 64-byte blocks of @p blocks (size a multiple of 64) into
+/// @p state with @p backend, which must be available.  For tests that
+/// compare the backends; normal callers use Sha256.
+void sha256_compress(Sha256Backend backend,
+                     std::array<std::uint32_t, 8>& state,
+                     std::span<const std::byte> blocks) noexcept;
+}  // namespace detail
 
 }  // namespace gtopt

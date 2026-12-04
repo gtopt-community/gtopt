@@ -347,8 +347,14 @@ def test_run_in_process(sealed: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # test interpreter's flags instead.
     monkeypatch.setattr(_runtime, "interpreter_flags_problem", lambda flags: "")
     monkeypatch.syspath_prepend(str(sealed / "lib"))
+    # _runtime.run() pins GTOPT_BIN in os.environ.  setenv first, so the
+    # monkeypatch records the variable and restores it (or its absence)
+    # afterwards: a bare delenv of an unset variable records nothing, and
+    # the fake sealed binary then leaked into later tests of the same
+    # xdist worker (plexos2gtopt e2e solve ran it: PermissionError).
     for k in ("LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH", "GTOPT_BIN"):
-        monkeypatch.delenv(k, raising=False)
+        monkeypatch.setenv(k, "")
+        monkeypatch.delenv(k)
     with pytest.raises(SystemExit) as exc:
         _runtime.run("fakepkg.main", "main", str(sealed))
     assert exc.value.code == 0

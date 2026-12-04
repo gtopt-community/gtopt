@@ -263,5 +263,47 @@ check "dry-run: no cuopt_cli link without cuopt" "$out" 'bin/cuopt_cli' !
 out=$(bash "$script" --prefix 2>&1)
 check "missing option value" "$out" 'needs a value'
 
+# ---- prebuilt release (fast path) vs source build -------------------------
+# Fake Ubuntu 24.04 x86_64; GTOPT_RELEASE_TAG avoids asking GitHub.
+mk "$root/etc/os-release"
+printf 'ID=ubuntu\nVERSION_ID="24.04"\n' >"$root/etc/os-release"
+dry() {  # dry <installer options>  (fake Ubuntu 24.04 x86_64)
+  env HOME="$home" PATH="$bin:/usr/bin:/bin" GTOPT_INSTALL_ROOT="$root" \
+    GTOPT_INSTALL_ARCH=x86_64 GTOPT_RELEASE_TAG=v9.9.9 \
+    bash "$script" --dry-run --no-deps --prefix "$work/pfx3" "$@" 2>&1
+}
+out=$(dry --solvers highs,cbc)
+check "prebuilt: used on Ubuntu LTS with HiGHS/CBC" "$out" 'Installing the prebuilt gtopt 9.9.9'
+check "prebuilt: downloads the release tarball" "$out" 'curl .*/v9.9.9/\{gtopt-9.9.9-linux-x86_64.tar.gz,SHA256SUMS\}'
+check "prebuilt: no source build" "$out" 'Configuring|cmake' !
+check "prebuilt: no tests" "$out" 'ctest|unit tests' !
+out=$(dry --solvers highs,cbc --from-source)
+check "--from-source without --ai is accepted" "$out" 'need --ai' !
+check "--from-source builds from source" "$out" 'Building from source: --from-source'
+check "--from-source: no tests by default" "$out" 'ctest' !
+out=$(dry --solvers highs,cbc --with-tests)
+check "--with-tests forces a source build" "$out" 'Building from source: --with-tests'
+check "--with-tests builds the unit tests" "$out" "cmake -S .*/test -B .*/build-tests"
+check "--with-tests runs ctest" "$out" 'ctest --test-dir .*/build-tests'
+out=$(dry --solvers highs,cbc --ref v1.2.0)
+check "--ref forces a source build" "$out" 'Building from source: --ref v1.2.0'
+out=$(dry --solvers highs,cplex)
+check "commercial solver forces a source build" "$out" 'Building from source: .*cplex is selected'
+printf 'ID=debian\nVERSION_ID="13"\n' >"$root/etc/os-release"
+out=$(dry --solvers highs,cbc)
+check "no prebuilt for Debian" "$out" 'Building from source: no prebuilt release for this system'
+out=$(env GTOPT_INSTALL_ARCH=aarch64 HOME="$home" PATH="$bin:/usr/bin:/bin" GTOPT_INSTALL_ROOT="$root" \
+  bash "$script" --dry-run --no-deps --prefix "$work/pfx3" --solvers highs,cbc 2>&1)
+check "no prebuilt for arm64" "$out" 'Building from source: no prebuilt release'
+rm -f "$root/etc/os-release"
+
+# ---- build jobs: every CPU, capped by memory; lld --------------------------
+out=$(GTOPT_INSTALL_NO_MAIN=1 bash -c 'source "$0"; default_jobs' "$script")
+check "default_jobs is a positive number" "$out" '^[1-9][0-9]*$'
+check "default_jobs <= nproc" "$(( out <= $(nproc) ))" '^1$'
+out=$(env HOME="$home" PATH="$bin:/usr/bin:/bin" GTOPT_INSTALL_ROOT="$root" \
+  bash "$script" --dry-run --prefix "$work/pfx4" --solvers highs,cbc 2>&1)
+check "install_deps installs lld" "$out" 'apt-get install .* lld( |$)'
+
 printf '%d passed, %d failed\n' "$pass" "$fail"
 ((fail == 0))

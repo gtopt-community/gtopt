@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 #
-# GTOpt installer — builds GTOpt from source and installs it.
+# GTOpt installer — installs the prebuilt GTOpt release when one fits this
+# system (Ubuntu LTS >= 24.04, x86_64, native or WSL; a minute), otherwise
+# builds GTOpt from source (Release, every CPU the memory allows) and
+# installs it.  The test suite is not run unless --with-tests is given.
 #
 #   curl -fsSL https://raw.githubusercontent.com/gtopt-community/gtopt/master/install.sh | bash
 #
@@ -14,17 +17,18 @@ set -euo pipefail
 # Everything runs inside main() so a partially downloaded script does nothing.
 main() {
   local prefix=/usr/local ref=master python=0 deps=1 dry=0 prefix_set=0 help=0
+  local from_source=0 with_tests=0 ref_set=0 repo_set=0
   local src="${XDG_CACHE_HOME:-$HOME/.cache}/gtopt/src"
   local repo=https://github.com/gtopt-community/gtopt.git
   local jobs
-  jobs=$(nproc 2>/dev/null || echo 4)
+  jobs=$(default_jobs)
 
   while (($#)); do
     case $1 in
       --prefix) prefix=$(need_arg "$@"); prefix_set=1; shift 2 ;;
-      --ref) ref=$(need_arg "$@"); shift 2 ;;
+      --ref) ref=$(need_arg "$@"); ref_set=1; shift 2 ;;
       --src) src=$(need_arg "$@"); shift 2 ;;
-      --repo) repo=$(need_arg "$@"); shift 2 ;;
+      --repo) repo=$(need_arg "$@"); repo_set=1; shift 2 ;;
       --python) python=1; shift ;;
       --no-deps) deps=0; shift ;;
       --solvers | --solver) SOLVERS_ARG=$(need_arg "$@"); shift 2 ;;
@@ -53,7 +57,8 @@ main() {
       --mcp-allow-network) AI_MCP_ALLOW_NETWORK=1; shift ;;
       --mcp-max-jobs) AI_MCP_MAX_JOBS=$(need_arg "$@"); shift 2 ;;
       --install-tools) AI_INSTALL_TOOLS=1; shift ;;
-      --from-source) AI_FROM_SOURCE=1; shift ;;
+      --from-source) from_source=1; AI_FROM_SOURCE=1; shift ;;
+      --with-tests) with_tests=1; shift ;;
       --gui-autostart) AI_GUI_AUTOSTART=1; shift ;;
       --gui-port) AI_GUI_PORT=$(need_arg "$@"); shift 2 ;;
       -h | --help) help=1; shift ;;
@@ -97,7 +102,25 @@ build_install() {
   resolve_solvers "$prefix"
   print_solver_plan
 
+  # Fast path: the prebuilt release (seconds) instead of a source build.
+  # The --ai mode makes this choice itself before calling build_install.
+  if ((AI == 0)) && prebuilt_wanted; then
+    ((deps)) && install_prebuilt_deps "$sudo"
+    if ai_install_release; then
+      if ((python)); then
+        fetch_source "$repo" "$RELEASE_TAG" "$src"
+        install_python "$src"
+      fi
+      report_install
+      return 0
+    fi
+    warn "the prebuilt release did not install; building from source"
+  elif ((AI == 0)); then
+    say "Building from source: $(prebuilt_skip_reason)"
+  fi
+
   ((deps)) && install_deps "$sudo"
+  ensure_lld "$sudo"
 
   local cmake
   cmake=$(find_cmake)
@@ -135,7 +158,104 @@ build_install() {
   link_solver_tools "$prefix" "$PSUDO"
 
   ((python)) && install_python "$src"
+  ((with_tests)) && run_unit_tests "$cmake" "$src" "$jobs" "${solver_args[@]}"
+  report_install
+}
 
+# Optional (--with-tests, off by default): build and run the C++ unit
+# test suite against the source just installed.  It compiles the whole
+# test tree and runs ~7000 tests: about an hour on a 4-core machine.
+run_unit_tests() {  # run_unit_tests CMAKE SRC JOBS SOLVER_ARGS...
+  local cmake=$1 src=$2 jobs=$3 tbuild="$2/build-tests"
+  shift 3
+  say "Building the unit tests (--with-tests; this takes a long time)"
+  run env CC="$CC" CXX="$CXX" "${solver_env[@]}" \
+    "$cmake" -S "$src/test" -B "$tbuild" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$prefix" "$@" \
+    -DGTOPT_HIGHS_ALLOW_UNPINNED=ON
+  run "$cmake" --build "$tbuild" -j "$jobs"
+  say "Running the unit tests"
+  local ctest
+  ctest=$(dirname "$cmake")/ctest
+  [[ -x $ctest ]] || ctest=ctest
+  if ((DRY)); then
+    run "$ctest" --test-dir "$tbuild" -j "$jobs" --output-on-failure
+  else
+    (ulimit -c unlimited 2>/dev/null
+      "$ctest" --test-dir "$tbuild" -j "$jobs" --output-on-failure) ||
+      die "unit tests failed (build tree: $tbuild)"
+  fi
+}
+
+# Parallel build jobs: every CPU, but no more than the memory allows (an
+# optimised C++ compile of gtopt needs up to ~2 GiB), so a small machine
+# does not swap or get OOM-killed.  --jobs N overrides it.
+default_jobs() {
+  local cpus mem_kb by_mem
+  cpus=$(nproc 2>/dev/null || echo 4)
+  mem_kb=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null)
+  [[ $mem_kb =~ ^[0-9]+$ ]] || { echo "$cpus"; return; }
+  by_mem=$((mem_kb / (2 * 1024 * 1024)))
+  ((by_mem < 1)) && by_mem=1
+  echo $((cpus < by_mem ? cpus : by_mem))
+}
+
+# The prebuilt release is used when nothing asks for a build: no
+# --from-source / --with-tests / --ref / --repo, a supported system
+# (Ubuntu LTS >= 24.04 x86_64, native or WSL), and only solvers it bundles
+# (HiGHS and CBC/CLP; commercial and cuOpt plugins need a source build).
+prebuilt_wanted() { [[ -z $(prebuilt_skip_reason) ]]; }
+
+prebuilt_skip_reason() {
+  local s
+  ((from_source)) && { echo "--from-source"; return; }
+  ((with_tests)) && { echo "--with-tests"; return; }
+  ((ref_set)) && { echo "--ref $ref"; return; }
+  ((repo_set)) && { echo "--repo $repo"; return; }
+  ai_prebuilt_supported || {
+    echo "no prebuilt release for this system (Ubuntu LTS >= 24.04 x86_64 only)"
+    return
+  }
+  for s in $SELECTED; do
+    case $s in highs | cbc) ;; *)
+      echo "the prebuilt release has only HiGHS and CBC/CLP, and $s is selected"
+      return ;;
+    esac
+  done
+}
+
+install_prebuilt_deps() {  # install_prebuilt_deps SUDO
+  local -a pkgs=()
+  command -v curl >/dev/null || pkgs+=(curl ca-certificates)
+  if ((python)); then
+    command -v git >/dev/null || pkgs+=(git)
+    python3 -c 'import ensurepip' 2>/dev/null || pkgs+=(python3 python3-venv)
+  fi
+  ((${#pkgs[@]})) || return 0
+  run $1 apt-get update -q
+  run $1 apt-get install -y -q --no-install-recommends "${pkgs[@]}"
+}
+
+# lld links several times faster than GNU ld (gtopt's own build picks it up
+# by itself through GTOPT_FAST_LINKER); install_deps installs it, and this
+# makes sure it is there: installed when missing (unless --no-deps), and
+# passed to the HiGHS build too.  Without it the build still works, slower.
+LLD_ARGS=()
+ensure_lld() {  # ensure_lld SUDO
+  if ! command -v ld.lld >/dev/null; then
+    if ((deps)); then
+      say "Installing lld (fast linker)"
+      run $1 apt-get install -y -q --no-install-recommends lld
+    fi
+    if ((DRY == 0)) && ! command -v ld.lld >/dev/null; then
+      warn "lld not found (apt install lld); linking with the default, slower linker"
+      return 0
+    fi
+  fi
+  LLD_ARGS=(-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld)
+}
+
+report_install() {
   if ((DRY == 0)); then
     local bin="$prefix/bin/gtopt"
     say "Installed: $("$bin" --version 2>/dev/null | head -1)"
@@ -200,7 +320,10 @@ need_arg() {
 # read from stdin, so it cannot re-read its own header comment.
 usage() {
   cat <<'USAGE'
-GTOpt installer — builds GTOpt from source and installs it.
+GTOpt installer — installs the prebuilt GTOpt release when one fits this
+system (Ubuntu LTS >= 24.04, x86_64, native or WSL; a minute), otherwise
+builds GTOpt from source (Release, every CPU the memory allows) and
+installs it.  The test suite is not run unless --with-tests is given.
 
   curl -fsSL https://raw.githubusercontent.com/gtopt-community/gtopt/master/install.sh | bash
 
@@ -231,7 +354,14 @@ Options:
                    CPLEX_ROOT_DIR / GUROBI_HOME / MINDOPT_HOME if set
   --no-highs       deprecated, same as --without highs
   --no-deps        do not install system packages or solvers (you do)
-  --jobs N         parallel build jobs (default: number of CPUs)
+  --from-source    build from source even when a prebuilt release fits
+                   (also implied by --ref, --repo, --with-tests, or a
+                   solver the release does not bundle: it has HiGHS and
+                   CBC/CLP only)
+  --with-tests     also build and run the C++ unit test suite after a
+                   source build (off by default: about an hour on 4 cores)
+  --jobs N         parallel build jobs (default: every CPU, capped at one
+                   job per 2 GiB of available memory)
   --dry-run        print what would be done, change nothing
   --ai             set up the AI working environment for gtopt instead
                    (prebuilt gtopt where possible, Python tools, assistant
@@ -404,7 +534,7 @@ install_highs() {
   run "$cmake" -S "$tmp/HiGHS" -B "$tmp/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_SHARED_LIBS=ON -DFAST_BUILD=ON -DBUILD_TESTING=OFF \
     -DHIPO=ON -DBUILD_OPENBLAS=ON -DCMAKE_INSTALL_LIBDIR=lib \
-    -DCMAKE_INSTALL_PREFIX="$prefix"
+    -DCMAKE_INSTALL_PREFIX="$prefix" "${LLD_ARGS[@]}"
   run "$cmake" --build "$tmp/build" -j "$jobs"
   run $PSUDO "$cmake" --install "$tmp/build"
   rm -rf "$tmp"
@@ -979,7 +1109,6 @@ ai_reject_ai_options() {
   ((AI_MCP_ALLOW_NETWORK)) && bad+=" --mcp-allow-network"
   [[ -n $AI_MCP_MAX_JOBS ]] && bad+=" --mcp-max-jobs"
   ((AI_INSTALL_TOOLS)) && bad+=" --install-tools"
-  ((AI_FROM_SOURCE)) && bad+=" --from-source"
   ((AI_GUI_AUTOSTART)) && bad+=" --gui-autostart"
   [[ $AI_GUI_PORT != 5001 ]] && bad+=" --gui-port"
   [[ -z $bad ]] || die "option(s)$bad need --ai (see install.sh --ai --help)"
@@ -1179,6 +1308,7 @@ ai_install_release() {
     tag=${url##*/}
   fi
   [[ $tag == v* ]] || { warn "cannot find the latest gtopt release"; return 1; }
+  RELEASE_TAG=$tag
   ver=${tag#v}
   asset="gtopt-$ver-linux-x86_64.tar.gz"
   base="https://github.com/$AI_RELEASE_REPO/releases/download/$tag"
@@ -1204,14 +1334,14 @@ ai_install_release() {
     warn "checksum of $asset does not match SHA256SUMS"
     return 1
   fi
-  mkdir -p "$prefix/opt" "$prefix/bin"
-  tar -xzf "$tmp/$asset" -C "$prefix/opt"
+  $PSUDO mkdir -p "$prefix/opt" "$prefix/bin"
+  $PSUDO tar -xzf "$tmp/$asset" -C "$prefix/opt"
   rm -rf "$tmp"
   if [[ -e $prefix/bin/gtopt && ! -L $prefix/bin/gtopt ]]; then
     warn "$prefix/bin/gtopt exists and is not a link; leaving it (new one: $dest/bin/gtopt)"
     AI_GTOPT_BIN=$dest/bin/gtopt
   else
-    ln -sfn "$dest/bin/gtopt" "$prefix/bin/gtopt"
+    $PSUDO ln -sfn "$dest/bin/gtopt" "$prefix/bin/gtopt"
     AI_GTOPT_BIN=$prefix/bin/gtopt
   fi
   AI_GTOPT_SOURCE=release
@@ -1924,7 +2054,7 @@ ai_main() {
   fi
 }
 
-DRY=0 PSUDO=""
+DRY=0 PSUDO="" RELEASE_TAG=""
 AI=0 AI_UPDATE=0 AI_YES=0 AI_PROFILE="" AI_WORKSPACE="" AI_TEAM_REPO=""
 AI_MCP_ALLOW_RUN=0 AI_MCP_ALLOW_NETWORK=0 AI_MCP_MAX_JOBS="" AI_MCP_CMD=()
 AI_SKIP="" AI_MCP=0 AI_INSTALL_TOOLS=0 AI_FROM_SOURCE=0 AI_GUI_AUTOSTART=0

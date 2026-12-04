@@ -19,6 +19,7 @@
 #include <doctest/doctest.h>
 #include <gtopt/solver_param_file.hpp>
 
+#include "test_paths.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;

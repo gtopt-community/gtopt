@@ -30,6 +30,7 @@
 #include <unistd.h>
 #include <zlib.h>
 
+#include "test_paths.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;

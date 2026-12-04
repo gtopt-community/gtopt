@@ -36,6 +36,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -239,7 +240,13 @@ public:
             // numbers refresh on the sampling cadence instead of only once
             // per (multi-second) iteration.  Sole periodic writer.
             do_periodic_write();
-            std::this_thread::sleep_for(m_update_interval_);
+            // Interruptible wait: a stop request (destructor) wakes the
+            // sampler at once instead of after a full interval.
+            std::mutex wait_mutex;
+            std::unique_lock wait_lock(wait_mutex);
+            std::condition_variable_any wait_cv;
+            wait_cv.wait_for(
+                wait_lock, stoken, m_update_interval_, [] { return false; });
           }
         },
     };

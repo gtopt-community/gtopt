@@ -28,6 +28,8 @@
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/solver_registry.hpp>
 
+#include "test_paths.hpp"
+
 using namespace gtopt;
 
 namespace sp_bigm_test

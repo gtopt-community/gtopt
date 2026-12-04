@@ -22,6 +22,7 @@
 #include <gtopt/pampl_limits.hpp>
 #include <gtopt/pampl_parser.hpp>
 
+#include "test_paths.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;

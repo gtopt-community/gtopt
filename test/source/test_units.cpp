@@ -37,6 +37,8 @@
 #include <gtopt/units_catalog_builtin.hpp>
 #include <gtopt/validate_planning.hpp>
 
+#include "test_paths.hpp"
+
 using namespace gtopt;
 
 namespace gtopt::units_test

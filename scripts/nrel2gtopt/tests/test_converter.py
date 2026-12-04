@@ -597,6 +597,7 @@ def _sum_values(out_dir: Path, cls: str, field: str) -> float:
 
 
 @pytest.mark.integration
+@pytest.mark.slow
 def test_nrel118_real_week_converts_full_network(tmp_path: Path):
     """Real data: one week → 118 buses / 186 lines / 91 demands."""
     cache = _real_cache_or_skip()
@@ -611,6 +612,7 @@ def test_nrel118_real_week_converts_full_network(tmp_path: Path):
 
 
 @pytest.mark.integration
+@pytest.mark.slow
 def test_nrel118_week_co2_reduction_in_expected_window(tmp_path: Path):
     """Solve the week at 0 % and 33 % wind+solar; the CO2 reduction must
     land in the [15 %, 50 %] window around Peña et al. 2018's annual

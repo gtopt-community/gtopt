@@ -9,9 +9,11 @@ It is the field side (layer B) of the sub-hourly dispatch line.  The
 engine (layer A: look-ahead SCED at 1–15 min and the 1-min AGC) is
 [`gtopt_sced`](gtopt_sced.md).
 
-Nothing in the package opens a network connection or listens on a
-socket.  Snapshots, results and replays are in-memory objects or local
-files.
+By default nothing in the package opens a network connection or
+listens on a socket: snapshots, results and replays are in-memory
+objects or local files.  With `scada.transport = iec104` or `dnp3`
+(§9) the measurements and set points cross a real telecontrol protocol
+over TCP; the in-process mock station then listens on localhost only.
 
 ## Contents
 
@@ -23,10 +25,11 @@ files.
 6. [Events DSL](#6-events-dsl)
 7. [Replay mode](#7-replay-mode)
 8. [Metrics and outputs](#8-metrics-and-outputs)
-9. [Design choice: own physics vs co-simulation tools](#9-design-choice-own-physics-vs-co-simulation-tools)
-10. [Tests](#10-tests)
-11. [Limitations and next steps](#11-limitations-and-next-steps)
-12. [References](#12-references)
+9. [SCADA telemetry transports: IEC 60870-5-104 and DNP3](#9-scada-telemetry-transports-iec-60870-5-104-and-dnp3)
+10. [Design choice: own physics vs co-simulation tools](#10-design-choice-own-physics-vs-co-simulation-tools)
+11. [Tests](#11-tests)
+12. [Limitations and next steps](#12-limitations-and-next-steps)
+13. [References](#13-references)
 
 ## 1. Quick start
 
@@ -79,7 +82,10 @@ Per simulation step `t` (`options.step_s`, default 4 s):
 1. **Events** due at `t`: trips, restores, derates, line trips, load
    steps, engine outages, SCADA freezes.
 2. **Truth**: the actual demand and the available renewable power.
-3. **SCADA** records the truth.
+3. **SCADA** records the truth.  Every measurement goes through the
+   emulated chain (latency, noise, drop-outs) and then through the
+   telemetry transport (`scada.transport`, §9: in memory by default,
+   IEC 104 or DNP3 over TCP).
 4. **Engine call** when due (every `engine.period_s`: 1, 5, or 15 min):
    - a snapshot of the *measured* state goes through the deadline
      adapter.  The values are aged by the SCADA latency and carry noise.
@@ -234,6 +240,8 @@ one.
 | `scada.latency_s` | 2 | age of the measured values |
 | `scada.noise_mw` / `noise_rel` / `noise_hz` | 0 | Gaussian measurement noise |
 | `scada.dropout` | 0 | probability a value is stale |
+| `scada.transport` | emulated | `emulated` / `iec104` / `dnp3` (§9) |
+| `scada.iec104` / `scada.dnp3` | {} | protocol options and point map (§9) |
 | `agc.enabled`, `cycle_s`, `allocation` | true, 4, participation | AGC loop (`participation` / `economic` / `engine`) |
 | `agc.kp` / `ki` / `filter_s` / `engine_period_s` | 0.3 / 0.01 / 8 / 60 | PI gains, ACE filter, engine AGC period |
 | `engine.kind` / `period_s` / `deadline_s` | merit / 300 / 60 | engine and call cadence |
@@ -301,6 +309,7 @@ persistence.  A relative path resolves next to the scenario file.
 | `engine.parquet` | per call: kind, status, wall time, latency, deadline, miss, fallback, apply time, mean price, error |
 | `lines.parquet` | per step and line (DC check): flow, rating, in service, islanded, overload |
 | `events.parquet` | applied events |
+| `telemetry.parquet` | with a protocol transport, per failed read or not-applied set point: time, operation, status, units, reconnects, last error |
 | `summary.json` / `report.md` | the metrics |
 
 The metrics follow NERC BAL-001-2 / BAL-002-3 [1].  The single area is
@@ -329,7 +338,10 @@ the interconnection, so `B_S = B`.
     saturated;
   - engine wall time (mean / p95 / max) against the deadline, misses
     and fallbacks;
-  - DC overload MWh and islanded steps.
+  - DC overload MWh and islanded steps;
+  - with a protocol transport, the link counters (`telemetry`: reads,
+    failed reads, set points sent / rejected / failed, reconnects,
+    protocol errors, last error).
 
 Example (built-in scenario, 1 h, CCGT trip and cloud passage, ACE RMS
 in MW; without events in brackets): 1-min engine 18.0 (1.7), 5-min 31.0
@@ -340,7 +352,204 @@ events), which is why it is off by default.
 The default `epsilon1_hz` (20 mHz) is an interconnection-scale target.
 For small islands, set the target of the system studied.
 
-## 9. Design choice: own physics vs co-simulation tools
+## 9. SCADA telemetry transports: IEC 60870-5-104 and DNP3
+
+`scada.transport` selects how the measured values reach the dispatch
+side and how the set points reach the units:
+
+| `scada.transport` | Link | Field side |
+|---|---|---|
+| `emulated` (default) | in memory, no socket; the plain simulator, unchanged | — |
+| `iec104` | IEC 60870-5-104 [9] over TCP; gtopt_opsim is the controlling station | in-process controlled station, or an external one (`serve: false`) |
+| `dnp3` | DNP3 (IEEE 1815) [11] over TCP; gtopt_opsim is the master | in-process outstation, or an external one (`serve: false`) |
+
+The simulator only sees a transport-agnostic `TelemetryAdapter`
+(`gtopt_opsim.telemetry`): `publish(t, values)` (field side),
+`read_snapshot(t)`, `write_setpoints(t, setpoints)` and `health()`.
+The emulated chain stays in front of the transport: the RTU values
+carry the scenario's latency, noise and drop-outs, then cross the
+protocol.  Values are float32 on the wire, so a protocol run differs
+from the emulated one by rounding only.
+
+### 9.1 The loop over a protocol
+
+- **Measurements**: at every engine snapshot and AGC cycle the
+  simulator publishes the measured values to the station, then the
+  control-centre side reads them: an IEC 104 station interrogation
+  (`C_IC_NA_1`, QOI 20; changed values also arrive spontaneously) or a
+  DNP3 class 0 integrity poll (g60v1).
+- **Set points**: every engine set point is sent to its unit's point
+  (`C_SE_NC_1`, direct or select-before-operate; DNP3 g41v3 by
+  SELECT / OPERATE or DIRECT_OPERATE).  The plant follows the value the
+  field confirmed.  AGC regulation is applied locally (raise / lower
+  pulses are not modelled).
+- **Signals outside the point map**, and units without a set-point
+  point, come from the emulated chain or are applied directly, as if
+  another link carried them.
+
+### 9.2 Failures and fallbacks
+
+A timer expiry, a closed connection, or a malformed or out-of-sequence
+frame closes the connection.  The adapter reconnects and retries up to
+`retries` times.  Set points are absolute values, so a retry is
+idempotent.  Then:
+
+- a failed read keeps the **last delivered values** (stale telemetry,
+  logged in `telemetry.parquet`);
+- a refused set point (IEC 104 negative confirmation, DNP3 control
+  status ≠ 0) is not retried; that unit **holds** its base point;
+- when no set point could be delivered and
+  `engine.fallback = participation`, the participation dispatch is
+  sent instead; if that fails too, the units hold.  The engine log
+  records the fallback.
+
+The timers (`t0`–`t3`, `response_timeout_s`, ...) bound protocol
+administration only: connection set-up, confirmations, keep-alive.
+The dispatch engine never runs under them; its deadline is
+`engine.deadline_s`.  If the link stays idle longer than t3 + t1 of
+wall time (a long engine solve), the station's TESTFR goes unanswered
+and it closes the connection; the next operation reconnects.
+
+### 9.3 Options
+
+`scada.iec104`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host` / `port` | 127.0.0.1 / 0 | station address; 0 = ephemeral port of the in-process station |
+| `serve` | true | run the in-process station fed by the simulator (localhost only); `false` connects to an external station (`port` required) |
+| `common_address` / `originator_address` | 1 / 0 | ASDU common address; originator of the cause of transmission |
+| `k` / `w` | 12 / 8 | unacknowledged I-frames sent / received before an acknowledgement |
+| `t0_s` / `t1_s` / `t2_s` / `t3_s` | 30 / 15 / 10 / 20 | connection, confirmation, acknowledgement and idle (TESTFR) timers |
+| `retries` | 2 | reconnect + retry of a failed read or set point |
+| `select_before_operate` | false | set point: select (S/E = 1), then execute |
+| `command_termination` | true | wait for (station: send) ACTTERM after a set point |
+| `spontaneous` / `time_tagged` | true / true | station sends changed values (COT 3) as `M_ME_TF_1` / `M_SP_TB_1` with CP56Time2a, or as `M_ME_NC_1` / `M_SP_NA_1` |
+| `time_base` | 2026-01-01T00:00:00 | calendar time of the day origin (CP56Time2a; years 2000–2098) |
+| `points` | automatic | point map, below |
+
+`scada.dnp3`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host` / `port` / `serve` | 127.0.0.1 / 0 / true | as for IEC 104 |
+| `master_address` / `outstation_address` | 1 / 10 | link addresses (0–65519, different) |
+| `connect_timeout_s` / `response_timeout_s` | 30 / 5 | TCP connect; application response |
+| `select_timeout_s` | 5 | outstation: SELECT → OPERATE window |
+| `retries` | 2 | reconnect + retry |
+| `control` | select_operate | `select_operate` or `direct_operate` |
+| `points` | automatic | point map, below |
+
+**Point map**: signal → protocol address.
+
+```json
+"scada": {
+  "transport": "iec104",
+  "iec104": {
+    "points": {
+      "measurements": {"freq": 1001, "demand:d2": 1002, "status:ccgt": 1003},
+      "setpoints": {"coal": 2001, "ccgt": 2002}
+    }
+  }
+}
+```
+
+- Measurement keys are the SCADA signals: `demand:<demand>`,
+  `gen_avail:<renewable>`, `gen_mw:<unit>`, `status:<unit>`,
+  `line:<line>` (with `network.check`) and `freq`.  Set-point keys are
+  unit names.  Unknown keys and duplicate addresses are errors.
+- `status:` and `line:` signals are binary (IEC 104 single point, DNP3
+  binary input); the others are analog (short float, DNP3 g30v5).
+- IEC 104: information object addresses 1–16 777 215, one space for
+  measurements and set points.  DNP3: indices 0–65535, separate spaces
+  for analog inputs, binary inputs and analog outputs.
+- A missing `measurements` / `setpoints` part is automatic: IEC 104
+  addresses 1, 2, ... in sorted signal order and 100001, ... in unit
+  order; DNP3 indices 0, 1, ... per space in the same orders.
+
+Example: `gtopt_opsim run scenario.json -o out/ --set
+'scada.transport="dnp3"'`.
+
+### 9.4 Protocol subset implemented
+
+The code is pure Python without dependencies
+(`gtopt_opsim/telemetry/`).  Every received length and field is
+validated.  Malformed input raises a clean protocol error and closes
+that connection; it never stops the station.
+
+IEC 60870-5-104 (`iec104.py`, mock `iec104_station.py`):
+
+- APCI: start octet 0x68, APDU length 4–253, I-format (N(S) / N(R)
+  modulo 32 768), S-format, U-format STARTDT / STOPDT / TESTFR act /
+  con.  N(S) and N(R) are checked (an out-of-sequence frame closes the
+  connection); k / w windows; data only after STARTDT; t1 / t2 / t3.
+- ASDU (IEC 60870-5-101 [10] clause 7): type, variable structure
+  qualifier (SQ = 0 and 1 decoded), two-octet cause of transmission
+  (cause, P/N, T, originator), two-octet common address, three-octet
+  IOA.
+- Types: `M_SP_NA_1` (1), `M_SP_TB_1` (30), `M_ME_NC_1` (13),
+  `M_ME_TF_1` (36), `C_SE_NC_1` (50: QOS select / execute, ACTCON with
+  P/N, ACTTERM, deactivation) and `C_IC_NA_1` (100: station
+  interrogation with ACTCON / ACTTERM).
+- The mock mirrors an unknown type, cause, common address or IOA
+  negatively with COT 44 / 45 / 46 / 47.
+
+DNP3 (`dnp3.py`, mock `dnp3_outstation.py`):
+
+- Data link: 0x0564, LENGTH, CONTROL (DIR, PRM, FCB / FCV, function),
+  16-bit addresses, CRC-16/DNP after the header and after every
+  16-octet block.  Bad-CRC frames are discarded and the reader
+  re-synchronises.  User data travel as UNCONFIRMED_USER_DATA; the
+  outstation answers REQUEST_LINK_STATUS, RESET_LINK_STATES,
+  TEST_LINK_STATES and CONFIRMED_USER_DATA.
+- Transport: FIR / FIN / 6-bit sequence, 249-octet segments,
+  reassembly with sequence checks and a 2048-octet fragment limit.
+- Application: application control (FIR, FIN, CON, UNS, sequence),
+  READ, WRITE, SELECT, OPERATE, DIRECT_OPERATE, CONFIRM, RESPONSE.
+  IIN1 / IIN2: DEVICE_RESTART is set at start and cleared by the
+  master with a g80v1 write; NO_FUNC_CODE_SUPPORT, OBJECT_UNKNOWN and
+  PARAMETER_ERROR are reported.
+- Objects: g60v1 (class 0), g60v2–4 (empty: no events), g1v1 / g1v2,
+  g30v1–v6, g41v1–v4 with the control status, g80v1; qualifiers 0x00,
+  0x01, 0x06, 0x07, 0x08, 0x17, 0x28.  An OPERATE must match its
+  SELECT (same objects, sequence + 1, within `select_timeout_s`), else
+  the status is NO_SELECT.
+
+**Not implemented**:
+
+- IEC 104: redundancy groups, clock synchronisation (`C_CS_NA_1`),
+  counters, other command types, group interrogation (QOI 21–36),
+  file transfer.
+- DNP3: event classes 1–3 and unsolicited reporting, multi-fragment
+  responses (an outstation database must fit one 2048-octet fragment,
+  about 340 analog inputs), time synchronisation, counters, binary
+  outputs (g12 CROB), file transfer, serial links.
+- The external station (`serve: false`) is tested only against these
+  mocks, not against vendor equipment.
+
+The mocks inject faults for the tests (`Iec104Faults`, `Dnp3Faults`):
+connection drops, delays, out-of-sequence N(S), wrong application
+sequence numbers, bad CRCs, garbage, silence, and negative
+confirmations / refused control statuses.
+
+### 9.5 Security
+
+As implemented here, neither protocol authenticates or encrypts
+anything.  **IEC 62351** (TLS and authentication for IEC 104) [12] and
+**DNP3 Secure Authentication** (IEEE 1815 clause 7) are not
+implemented.  Use these transports on localhost or an isolated test
+network only.  The in-process stations refuse any non-loopback bind
+address.
+
+Received data are treated as hostile: every length, count, range,
+address and sequence number is checked before use.  Fuzz tests feed
+random and bit-flipped frames to both codecs and both mock stations.
+
+A mature library (`c104` for IEC 104, opendnp3 for DNP3) could back an
+optional adapter behind the same `TelemetryAdapter` interface; none is
+needed by default.
+
+## 10. Design choice: own physics vs co-simulation tools
 
 The time scale of the loop (4 s to 1 min, engine at 1 to 15 min) needs
 aggregated load–frequency dynamics, not electromagnetic or transient
@@ -356,7 +565,7 @@ lines of NumPy behind small classes (`Plant`, `Frequency`,
 | ANDES [6] (GPL-3.0) | phasor-domain dynamics with AGC (with the CURENT AMS dispatch simulator [7]) | not a dependency: the GPL-3.0 licence does not fit the project's dual AGPL / commercial licence for a hard dependency, and its millisecond time steps are far finer than needed; a future opt-in backend behind the `Plant` / `Frequency` boundary |
 | Sienna PowerSimulations.jl [8] (BSD-3) | `EmulationModel` (real-time emulation of a dispatch model) | Julia, and it is itself the *dispatch* side (the role of `gtopt_sced`); the closest reference for the emulation loop design |
 
-## 10. Tests
+## 11. Tests
 
 All tests are in `scripts/gtopt_opsim/tests`:
 
@@ -391,8 +600,23 @@ All tests are in `scripts/gtopt_opsim/tests`:
   - one closed loop with the real engine on `cases/sced_3b_solar`.
     It is skipped unless `gtopt_sced`, the case and the compiled gtopt
     (`GTOPT_BIN`) are available.
+- `test_iec104.py` / `test_dnp3.py`: codec byte vectors derived from
+  the standards (U / S / I frames, the station interrogation frame,
+  CP56Time2a, `M_ME_NC_1` / `C_SE_NC_1`; the CRC-16/DNP check value,
+  the RESET_LINK_STATES frame, block CRCs, transport segments, class 0
+  read, g30 / g1 / g41 objects), round trips, every rejection path,
+  fuzzing with random and bit-flipped frames, and client / master
+  against the mocks over sockets (windows, timers, select before
+  operate, negative confirmations, hostile input, fault injection and
+  recovery).
+- `test_telemetry.py`: the example scenario end to end over both
+  protocols (metrics within float32 rounding of the emulated run),
+  partial point maps, an external station, connection drops, bad CRCs
+  and wrong sequences with recovery, refused set points (`hold`), a
+  dead link (stale values, `hold` / `participation`), configuration
+  errors and the CLI.
 
-## 11. Limitations and next steps
+## 12. Limitations and next steps
 
 - The model has one area: no tie lines and no interchange schedule
   (ACE without the `NI` terms).  A multi-area version needs one
@@ -408,8 +632,11 @@ All tests are in `scripts/gtopt_opsim/tests`:
   not modelled.
 - No storage dynamics: batteries of the case are seen only through the
   engine.
+- Telemetry transports (§9.4): a subset of IEC 104 and DNP3, no
+  security extensions, AGC regulation applied locally, one station
+  per run.
 
-## 12. References
+## 13. References
 
 1. NERC, *BAL-001-2 Real Power Balancing Control Performance* (CPS1,
    BAAL) and *BAL-002-3 Disturbance Control Standard*;
@@ -430,3 +657,19 @@ All tests are in `scripts/gtopt_opsim/tests`:
    <https://github.com/CURENT/ltb2>
 8. NREL Sienna, PowerSimulations.jl (`EmulationModel`).
    <https://github.com/NREL-Sienna/PowerSimulations.jl>
+9. IEC 60870-5-104:2006, *Telecontrol equipment and systems — Part
+   5-104: Transmission protocols — Network access for IEC 60870-5-101
+   using standard transport profiles* (clause 5: APCI, sequence
+   numbers, STARTDT / STOPDT / TESTFR, k / w, t0–t3).
+10. IEC 60870-5-101:2003, *Part 5-101: Companion standard for basic
+    telecontrol tasks* (clause 7: ASDU, causes of transmission, SIQ,
+    QDS, short float, CP56Time2a, QOI, QOS).
+11. IEEE 1815-2012, *IEEE Standard for Electric Power Systems
+    Communications — Distributed Network Protocol (DNP3)* (clauses 4
+    application layer and IIN, 8 transport function, 9 data link
+    layer, object library); CRC-16/DNP check value from the
+    *Catalogue of parametrised CRC algorithms*.
+    <https://reveng.sourceforge.io/crc-catalogue/16.htm>
+12. IEC 62351-3 / -5, *Power systems management and associated
+    information exchange — Data and communications security* (TLS and
+    authentication for IEC 60870-5-104 / -101).

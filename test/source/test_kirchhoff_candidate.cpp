@@ -37,6 +37,8 @@
 #include <gtopt/solver_registry.hpp>
 #include <gtopt/validate_planning.hpp>
 
+#include "test_paths.hpp"
+
 using namespace gtopt;
 
 namespace test_kirchhoff_candidate_ns

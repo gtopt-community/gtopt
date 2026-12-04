@@ -430,6 +430,9 @@ def test_gtopt_runner(tmp_path: Path) -> None:
     cmd = run.command(Path("c.json"), Path("o"), False)
     assert "--no-mip" in cmd and "barrier" in cmd and cmd[-1] == "--x"
     assert "--mip-gap" in run.command(Path("c.json"), Path("o"), True)
+    assert cmd[cmd.index("--solver") + 1] == "cplex"
+    auto = vr.GtoptRunner("gtopt", tmp_path / "w", solver="")
+    assert "--solver" not in auto.command(Path("c.json"), Path("o"), False)
     with pytest.raises(RuntimeError, match="rc 3"):
         vr.GtoptRunner(_fake_binary(tmp_path, rc=3), tmp_path / "w")(pl, "b", True)
     with pytest.raises(RuntimeError, match="status infeasible"):
