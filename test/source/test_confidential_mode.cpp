@@ -14,7 +14,9 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <filesystem>
 #include <format>
@@ -62,7 +64,14 @@ namespace
 constexpr std::string_view conf_price_sentinel = "987654.321";
 constexpr std::string_view conf_delta_sentinel = "123456.789";
 
-[[nodiscard]] std::string conf_case_json(std::string_view offers)
+/// g1's energy cost in the inference test: 60 MW at it makes the
+/// objective a distinctive number (no counter or timing equals it).
+constexpr double conf_infer_g1_cost = 10.271828;
+
+/// @p g1_gcost: g1's energy cost (10 in the reference case); a
+/// distinctive value makes the objective a distinctive number.
+[[nodiscard]] std::string conf_case_json(std::string_view offers,
+                                         double g1_gcost = 10.0)
 {
   const auto solver = solver_test::first_mip_solver();
   return std::format(R"({{
@@ -88,7 +97,7 @@ constexpr std::string_view conf_delta_sentinel = "123456.789";
        "reactance": 0.1, "tmax_ab": 500, "tmax_ba": 500}}],
     "demand_array": [{{"uid": 1, "name": "d3", "bus": "b3", "capacity": 60}}],
     "generator_array": [
-      {{"uid": 1, "name": "g1", "bus": "b1", "gcost": 10, "pmax": 100,
+      {{"uid": 1, "name": "g1", "bus": "b1", "gcost": {}, "pmax": 100,
        "capacity": 100}},
       {{"uid": 2, "name": "g2", "bus": "b2", "gcost": 20, "pmax": 100,
        "capacity": 100}},
@@ -135,6 +144,7 @@ constexpr std::string_view conf_delta_sentinel = "123456.789";
   }}
 }})",
                      solver,
+                     g1_gcost,
                      offers);
 }
 
@@ -236,7 +246,7 @@ struct ConfCase
   MinisignSecretKey signer {conf_signer()};
   fs::path signers;
 
-  explicit ConfCase(std::string_view tag)
+  explicit ConfCase(std::string_view tag, double g1_gcost = 10.0)
       : dir(test::unique_test_dir(tag))
       , signers(dir / "signers")
   {
@@ -257,7 +267,7 @@ struct ConfCase
     conf_write(pub, seal::format_public_key(pk));
     fs::create_directories(dir / "plain" / "ReserveMarket");
     fs::create_directories(dir / "sealed" / "ReserveMarket");
-    const auto json = conf_case_json(R"("offer_table": "offers")");
+    const auto json = conf_case_json(R"("offer_table": "offers")", g1_gcost);
     for (const auto* sub : {"plain", "sealed"}) {
       conf_write(dir / sub / "case.json", json);
     }
@@ -467,6 +477,90 @@ void conf_check_offered_mw(const fs::path& out_plain,
       CHECK(q.at(r, col) == plain.at(r, col));
     }
   }
+}
+
+/// One decimal number written in a text: a maximal run that
+/// `std::from_chars` reads as a double, with no letter, digit or '.' on
+/// either side.  Digits inside a hex digest, a UUID or a version string
+/// ("a604f", "1.2.3") are not numbers, so a short value cannot be found
+/// there by chance.
+struct NumberToken
+{
+  std::string_view text;
+  double value {};
+};
+
+[[nodiscard]] constexpr bool conf_word_char(char ch) noexcept
+{
+  return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z')
+      || (ch >= 'A' && ch <= 'Z') || ch == '.';
+}
+
+[[nodiscard]] std::vector<NumberToken> conf_number_tokens(std::string_view text)
+{
+  std::vector<NumberToken> out;
+  std::size_t i = 0;
+  while (i < text.size()) {
+    const char ch = text[i];
+    const bool starts = (ch >= '0' && ch <= '9')
+        || (ch == '.' && i + 1 < text.size() && text[i + 1] >= '0'
+            && text[i + 1] <= '9');
+    if (!starts || (i > 0 && conf_word_char(text[i - 1]))) {
+      ++i;
+      continue;
+    }
+    double value {};
+    const auto* first = text.data() + i;
+    const auto* last = text.data() + text.size();
+    const auto [ptr, ec] = std::from_chars(first, last, value);
+    const auto len = static_cast<std::size_t>(ptr - first);
+    if (ec != std::errc {} || len == 0) {
+      ++i;
+      continue;
+    }
+    const std::size_t end = i + len;
+    if (end >= text.size() || !conf_word_char(text[end])) {
+      out.push_back({.text = text.substr(i, len), .value = value});
+    }
+    i = end;
+  }
+  return out;
+}
+
+/// True when a number written in @p text equals @p value (relative
+/// tolerance @p rel_tol): the value in any formatting ("604", "604.0",
+/// "6.04e+02"), never a digit run inside another token.
+[[nodiscard]] bool conf_holds_number(std::string_view text,
+                                     double value,
+                                     double rel_tol = 1e-9)
+{
+  const double tol = rel_tol * std::max(1.0, std::abs(value));
+  return std::ranges::any_of(conf_number_tokens(text),
+                             [&](const NumberToken& t)
+                             { return std::abs(t.value - value) <= tol; });
+}
+
+/// True when a number written in @p text has the significant digits
+/// @p prefix as its leading digits (sign, '.' and leading zeros ignored):
+/// "493827" matches 493827.1605 and 4938271.605, not "a493827f".
+[[nodiscard]] bool conf_holds_digit_prefix(std::string_view text,
+                                           std::string_view prefix)
+{
+  return std::ranges::any_of(
+      conf_number_tokens(text),
+      [&](const NumberToken& t)
+      {
+        std::string digits;
+        for (const char ch : t.text) {
+          if (ch == 'e' || ch == 'E') {
+            break;
+          }
+          if (ch >= '0' && ch <= '9' && (ch != '0' || !digits.empty())) {
+            digits.push_back(ch);
+          }
+        }
+        return digits.starts_with(prefix);
+      });
 }
 
 }  // namespace
@@ -1254,7 +1348,13 @@ TEST_CASE(  // NOLINT
   // no log line (at the highest level allowed, info) may hold any of
   // these values; the objective is withheld, so "objective minus public
   // costs" has nothing to start from.
-  const ConfCase c("conf_infer");
+  //
+  // Probes are number tokens, not substrings: a short objective (the
+  // reference case clears at a few hundred, ε terms on 60 MW at 10) is
+  // found by chance inside a timing,
+  // an RSS sample or a SHA-256 of solver_status.json.  g1 costs
+  // conf_infer_g1_cost here, so the objective is a distinctive number.
+  const ConfCase c("conf_infer", conf_infer_g1_cost);
   const auto out_plain = c.dir / "out_plain";
   const auto out_sealed = c.dir / "out_sealed";
   const auto plain = conf_run(c.opts("plain", out_plain));
@@ -1269,7 +1369,8 @@ TEST_CASE(  // NOLINT
   const auto holds_derived = [&](std::string_view text)
   {
     return std::ranges::any_of(derived,
-                               [&](const auto& d) { return text.contains(d); });
+                               [&](const auto& d)
+                               { return conf_holds_digit_prefix(text, d); });
   };
 
   // Not vacuous: the plaintext run shows them (audit, clearing price,
@@ -1278,16 +1379,19 @@ TEST_CASE(  // NOLINT
                             [&](const fs::path& f)
                             { return holds_derived(conf_read(f)); }));
 
-  // The objective of the clear run, at the precisions a log would print.
+  // The objective of the clear run, as a number in any formatting.
   const auto plain_csv = read_csv_strings(conf_read(out_plain / "solution.csv"))
                              .value_or(CsvStrings {});
   REQUIRE_FALSE(plain_csv.rows.empty());
   const double obj = std::stod(
       plain_csv.rows.front().at(plain_csv.column("obj_value").value_or(0)));
-  const std::vector<std::string> obj_text {
-      std::format("{}", obj),
-      std::format("{:.10g}", obj),
-  };
+  INFO(std::format("plain objective: {}", obj));
+  // Distinctive: g1's cost shows in it (60 MW at a cost with 8
+  // significant digits), so no counter, timing or size equals it.
+  CHECK(obj > 600.0);
+  CHECK(std::format("{:.10g}", obj).size() >= 8);
+  // Not vacuous: the clear run's own solution.csv holds it.
+  CHECK(conf_holds_number(conf_read(out_plain / "solution.csv"), obj));
 
   for (const auto& f : conf_files(out_sealed)) {
     if (f.filename().string().ends_with(".gtseal")) {
@@ -1296,16 +1400,12 @@ TEST_CASE(  // NOLINT
     const auto text = conf_read(f);
     INFO(f.string());
     CHECK_FALSE(holds_derived(text));
-    for (const auto& o : obj_text) {
-      CHECK_FALSE(text.contains(o));
-    }
+    CHECK_FALSE(conf_holds_number(text, obj));
   }
   for (const auto& l : sealed.log) {
     INFO(l);
     CHECK_FALSE(holds_derived(l));
-    for (const auto& o : obj_text) {
-      CHECK_FALSE(l.contains(o));
-    }
+    CHECK_FALSE(conf_holds_number(l, obj));
   }
   // The post-solve statistics (gtopt_lp_runner.cpp, log_post_solve_stats)
   // print the objective in a clear run and withhold it in confidential
@@ -1336,6 +1436,58 @@ TEST_CASE(  // NOLINT
   REQUIRE_FALSE(pub.rows.empty());
   CHECK(pub.rows.front().at(pub.column("obj_value").value_or(0)).empty());
   ConfidentialMode::instance().reset();
+}
+
+TEST_CASE("confidential mode: sentinel probes match numbers, not digits")
+// NOLINT
+{
+  // A sealed-run solver_status.json: timings, RSS samples and digests.
+  // A short objective, say 604, is in none of them as a number, though
+  // a substring probe finds "604" five times.
+  constexpr std::string_view status = R"({
+  "gtopt_revision": "e39132667",
+  "solver_plugins": [{"name": "highs", "sha256": "9f3a604c1e", "build_id": "a6040b"}],
+  "elapsed_s": 0.604,
+  "scene_times": [1.6043],
+  "realtime": {"timestamps": [0.500, 2604.125], "process_rss_mb": [612]}
+})";
+  REQUIRE(status.contains("604"));
+
+  SUBCASE("a coincidental digit run does not trigger")
+  {
+    CHECK_FALSE(conf_holds_number(status, 604.0));
+    CHECK_FALSE(conf_holds_number(status, 4.0));
+    CHECK_FALSE(conf_holds_number(status, 9.0));  // "9f3a..."
+    CHECK_FALSE(conf_holds_digit_prefix(R"({"id": "x4938271f"})", "493827"));
+    CHECK_FALSE(conf_holds_number("version 1.604.2", 604.0));
+  }
+
+  SUBCASE("the real value triggers, in any formatting")
+  {
+    CHECK(conf_holds_number(status, 0.604));  // the timing itself
+    CHECK(conf_holds_number(status, 612.0));
+    for (const auto* text : {R"({"obj": 604})",
+                             R"({"obj": 604.0})",
+                             "obj=6.04e+02",
+                             "Obj (unscaled): -604",
+                             "obj,604\n",
+                             "price_604"})
+    {
+      INFO(text);
+      CHECK(conf_holds_number(text, 604.0));
+    }
+    CHECK(conf_holds_number("620.3096800000001", 620.30968));
+    CHECK_FALSE(conf_holds_number("620.3097", 620.30968));
+  }
+
+  SUBCASE("derived leading digits, as numbers")
+  {
+    CHECK(conf_holds_digit_prefix("price,493827.1605", "493827"));
+    CHECK(conf_holds_digit_prefix("payment 4938271.605", "493827"));
+    CHECK(conf_holds_digit_prefix("x=-0.00987654321", "987654"));
+    CHECK(conf_holds_digit_prefix("9.87654321e+05", "987654"));
+    CHECK_FALSE(conf_holds_digit_prefix("1987654", "987654"));
+  }
 }
 
 TEST_CASE("price_revealing_output classification")  // NOLINT
