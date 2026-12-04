@@ -32,7 +32,7 @@ intro = "docs/manual/chapters/01-introduction.md"
 parts = [
   { src = "docs/overview.md", title = "What gtopt is", exclude = ["repository-layout", "core-library-architecture", "data-flow", "key-technologies", "web-service-and-gui-service", "cicd-pipelines", "where-to-go-next"] },
   { src = "docs/whats-new.md", title = "What is new in 1.3.0" },
-  { src = "BUILDING.md", title = "Installation", exclude = ["white-paper-pdf-optional", "build-performance", "building-and-running-tests", "formatting-and-linting", "next-steps"] },
+  { src = "BUILDING.md", title = "Installation", exclude = ["build-performance", "building-and-running-tests", "formatting-and-linting", "next-steps"] },
   { src = "docs/scripts-guide.md#installation", title = "Installing the Python tools" },
 ]
 
