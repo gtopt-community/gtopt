@@ -111,8 +111,10 @@ jobs:
     # A cold-ccache build (a large dev->public sync, or an evicted cache)
     # plus building the pinned HiGHS took > 30 min on a 4-vCPU runner
     # (public run 45133362961 was killed at 282/293 targets); warm runs
-    # stay at ~6-10 min.
-    timeout-minutes: 60
+    # stay at ~6-10 min.  Public run 47281548796 (HiGHS bump + a sync
+    # that touched ~150 files, -j2 under the memory cap) hit 60 min at
+    # 298/322 targets.
+    timeout-minutes: 90
 
     name: build
 
