@@ -207,7 +207,7 @@ void set_current_thread_name(const char* name) noexcept
   {
     return;
   }
-  std::ignore = ::SetThreadDescription(::GetCurrentThread(), wide.c_str());
+  std::ignore = ::SetThreadDescription(::GetCurrentThread(), wide.data());
 }
 
 namespace
