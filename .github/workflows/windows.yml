@@ -47,6 +47,11 @@ jobs:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       MSYSTEM: UCRT64
       CHERE_INVOKING: '1'
+      # CPM clones with git during configure: never wait for a credential
+      # prompt or a credential-manager window (the first run hung 3 h
+      # right after the ccache step, at the first CPMAddPackage).
+      GIT_TERMINAL_PROMPT: '0'
+      GCM_INTERACTIVE: never
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -91,9 +96,17 @@ jobs:
           key: windows-ccache-${{ github.sha }}
           restore-keys: windows-ccache-
 
-      - name: Configure (preset windows-msys2)
+      - name: Git reachability (diagnostic)
+        timeout-minutes: 5
         run: |
-          cmake -S all --preset windows-msys2 \
+          command -v git; git --version
+          git config --global --list || true
+          time git ls-remote https://github.com/StableCoder/cmake-scripts HEAD
+
+      - name: Configure (preset windows-msys2)
+        timeout-minutes: 40
+        run: |
+          cmake -S all --preset windows-msys2 --log-level=VERBOSE \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             2>&1 | tee configure.log
