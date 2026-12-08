@@ -2,9 +2,11 @@ name: Windows (manual)
 
 # Native Windows build of gtopt: MinGW-w64 GCC 15 (MSYS2 UCRT64) with the
 # HiGHS plugin only.  Builds the library, the standalone binary and the
-# unit tests, then runs the fast C++ tier.  docs/design/windows-port.md
-# has the plan, the toolchain decision and the milestones; this workflow
-# prepares M1-M3 and is expected to fail until they land.
+# unit tests, runs a smoke solve and the fast C++ tier, and publishes the
+# binaries as the workflow artifact `gtopt-windows-x64-<sha>`: gtopt.exe,
+# the HiGHS plugin and the MSYS2 UCRT64 runtime DLLs they import (see the
+# README inside).  docs/design/windows-port.md has the plan, the
+# toolchain decision and the milestones.
 #
 # Trigger: manual only (workflow_dispatch).  Never on push / PR /
 # schedule: Windows runners are slow and the port is in progress.
@@ -87,6 +89,81 @@ jobs:
         run: |
           build-windows-msys2/standalone/gtopt.exe --solver highs \
             cases/ieee_4b_ori/ieee_4b_ori.json -d "$RUNNER_TEMP/ieee_4b"
+
+      - name: Package binaries (gtopt.exe, HiGHS plugin, runtime DLLs)
+        id: package
+        run: |
+          set -euo pipefail
+          B=build-windows-msys2
+          P="$(cygpath -u "$RUNNER_TEMP")/gtopt-windows-x64"
+          rm -rf "$P"
+          mkdir -p "$P/bin" "$P/lib/gtopt/plugins"
+          cp "$B/standalone/gtopt.exe" "$P/bin/"
+          # The runtime DLLs gtopt.exe and the plugins import were copied
+          # next to gtopt.exe by the gtopt_windows_runtime_dlls_* target
+          # (cmake_local/WindowsRuntimeDlls.cmake).
+          cp "$B"/standalone/*.dll "$P/bin/"
+          cp "$B"/plugins/libgtopt_solver_highs.dll "$P/lib/gtopt/plugins/"
+          # Cross-check with ldd: every DLL resolved from the UCRT64 tree
+          # must be in bin/ (plugins load without PATH: LoadLibraryExW
+          # searches the plugin's and the executable's directory only).
+          for f in "$P/bin/gtopt.exe" "$P/lib/gtopt/plugins/"*.dll \
+                   "$P/bin/"*.dll; do
+            ldd "$f" | awk '$3 ~ /^\/ucrt64\// {print $3}'
+          done | sort -u | while read -r dll; do
+            if [ ! -e "$P/bin/$(basename "$dll")" ]; then
+              echo "adding $dll (missed by the CMake copy)"
+              cp "$dll" "$P/bin/"
+            fi
+          done
+          cp LICENSE* LICENSING.md "$P/"
+          version=$("$P/bin/gtopt.exe" --version | head -n 1 | tr -d '\r')
+          {
+            echo "gtopt for Windows x64 (native, MinGW-w64 GCC / MSYS2 UCRT64)"
+            echo
+            echo "Version: $version"
+            echo "Commit:  ${{ github.sha }}"
+            echo "Built by: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo
+            echo "Layout"
+            echo "  bin/gtopt.exe                           the solver"
+            echo "  bin/*.dll                               runtime DLLs (MSYS2 UCRT64 packages)"
+            echo "  lib/gtopt/plugins/libgtopt_solver_highs.dll  HiGHS LP/MIP plugin"
+            echo
+            echo "Run (PowerShell or cmd; no MSYS2 needed):"
+            echo "  bin\\gtopt.exe --solvers"
+            echo "  bin\\gtopt.exe --solver highs path\\to\\case.json -d out"
+            echo
+            echo "Keep the layout: gtopt.exe finds the plugin in"
+            echo "..\\lib\\gtopt\\plugins and the plugin's DLLs next to gtopt.exe."
+            echo "Only HiGHS is included.  The binaries are unsigned, so"
+            echo "SmartScreen / Smart App Control may block them until"
+            echo "allowed.  The Windows port is in progress"
+            echo "(docs/design/windows-port.md): sealed mode, the path sandbox"
+            echo "and confidential mode are refused on Windows."
+            echo
+            echo "License: gtopt is AGPL-3.0-or-later or commercial (see"
+            echo "LICENSING.md); each bundled DLL keeps the license of its"
+            echo "MSYS2 package."
+          } > "$P/README.txt"
+          ls -l "$P/bin" "$P/lib/gtopt/plugins"
+
+      - name: Smoke the package (system PATH only)
+        run: |
+          set -euo pipefail
+          P="$(cygpath -u "$RUNNER_TEMP")/gtopt-windows-x64"
+          # Only System32 on PATH: proves the package is self-contained.
+          PATH="/c/Windows/System32:/c/Windows" "$P/bin/gtopt.exe" --solvers
+          PATH="/c/Windows/System32:/c/Windows" "$P/bin/gtopt.exe" \
+            --solver highs cases/ieee_4b_ori/ieee_4b_ori.json \
+            -d "$RUNNER_TEMP/ieee_4b_pkg"
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gtopt-windows-x64-${{ github.sha }}
+          path: ${{ runner.temp }}/gtopt-windows-x64
+          if-no-files-found: error
 
       - name: Unit tests (fast tier)
         run: |

@@ -8,7 +8,9 @@ name: macOS
 # Dependencies come from Homebrew; Arrow is whatever Homebrew ships, so
 # the configure-time Arrow pin is relaxed with
 # GTOPT_ALLOW_UNPINNED_ARROW=ON.  HiGHS is the only solver plugin and
-# the run pins GTOPT_SOLVER=highs.  Python tests are off.
+# the run pins GTOPT_SOLVER=highs.  Python tests are off.  The binaries
+# (gtopt, the HiGHS plugin and the Homebrew dylibs they load, with a
+# README) are published as the artifact gtopt-macos-<runner>-<sha>.
 
 on:
   workflow_dispatch:
@@ -79,6 +81,80 @@ jobs:
           set -o pipefail
           cmake --build build -j"$(sysctl -n hw.ncpu)" -- -k 0 2>&1 \
             | tee build.log
+
+      - name: Package binaries (gtopt, HiGHS plugin, dylibs)
+        run: |
+          set -euo pipefail
+          P="$RUNNER_TEMP/gtopt-macos"
+          rm -rf "$P"
+          mkdir -p "$P/bin" "$P/lib/gtopt/plugins" "$P/lib/deps"
+          cp build/standalone/gtopt "$P/bin/"
+          cp build/plugins/libgtopt_* "$P/lib/gtopt/plugins/"
+          # Every non-system dylib gtopt and the plugins load, followed
+          # recursively (Homebrew LLVM libc++, Arrow, Boost, HiGHS, ...).
+          search=("$LLVM_PREFIX/lib/c++" "$LLVM_PREFIX/lib" \
+                  "$HIGHS_PREFIX/lib" "$BREW_PREFIX/lib")
+          resolve() {  # $1 = install name, $2 = the file that loads it
+            case "$1" in
+              /usr/lib/* | /System/*) return 0 ;;
+              @rpath/* | @loader_path/* | @executable_path/*)
+                local leaf=${1#*/} d
+                for d in "$(dirname "$2")" "${search[@]}"; do
+                  if [ -f "$d/$leaf" ]; then echo "$d/$leaf"; return 0; fi
+                done
+                echo "unresolved: $1 (from $2)" >&2 ;;
+              *) echo "$1" ;;
+            esac
+          }
+          queue=(build/standalone/gtopt build/plugins/libgtopt_*)
+          seen=" "
+          while [ ${#queue[@]} -gt 0 ]; do
+            f=${queue[0]}
+            queue=("${queue[@]:1}")
+            while read -r name; do
+              dep=$(resolve "$name" "$f")
+              [ -n "$dep" ] || continue
+              real=$(realpath "$dep")
+              case "$seen" in *" $real "*) continue ;; esac
+              seen="$seen$real "
+              cp "$real" "$P/lib/deps/$(basename "$name")"
+              queue+=("$real")
+            done < <(otool -L "$f" | tail -n +2 | awk '{print $1}')
+          done
+          cp LICENSE* LICENSING.md "$P/"
+          version=$("$P/bin/gtopt" --version | head -n 1)
+          {
+            echo "gtopt for macOS (${{ github.event.inputs.runner || 'macos-latest' }}, Homebrew LLVM clang)"
+            echo
+            echo "Version: $version"
+            echo "Commit:  ${{ github.sha }}"
+            echo "Built by: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo
+            echo "Layout"
+            echo "  bin/gtopt                  the solver"
+            echo "  lib/gtopt/plugins/         HiGHS LP/MIP plugin"
+            echo "  lib/deps/                  the Homebrew dylibs they load"
+            echo
+            echo "The binaries keep their Homebrew install names: with the"
+            echo "same Homebrew packages installed they run as they are;"
+            echo "otherwise point the loader at lib/deps:"
+            echo "  xattr -dr com.apple.quarantine ."
+            echo "  DYLD_LIBRARY_PATH=\$PWD/lib/deps bin/gtopt --solvers"
+            echo "Only HiGHS is included; the binaries are unsigned."
+            echo
+            echo "License: gtopt is AGPL-3.0-or-later or commercial (see"
+            echo "LICENSING.md); each bundled dylib keeps the license of"
+            echo "its Homebrew package."
+          } > "$P/README.txt"
+          DYLD_LIBRARY_PATH="$P/lib/deps" "$P/bin/gtopt" --solvers
+          ls -l "$P/bin" "$P/lib/gtopt/plugins" "$P/lib/deps"
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gtopt-macos-${{ github.event.inputs.runner || 'macos-latest' }}-${{ github.sha }}
+          path: ${{ runner.temp }}/gtopt-macos
+          if-no-files-found: error
 
       - name: Test
         run: |
