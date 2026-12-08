@@ -17,7 +17,7 @@
 #  include <utility>
 
 #  include <spdlog/spdlog.h>
-#elif defined(__APPLE__)
+#elifdef __APPLE__
 #  include <cstddef>
 
 #  include <sys/sysctl.h>
@@ -114,7 +114,7 @@ std::atomic<double> g_quota_pct {0.0};
     // without needing to reproduce the probe failure.
     SPDLOG_TRACE("Physical-core probe failed: {}", ex.what());
   }
-#elif defined(__APPLE__)
+#elifdef __APPLE__
   // Physical cores (performance + efficiency on Apple silicon; Intel
   // Macs: without Hyper-Threading siblings).
   int cores = 0;

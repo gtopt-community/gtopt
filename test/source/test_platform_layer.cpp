@@ -468,7 +468,9 @@ TEST_CASE("platform::pipe_cloexec: both ends close-on-exec")  // NOLINT
     for (const int fd : fds) {
       CHECK(fd >= 0);
       // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
-      CHECK((::fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0);
+      CHECK((static_cast<unsigned>(::fcntl(fd, F_GETFD))
+             & static_cast<unsigned>(FD_CLOEXEC))
+            != 0U);
     }
     const char byte = 'x';
     CHECK(::write(fds[1], &byte, 1) == 1);

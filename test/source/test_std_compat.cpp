@@ -118,7 +118,7 @@ TEST_CASE("compat::fallback::enumerate matches views::enumerate")  // NOLINT
     ++n;
   }
   CHECK(n == 4);
-#if defined(__cpp_lib_ranges_enumerate)
+#ifdef __cpp_lib_ranges_enumerate
   CHECK(sc_pairs(std::views::enumerate(v)) == want);
 #endif
 }
@@ -145,7 +145,7 @@ TEST_CASE("compat::fallback::cartesian_product matches the standard")  // NOLINT
   };
   CHECK(collect(gtopt::compat::fallback::cartesian_product(a, b)) == want);
   CHECK(collect(gtopt::compat::cartesian_product(a, b)) == want);
-#if defined(__cpp_lib_ranges_cartesian_product)
+#ifdef __cpp_lib_ranges_cartesian_product
   CHECK(collect(std::views::cartesian_product(a, b)) == want);
 #endif
 
@@ -186,6 +186,7 @@ TEST_CASE("compat::fallback::atomic_shared_ptr")  // NOLINT
   std::atomic<int> bad {0};
   {
     std::vector<std::jthread> threads;
+    threads.reserve(4);
     for (int t = 0; t < 4; ++t) {
       threads.emplace_back(
           [&b, &bad, t]

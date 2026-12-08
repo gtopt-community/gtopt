@@ -487,7 +487,7 @@ std::optional<LoadedObject> find_loaded_object_dladdr(const void* address)
   }
   std::error_code ec;
   const std::filesystem::path name {info.dli_fname};
-  auto canon = std::filesystem::canonical(name, ec);
+  const auto canon = std::filesystem::canonical(name, ec);
   const auto exe = platform::executable_path();
   LoadedObject obj;
   obj.path = ec ? name : canon;

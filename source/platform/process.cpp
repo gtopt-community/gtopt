@@ -119,7 +119,7 @@ void set_current_thread_name([[maybe_unused]] const char* name) noexcept
   }
   const auto buf = short_thread_name(name);
   pthread_setname_np(pthread_self(), buf.data());
-#  elif defined(__APPLE__)
+#  elifdef __APPLE__
   // Darwin names only the calling thread (one argument); it keeps 64
   // bytes, the cut keeps names equal to Linux's.
   if (name == nullptr) {
@@ -143,10 +143,10 @@ std::filesystem::path executable_path()
   buf.resize(std::strlen(buf.c_str()));
   // dyld reports the path it was started with (maybe relative or through
   // a symlink); /proc/self/exe is always the resolved file.
-  auto canon = std::filesystem::canonical(buf, ec);
+  const auto canon = std::filesystem::canonical(buf, ec);
   return ec ? std::filesystem::path {} : canon;
 #  else
-  auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+  const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
   return ec ? std::filesystem::path {} : exe;
 #  endif
 }
