@@ -10,6 +10,7 @@
 #include <future>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -86,6 +87,6 @@ TEST_CASE("CoordinatorPool basic behavior")  // NOLINT
     CoordinatorPool coord {2};
     auto fut =
         coord.run_driver([] -> int { throw std::runtime_error("boom"); });
-    CHECK_THROWS_AS(fut.get(), std::runtime_error);
+    CHECK_THROWS_AS(std::ignore = fut.get(), std::runtime_error);
   }
 }

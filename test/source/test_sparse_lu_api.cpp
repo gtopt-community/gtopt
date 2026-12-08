@@ -194,8 +194,12 @@ TEST_CASE("sparse LU: name parsers return optional, ASCII-only")  // NOLINT
   CHECK_FALSE(parse_backend("builtins").has_value());
   CHECK_FALSE(parse_pivot_mode("absolut").has_value());
   CHECK_FALSE(parse_pivot_mode(std::string_view {"ABSOLUTE\0", 9}).has_value());
-  static_assert(noexcept(parse_backend("klu")));
-  static_assert(noexcept(parse_pivot_mode("relative")));
+  // Through string_view lvalues: string_view's `const char*` constructor
+  // is not noexcept in libc++, and the check is about the parsers.
+  constexpr std::string_view klu {"klu"};
+  constexpr std::string_view relative {"relative"};
+  static_assert(noexcept(parse_backend(klu)));
+  static_assert(noexcept(parse_pivot_mode(relative)));
 }
 
 TEST_CASE(

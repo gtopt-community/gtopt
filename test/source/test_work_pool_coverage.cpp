@@ -8,6 +8,7 @@
 #include <chrono>
 #include <string>
 #include <thread>
+#include <tuple>
 
 #include <doctest/doctest.h>
 #include <gtopt/work_pool.hpp>
@@ -455,7 +456,7 @@ TEST_CASE("WorkPool task exception propagation via future")  // NOLINT
       [] -> int { throw std::logic_error("intentional test error"); });
   REQUIRE(result.has_value());
 
-  CHECK_THROWS_AS(result.value().get(), std::logic_error);
+  CHECK_THROWS_AS(std::ignore = result.value().get(), std::logic_error);
 
   pool.shutdown();
 }
