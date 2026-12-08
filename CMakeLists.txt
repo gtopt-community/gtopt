@@ -42,6 +42,13 @@ list(APPEND CMAKE_MODULE_PATH
 )
 include(CxxStandard)
 include(BuildTypeDefault)
+# MinGW-w64: the big translation units (gtopt_json_io_*.cpp, system_lp.cpp)
+# exceed the 2^15 sections of a plain COFF object ("file too big"); the
+# bigobj format lifts the limit (docs/design/windows-port.md).  No effect
+# on ELF builds.
+if(MINGW)
+  add_compile_options(-Wa,-mbig-obj)
+endif()
 include(FastLinker)
 
 include(CompilerCheck)
