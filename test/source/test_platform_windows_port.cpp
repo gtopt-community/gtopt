@@ -168,6 +168,45 @@ TEST_CASE("platform::posix_io round trip")  // NOLINT
   }
 }
 
+TEST_CASE("platform::dup_fd and dup_fd_cloexec share the open file")  // NOLINT
+{
+  const auto dir = gtopt::test::unique_test_dir("pwp_dup");
+  const auto file = dir / "dup.bin";
+  const int fd = platform::open_fd(
+      file, platform::o_wronly | platform::o_creat | platform::o_cloexec, 0600);
+  REQUIRE(fd >= 0);
+  const int a = platform::dup_fd(fd);
+  const int b = platform::dup_fd_cloexec(fd);
+  REQUIRE(a >= 0);
+  REQUIRE(b >= 0);
+  CHECK(a != fd);
+  CHECK(b != fd);
+  CHECK(a != b);
+  // one file offset: the writes through the three descriptors append
+  CHECK(platform::write_fd(fd, "x", 1) == 1);
+  CHECK(platform::write_fd(a, "y", 1) == 1);
+  CHECK(platform::write_fd(b, "z", 1) == 1);
+  CHECK(platform::close_fd(a) == 0);
+  CHECK(platform::close_fd(b) == 0);
+  CHECK(platform::close_fd(fd) == 0);
+  CHECK(pwp_read(file) == "xyz");
+  CHECK(platform::dup_fd(-1) < 0);
+  CHECK(platform::dup_fd_cloexec(-1) < 0);
+}
+
+TEST_CASE("platform::lock_directory_for_process is exclusive")  // NOLINT
+{
+  const auto dir = gtopt::test::unique_test_dir("pwp_lock");
+  CHECK(platform::lock_directory_for_process(dir));
+  // a second lock of the same directory fails, also within the process
+  // (flock: per open file description; Windows: the named mutex exists)
+  CHECK_FALSE(platform::lock_directory_for_process(dir));
+  const auto other = dir / "sub";
+  std::filesystem::create_directories(other);
+  CHECK(platform::lock_directory_for_process(other));
+  CHECK_FALSE(platform::lock_directory_for_process(dir / "missing"));
+}
+
 TEST_CASE("platform::process_may_be_alive")  // NOLINT
 {
   CHECK(platform::process_may_be_alive(platform::current_pid()));

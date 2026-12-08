@@ -9,12 +9,28 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdio>
+#include <cwctype>
 #include <filesystem>
+#include <format>
+#include <functional>
+#include <string>
 #include <system_error>
 
 #include <gtopt/platform/file_ops.hpp>
 #include <gtopt/platform/posix_io.hpp>
 #include <sys/stat.h>
+
+#if GTOPT_PLATFORM_POSIX
+#  include <sys/file.h>
+#else
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#endif
 
 namespace gtopt::platform
 {
@@ -49,6 +65,30 @@ int close_fd(int fd) noexcept
 int fsync_fd(int fd) noexcept
 {
   return ::fsync(fd);
+}
+
+int dup_fd(int fd) noexcept
+{
+  return ::dup(fd);
+}
+
+int dup_fd_cloexec(int fd) noexcept
+{
+  return ::fcntl(fd, F_DUPFD_CLOEXEC, 0);
+}
+
+bool lock_directory_for_process(const std::filesystem::path& dir) noexcept
+{
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
+  const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0) {
+    return false;
+  }
+  if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+    ::close(fd);
+    return false;
+  }
+  return true;  // the descriptor stays open: held until the process exits
 }
 
 int fchmod_fd(int fd, unsigned mode) noexcept
@@ -131,6 +171,48 @@ int close_fd(int fd) noexcept
 int fsync_fd(int fd) noexcept
 {
   return ::_commit(fd);
+}
+
+int dup_fd(int fd) noexcept
+{
+  return ::_dup(fd);
+}
+
+int dup_fd_cloexec(int fd) noexcept
+{
+  // gtopt starts children with an explicit handle list (spawn.cpp), so
+  // the duplicate is never handed to one
+  return ::_dup(fd);
+}
+
+bool lock_directory_for_process(const std::filesystem::path& dir) noexcept
+{
+  // A directory cannot be locked through a descriptor: a named mutex of
+  // the session per directory (its canonical path, case folded as NTFS
+  // compares names), held -- never closed -- until the process exits.
+  try {
+    std::error_code ec;
+    auto key = std::filesystem::weakly_canonical(dir, ec).native();
+    if (ec || !std::filesystem::is_directory(dir, ec)) {
+      return false;
+    }
+    for (auto& c : key) {
+      c = static_cast<wchar_t>(std::towlower(static_cast<wint_t>(c)));
+    }
+    const auto name = std::format(L"Local\\gtopt-dir-{:016x}",
+                                  std::hash<std::wstring> {}(key));
+    HANDLE h = ::CreateMutexW(nullptr, TRUE, name.c_str());
+    if (h == nullptr) {
+      return false;
+    }
+    if (::GetLastError() == ERROR_ALREADY_EXISTS) {
+      ::CloseHandle(h);
+      return false;
+    }
+    return true;  // the handle is kept: held until the process exits
+  } catch (...) {
+    return false;
+  }
 }
 
 int fchmod_fd([[maybe_unused]] int fd, [[maybe_unused]] unsigned mode) noexcept

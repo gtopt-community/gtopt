@@ -99,6 +99,22 @@ int close_fd(int fd) noexcept;
 /// fsync(2) (`_commit` on Windows): 0, or -1 with errno set.
 [[nodiscard]] int fsync_fd(int fd) noexcept;
 
+/// dup(2) (`_dup` on Windows): the descriptor, or -1 with errno set.
+[[nodiscard]] int dup_fd(int fd) noexcept;
+
+/// A new descriptor for the open file of @p fd, close-on-exec
+/// (`fcntl(F_DUPFD_CLOEXEC)`; Windows: `_dup`): the descriptor, or -1
+/// with errno set.  For an API that takes ownership of an fd (Arrow).
+[[nodiscard]] int dup_fd_cloexec(int fd) noexcept;
+
+/// Take an exclusive lock on the directory @p dir that lasts until the
+/// process exits (never released): false when another process holds it
+/// or @p dir cannot be opened.  POSIX: `flock(LOCK_EX | LOCK_NB)` on an
+/// `O_DIRECTORY` descriptor that stays open.  Windows: a session-local
+/// named mutex per directory (canonical path, case folded).
+[[nodiscard]] bool lock_directory_for_process(
+    const std::filesystem::path& dir) noexcept;
+
 /// fchmod(2); a no-op returning 0 on Windows (see the file comment).
 [[nodiscard]] int fchmod_fd(int fd, unsigned mode) noexcept;
 
