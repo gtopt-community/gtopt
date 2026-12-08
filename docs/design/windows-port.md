@@ -344,3 +344,156 @@ Build:
 cmake -S all --preset windows-msys2       # or windows-mingw-vcpkg
 cmake --build --preset windows-msys2
 ```
+
+## 9. Validating under Wine (cross build from Linux)
+
+Owner guidance for #801: gtopt's kernel calls are basic, so a Linux
+host running the MinGW binaries under Wine is the first Windows
+validation; a Windows VM / the `windows-2025` runner comes after.
+
+### 9.1 Toolchain used (2026-12-05)
+
+- Compiler: the host's **clang-22 + lld in MinGW mode**
+  (`--target=x86_64-w64-mingw32`, `-fuse-ld=lld`, `llvm-windres-22`),
+  toolchain file `cmake_local/toolchains/mingw-w64-clang-msys2.cmake`.
+  Ubuntu's own `g++-mingw-w64` is GCC 13 (no C++26), so it is not used.
+- Sysroot: MSYS2 `ucrt64` binary packages, unpacked user level (no
+  pacman, no MSYS2 runtime): **libstdc++ 16.2** (GCC 16.2.0),
+  mingw-w64 CRT/headers 14.0, winpthreads, and the dependencies
+  **Arrow/Parquet 26.0.1** (= the pin), **HiGHS 1.16.1** (= the pin),
+  Boost 1.92, CBC 2.10.13 / CLP 1.17.11, zstd, lz4, snappy, zlib,
+  libsodium, OpenBLAS, xxHash, doctest.  MSYS2 now ships the pinned
+  Arrow and HiGHS, so no vcpkg build was needed for this validation.
+  Every package's sha256 is checked against `ucrt64.db` before
+  unpacking; archives and `SOURCES.txt` live in
+  `~/data/fuentes/msys2/ucrt64-<date>/`.
+- Link: `-lstdc++exp` (`std::print`, `<stacktrace>`) and `-lpthread`
+  (libstdc++'s gthreads on MinGW are winpthreads).
+- Wine 10.0 (Ubuntu 26.04 `wine`, `wine64`).
+- Runtime DLLs: `cmake_local/WindowsRuntimeDlls.cmake` adds one target
+  `gtopt_windows_runtime_dlls_<exe>` per executable that builds it and
+  the plugins, resolves their imports (`file(GET_RUNTIME_DEPENDENCIES)`,
+  PE, `llvm-objdump`) and copies the DLLs next to the executable, as an
+  installed `bin/` has them.  Needed because plugins load through
+  `LoadLibraryExW(LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
+  LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)`, which never searches `PATH`: a
+  build tree otherwise fails every plugin with "Module not found" (on
+  a native MSYS2 shell too).
+
+```bash
+SYSROOT=~/.local/opt/msys2-ucrt64-20261205/ucrt64
+BUILD_DIR=$(bash tools/mk_scratch_build.sh --in-tree win)
+GTOPT_MSYS2_SYSROOT=$SYSROOT cmake -S all -B "$BUILD_DIR" -G Ninja \
+  --toolchain "$PWD/cmake_local/toolchains/mingw-w64-clang-msys2.cmake" \
+  -DCMAKE_BUILD_TYPE=CIFast \
+  -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+  -DGTOPT_BUILD_WEBSERVICE=OFF -DGTOPT_BUILD_GUISERVICE=OFF \
+  -DGTOPT_BUILD_SCRIPTS=OFF -DGTOPT_USE_JEMALLOC=OFF \
+  -DGTOPT_FAST_LINKER=OFF -DGTOPT_DISABLE_CUOPT=ON \
+  -DGTOPT_DISABLE_SCIP=ON -DGTOPT_DISABLE_IPOPT=ON
+cmake --build "$BUILD_DIR" -j6 --target \
+  gtopt_windows_runtime_dlls_gtoptStandalone \
+  gtopt_windows_runtime_dlls_gtoptTests
+tools/windows_wine_check.sh -B "$BUILD_DIR" --linux-gtopt build/standalone/gtopt
+```
+
+### 9.2 What `tools/windows_wine_check.sh` checks
+
+1. `gtopt.exe --version`, `gtopt.exe --solvers`: start-up (UCRT,
+   winpthreads, spdlog DLL), `GetModuleFileNameW`, plugin discovery
+   (`libgtopt_solver_*.dll`), `LoadLibraryExW` with
+   `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`,
+   the in-process solver probe;
+2. `cases/ieee_9b_ori` with `--solver highs`, CSV output: JSON parse,
+   LP build, HiGHS solve, the atomic writer (`_wopen(O_EXCL)` temporary
+   + `MoveFileExW(MOVEFILE_REPLACE_EXISTING)`), and the objective
+   compared with a Linux gtopt (relative tolerance 1e-9);
+3. `gtoptTests.exe -tc='*platform*'` (the platform layer, incl.
+   `test_platform_windows_port.cpp`: posix_io, spawn with a Job object,
+   `process_may_be_alive`, `GetThreadDescription` of a named thread,
+   the named events of the signal manager, env vars, `isatty`), then a
+   fast subset (`*json*,*output*,*atomic*` by default).
+
+The script sets `ulimit -c unlimited`, keeps the `WINEPREFIX` under
+`~/tmp` (refuses one in the checkout), and has no timeout on solves.
+
+### 9.3 What Wine does NOT prove
+
+- **Code signing, SmartScreen, Smart App Control**: Wine has none of
+  them.  An unsigned `gtopt.exe` that runs under Wine is still refused
+  on a Windows 11 host with Smart App Control on (section 5); only a
+  signed build tested on real Windows closes M5.
+- **NTFS semantics**: Wine maps files onto the Linux file system.
+  Sharing modes (`FILE_SHARE_*`, a file open in another process
+  blocking `MoveFileExW` / delete), `MOVEFILE_WRITE_THROUGH` durability,
+  ACLs/owner SIDs (`GetNamedSecurityInfoW` returns Wine's synthetic
+  descriptors), reparse points and junctions, case-insensitive names,
+  `MAX_PATH` / long-path behaviour and antivirus scanners holding
+  freshly written files all differ from a real NTFS volume.
+- **Console and process control**: Wine's console, `CTRL_C_EVENT` /
+  `CTRL_BREAK_EVENT` delivery, `GenerateConsoleCtrlEvent` between
+  process groups, Job objects and Windows Error Reporting are
+  approximations; the named-event path is the one exercised.
+- **Loader security**: `SetDefaultDllDirectories` / `AddDllDirectory`
+  are implemented by Wine, but the KnownDLLs list, DLL redirection,
+  CFG (`/guard:cf`) and the `DYNAMIC_BASE` / `HIGH_ENTROPY_VA`
+  enforcement are the kernel's, not Wine's.
+- **Performance and memory**: timings, thread scheduling and the
+  `/proc`-replacement monitors (still Linux-only readers, reporting
+  their fallbacks) say nothing about a native Windows run.
+- **The MSVC-built CPLEX plugin (M2b)** is out of scope here.
+
+So Wine validates that the port **builds, links, loads and computes
+the same answer**; the M3/M5/M6 exit criteria still need a real
+Windows host.
+
+### 9.4 Results (2026-12-07, Wine 10.0 on Ubuntu 26.04)
+
+Built from this branch: `libgtopt.a`, `gtopt.exe`, `gtoptTests.exe`
+(6889 test cases; 26 POSIX-only test files left out),
+`libgtopt_solver_highs.dll`, `libgtopt_solver_osi.dll`.  The same
+sources also build for Linux (g++-15) unchanged.
+
+| Step | Result |
+|------|--------|
+| `gtopt.exe --version` | pass; the defaults file is verified |
+| `gtopt.exe --solvers` | pass: highs (1.16.1, the pin), clp, cbc; each plugin's build tag matches the binary |
+| `gtoptTests.exe -tc='*platform*'` | 19/19 test cases, 197 assertions |
+| `test_platform_windows_port.cpp` | 9/9 test cases, incl. spawn + Job object, named-event signals, `GetThreadDescription` |
+| `ieee_4b_ori`, `--solver highs` | objective 5000 = Linux; all 9 output CSVs byte-identical |
+| `ieee_9b_ori`, `--solver highs` | objective 7000 = Linux; all 9 output CSVs byte-identical |
+| `c0` (multi-stage expansion) | objective 23163.424133184086 = Linux; all outputs identical |
+| `gtoptTests.exe -tc='*json*,*output*,*atomic*'` | 613/615 test cases; 27400/27401 assertions |
+
+Both remaining failures are known: the cascade level directory named
+`L0_2node "q"` is invalid on Windows, and Wine cannot
+create symlinks (the output-certificate case now skips that part).
+`Storage auto-scale - written outputs are identical` failed in one
+run and passed in the next: it depends on a degenerate optimum.
+
+Bugs that the Wine runs found, each with its own fix:
+
+- gtopt.exe never exited: ExitProcess kills the async logger's workers
+  before spdlog.dll's destructors join them;
+- build-tree plugins failed with "Module not found", because their
+  imports were not next to the executable;
+- every file read as "writable by others", because `perms` is fake
+  on Windows;
+- the solver library identity read the plugin's import thunk
+ ;
+- tests deleted files they still held open, and put Windows paths into
+  JSON text;
+- found while building: `std::add_sat` is gone in libstdc++ 16
+ , the Windows `SetThreadDescription` call never
+  compiled, and `-fstack-clash-protection` broke clang
+  MinGW.
+
+Notes for whoever runs it:
+
+- Start one persistent `wineserver -p` with its output detached (the
+  script does).  Otherwise the wineserver that the first `wine` of a
+  step spawns inherits that step's stdout, and a pipe (`| tee`) never
+  sees EOF: the step hangs after the program has exited.
+- Wine resolves `zlib1.dll` to its own builtin, not to MSYS2's copy.
+- Use one `WINEPREFIX` per host: the wineserver socket is per host,
+  the prefix on a shared home is not.
