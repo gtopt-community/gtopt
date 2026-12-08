@@ -12,6 +12,7 @@
  */
 
 #include <array>
+#include <cstddef>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -110,6 +111,22 @@ TEST_CASE("platform::dynlib_open loads the C runtime")  // NOLINT
   REQUIRE(h != nullptr);
   CHECK(platform::dynlib_symbol(h, sym) != nullptr);
   CHECK(platform::dynlib_symbol(h, "gtopt_no_such_symbol_xyz") == nullptr);
+
+  SUBCASE("dynlib_function returns a typed, callable pointer")
+  {
+#if GTOPT_PLATFORM_POSIX
+    using getpid_fn = pid_t (*)();
+    auto* fn = platform::dynlib_function<getpid_fn>(h, sym);
+    REQUIRE(fn != nullptr);
+    CHECK(fn() == ::getpid());
+#else
+    using malloc_fn = void* (*)(std::size_t);
+    CHECK(platform::dynlib_function<malloc_fn>(h, sym) != nullptr);
+#endif
+    using none_fn = void (*)();
+    CHECK(platform::dynlib_function<none_fn>(h, "gtopt_no_such_symbol_xyz")
+          == nullptr);
+  }
   CHECK(platform::dynlib_close(h));
 }
 

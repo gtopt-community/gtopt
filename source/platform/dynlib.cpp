@@ -7,6 +7,7 @@
  */
 
 #include <filesystem>
+#include <format>
 #include <string>
 
 #include <gtopt/platform/dynlib.hpp>
@@ -70,18 +71,22 @@ namespace
     return {};
   }
   LPSTR buffer = nullptr;
-  const DWORD len = ::FormatMessageA(
-      FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM
-          | FORMAT_MESSAGE_IGNORE_INSERTS,
-      nullptr,
-      code,
-      0,
-      reinterpret_cast<LPSTR>(&buffer),  // NOLINT
-      0,
-      nullptr);
+  // FORMAT_MESSAGE_ALLOCATE_BUFFER passes an LPSTR* through the LPSTR
+  // parameter (Win32 API contract): the cast must stay.
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  auto* buffer_arg = reinterpret_cast<LPSTR>(&buffer);
+  const DWORD len = ::FormatMessageA(FORMAT_MESSAGE_ALLOCATE_BUFFER
+                                         | FORMAT_MESSAGE_FROM_SYSTEM
+                                         | FORMAT_MESSAGE_IGNORE_INSERTS,
+                                     nullptr,
+                                     code,
+                                     0,
+                                     buffer_arg,
+                                     0,
+                                     nullptr);
   std::string text = len > 0 && buffer != nullptr
       ? std::string {buffer, len}
-      : std::string {"Win32 error "} + std::to_string(code);
+      : std::format("Win32 error {}", code);
   if (buffer != nullptr) {
     ::LocalFree(buffer);
   }
@@ -103,7 +108,7 @@ DynLibHandle dynlib_open(const std::filesystem::path& path,
       : LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
   HMODULE h = ::LoadLibraryExW(path.c_str(), nullptr, search);
   t_last_error = h == nullptr ? ::GetLastError() : 0;
-  return reinterpret_cast<DynLibHandle>(h);  // NOLINT
+  return h;  // HMODULE is an object pointer: converts to void* implicitly
 }
 
 DynLibHandle dynlib_open(const char* name, int flags) noexcept
@@ -117,13 +122,18 @@ DynLibHandle dynlib_open(const char* name, int flags) noexcept
 
 void* dynlib_symbol(DynLibHandle handle, const char* symbol) noexcept
 {
+  // void* -> HMODULE: the opaque handle type is void* (Win32 API).
   auto* proc = ::GetProcAddress(static_cast<HMODULE>(handle), symbol);
   t_last_error = proc == nullptr ? ::GetLastError() : 0;
-  return reinterpret_cast<void*>(proc);  // NOLINT
+  // FARPROC (a function pointer) -> void*: conditionally supported, and
+  // always valid on Windows; dynlib_function<Fn> converts it back.
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  return reinterpret_cast<void*>(proc);
 }
 
 bool dynlib_close(DynLibHandle handle) noexcept
 {
+  // void* -> HMODULE: the opaque handle type is void* (Win32 API).
   return handle == nullptr || ::FreeLibrary(static_cast<HMODULE>(handle)) != 0;
 }
 

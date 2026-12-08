@@ -100,23 +100,19 @@ std::shared_ptr<GpuMonitor::Nvml> GpuMonitor::open_nvml(int& out_count)
     return nullptr;  // no driver / GPU-less host — behave as before
   }
 
-  const auto sym = [handle](const char* name)
-  { return platform::dynlib_symbol(handle, name); };
-
-  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* init = reinterpret_cast<nvmlInit_fn>(sym("nvmlInit_v2"));
+  using platform::dynlib_function;
+  auto* init = dynlib_function<nvmlInit_fn>(handle, "nvmlInit_v2");
   auto* get_count =
-      reinterpret_cast<nvmlDeviceGetCount_fn>(sym("nvmlDeviceGetCount_v2"));
-  auto* get_handle = reinterpret_cast<nvmlDeviceGetHandleByIndex_fn>(
-      sym("nvmlDeviceGetHandleByIndex_v2"));
+      dynlib_function<nvmlDeviceGetCount_fn>(handle, "nvmlDeviceGetCount_v2");
+  auto* get_handle = dynlib_function<nvmlDeviceGetHandleByIndex_fn>(
+      handle, "nvmlDeviceGetHandleByIndex_v2");
   auto tbl = std::make_shared<GpuMonitor::Nvml>();
   tbl->handle = handle;
-  tbl->shutdown = reinterpret_cast<nvmlShutdown_fn>(sym("nvmlShutdown"));
-  tbl->mem_info = reinterpret_cast<nvmlDeviceGetMemoryInfo_fn>(
-      sym("nvmlDeviceGetMemoryInfo"));
-  tbl->util_rates = reinterpret_cast<nvmlDeviceGetUtilizationRates_fn>(
-      sym("nvmlDeviceGetUtilizationRates"));
-  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+  tbl->shutdown = dynlib_function<nvmlShutdown_fn>(handle, "nvmlShutdown");
+  tbl->mem_info = dynlib_function<nvmlDeviceGetMemoryInfo_fn>(
+      handle, "nvmlDeviceGetMemoryInfo");
+  tbl->util_rates = dynlib_function<nvmlDeviceGetUtilizationRates_fn>(
+      handle, "nvmlDeviceGetUtilizationRates");
 
   if (init == nullptr || get_count == nullptr || get_handle == nullptr
       || tbl->mem_info == nullptr)

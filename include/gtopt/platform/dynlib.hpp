@@ -22,6 +22,7 @@
 
 #include <filesystem>
 #include <string>
+#include <type_traits>
 
 #include <gtopt/platform/platform.hpp>
 
@@ -55,6 +56,20 @@ inline constexpr int dynlib_now_local = 0;
 /// Address of @p symbol in @p handle, nullptr when absent.
 [[nodiscard]] void* dynlib_symbol(DynLibHandle handle,
                                   const char* symbol) noexcept;
+
+/// Address of the function @p symbol in @p handle as the function
+/// pointer type @p Fn, nullptr when absent.  The one object-to-function
+/// pointer conversion of the platform layer lives here: dlsym /
+/// GetProcAddress hand back an untyped address, POSIX guarantees the
+/// conversion, and C++ only spells it as reinterpret_cast.
+template<typename Fn>
+  requires std::is_function_v<std::remove_pointer_t<Fn>>
+[[nodiscard]] Fn dynlib_function(DynLibHandle handle,
+                                 const char* symbol) noexcept
+{
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  return reinterpret_cast<Fn>(dynlib_symbol(handle, symbol));
+}
 
 /// Unload @p handle (no-op on nullptr).  Returns true on success.
 bool dynlib_close(DynLibHandle handle) noexcept;

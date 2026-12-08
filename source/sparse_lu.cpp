@@ -750,10 +750,7 @@ namespace
     void* h, const std::filesystem::path& path, Backend b)
 {
   using tag_fn = const char* (*)();
-  // dlsym returns void*; POSIX guarantees the conversion.
-  void* tag_sym = platform::dynlib_symbol(h, "gtopt_plugin_build_tag");
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* tag = reinterpret_cast<tag_fn>(tag_sym);
+  auto* tag = platform::dynlib_function<tag_fn>(h, "gtopt_plugin_build_tag");
   const char* t = tag != nullptr ? tag() : nullptr;
   const auto d = check_plugin_build_tag(
       path.string(),
@@ -766,15 +763,12 @@ namespace
   if (d.verdict == IntegrityVerdict::warn) {
     spdlog::warn("{}", d.message);
   }
-  auto* sym = platform::dynlib_symbol(h, k_plugin_entry);
-  if (sym == nullptr) {
+  const auto entry_point =
+      platform::dynlib_function<PluginEntry>(h, k_plugin_entry);
+  if (entry_point == nullptr) {
     return std::unexpected(
         std::format("{}: no {}", path.string(), k_plugin_entry));
   }
-  // dlsym returns void*; POSIX guarantees the object-to-function
-  // pointer conversion, which C++ only spells as reinterpret_cast.
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  const auto entry_point = reinterpret_cast<PluginEntry>(sym);
   const auto* ops = entry_point();
   if (ops == nullptr || ops->abi != k_backend_abi || ops->backend != b) {
     return std::unexpected(std::format("{}: ABI mismatch", path.string()));
