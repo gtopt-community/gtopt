@@ -52,16 +52,28 @@ What gtopt's C++26 code needs from the standard library (counted in
   libc++'s ranges coverage (`views::enumerate`, `cartesian_product`)
   must be checked against the libc++ release first.
 
-**ABI note.**  The commercial solvers ship MSVC-built DLLs for Windows
-(CPLEX `cplex2210.dll`, Gurobi `gurobi120.dll`, MindOpt `mindopt.dll`;
-cuOpt is Linux only).  gtopt calls their **C APIs** only, and the C ABI
-of MinGW-w64 and MSVC is the same on x64 (Microsoft x64 calling
-convention), so a MinGW-built plugin can link the vendor DLL (through
-its `.lib` import library, which MinGW ld reads, or a `.def` made with
-`gendef` + `dlltool`).  What must not cross the boundary: C++ objects,
-`FILE*` and CRT heap ownership (UCRT on both sides keeps the CRT
-compatible; never the old `msvcrt.dll` runtime).  HiGHS and COIN-OR are
-built with the same toolchain as gtopt.
+**ABI note and CPLEX.**  The commercial solvers ship MSVC-built DLLs
+for Windows (cuOpt is Linux only).  CPLEX for Windows ships an
+MSVC-built `cplex2211.dll` plus its import library `cplex2211.lib`,
+with the same `ilcplex/cplex.h` as the Linux 22.1.1 install used today.
+**The CPLEX plugin (`libgtopt_solver_cplex.dll`) is built with MSVC or
+clang-cl, not MinGW** (owner decision 2026-12-04): it links the vendor
+import library directly and shares the vendor's CRT/ABI assumptions.
+So the Windows build has two toolchains:
+
+- MinGW-w64 GCC 15: the library, `gtopt.exe`, the HiGHS / COIN-OR
+  plugins and the tests;
+- MSVC or clang-cl: the CPLEX plugin (and later Gurobi / MindOpt),
+  which only needs the plugin ABI of gtopt (a C entry point and plain
+  data across the DLL boundary, no C++ objects, no `FILE*`, no CRT heap
+  ownership crossing it; UCRT on both sides).  This keeps the plugin
+  boundary C-only, which the MSVC/MinGW mix requires anyway, and means
+  the plugin TU must compile with the MSVC STL (no `<flat_map>` in the
+  plugin and the headers it includes).
+
+The CPLEX Windows installer is a separate IBM download that the owner
+installs; agents never install it.  HiGHS and COIN-OR are built with
+the same toolchain as gtopt.
 
 ## 2. Dependency sources
 
@@ -280,15 +292,21 @@ test suite, and CMake itself (blocked by Smart App Control on the host).
 |-|------|----------|----------------|
 | **M1** | library compiles | platform layer (dynlib, process, file_ops **done**; system_info, spawn, secure_open), `#if` guards for ELF/`/proc`/`fork` code, Arrow 26 via vcpkg, presets (**done**), `GTOPT_PLUGIN_EXPORT` | `libgtopt.a` builds with `-Werror` under `windows-mingw-vcpkg` |
 | **M2** | standalone + HiGHS plugin run `ieee_4b_ori` | plugin discovery (`.dll`, `;` lists, `AddDllDirectory`), in-process solver probe, `GetModuleFileNameW`, PE identity (SHA-256), spdlog DLL layout, console colours | `gtopt.exe --solver highs cases/ieee_4b_ori/ieee_4b_ori.json` matches the Linux objective and output files |
+| **M2b** | CPLEX plugin | MSVC/clang-cl build of `libgtopt_solver_cplex.dll` against `cplex2211.lib` (22.1.1), C-only plugin boundary, `AddDllDirectory(CPLEX bin)`; IBM Windows installer by the owner | `ieee_4b_ori` with `--solver cplex` matches Linux |
 | **M3** | unit tests green | doctest suite under ctest; Linux-only tests (ELF, `/proc`, fork, `O_TMPFILE`, sealed) tagged and skipped on Windows with a reason; path tests with `\` and drive letters | `ctest -LE "slow\|diag\|heavy\|perf\|solver_matrix"` green on `windows-2025` (manual workflow) |
 | **M4** | Python tools | process groups / Job objects in `run_gtopt` and `guiservice`, signal mapping, `resource` guard, Windows CI leg for pytest (`scripts.yml` matrix) | `plp2gtopt` + `run_gtopt` end to end on Windows; pytest green |
 | **M5** | installer + signing | zip (portable) and MSI (WiX) with `bin/gtopt.exe`, DLLs, `lib/gtopt/plugins/`, `share/gtopt`; Authenticode signing (`signtool`, timestamped) of every PE; minisign signature + SHA-256 of the archive as on Linux; `install.ps1` for Python tools | signed release asset; installs on a clean Windows 11 with Smart App Control on |
 | **M6** | sealed mode on Windows | verified DLL load (share-read handle + hash), PE identity in the install manifest, `WinVerifyTrust` of the loaded modules, ACL-based ownership checks, confidential-mode WER exclusion | sealed tests (`test_sealed_*`) pass on Windows |
 
-The commercial plugins (CPLEX, Gurobi, MindOpt) come after M3: their
-Windows DLLs are found through the vendor's install directory
-(`CPLEX_STUDIO_DIR2210`, `GUROBI_HOME`, `MINDOPT_HOME`) added with
-`AddDllDirectory`, never through `PATH`.
+The commercial plugins come after the HiGHS path works (M2-M3).
+**M2b: CPLEX plugin on Windows**: built with MSVC or clang-cl against
+`cplex2211.lib` / `ilcplex/cplex.h` (22.1.1), loaded by the MinGW
+`gtopt.exe` through the C plugin entry point; the plugin header set
+must compile with the MSVC STL.  The DLL directory comes from the
+CPLEX install (`CPLEX_STUDIO_DIR2211`) through `AddDllDirectory`,
+never `PATH`.  Exit: `ieee_4b_ori` and the CPLEX solver-matrix tests
+give the Linux results.  Needs the IBM Windows installer (owner
+download).  Gurobi / MindOpt follow the same pattern later.
 
 ## 7. CI
 
@@ -315,7 +333,7 @@ git clone https://github.com/microsoft/vcpkg $env:USERPROFILE\vcpkg
 setx VCPKG_ROOT "$env:USERPROFILE\vcpkg"
 # Kitware CMake (signed; works under Smart App Control), user scope
 winget install --id Kitware.CMake -e --scope user
-# Optional, MSVC-ABI work (admin): VS 2022 Build Tools + clang-cl
+# MSVC-ABI work (CPLEX plugin, M2b; admin): VS 2022 Build Tools + clang-cl
 winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.Llvm.Clang --add Microsoft.VisualStudio.Component.Windows11SDK.26100 --includeRecommended"
 ```
 
