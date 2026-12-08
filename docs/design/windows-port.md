@@ -230,7 +230,7 @@ Coordination with in-flight branches (not edited here):
 
 ## 5. First native compile (M1 probe, 2026-12-04)
 
-Host: alienware, Windows 11 (10.0.26200), MSYS2 already installed with
+Host: the Windows dev box, Windows 11 (10.0.26200), MSYS2 already installed with
 UCRT64 GCC 15.2.0, Ninja 1.13.2, Arrow 23.0.1, Boost 1.90, COIN-OR,
 HiGHS 1.14, OpenBLAS, zstd/lz4/snappy/zlib, xxHash, doctest.  Not
 installed: Visual Studio / Build Tools, clang-cl, vcpkg, Kitware CMake,
@@ -324,7 +324,7 @@ What a host needs, none of it installed by agents without approval
 (some steps need administrator rights):
 
 ```powershell
-# MSYS2 (already on alienware) + the UCRT64 toolchain and deps, user level
+# MSYS2 (already on the Windows dev box) + the UCRT64 toolchain and deps, user level
 winget install --id MSYS2.MSYS2 -e
 C:\msys64\usr\bin\bash.exe -lc "pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,ccache,pkgconf,arrow,boost,highs,coin-or-cbc,openblas,zstd,lz4,snappy,zlib,libsodium,xxhash,doctest}"
 # vcpkg (pinned builds), user level
