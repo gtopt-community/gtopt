@@ -18,11 +18,17 @@ static libraries (including system-installed ones like libspdlog.a) to be
 compiled with ``-fPIC``, which is not guaranteed.  lld is more lenient
 and works with non-PIC static libraries.
 
+macOS: never.  ``ld.lld`` found there (Homebrew LLVM) is the ELF flavour,
+``-fuse-ld=lld`` would ask for ``ld64.lld``, and the system linker
+(ld-prime, Xcode 15+) is already fast.
+
 #]=======================================================================]
 
 option(GTOPT_FAST_LINKER "Use lld linker when available" ON)
 
-if(GTOPT_FAST_LINKER AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+if(GTOPT_FAST_LINKER AND APPLE)
+  message(STATUS "Fast linker: macOS keeps the system linker")
+elseif(GTOPT_FAST_LINKER AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   find_program(LLD_LINKER ld.lld)
 
   if(LLD_LINKER)

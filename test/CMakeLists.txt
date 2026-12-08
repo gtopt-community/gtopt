@@ -366,6 +366,15 @@ add_test(
 )
 set_tests_properties(cmake.arrow_pin PROPERTIES TIMEOUT 300)
 
+# ELF / Mach-O link spellings (cmake_local/LinkerPlatform.cmake): both
+# branches checked on any host, Linux values unchanged.  No build needed.
+add_test(
+  NAME cmake.linker_platform
+  COMMAND ${CMAKE_COMMAND} "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/.."
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/check_linker_platform.cmake"
+)
+set_tests_properties(cmake.linker_platform PROPERTIES TIMEOUT 60)
+
 # Build revision (cmake_local/GitRevision.cmake): only v* release tags name
 # it, never a newer backup/* tag.  Scratch git repo, no build needed.
 add_test(

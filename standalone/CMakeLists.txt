@@ -75,7 +75,17 @@ endif()
 # runs.  Narenas/percpu/decay tuning added
 # nothing.  Override at runtime with the MALLOC_CONF env var.
 # Opt-in via -DGTOPT_USE_JEMALLOC=ON (default ON when jemalloc is found).
-option(GTOPT_USE_JEMALLOC "Link jemalloc as the malloc replacement" ON)
+# macOS: OFF by default.  jemalloc's Mach-O build keeps the je_ prefix
+# (so main.cpp's malloc_conf is never read) and takes over malloc as the
+# default malloc zone, a setup gtopt has not been measured with; the
+# system allocator (libmalloc) is used.  -DGTOPT_USE_JEMALLOC=ON links it.
+if(APPLE)
+  set(_gtopt_jemalloc_default OFF)
+else()
+  set(_gtopt_jemalloc_default ON)
+endif()
+option(GTOPT_USE_JEMALLOC "Link jemalloc as the malloc replacement"
+       ${_gtopt_jemalloc_default})
 if(GTOPT_USE_JEMALLOC)
   # Prefer the `-dev` package (libjemalloc.so symlink).  Fall back to the
   # runtime SONAME `libjemalloc.so.2` so that systems which only ship the
