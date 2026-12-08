@@ -3,7 +3,7 @@ name: macOS
 # Manual macOS build + C++ test run (workflow_dispatch only, never on
 # push / PR / schedule, to keep the public CI light).
 #
-# Runner: macos-14 (Apple silicon).  Compiler: Homebrew LLVM clang with
+# Runner: macos-latest (Apple silicon).  Compiler: Homebrew LLVM clang with
 # its libc++ (Apple clang lags the C++26 library features gtopt uses).
 # Dependencies come from Homebrew; Arrow is whatever Homebrew ships, so
 # the configure-time Arrow pin is relaxed with
@@ -30,7 +30,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
