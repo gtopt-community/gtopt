@@ -271,7 +271,13 @@ TEST_CASE("output cert: hostile output directory content")  // NOLINT
   // A symlink to a file outside the output directory is not run output.
   const auto outside = test::unique_test_dir("oc_hostile_outside");
   std::ofstream(outside / "secret.txt") << "s";
-  fs::create_symlink(outside / "secret.txt", out / "link.txt");
+  // (Windows without the symlink privilege, and Wine, cannot create one:
+  // the rest of the case still runs.)
+  std::error_code sec;
+  fs::create_symlink(outside / "secret.txt", out / "link.txt", sec);
+  if (sec) {
+    MESSAGE("symlink not available here: " << sec.message());
+  }
   // An unreadable sub-directory: the walk skips it instead of throwing.
   fs::create_directories(out / "locked" / "inner");
   std::ofstream(out / "locked" / "inner" / "f.csv") << "a\n";
