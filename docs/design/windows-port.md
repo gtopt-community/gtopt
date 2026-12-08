@@ -463,11 +463,12 @@ sources also build for Linux (g++-15) unchanged.
 | `ieee_4b_ori`, `--solver highs` | objective 5000 = Linux; all 9 output CSVs byte-identical |
 | `ieee_9b_ori`, `--solver highs` | objective 7000 = Linux; all 9 output CSVs byte-identical |
 | `c0` (multi-stage expansion) | objective 23163.424133184086 = Linux; all outputs identical |
-| `gtoptTests.exe -tc='*json*,*output*,*atomic*'` | 613/615 test cases; 27400/27401 assertions |
+| `gtoptTests.exe -tc='*json*,*output*,*atomic*'` | 614/615 test cases |
+| `tools/windows_wine_check.sh` end to end | every step passes except that one subset case |
 
-Both remaining failures are known: the cascade level directory named
-`L0_2node "q"` is invalid on Windows, and Wine cannot
-create symlinks (the output-certificate case now skips that part).
+The remaining failure is known: the cascade level directory named
+`L0_2node "q"` is invalid on Windows.  Wine cannot
+create symlinks, so the output-certificate case skips that part.
 `Storage auto-scale - written outputs are identical` failed in one
 run and passed in the next: it depends on a degenerate optimum.
 

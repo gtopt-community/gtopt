@@ -88,6 +88,8 @@ fi
 if [[ -z "$linux_gtopt" && -x "$repo/build/standalone/gtopt" ]]; then
   linux_gtopt="$repo/build/standalone/gtopt"
 fi
+# Absolute: the Linux solve runs from the work dir.
+[[ -n "$linux_gtopt" ]] && linux_gtopt=$(realpath -m "$linux_gtopt")
 
 command -v wine >/dev/null || die "wine not found (apt install wine wine64)"
 command -v winepath >/dev/null || die "winepath not found"
@@ -108,8 +110,18 @@ fi
 # detached.  Otherwise the wineserver / services that the first `wine`
 # of a step spawns inherit that step's stdout; a pipe there (`| tee`)
 # then never sees EOF and the step hangs after the program has exited.
-wineserver -p >/dev/null 2>&1 </dev/null
-trap 'wineserver -k >/dev/null 2>&1' EXIT
+# Debian/Ubuntu keep wineserver out of PATH (/usr/lib/<triplet>/wine/).
+wineserver_bin="${WINESERVER:-$(command -v wineserver || true)}"
+if [[ -z "$wineserver_bin" ]]; then
+  for c in /usr/lib/*/wine/wineserver /usr/lib/wine/wineserver \
+           /usr/lib/wine/wineserver64 /opt/wine*/bin/wineserver; do
+    [[ -x "$c" ]] && { wineserver_bin=$c; break; }
+  done
+fi
+[[ -n "$wineserver_bin" ]] || die "wineserver not found (set WINESERVER)"
+export WINESERVER="$wineserver_bin"
+"$wineserver_bin" -p >/dev/null 2>&1 </dev/null
+trap '"$wineserver_bin" -k >/dev/null 2>&1' EXIT
 
 # PATH for the executables' own imports, as a fallback to the staged
 # copies.  The solver plugins are NOT put on the path: gtopt finds them
