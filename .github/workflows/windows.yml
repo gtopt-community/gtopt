@@ -1,0 +1,110 @@
+name: Windows (manual)
+
+# Native Windows build of gtopt: MinGW-w64 GCC 15 (MSYS2 UCRT64) with the
+# HiGHS plugin only.  Builds the library, the standalone binary and the
+# unit tests, then runs the fast C++ tier.  docs/design/windows-port.md
+# has the plan, the toolchain decision and the milestones; this workflow
+# prepares M1-M3 and is expected to fail until they land.
+#
+# Trigger: manual only (workflow_dispatch).  Never on push / PR /
+# schedule: Windows runners are slow and the port is in progress.
+#
+# Dependencies come from MSYS2 pacman (UCRT64).  MSYS2 is a rolling
+# repository, so the Arrow pin is relaxed here
+# (GTOPT_ALLOW_UNPINNED_ARROW=ON); the pinned build is the
+# `windows-mingw-vcpkg` preset (vcpkg.json overrides) once the vcpkg
+# baseline is committed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ctest_regex:
+        description: 'Optional ctest -R regex (empty = fast C++ tier)'
+        type: string
+        default: ''
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  mingw-ucrt64:
+    runs-on: windows-2025
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: msys2 {0}
+    env:
+      GTOPT_SOLVER: highs
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+
+      # msys2/setup-msys2 v2.34.0, pinned by commit like every action.
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-ccache
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-arrow
+            mingw-w64-ucrt-x86_64-boost
+            mingw-w64-ucrt-x86_64-highs
+            mingw-w64-ucrt-x86_64-openblas
+            mingw-w64-ucrt-x86_64-zstd
+            mingw-w64-ucrt-x86_64-lz4
+            mingw-w64-ucrt-x86_64-snappy
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-libsodium
+            mingw-w64-ucrt-x86_64-doctest
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .ccache
+          key: windows-ccache-${{ github.sha }}
+          restore-keys: windows-ccache-
+
+      - name: Configure (preset windows-msys2)
+        run: |
+          cmake -S all --preset windows-msys2 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            2>&1 | tee configure.log
+
+      - name: Build library, standalone, unit tests
+        run: cmake --build --preset windows-msys2 -- -k 0
+
+      - name: Smoke (ieee_4b_ori, HiGHS)
+        run: |
+          build-windows-msys2/standalone/gtopt.exe --solver highs \
+            cases/ieee_4b_ori/ieee_4b_ori.json -d "$RUNNER_TEMP/ieee_4b"
+
+      - name: Unit tests (fast tier)
+        run: |
+          cd build-windows-msys2
+          if [ -n "${{ inputs.ctest_regex }}" ]; then
+            ctest -R "${{ inputs.ctest_regex }}" -j4 --output-on-failure
+          else
+            ctest -LE "slow|diag|heavy|perf|solver_matrix" -j4 \
+              --output-on-failure
+          fi
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-logs
+          path: |
+            configure.log
+            build-windows-msys2/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore

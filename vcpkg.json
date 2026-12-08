@@ -1,0 +1,39 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "gtopt",
+  "version-string": "0.0.0-windows-port",
+  "description": "Windows dependencies of gtopt (docs/design/windows-port.md). Versions follow tools/dep_audit.lock; the Arrow/Parquet major is enforced again at configure by cmake_local/ArrowPin.cmake. Set the baseline once with `vcpkg x-update-baseline --add-initial-baseline` and commit it.",
+  "dependencies": [
+    {
+      "name": "arrow",
+      "default-features": false,
+      "features": ["parquet", "filesystem", "csv", "json"]
+    },
+    {"name": "boost-container"},
+    {"name": "zlib"},
+    {"name": "zstd"},
+    {"name": "lz4"},
+    {"name": "snappy"},
+    {"name": "libsodium"},
+    {"name": "openblas"},
+    {"name": "lapack"},
+    {"name": "doctest"}
+  ],
+  "features": {
+    "highs": {
+      "description": "HiGHS LP/MIP solver plugin (libgtopt_solver_highs.dll)",
+      "dependencies": ["highs"]
+    },
+    "coin": {
+      "description": "COIN-OR CLP/CBC solver plugin (libgtopt_solver_osi.dll)",
+      "dependencies": ["coin-or-cbc", "coin-or-clp"]
+    }
+  },
+  "overrides": [
+    {"name": "arrow", "version": "26.0.1"},
+    {"name": "zstd", "version": "1.5.7"},
+    {"name": "lz4", "version": "1.10.0"},
+    {"name": "snappy", "version": "1.2.2"},
+    {"name": "highs", "version": "1.16.1"}
+  ]
+}

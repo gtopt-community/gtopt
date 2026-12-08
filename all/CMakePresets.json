@@ -1,0 +1,77 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {"major": 3, "minor": 25, "patch": 0},
+  "configurePresets": [
+    {
+      "name": "windows-base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceParentDir}/build-${presetName}",
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows"},
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "CIFast",
+        "GTOPT_BUILD_WEBSERVICE": "OFF",
+        "GTOPT_BUILD_GUISERVICE": "OFF",
+        "GTOPT_BUILD_SCRIPTS": "OFF",
+        "GTOPT_USE_JEMALLOC": "OFF",
+        "GTOPT_FAST_LINKER": "OFF",
+        "GTOPT_DISABLE_CUOPT": "ON",
+        "GTOPT_DISABLE_SCIP": "ON",
+        "GTOPT_DISABLE_IPOPT": "ON"
+      }
+    },
+    {
+      "name": "windows-mingw-vcpkg",
+      "displayName": "Windows, MinGW-w64 GCC 15 (UCRT), vcpkg x64-mingw-dynamic (pinned deps)",
+      "description": "The recommended Windows build (docs/design/windows-port.md). Needs VCPKG_ROOT and the MSYS2 UCRT64 gcc/g++ 15 on PATH.",
+      "inherits": "windows-base",
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++",
+        "VCPKG_TARGET_TRIPLET": "x64-mingw-dynamic",
+        "VCPKG_HOST_TRIPLET": "x64-mingw-dynamic",
+        "VCPKG_MANIFEST_DIR": "${sourceParentDir}",
+        "VCPKG_MANIFEST_FEATURES": "highs"
+      }
+    },
+    {
+      "name": "windows-msys2",
+      "displayName": "Windows, MSYS2 UCRT64 packages (developer convenience, unpinned Arrow)",
+      "description": "pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,arrow,boost,spdlog,coin-or-cbc,highs,openblas,zstd,lz4,snappy,zlib,libsodium,xxhash,doctest}. MSYS2 is a rolling repo: Arrow is whatever pacman ships, so the pin check is relaxed.",
+      "inherits": "windows-base",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++",
+        "GTOPT_ALLOW_UNPINNED_ARROW": "ON"
+      }
+    },
+    {
+      "name": "windows-clang-cl-vcpkg",
+      "displayName": "Windows, clang-cl + MSVC STL, vcpkg x64-windows (NOT YET: MSVC STL has no <flat_map>)",
+      "description": "Kept for M5+: the MSVC-ABI build the commercial solver DLLs (CPLEX, Gurobi, MindOpt) are native to. Blocked until the MSVC STL ships <flat_map> (P0429) -- see docs/design/windows-port.md.",
+      "inherits": "windows-base",
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang-cl",
+        "CMAKE_CXX_COMPILER": "clang-cl",
+        "VCPKG_TARGET_TRIPLET": "x64-windows",
+        "VCPKG_MANIFEST_DIR": "${sourceParentDir}",
+        "VCPKG_MANIFEST_FEATURES": "highs"
+      }
+    }
+  ],
+  "buildPresets": [
+    {"name": "windows-mingw-vcpkg", "configurePreset": "windows-mingw-vcpkg", "jobs": 6},
+    {"name": "windows-msys2", "configurePreset": "windows-msys2", "jobs": 6}
+  ],
+  "testPresets": [
+    {
+      "name": "windows-mingw-vcpkg",
+      "configurePreset": "windows-mingw-vcpkg",
+      "output": {"outputOnFailure": true},
+      "filter": {"exclude": {"label": "slow|diag|heavy|perf|solver_matrix"}},
+      "environment": {"GTOPT_SOLVER": "highs"}
+    }
+  ]
+}
