@@ -26,13 +26,21 @@
 
 #include <dlfcn.h>
 #include <doctest/doctest.h>
-#include <elf.h>
-#include <gnu/libc-version.h>
 #include <gtopt/build_info.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/solver_registry.hpp>
-#include <link.h>
 #include <unistd.h>
+
+// The ELF reader tests need an ELF host (glibc); macOS has neither
+// header and read_elf_identity() reports "not available" there.
+#if __has_include(<elf.h>) && __has_include(<gnu/libc-version.h>)
+#  include <elf.h>
+#  include <gnu/libc-version.h>
+#  include <link.h>
+#  define PI_ELF_HOST 1
+#else
+#  define PI_ELF_HOST 0
+#endif
 
 #include "config_test_helpers.hpp"
 #include "log_capture.hpp"
@@ -58,6 +66,7 @@ void pi_write_file(const std::filesystem::path& p, std::string_view text)
   out << text;
 }
 
+#if PI_ELF_HOST
 /// `readelf -n <file>` build-id, or "" when readelf is unavailable.
 std::string pi_readelf_build_id(const std::filesystem::path& file)
 {
@@ -92,8 +101,11 @@ int pi_anchor_function()
   return 42;
 }
 
+#endif  // PI_ELF_HOST
+
 }  // namespace
 
+#if PI_ELF_HOST
 TEST_CASE("read_elf_identity - test executable build-id")  // NOLINT
 {
   const std::filesystem::path self = "/proc/self/exe";
@@ -142,6 +154,31 @@ TEST_CASE("find_loaded_object - shared library and null")  // NOLINT
   REQUIRE(on_disk.has_value());
   CHECK(on_disk.value_or(ElfIdentity {}).build_id == obj.build_id);
   CHECK(on_disk.value_or(ElfIdentity {}).soname.starts_with("libc.so"));
+}
+
+TEST_CASE("find_loaded_object_dladdr agrees with the ELF form")  // NOLINT
+{
+  // The dladdr form is what macOS uses (no ELF there): path and main
+  // program flag must match dl_iterate_phdr's; it has no build-id.
+  CHECK_FALSE(find_loaded_object_dladdr(nullptr).has_value());
+  for (const auto* addr :
+       {
+           // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+           reinterpret_cast<const void*>(&pi_anchor_function),
+           // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+           reinterpret_cast<const void*>(&::gnu_get_libc_version),
+       })
+  {
+    const auto elf = find_loaded_object(addr);
+    const auto dl = find_loaded_object_dladdr(addr);
+    REQUIRE(elf.has_value());
+    REQUIRE(dl.has_value());
+    const auto e = elf.value_or(LoadedObject {});
+    const auto d = dl.value_or(LoadedObject {});
+    CHECK(d.path == e.path);
+    CHECK(d.is_main_program == e.is_main_program);
+    CHECK(d.build_id.empty());
+  }
 }
 
 TEST_CASE("read_elf_identity - errors")  // NOLINT
@@ -276,6 +313,7 @@ TEST_CASE("read_elf_identity - wrapping string table offset")  // NOLINT
   CHECK(ok.value_or(ElfIdentity {}).soname == "libevil.so");
   std::filesystem::remove_all(dir);
 }
+#endif  // PI_ELF_HOST
 
 TEST_CASE("parse_build_id_manifest")  // NOLINT
 {

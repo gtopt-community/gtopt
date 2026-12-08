@@ -46,7 +46,9 @@ struct ElfIdentity
 };
 
 /// Read build-id, soname and runpath from the ELF file @p path without
-/// loading it.  Returns an error string for unreadable / non-ELF64-LE files.
+/// loading it.  Returns an error string for unreadable / non-ELF64-LE files,
+/// and always on hosts without <elf.h> (macOS: plugins are Mach-O, their
+/// identity is not checked there).
 [[nodiscard]] std::expected<ElfIdentity, std::string> read_elf_identity(
     const std::filesystem::path& path);
 
@@ -59,8 +61,16 @@ struct LoadedObject
 };
 
 /// Find the loaded object (executable or shared library) whose PT_LOAD
-/// segments contain @p address.  `std::nullopt` if none does.
+/// segments contain @p address.  `std::nullopt` if none does.  Hosts
+/// without ELF (macOS) answer through `find_loaded_object_dladdr`.
 [[nodiscard]] std::optional<LoadedObject> find_loaded_object(
+    const void* address);
+
+/// `dladdr` form of `find_loaded_object`: the object's canonical path and
+/// whether it is the main program, never a build-id.  What macOS uses;
+/// built on every host with <dlfcn.h> so Linux tests it against the ELF
+/// form.
+[[nodiscard]] std::optional<LoadedObject> find_loaded_object_dladdr(
     const void* address);
 
 /// First 12 hex digits of a build-id (for compact listings).

@@ -33,8 +33,6 @@
 #include <spdlog/spdlog.h>
 
 #if GTOPT_PLATFORM_POSIX
-#  include <elf.h>
-#  include <link.h>
 #  include <sys/stat.h>
 #else
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -46,13 +44,31 @@
 #  include <windows.h>
 #endif
 
+// ELF hosts (Linux): the file reader and the in-memory PT_NOTE scan.
+// Mach-O (macOS) has neither header: read_elf_identity() reports that it
+// is not available and find_loaded_object() uses dladdr (no build-id).
+#if __has_include(<elf.h>) && __has_include(<link.h>)
+#  include <elf.h>
+#  include <link.h>
+#  define GTOPT_PLUGIN_INTEGRITY_ELF 1
+#else
+#  define GTOPT_PLUGIN_INTEGRITY_ELF 0
+#endif
+#if __has_include(<dlfcn.h>)
+#  include <dlfcn.h>
+#  include <gtopt/platform/process.hpp>
+#  define GTOPT_PLUGIN_INTEGRITY_DLADDR 1
+#else
+#  define GTOPT_PLUGIN_INTEGRITY_DLADDR 0
+#endif
+
 namespace gtopt
 {
 
 namespace
 {
 
-#if GTOPT_PLATFORM_POSIX
+#if GTOPT_PLUGIN_INTEGRITY_ELF
 /// Upper bounds on what we read from a file (defensive: a corrupt header
 /// must not make us allocate gigabytes).
 constexpr std::uint64_t k_max_note_bytes = std::uint64_t {1} << 20U;
@@ -141,7 +157,7 @@ std::vector<std::string> split_path_list(std::string_view list)
   }
   return out;
 }
-#endif  // GTOPT_PLATFORM_POSIX
+#endif  // GTOPT_PLUGIN_INTEGRITY_ELF
 
 IntegrityDecision make(IntegrityVerdict v, std::string status, std::string msg)
 {
@@ -156,16 +172,10 @@ IntegrityDecision make(IntegrityVerdict v, std::string status, std::string msg)
 
 // ── ELF inspection ─────────────────────────────────────────────────────────
 
+#if GTOPT_PLUGIN_INTEGRITY_ELF
 std::expected<ElfIdentity, std::string> read_elf_identity(
     const std::filesystem::path& path)
 {
-#if GTOPT_PLATFORM_WINDOWS
-  // PE images carry no GNU build-id / soname / runpath: plugin identity
-  // on Windows is the SHA-256 of the file (docs/design/windows-port.md,
-  // section 3.4); callers treat this like a file without a build-id.
-  return std::unexpected(
-      std::format("{} is a Windows PE image (no ELF identity)", path.string()));
-#else
   if constexpr (std::endian::native != std::endian::little) {
     return std::unexpected("ELF inspection supports little-endian hosts only");
   }
@@ -315,10 +325,8 @@ std::expected<ElfIdentity, std::string> read_elf_identity(
     id.runpath_is_rpath = true;
   }
   return id;
-#endif
 }
 
-#if GTOPT_PLATFORM_POSIX
 namespace
 {
 
@@ -386,7 +394,24 @@ std::optional<LoadedObject> find_loaded_object(const void* address)
   ::dl_iterate_phdr(find_object_cb, &ctx);
   return std::move(ctx.found);
 }
-#else
+#else  // not an ELF host
+
+std::expected<ElfIdentity, std::string> read_elf_identity(
+    const std::filesystem::path& path)
+{
+#  if GTOPT_PLATFORM_WINDOWS
+  // PE images carry no GNU build-id / soname / runpath: plugin identity
+  // on Windows is the SHA-256 of the file (docs/design/windows-port.md,
+  // section 3.4); callers treat this like a file without a build-id.
+  return std::unexpected(
+      std::format("{} is a Windows PE image (no ELF identity)", path.string()));
+#  else
+  return std::unexpected(std::format(
+      "{}: ELF inspection is not available on this platform", path.string()));
+#  endif
+}
+
+#  if GTOPT_PLATFORM_WINDOWS
 std::optional<LoadedObject> find_loaded_object(const void* address)
 {
   if (address == nullptr) {
@@ -435,6 +460,40 @@ std::optional<LoadedObject> find_loaded_object(const void* address)
   const auto canon = std::filesystem::canonical(p, ec);
   obj.path = ec ? p : canon;
   return obj;  // no build-id on PE: identity by SHA-256 of obj.path
+}
+#  else
+std::optional<LoadedObject> find_loaded_object(const void* address)
+{
+#    if GTOPT_PLUGIN_INTEGRITY_DLADDR
+  return find_loaded_object_dladdr(address);
+#    else
+  (void)address;
+  return std::nullopt;
+#    endif
+}
+#  endif
+
+#endif  // GTOPT_PLUGIN_INTEGRITY_ELF
+
+#if GTOPT_PLUGIN_INTEGRITY_DLADDR
+std::optional<LoadedObject> find_loaded_object_dladdr(const void* address)
+{
+  if (address == nullptr) {
+    return std::nullopt;
+  }
+  Dl_info info {};
+  if (::dladdr(address, &info) == 0 || info.dli_fname == nullptr) {
+    return std::nullopt;
+  }
+  std::error_code ec;
+  const std::filesystem::path name {info.dli_fname};
+  auto canon = std::filesystem::canonical(name, ec);
+  const auto exe = platform::executable_path();
+  LoadedObject obj;
+  obj.path = ec ? name : canon;
+  // glibc reports the main program as argv[0]; dyld by its full path.
+  obj.is_main_program = !exe.empty() && obj.path == exe;
+  return obj;
 }
 #endif
 
