@@ -68,8 +68,16 @@ add_compile_definitions(GTOPT_HARDENING=1)
 
 # ---- Code generation ------------------------------------------------------
 set(_gtopt_hardening_flags "")
-foreach(_flag IN ITEMS -fstack-protector-strong -fstack-clash-protection
-                       -fcf-protection=full)
+set(_gtopt_codegen_flags -fstack-protector-strong -fstack-clash-protection
+                         -fcf-protection=full)
+if(WIN32)
+  # PE targets always probe the stack (__chkstk / ___chkstk_ms on every
+  # frame larger than a page), so -fstack-clash-protection does nothing
+  # there; clang in MinGW mode reports it as an unused argument, which
+  # -Werror turns into an error (check_cxx_compiler_flag only links).
+  list(REMOVE_ITEM _gtopt_codegen_flags -fstack-clash-protection)
+endif()
+foreach(_flag IN LISTS _gtopt_codegen_flags)
   string(MAKE_C_IDENTIFIER "GTOPT_HAS${_flag}" _var)
   check_cxx_compiler_flag("${_flag}" ${_var})
   if(${_var})
