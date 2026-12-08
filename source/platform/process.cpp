@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <limits>
 #include <optional>
@@ -34,12 +35,15 @@
 #else
 #  include <csignal>
 
+#  include <fcntl.h>
 #  include <sys/resource.h>
 #  include <unistd.h>
-#  ifdef __linux__
+#  if defined(__linux__) || defined(__APPLE__)
 #    include <pthread.h>
 #  endif
 #  ifdef __APPLE__
+#    include <crt_externs.h>  // _NSGetEnviron
+#    include <mach-o/dyld.h>  // _NSGetExecutablePath
 #    include <sys/syslimits.h>  // OPEN_MAX
 #  endif
 #endif
@@ -80,16 +84,6 @@ bool process_may_be_alive(std::int64_t pid) noexcept
   return ::kill(static_cast<pid_t>(pid), 0) == 0 || errno != ESRCH;
 }
 
-std::filesystem::path executable_path()
-{
-  std::error_code ec;
-  auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
-  if (ec) {
-    return {};
-  }
-  return exe;
-}
-
 bool stdout_is_terminal() noexcept
 {
   return ::isatty(STDOUT_FILENO) != 0;
@@ -125,6 +119,82 @@ void set_current_thread_name([[maybe_unused]] const char* name) noexcept
   }
   const auto buf = short_thread_name(name);
   pthread_setname_np(pthread_self(), buf.data());
+#  elif defined(__APPLE__)
+  // Darwin names only the calling thread (one argument); it keeps 64
+  // bytes, the cut keeps names equal to Linux's.
+  if (name == nullptr) {
+    return;
+  }
+  const auto buf = short_thread_name(name);
+  std::ignore = pthread_setname_np(buf.data());
+#  endif
+}
+
+std::filesystem::path executable_path()
+{
+  std::error_code ec;
+#  ifdef __APPLE__
+  std::uint32_t size = 0;
+  std::ignore = ::_NSGetExecutablePath(nullptr, &size);  // sets size
+  std::string buf(size, '\0');
+  if (size == 0 || ::_NSGetExecutablePath(buf.data(), &size) != 0) {
+    return {};
+  }
+  buf.resize(std::strlen(buf.c_str()));
+  // dyld reports the path it was started with (maybe relative or through
+  // a symlink); /proc/self/exe is always the resolved file.
+  auto canon = std::filesystem::canonical(buf, ec);
+  return ec ? std::filesystem::path {} : canon;
+#  else
+  auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+  return ec ? std::filesystem::path {} : exe;
+#  endif
+}
+
+std::filesystem::path running_image_path()
+{
+#  ifdef __linux__
+  return "/proc/self/exe";
+#  else
+  return executable_path();
+#  endif
+}
+
+char* const* process_environment() noexcept
+{
+#  ifdef __APPLE__
+  return *::_NSGetEnviron();
+#  else
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay)
+  return environ;
+#  endif
+}
+
+int pipe_cloexec_fcntl(std::array<int, 2>& fds) noexcept
+{
+  if (::pipe(fds.data()) != 0) {
+    return -1;
+  }
+  for (const int fd : fds) {
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): fcntl is a C API
+    if (::fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
+      const int err = errno;
+      ::close(fds[0]);
+      ::close(fds[1]);
+      fds = {-1, -1};
+      errno = err;
+      return -1;
+    }
+  }
+  return 0;
+}
+
+int pipe_cloexec(std::array<int, 2>& fds) noexcept
+{
+#  ifdef __APPLE__
+  return pipe_cloexec_fcntl(fds);
+#  else
+  return ::pipe2(fds.data(), O_CLOEXEC);
 #  endif
 }
 
@@ -269,6 +339,11 @@ void set_current_thread_name(const char* name) noexcept
     return;
   }
   std::ignore = ::SetThreadDescription(::GetCurrentThread(), wide.data());
+}
+
+std::filesystem::path running_image_path()
+{
+  return executable_path();
 }
 
 namespace

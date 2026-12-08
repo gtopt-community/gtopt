@@ -101,9 +101,10 @@ struct BuiltinRows
 [[nodiscard]] const Symbolic::Ops* eigen_ops() noexcept;
 [[nodiscard]] const char* eigen_version() noexcept;
 /// The directory of the executable that `self` links to ("" when it is
-/// unreadable); `self` is /proc/self/exe outside the tests.
+/// unreadable); an empty `self` (outside the tests) is the running
+/// executable (`platform::executable_path()`: /proc/self/exe on Linux).
 [[nodiscard]] std::filesystem::path exe_dir(
-    const std::filesystem::path& self = "/proc/self/exe");
+    const std::filesystem::path& self = {});
 /// The plugin search path outside sealed mode: `env` (the
 /// GTOPT_PLUGIN_DIR value, "" = unset), then `exe`/../lib/gtopt/plugins,
 /// `exe`/plugins, `exe`/../plugins and `exe` (when `exe` is known), then

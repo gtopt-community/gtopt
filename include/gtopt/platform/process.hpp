@@ -6,14 +6,18 @@
  *            see LICENSING.md
  *
  * POSIX implementations are the calls gtopt made before (getpid, isatty,
- * setenv, unsetenv, pthread_setname_np); Windows ones use
- * GetCurrentProcessId, _isatty, _putenv_s and SetThreadDescription.
+ * setenv, unsetenv, pthread_setname_np, /proc/self/exe, environ, pipe2);
+ * macOS ones differ where Darwin lacks the Linux call (thread names,
+ * _NSGetExecutablePath, _NSGetEnviron, pipe + fcntl); Windows ones use
+ * GetCurrentProcessId, _isatty, _putenv_s, SetThreadDescription and
+ * GetModuleFileNameW.
  * These are the only places that change the process environment: every
  * other set / unset (tests included) goes through set_env / unset_env.
  */
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -33,8 +37,9 @@ namespace gtopt::platform
 /// Windows access denied); false only when it surely does not exist.
 [[nodiscard]] bool process_may_be_alive(std::int64_t pid) noexcept;
 
-/// Absolute path of the running executable (`/proc/self/exe`,
-/// `GetModuleFileNameW`); empty when it cannot be determined.
+/// Absolute path of the running executable: `/proc/self/exe` resolved
+/// (Linux), `_NSGetExecutablePath` made canonical (macOS),
+/// `GetModuleFileNameW` (Windows).  Empty when it cannot be determined.
 [[nodiscard]] std::filesystem::path executable_path();
 
 /// True when standard output is a terminal (`isatty(STDOUT_FILENO)`).
@@ -104,5 +109,27 @@ struct OpenFileLimitRaise
 /// (`open_file_limits`); the stdio stream limit is raised to it with
 /// `_setmaxstdio`.  nullopt when the limit cannot be read.
 std::optional<OpenFileLimitRaise> raise_open_file_limit() noexcept;
+
+/// A path that opens the image of the running executable for reading:
+/// `/proc/self/exe` on Linux (the running image even when the file on
+/// disk was replaced or deleted since), `executable_path()` elsewhere.
+/// For hashing / inspecting the binary itself.
+[[nodiscard]] std::filesystem::path running_image_path();
+
+#if GTOPT_PLATFORM_POSIX
+/// The process environment for `posix_spawn`: `environ` (macOS:
+/// `*_NSGetEnviron()`; a shared library cannot use `environ` there).
+[[nodiscard]] char* const* process_environment() noexcept;
+
+/// `pipe2(fds, O_CLOEXEC)`: a pipe whose two ends are close-on-exec.
+/// Linux uses pipe2 (atomic); macOS has no pipe2 and uses
+/// `pipe_cloexec_fcntl`.  0 on success, -1 with errno on failure.
+[[nodiscard]] int pipe_cloexec(std::array<int, 2>& fds) noexcept;
+
+/// `pipe` + `fcntl(FD_CLOEXEC)` on both ends: the pipe2-less fallback
+/// (not atomic: a fork on another thread between the two calls inherits
+/// the ends).  On every POSIX build so it is tested on Linux too.
+[[nodiscard]] int pipe_cloexec_fcntl(std::array<int, 2>& fds) noexcept;
+#endif
 
 }  // namespace gtopt::platform

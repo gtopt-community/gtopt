@@ -22,7 +22,7 @@
 #include <spdlog/spdlog.h>
 
 #if GTOPT_PLATFORM_POSIX
-#  include <unistd.h>  // access, environ
+#  include <unistd.h>  // access
 #endif
 
 namespace gtopt
@@ -118,9 +118,8 @@ std::string find_trusted_executable(std::string_view name)
 char* const* spawn_environment() noexcept
 {
   // `environ` is the POSIX process environment; posix_spawn wants exactly
-  // this pointer.  Centralised here so the call sites stay lint-clean.
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay)
-  return environ;
+  // this pointer (macOS: _NSGetEnviron, in the platform layer).
+  return platform::process_environment();
 }
 
 bool create_exclusive_file(const std::filesystem::path& path) noexcept

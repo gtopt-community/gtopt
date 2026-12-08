@@ -34,7 +34,8 @@
 namespace gtopt
 {
 
-/// Directory holding the running executable (`/proc/self/exe`), or an
+/// Directory holding the running executable (`/proc/self/exe`;
+/// `platform::executable_path()`), or an
 /// empty path when it cannot be determined.
 [[nodiscard]] std::filesystem::path executable_directory();
 

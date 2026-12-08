@@ -27,6 +27,7 @@
 #include <gtopt/builtin_defaults.hpp>
 #include <gtopt/cut_audit.hpp>
 #include <gtopt/path_sandbox.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/process_util.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/sha256.hpp>
@@ -174,9 +175,8 @@ void RunManifest::enable()
   if (m_enabled_.exchange(true, std::memory_order_acq_rel)) {
     return;
   }
-  std::error_code ec;
-  const auto exe = fs::read_symlink("/proc/self/exe", ec);
-  if (!ec && !exe.empty()) {
+  const auto exe = platform::executable_path();
+  if (!exe.empty()) {
     record_process_input(manifest_role::binary, exe);
   }
   hash_pending();

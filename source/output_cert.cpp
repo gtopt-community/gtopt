@@ -37,6 +37,7 @@
 #include <gtopt/json/json_parse_policy.hpp>
 #include <gtopt/minisign.hpp>
 #include <gtopt/output_cert.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/sha256.hpp>
 #include <spdlog/spdlog.h>
@@ -460,12 +461,7 @@ namespace
 /// Executable path of this process (empty when unknown).
 [[nodiscard]] fs::path self_exe()
 {
-#ifdef __linux__
-  std::error_code ec;
-  return fs::read_symlink("/proc/self/exe", ec);
-#else
-  return {};
-#endif
+  return platform::executable_path();
 }
 
 }  // namespace

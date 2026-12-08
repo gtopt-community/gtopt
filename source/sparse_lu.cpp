@@ -30,6 +30,7 @@
 #include <gtopt/as_label.hpp>
 #include <gtopt/build_info.hpp>
 #include <gtopt/platform/dynlib.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/sealed_loader.hpp>
 #include <gtopt/sealed_mode.hpp>
@@ -630,6 +631,9 @@ namespace detail
 
 std::filesystem::path exe_dir(const std::filesystem::path& self)
 {
+  if (self.empty()) {
+    return platform::executable_path().parent_path();
+  }
   // read_symlink returns the whole target (the old fixed readlink buffer
   // truncated a long path silently)
   std::error_code ec;

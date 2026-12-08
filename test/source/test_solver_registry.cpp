@@ -27,9 +27,11 @@
 #include <gtopt/solver_backend.hpp>
 #include <gtopt/solver_registry.hpp>
 #include <spdlog/spdlog.h>
-#include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __linux__
+#  include <sys/prctl.h>
+#endif
 
 #include "solver_test_helpers.hpp"
 
@@ -137,6 +139,8 @@ TEST_CASE(
   }
 }
 
+// PR_SET_PDEATHSIG / PR_SET_CHILD_SUBREAPER are Linux-only.
+#ifdef __linux__
 TEST_CASE(
     "SolverRegistry::arm_child_parent_death_signal kills the child "
     "when its parent dies")  // NOLINT
@@ -202,6 +206,7 @@ TEST_CASE(
 }
 
 // ─── SolverRegistry singleton ───────────────────────────────────────────────
+#endif  // __linux__
 
 TEST_CASE("SolverRegistry instance returns same object")  // NOLINT
 {

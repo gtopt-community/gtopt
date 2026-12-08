@@ -33,6 +33,7 @@
 
 #include <daw/json/daw_json_link.h>
 #include <gtopt/case_credential.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/policy_pubkeys.hpp>
 #include <gtopt/process_util.hpp>
 #include <gtopt/run_policy.hpp>
@@ -885,7 +886,8 @@ std::string self_exe_sha256()
   }
   if (!d.real) {
     ++d.computations;
-    d.real = sha256_file_hex("/proc/self/exe").value_or(std::string {});
+    d.real = sha256_file_hex(platform::running_image_path())
+                 .value_or(std::string {});
   }
   return *d.real;
 }

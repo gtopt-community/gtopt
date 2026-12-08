@@ -48,9 +48,11 @@
 
 #if GTOPT_PLATFORM_POSIX
 #  include <fcntl.h>
-#  include <sys/prctl.h>
 #  include <sys/wait.h>
 #  include <unistd.h>
+#  ifdef __linux__
+#    include <sys/prctl.h>
+#  endif
 #endif
 
 namespace gtopt
@@ -1231,10 +1233,14 @@ bool SolverRegistry::arm_child_parent_death_signal(pid_t parent_pid) noexcept
   // subprocess timeout) a hung validation child must not linger as an
   // orphan.  PDEATHSIG fires when the parent *thread* exits; the probe runs
   // on the main thread of a CLI process, which is what we want.
+#  ifdef __linux__
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
   (void)::prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
-  // The parent may already be gone before the prctl took effect: then we
-  // were reparented (to init or a subreaper) and must exit ourselves.
+#  endif
+  // (macOS has no PDEATHSIG: the child relies on this check and on the
+  // parent's timeout kill.)  The parent may already be gone before the
+  // prctl took effect: then we were reparented (to init or a subreaper)
+  // and must exit ourselves.
   return ::getppid() == parent_pid;
 }
 
@@ -1361,7 +1367,7 @@ namespace
       -1,
       -1,
   };
-  if (::pipe2(fds.data(), O_CLOEXEC) != 0) {
+  if (platform::pipe_cloexec(fds) != 0) {
     fds = {
         -1,
         -1,

@@ -25,6 +25,7 @@
 // posix_spawn on POSIX, CreateProcessW (platform::spawn_and_wait) on
 // Windows.
 #include <gtopt/check_lp.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/platform/spawn.hpp>
 #include <gtopt/process_util.hpp>
 #include <spdlog/spdlog.h>
@@ -215,7 +216,7 @@ struct SpawnResult
   if (capture_output) {
     // ── Capture mode: pipe stdout+stderr back to the parent ────────────
     std::array<int, 2> pipefd {};
-    if (::pipe2(pipefd.data(), O_CLOEXEC) != 0) {
+    if (platform::pipe_cloexec(pipefd) != 0) {
       SPDLOG_DEBUG("spawn_tool: pipe2() failed");
       return {};
     }

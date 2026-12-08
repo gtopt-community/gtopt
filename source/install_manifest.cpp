@@ -25,6 +25,7 @@
 #include <gtopt/defaults_file_hash.hpp>
 #include <gtopt/install_manifest.hpp>
 #include <gtopt/minisign.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/process_util.hpp>
 #include <gtopt/sealed_mode.hpp>
 #include <gtopt/security_checks.hpp>
@@ -123,13 +124,7 @@ void parse_source(const JsonValue& deps, Manifest& m)
 
 [[nodiscard]] fs::path running_executable()
 {
-#ifdef __linux__
-  std::error_code ec;
-  const auto p = fs::read_symlink("/proc/self/exe", ec);
-  return ec ? fs::path {} : p;
-#else
-  return {};
-#endif
+  return platform::executable_path();
 }
 
 [[nodiscard]] fs::path canonical_or_empty(const fs::path& p)

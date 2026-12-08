@@ -21,6 +21,8 @@
 #include <iterator>
 #include <limits>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <thread>
 #include <tuple>
 
@@ -33,11 +35,13 @@
 #include "tmp_dir_helpers.hpp"
 
 #if GTOPT_PLATFORM_POSIX
+#  include <fcntl.h>
 #  include <sys/resource.h>
 #  include <sys/wait.h>
 #  include <unistd.h>
-#  ifdef __linux__
+#  if defined(__linux__) || defined(__APPLE__)
 #    include <pthread.h>
+#    define PLAT_HAVE_GETNAME 1
 #  endif
 #endif
 
@@ -223,7 +227,7 @@ TEST_CASE("platform::unset_env removes a variable")  // NOLINT
 TEST_CASE("platform::set_current_thread_name names the thread")  // NOLINT
 {
   platform::set_current_thread_name("plat-test");
-#ifdef __linux__
+#ifdef PLAT_HAVE_GETNAME
   std::array<char, 16> buf {};
   REQUIRE(pthread_getname_np(pthread_self(), buf.data(), buf.size()) == 0);
   CHECK(std::string {buf.data()} == "plat-test");
@@ -243,7 +247,7 @@ TEST_CASE(
       [&]
       {
         platform::set_current_thread_name(long_name.c_str());
-#ifdef __linux__
+#ifdef PLAT_HAVE_GETNAME
         std::array<char, 16> buf {};
         if (pthread_getname_np(pthread_self(), buf.data(), buf.size()) == 0) {
           seen = buf.data();
@@ -252,7 +256,7 @@ TEST_CASE(
       },
   };
   worker.join();
-#ifdef __linux__
+#ifdef PLAT_HAVE_GETNAME
   CHECK(seen == long_name.substr(0, platform::max_thread_name_length));
   CHECK(seen == "MonolithicMonit");
 #endif
@@ -401,3 +405,70 @@ TEST_CASE("platform::replace_file replaces an existing file")  // NOLINT
     CHECK(plat_read_file(to) == "kept");
   }
 }
+
+TEST_CASE("platform::executable_path is the running test binary")  // NOLINT
+{
+  const auto exe = platform::executable_path();
+  REQUIRE_FALSE(exe.empty());
+  CHECK(exe.is_absolute());
+  CHECK(std::filesystem::is_regular_file(exe));
+#ifdef __linux__
+  // Linux: exactly what gtopt read before the platform layer
+  std::error_code ec;
+  CHECK(exe == std::filesystem::read_symlink("/proc/self/exe", ec));
+  CHECK(platform::running_image_path()
+        == std::filesystem::path {"/proc/self/exe"});
+#else
+  CHECK(platform::running_image_path() == exe);
+#endif
+  // the image path opens the same bytes as the file
+  CHECK(std::filesystem::file_size(platform::running_image_path())
+        == std::filesystem::file_size(exe));
+}
+
+#if GTOPT_PLATFORM_POSIX
+TEST_CASE("platform::process_environment is the environ block")  // NOLINT
+{
+  REQUIRE(platform::set_env("GTOPT_PLAT_ENV_PROBE", "on"));
+  const auto* env = platform::process_environment();
+  REQUIRE(env != nullptr);
+  bool found = false;
+  for (auto* const* e = env; *e != nullptr; ++e) {
+    if (std::string_view {*e} == "GTOPT_PLAT_ENV_PROBE=on") {
+      found = true;
+    }
+  }
+  CHECK(found);
+  CHECK(platform::unset_env("GTOPT_PLAT_ENV_PROBE"));
+}
+
+TEST_CASE("platform::pipe_cloexec: both ends close-on-exec")  // NOLINT
+{
+  using pipe_fn = int (*)(std::array<int, 2>&) noexcept;
+  // pipe_cloexec_fcntl is the macOS path (no pipe2): test it here too
+  for (const pipe_fn fn :
+       {
+           pipe_fn {&platform::pipe_cloexec},
+           pipe_fn {&platform::pipe_cloexec_fcntl},
+       })
+  {
+    std::array<int, 2> fds {
+        -1,
+        -1,
+    };
+    REQUIRE(fn(fds) == 0);
+    for (const int fd : fds) {
+      CHECK(fd >= 0);
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
+      CHECK((::fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0);
+    }
+    const char byte = 'x';
+    CHECK(::write(fds[1], &byte, 1) == 1);
+    char got = 0;
+    CHECK(::read(fds[0], &got, 1) == 1);
+    CHECK(got == 'x');
+    ::close(fds[0]);
+    ::close(fds[1]);
+  }
+}
+#endif
