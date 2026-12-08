@@ -49,6 +49,7 @@
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/pricing_mode.hpp>
 #include <gtopt/process_util.hpp>
+#include <gtopt/std_compat.hpp>
 #include <gtopt/validate_planning.hpp>
 
 #include "config_test_helpers.hpp"
@@ -185,7 +186,7 @@ struct ToyResult
 
   const auto& buses = system.elements<BusLP>();
   REQUIRE(buses.size() == 2);
-  for (const auto& [i, bus] : std::views::enumerate(buses)) {
+  for (const auto& [i, bus] : gtopt::compat::enumerate(buses)) {
     auto& dst = (i == 0) ? r.lmp_b1 : r.lmp_b2;
     for (const auto& row :
          bus.balance_rows_at(scenario, stage) | std::views::values)
@@ -195,7 +196,7 @@ struct ToyResult
   }
   const auto& gens = system.elements<GeneratorLP>();
   REQUIRE(gens.size() == 2);
-  for (const auto& [i, gen] : std::views::enumerate(gens)) {
+  for (const auto& [i, gen] : gtopt::compat::enumerate(gens)) {
     auto& dst = (i == 0) ? r.g_slow : r.g_fast;
     for (const auto& col :
          gen.generation_cols_at(scenario, stage) | std::views::values)

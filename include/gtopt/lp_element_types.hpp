@@ -23,6 +23,8 @@
 #include <tuple>
 #include <type_traits>
 
+#include <gtopt/std_compat.hpp>
+
 namespace gtopt
 {
 
@@ -185,7 +187,7 @@ template<typename T, typename... Ts>
   const std::array<bool, sizeof...(Ts)> same = {
       std::is_same_v<T, Ts>...,
   };
-  for (auto [i, v] : std::views::enumerate(same)) {
+  for (auto [i, v] : gtopt::compat::enumerate(same)) {
     if (v) {
       return i;
     }

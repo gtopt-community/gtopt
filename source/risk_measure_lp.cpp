@@ -19,6 +19,7 @@
 #include <gtopt/capacity_object_lp.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/risk_measure_lp.hpp>
+#include <gtopt/std_compat.hpp>
 #include <spdlog/spdlog.h>
 
 namespace gtopt
@@ -280,7 +281,7 @@ CvarLayout apply_tail_weights_to_lp(
       .mass = 0.0,
   };
   double constant_delta = 0.0;
-  for (const auto& [k, s] : std::views::enumerate(scenarios)) {
+  for (const auto& [k, s] : gtopt::compat::enumerate(scenarios)) {
     const double p = s.probability;
     if (!(p > 0.0)) {
       continue;

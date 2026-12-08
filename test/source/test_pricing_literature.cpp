@@ -61,6 +61,7 @@
 #include <gtopt/json/json_planning.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/pricing_mode.hpp>
+#include <gtopt/std_compat.hpp>
 
 #include "solver_test_helpers.hpp"
 
@@ -81,7 +82,7 @@ namespace
 [[nodiscard]] std::string join(const std::vector<std::string>& items)
 {
   std::string out;
-  for (const auto& [i, s] : std::views::enumerate(items)) {
+  for (const auto& [i, s] : gtopt::compat::enumerate(items)) {
     if (i > 0) {
       out += ",\n";
     }
@@ -93,7 +94,7 @@ namespace
 [[nodiscard]] std::string num_array(const std::vector<double>& v)
 {
   std::string out = "[";
-  for (const auto& [i, x] : std::views::enumerate(v)) {
+  for (const auto& [i, x] : gtopt::compat::enumerate(v)) {
     if (i > 0) {
       out += ", ";
     }
@@ -245,7 +246,7 @@ public:
   [[nodiscard]] std::string json() const
   {
     std::vector<std::string> blocks;
-    for (const auto& [i, d] : std::views::enumerate(m_durations_)) {
+    for (const auto& [i, d] : gtopt::compat::enumerate(m_durations_)) {
       blocks.push_back(
           std::format(R"({{"uid": {}, "duration": {}}})", i + 1, d));
     }

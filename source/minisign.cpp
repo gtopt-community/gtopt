@@ -22,6 +22,7 @@
 #include <vector>
 
 #include <gtopt/minisign.hpp>
+#include <gtopt/std_compat.hpp>
 #include <sodium.h>
 
 namespace gtopt
@@ -154,7 +155,7 @@ parse_minisign_public_keys(std::string_view text)
     return std::unexpected("libsodium initialisation failed");
   }
   std::vector<MinisignPublicKey> keys;
-  for (const auto [i, raw] : std::views::enumerate(split_lines(text))) {
+  for (const auto [i, raw] : gtopt::compat::enumerate(split_lines(text))) {
     const auto line = trim(raw);
     if (line.empty() || line.starts_with(untrusted_prefix)) {
       continue;

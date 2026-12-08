@@ -25,6 +25,7 @@
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/platform/posix_io.hpp>
 #include <gtopt/plugin_integrity.hpp>
+#include <gtopt/std_compat.hpp>
 #include <spdlog/spdlog.h>
 
 #if GTOPT_PLATFORM_POSIX
@@ -597,7 +598,7 @@ namespace
 // root fds) alive until it is done, so a replacement never frees a
 // sandbox under a worker thread.
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
-std::atomic<std::shared_ptr<const PathSandbox>> g_active_sandbox {};
+compat::atomic_shared_ptr<const PathSandbox> g_active_sandbox {};
 
 // Lock-free "is there a sandbox" for the hot no-sandbox path.
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)

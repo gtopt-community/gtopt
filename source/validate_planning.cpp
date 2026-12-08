@@ -46,6 +46,7 @@
 #include <gtopt/reservoir_seepage_check.hpp>
 #include <gtopt/resource_limits.hpp>
 #include <gtopt/risk_measure.hpp>
+#include <gtopt/std_compat.hpp>
 #include <gtopt/storage_integration.hpp>
 #include <gtopt/storage_state_defaults.hpp>
 #include <gtopt/transition_integrality.hpp>
@@ -3146,7 +3147,7 @@ constexpr double prob_far_high = 2.0;
 {
   constexpr std::size_t max_shown = 8;
   std::string out;
-  for (const auto [i, s] : std::views::enumerate(sums)) {
+  for (const auto [i, s] : gtopt::compat::enumerate(sums)) {
     if (std::cmp_greater_equal(i, max_shown)) {
       out += std::format("/... ({} scenes)", sums.size());
       break;
@@ -3509,7 +3510,7 @@ void check_model_options(ValidationResult& result, const Planning& planning)
                            opts.cascade_options.model_options,
                            "cascade_options.model_options");
   for (const auto& [i, level] :
-       std::views::enumerate(opts.cascade_options.level_array))
+       gtopt::compat::enumerate(opts.cascade_options.level_array))
   {
     if (level.model_options) {
       check_model_option_names(
@@ -4294,7 +4295,7 @@ void check_gas_elements(ValidationResult& result,
     divisor(cls, cs, "driver_efficiency", cs.driver_efficiency);
     divisor(cls, cs, "motor_efficiency", cs.motor_efficiency);
     divisor(cls, cs, "op_suction_pressure", cs.op_suction_pressure);
-    for (const auto& [k, b] : std::views::enumerate(cs.op_ratio)) {
+    for (const auto& [k, b] : gtopt::compat::enumerate(cs.op_ratio)) {
       if (!is_finite_positive(b)) {
         err(cls,
             cs,
@@ -5462,7 +5463,7 @@ void check_emission_zones(ValidationResult& result, const Planning& planning)
   check_ref(opts.cascade_options.model_options,
             "cascade_options.model_options");
   for (const auto& [i, level] :
-       std::views::enumerate(opts.cascade_options.level_array))
+       gtopt::compat::enumerate(opts.cascade_options.level_array))
   {
     if (level.model_options) {
       check_ref(

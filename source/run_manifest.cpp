@@ -31,6 +31,7 @@
 #include <gtopt/process_util.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/sha256.hpp>
+#include <gtopt/std_compat.hpp>
 #include <spdlog/spdlog.h>
 #include <unistd.h>
 
@@ -434,13 +435,13 @@ std::string RunManifest::to_json(std::string_view status) const
   out += std::format("  \"cwd\": {},\n", json_quote(m_cwd_));
 
   out += "  \"argv\": [";
-  for (const auto& [i, a] : std::views::enumerate(m_argv_)) {
+  for (const auto& [i, a] : gtopt::compat::enumerate(m_argv_)) {
     out += std::format("{}{}", i == 0 ? "" : ", ", json_quote(a));
   }
   out += "],\n";
 
   out += "  \"environment\": {";
-  for (const auto& [i, kv] : std::views::enumerate(env)) {
+  for (const auto& [i, kv] : gtopt::compat::enumerate(env)) {
     out += std::format("{}{}: {}",
                        i == 0 ? "" : ", ",
                        json_quote(kv.first),

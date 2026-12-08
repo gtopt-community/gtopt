@@ -8,6 +8,7 @@
 
 #include <gtopt/input_context.hpp>
 #include <gtopt/line_dlr_lp.hpp>
+#include <gtopt/std_compat.hpp>
 #include <gtopt/system_context.hpp>
 
 namespace gtopt
@@ -177,7 +178,7 @@ void LineDlrLP::ratings_at(ScenarioUid scenario,
 {
   out.normal.assign(m_spans_.size(), 0.0);
   out.emergency.assign(m_spans_.size(), 0.0);
-  for (const auto& [k, span] : std::views::enumerate(m_spans_)) {
+  for (const auto& [k, span] : gtopt::compat::enumerate(m_spans_)) {
     const auto idx = static_cast<std::size_t>(k);
     if (span.rating.has_value()) {
       const auto r = span.rating.at(scenario, stage, block);

@@ -37,6 +37,7 @@
 #include <gtopt/fmap.hpp>
 #include <gtopt/label_maker.hpp>
 #include <gtopt/sddp_types.hpp>
+#include <gtopt/std_compat.hpp>
 #include <gtopt/utils.hpp>
 #include <gtopt/work_pool.hpp>
 #include <spdlog/spdlog.h>
@@ -167,7 +168,7 @@ auto build_benders_cut_physical(ColIndex alpha_col,
   };
   row[alpha_col] = 1.0;
 
-  for (const auto& [i, link] : std::views::enumerate(links)) {
+  for (const auto& [i, link] : gtopt::compat::enumerate(links)) {
     const auto rc_phys = reduced_costs_physical[link.dependent_col];
     if (std::abs(rc_phys) < cut_coeff_eps) {
       continue;
@@ -1458,7 +1459,7 @@ auto chinneck_filter_solve(const LinearInterface& li,
   std::vector<std::size_t> non_essential;
   non_essential.reserve(infos.size());
   std::size_t n_active = 0;
-  for (const auto& [i, info] : std::views::enumerate(infos)) {
+  for (const auto& [i, info] : gtopt::compat::enumerate(infos)) {
     if (!info.relaxed) {
       continue;
     }

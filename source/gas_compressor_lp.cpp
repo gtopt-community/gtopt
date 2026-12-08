@@ -21,6 +21,7 @@
 #include <gtopt/output_context.hpp>
 #include <gtopt/sparse_col.hpp>
 #include <gtopt/sparse_row.hpp>
+#include <gtopt/std_compat.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/utils.hpp>
 
@@ -306,7 +307,7 @@ bool GasCompressorLP::add_to_lp(SystemContext& sc,
       if (!electric) {
         lp.row_at(bal_in.at(buid))[*lc] = -1.0;
       }
-      for (const auto& [j, pl] : std::views::enumerate(planes)) {
+      for (const auto& [j, pl] : gtopt::compat::enumerate(planes)) {
         SparseRow plane {
             .class_name = cname,
             .constraint_name = FuelPlaneName,

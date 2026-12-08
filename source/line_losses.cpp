@@ -17,6 +17,7 @@
 #include <gtopt/line_losses.hpp>
 #include <gtopt/line_lp.hpp>
 #include <gtopt/planning_options_lp.hpp>
+#include <gtopt/std_compat.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/utils.hpp>
 #include <gtopt/warn_once.hpp>
@@ -2925,7 +2926,7 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
       tangent_points.push_back(+b);
     }
   }
-  for (const auto [ti, f_k] : std::views::enumerate(tangent_points)) {
+  for (const auto [ti, f_k] : gtopt::compat::enumerate(tangent_points)) {
     const int k = static_cast<int>(ti) + 1;
     // Context index: inner tangents keep ``k = 1..K``; overflow ones
     // skip ``K + 1`` (the chord row).
@@ -3733,7 +3734,7 @@ std::vector<std::pair<ColIndex, double>> limit_terms(const LossConfig& config,
   if (!segs.empty()) {
     const auto& lfs = forward ? result.seg_p_loss : result.seg_n_loss;
     terms.reserve(segs.size());
-    for (const auto [i, col] : std::views::enumerate(segs)) {
+    for (const auto [i, col] : gtopt::compat::enumerate(segs)) {
       const auto idx = static_cast<std::size_t>(i);
       const double lf = idx < lfs.size() ? lfs[idx] : 0.0;
       terms.emplace_back(col, 1.0 + (a * lf));
@@ -3875,7 +3876,7 @@ void apply_thermal_limit(const LossConfig& config,
       }
       std::vector<std::pair<ColIndex, double>> terms;
       terms.reserve(segs.size());
-      for (const auto [i, col] : std::views::enumerate(segs)) {
+      for (const auto [i, col] : gtopt::compat::enumerate(segs)) {
         const auto idx = static_cast<std::size_t>(i);
         const double lf = idx < lfs.size() ? lfs[idx] : 0.0;
         terms.emplace_back(col, 1.0 + (a * lf));

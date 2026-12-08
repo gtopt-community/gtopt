@@ -48,6 +48,7 @@
 #include <gtopt/sddp_convergence_check.hpp>
 #include <gtopt/sddp_cut_io.hpp>
 #include <gtopt/sparse_row.hpp>
+#include <gtopt/std_compat.hpp>
 #include <gtopt/system_file_loader.hpp>
 #include <gtopt/utils.hpp>
 #include <spdlog/spdlog.h>
@@ -300,7 +301,7 @@ CsvTable cascade_levels_csv_table(const std::vector<CascadeLevelStats>& stats)
       {.name = "inherited_coeffs_unmapped", .kind = CsvKind::number},
       {.name = "inherited_lb_check_failed", .kind = CsvKind::number},
   }};
-  for (const auto& [i, ls] : std::views::enumerate(stats)) {
+  for (const auto& [i, ls] : gtopt::compat::enumerate(stats)) {
     table.add_row({
         std::format("{}", i),
         ls.name,
@@ -530,7 +531,7 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
   // Validate every level's inheritance mode up front, so a typo fails
   // before level 0 solves rather than hours later.
   for (const auto& [i, lvl] :
-       std::views::enumerate(m_cascade_opts_.level_array))
+       gtopt::compat::enumerate(m_cascade_opts_.level_array))
   {
     if (auto err = cascade_level_name_error(lvl, static_cast<std::size_t>(i))) {
       throw std::invalid_argument(*err);

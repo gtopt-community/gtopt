@@ -39,6 +39,7 @@
 #include <gtopt/run_policy.hpp>
 #include <gtopt/secure_file.hpp>
 #include <gtopt/sha256.hpp>
+#include <gtopt/std_compat.hpp>
 #include <spdlog/spdlog.h>
 
 namespace gtopt
@@ -1122,7 +1123,7 @@ std::string PolicyGuard::manifest_json_unlocked() const
   const auto list = [](const std::vector<std::string>& v)
   {
     std::string s = "[";
-    for (const auto& [i, x] : std::views::enumerate(v)) {
+    for (const auto& [i, x] : gtopt::compat::enumerate(v)) {
       s += std::format("{}{}", i == 0 ? "" : ", ", json_quote(x));
     }
     return s + "]";

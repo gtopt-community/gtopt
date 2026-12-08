@@ -89,6 +89,7 @@
 #include <gtopt/solver_monitor.hpp>
 #include <gtopt/solver_tier.hpp>
 #include <gtopt/state_variable.hpp>
+#include <gtopt/std_compat.hpp>
 
 namespace gtopt
 {
@@ -1499,7 +1500,7 @@ private:
   // `m_current_pass_` and `m_scenes_done_` stay as separate atomics:
   // they change at a different rate (per-pass / per-scene-finish) and
   // don't belong in the per-iteration snapshot cadence.
-  std::atomic<std::shared_ptr<LiveMetrics>> m_live_metrics_ {
+  compat::atomic_shared_ptr<LiveMetrics> m_live_metrics_ {
       std::make_shared<LiveMetrics>()};
   std::atomic<int> m_current_pass_ {0};  ///< 0=idle, 1=forward, 2=backward
   std::atomic<int> m_scenes_done_ {0};  ///< Scenes completed in current pass

@@ -24,6 +24,7 @@
 #include <gtopt/output_context.hpp>
 #include <gtopt/sparse_col.hpp>
 #include <gtopt/sparse_row.hpp>
+#include <gtopt/std_compat.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/utils.hpp>
@@ -469,7 +470,7 @@ bool GasPipeLP::add_to_lp(SystemContext& sc,
     // ≥ −K_e t_k².
     std::vector<RowIndex> rows;
     rows.reserve(tpts.size());
-    for (const auto& [k, t_k] : std::views::enumerate(tpts)) {
+    for (const auto& [k, t_k] : gtopt::compat::enumerate(tpts)) {
       SparseRow row {
           .class_name = cname,
           .constraint_name = WeymouthName,

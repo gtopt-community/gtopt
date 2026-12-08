@@ -56,6 +56,7 @@
 #include <gtopt/memory_monitor.hpp>
 #include <gtopt/platform/process.hpp>
 #include <gtopt/resource_governor.hpp>
+#include <gtopt/std_compat.hpp>
 #include <gtopt/work_pool_diagnostics.hpp>
 #include <spdlog/spdlog.h>
 
@@ -518,7 +519,7 @@ using TaskRequirements = BasicTaskRequirements<>;
 /// @brief Queued unit of work: a type-erased callable plus its scheduling
 /// requirements.
 ///
-/// The callable is held in a `std::move_only_function`, so `submit()`
+/// The callable is held in a `gtopt::compat::move_only_function`, so `submit()`
 /// moves its (move-only) `std::packaged_task<R()>` straight in — no
 /// `shared_ptr` indirection and no second shared state.  The submitter
 /// keeps the matching `std::future<R>`; exceptions thrown by user code land
@@ -542,7 +543,7 @@ public:
   using key_compare = KeyCompare;
 
 private:
-  std::move_only_function<T()> task_;
+  gtopt::compat::move_only_function<T()> task_;
   BasicTaskRequirements<Key> requirements_;
   std::chrono::steady_clock::time_point submit_time_;
 
@@ -1013,7 +1014,7 @@ public:
   {
     if constexpr (std::is_same_v<std::decay_t<Func>, std::function<void()>>
                   || std::is_same_v<std::decay_t<Func>,
-                                    std::move_only_function<void()>>)
+                                    gtopt::compat::move_only_function<void()>>)
     {
       if (!func) {
         SPDLOG_WARN("Attempted to submit null function wrapper");

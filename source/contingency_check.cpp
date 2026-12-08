@@ -32,6 +32,7 @@
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/ptdf_lodf.hpp>
+#include <gtopt/std_compat.hpp>
 #include <gtopt/system_lp.hpp>
 #include <spdlog/spdlog.h>
 
@@ -259,7 +260,7 @@ std::expected<void, Error> Screener::prepare()
   const auto& lines = m_system_.elements<LineLP>();
   const auto& buses = m_system_.elements<BusLP>();
   m_num_buses_ = static_cast<int>(buses.size());
-  for (const auto& [bi, bus] : std::views::enumerate(buses)) {
+  for (const auto& [bi, bus] : gtopt::compat::enumerate(buses)) {
     if (bus.reference_theta()) {
       m_pref_refs_.push_back(static_cast<int>(bi));
     }

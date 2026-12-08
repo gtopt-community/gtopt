@@ -53,6 +53,7 @@
 #include <gtopt/sddp_pool.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/solver_status.hpp>
+#include <gtopt/std_compat.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/utils.hpp>
 #include <spdlog/spdlog.h>
@@ -874,7 +875,7 @@ auto SDDPMethod::backward_pass_single_phase(SceneIndex scene_index,
         cut.lowb,
         cut.uppb);
     for (const auto& [i, link] :
-         std::views::enumerate(src_state.outgoing_links))
+         gtopt::compat::enumerate(src_state.outgoing_links))
     {
       if (link.state_var == nullptr) {
         continue;

@@ -54,6 +54,7 @@
 #include <gtopt/resource_limits.hpp>
 #include <gtopt/risk_measure_lp.hpp>
 #include <gtopt/run_manifest.hpp>
+#include <gtopt/std_compat.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/utils.hpp>
 #include <spdlog/spdlog.h>
@@ -2466,7 +2467,7 @@ void SystemLP::accumulate_convergence_indicators(SceneIndex scene_index,
   constexpr double m3s_h_to_hm3 = 3600.0 / 1.0e6;
 
   for (auto&& [scenario, stage] :
-       std::views::cartesian_product(scene().scenarios(), phase().stages()))
+       gtopt::compat::cartesian_product(scene().scenarios(), phase().stages()))
   {
     const double pw = scenario.probability_factor();
 
@@ -2478,7 +2479,7 @@ void SystemLP::accumulate_convergence_indicators(SceneIndex scene_index,
     // Same per-block scaling (probability × duration) as the
     // pre-substitution `weighted(fail_col, ...)` path.
     for (auto&& [d, blk] :
-         std::views::cartesian_product(elements<DemandLP>(), stage.blocks()))
+         gtopt::compat::cartesian_product(elements<DemandLP>(), stage.blocks()))
     {
       stats.unserved_demand +=
           d.fail_sol_at(scenario, stage, blk, col_sol) * pw * blk.duration();
@@ -2491,8 +2492,8 @@ void SystemLP::accumulate_convergence_indicators(SceneIndex scene_index,
     // `flow_cols`'s primal solution (`max(0, discharge − flow_sol)`).
     // Same per-block scaling (probability × duration × m³/s·h → hm³) as
     // the pre-substitution `weighted(fail_col, ...)` path.
-    for (auto&& [f, blk] :
-         std::views::cartesian_product(elements<FlowRightLP>(), stage.blocks()))
+    for (auto&& [f, blk] : gtopt::compat::cartesian_product(
+             elements<FlowRightLP>(), stage.blocks()))
     {
       stats.unserved_flow += f.fail_sol_at(scenario, stage, blk, col_sol) * pw
           * blk.duration() * m3s_h_to_hm3;
@@ -2540,7 +2541,7 @@ double SystemLP::agreement_rewards_objective() const
   }
   double total = 0.0;
   for (auto&& [scenario, stage] :
-       std::views::cartesian_product(scene().scenarios(), phase().stages()))
+       gtopt::compat::cartesian_product(scene().scenarios(), phase().stages()))
   {
     for (const auto& f : elements<FlowRightLP>()) {
       total += f.reward_objective(scenario, stage, li);
