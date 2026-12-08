@@ -34,6 +34,7 @@
 #include <gtopt/csv_table_writer.hpp>
 #include <gtopt/gtopt_main.hpp>
 #include <gtopt/minisign.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/pricing_mode.hpp>
 #include <gtopt/sealed_file.hpp>
 #include <parquet/arrow/writer.h>
@@ -768,9 +769,9 @@ TEST_CASE("confidential mode: key problems are reported")  // NOLINT
   {
     auto o = c.opts("sealed", out);
     o.decrypt_key_file.reset();
-    ::setenv(std::string {kDecryptKeyFileEnv}.c_str(), c.key.c_str(), 1);
+    platform::set_env(std::string {kDecryptKeyFileEnv}, c.key.string());
     const auto r = conf_run(o);
-    ::unsetenv(std::string {kDecryptKeyFileEnv}.c_str());
+    platform::unset_env(std::string {kDecryptKeyFileEnv});
     CHECK(r.result.has_value());
   }
   SUBCASE("a table sealed under another role is refused")

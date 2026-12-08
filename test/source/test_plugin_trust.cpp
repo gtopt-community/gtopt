@@ -19,6 +19,7 @@
 
 #include <doctest/doctest.h>
 #include <gtopt/gtopt_main.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/solver_cfg.hpp>
 #include <gtopt/solver_registry.hpp>
@@ -49,12 +50,12 @@ std::string sha_b()
 
 void set_env(std::string_view name, const char* value)
 {
-  ::setenv(std::string {name}.c_str(), value, 1);
+  platform::set_env(std::string {name}, value);
 }
 
 void unset_env(std::string_view name)
 {
-  ::unsetenv(std::string {name}.c_str());
+  platform::unset_env(std::string {name});
 }
 
 /// Restores an environment variable on scope exit.
@@ -76,9 +77,9 @@ struct EnvGuard
   ~EnvGuard()
   {
     if (saved) {
-      ::setenv(name.c_str(), saved->c_str(), 1);
+      platform::set_env(name, *saved);
     } else {
-      ::unsetenv(name.c_str());
+      platform::unset_env(name);
     }
   }
 };

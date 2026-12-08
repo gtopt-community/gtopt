@@ -36,7 +36,7 @@ namespace gtopt::platform
 
 std::int64_t current_pid() noexcept
 {
-  return static_cast<std::int64_t>(::getpid());
+  return ::getpid();
 }
 
 bool stdout_is_terminal() noexcept
@@ -53,7 +53,17 @@ bool set_env(const std::string& name,
              const std::string& value,
              bool overwrite) noexcept
 {
+  // The one setenv of gtopt; callers own the thread-safety contract
+  // (set the environment before starting threads, or in tests).
+  // NOLINTNEXTLINE(concurrency-mt-unsafe)
   return ::setenv(name.c_str(), value.c_str(), overwrite ? 1 : 0) == 0;
+}
+
+bool unset_env(const std::string& name) noexcept
+{
+  // The one unsetenv of gtopt; same contract as set_env.
+  // NOLINTNEXTLINE(concurrency-mt-unsafe)
+  return ::unsetenv(name.c_str()) == 0;
 }
 
 void set_current_thread_name([[maybe_unused]] const char* name) noexcept
@@ -67,7 +77,7 @@ void set_current_thread_name([[maybe_unused]] const char* name) noexcept
 
 std::int64_t current_pid() noexcept
 {
-  return static_cast<std::int64_t>(::GetCurrentProcessId());
+  return ::GetCurrentProcessId();
 }
 
 bool stdout_is_terminal() noexcept
@@ -84,10 +94,17 @@ bool set_env(const std::string& name,
              const std::string& value,
              bool overwrite) noexcept
 {
-  if (!overwrite && std::getenv(name.c_str()) != nullptr) {  // NOLINT
+  // NOLINTNEXTLINE(concurrency-mt-unsafe): same contract as POSIX setenv
+  if (!overwrite && std::getenv(name.c_str()) != nullptr) {
     return true;
   }
   return ::_putenv_s(name.c_str(), value.c_str()) == 0;
+}
+
+bool unset_env(const std::string& name) noexcept
+{
+  // An empty value removes the variable (_putenv_s contract).
+  return ::_putenv_s(name.c_str(), "") == 0;
 }
 
 void set_current_thread_name(const char* name) noexcept

@@ -32,6 +32,7 @@
 #include <doctest/doctest.h>
 #include <gtopt/json/json_parse_policy.hpp>
 #include <gtopt/planning_options_lp.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/unit_registry.hpp>
 #include <gtopt/units.hpp>
 #include <gtopt/units_catalog_builtin.hpp>
@@ -530,7 +531,7 @@ TEST_CASE("units - catalog source file matches the compiled-in copy")  // NOLINT
 TEST_CASE("units - test loader honours GTOPT_UNITS_CATALOG_FILE")  // NOLINT
 {
   // Unset → compiled-in catalog.
-  ::unsetenv("GTOPT_UNITS_CATALOG_FILE");  // NOLINT(concurrency-mt-unsafe)
+  platform::unset_env("GTOPT_UNITS_CATALOG_FILE");
   CHECK(units::load_units_catalog_for_tests().entries().size()
         == UnitCatalog::instance().entries().size());
 
@@ -545,18 +546,16 @@ TEST_CASE("units - test loader honours GTOPT_UNITS_CATALOG_FILE")  // NOLINT
     CHECK(std::fwrite(body.data(), 1, body.size(), f) == body.size());
     std::fclose(f);  // NOLINT
   }
-  // NOLINTNEXTLINE(concurrency-mt-unsafe)
-  ::setenv("GTOPT_UNITS_CATALOG_FILE", file.string().c_str(), 1);
+  platform::set_env("GTOPT_UNITS_CATALOG_FILE", file.string());
   CHECK(units::load_units_catalog_for_tests().entries().size() == 1);
   // The production singleton never reads the environment.
   CHECK(UnitCatalog::instance().entries().size() > 1);
 
-  // NOLINTNEXTLINE(concurrency-mt-unsafe)
-  ::setenv(
-      "GTOPT_UNITS_CATALOG_FILE", (dir / "missing.json").string().c_str(), 1);
+  platform::set_env("GTOPT_UNITS_CATALOG_FILE",
+                    (dir / "missing.json").string());
   CHECK_THROWS_AS(std::ignore = units::load_units_catalog_for_tests(),
                   std::runtime_error);
-  ::unsetenv("GTOPT_UNITS_CATALOG_FILE");  // NOLINT(concurrency-mt-unsafe)
+  platform::unset_env("GTOPT_UNITS_CATALOG_FILE");
   std::filesystem::remove(file);
 }
 

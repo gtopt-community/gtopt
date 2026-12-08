@@ -31,7 +31,7 @@
 #include <gtopt/json/json_parse_policy.hpp>
 #include <gtopt/json/json_planning.hpp>
 #include <gtopt/planning.hpp>
-#include <stdlib.h>  // NOLINT(modernize-deprecated-headers) setenv/unsetenv
+#include <gtopt/platform/process.hpp>
 
 namespace gtopt::test::config
 {
@@ -57,18 +57,18 @@ public:
   void set(const std::optional<std::string>& value) const
   {
     if (value.has_value()) {
-      ::setenv(m_name_.c_str(), value->c_str(), 1);
+      platform::set_env(m_name_, *value);
     } else {
-      ::unsetenv(m_name_.c_str());
+      platform::unset_env(m_name_);
     }
   }
 
   ~ScopedEnv()
   {
     if (m_old_.has_value()) {
-      ::setenv(m_name_.c_str(), m_old_->c_str(), 1);
+      platform::set_env(m_name_, *m_old_);
     } else {
-      ::unsetenv(m_name_.c_str());
+      platform::unset_env(m_name_);
     }
   }
 

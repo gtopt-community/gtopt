@@ -12,7 +12,6 @@
  */
 
 #include <array>
-#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -128,7 +127,7 @@ TEST_CASE("platform::current_pid is the process id")  // NOLINT
   CHECK(pid > 0);
   CHECK(platform::current_pid() == pid);
 #if GTOPT_PLATFORM_POSIX
-  CHECK(pid == static_cast<std::int64_t>(::getpid()));
+  CHECK(pid == ::getpid());
 #endif
 }
 
@@ -182,6 +181,22 @@ TEST_CASE("platform::set_env sets, keeps and overwrites")  // NOLINT
   }
 }
 
+TEST_CASE("platform::unset_env removes a variable")  // NOLINT
+{
+  const std::string name = "GTOPT_TEST_PLATFORM_UNSET_ENV";
+  const auto is_set = [&name]
+  {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe)
+    return std::getenv(name.c_str()) != nullptr;
+  };
+  REQUIRE(platform::set_env(name, "x"));
+  REQUIRE(is_set());
+  CHECK(platform::unset_env(name));
+  CHECK_FALSE(is_set());
+  // Removing an unset variable succeeds.
+  CHECK(platform::unset_env(name));
+}
+
 TEST_CASE("platform::set_current_thread_name names the thread")  // NOLINT
 {
   platform::set_current_thread_name("plat-test");
@@ -223,7 +238,7 @@ TEST_CASE("platform::replace_file replaces an existing file")  // NOLINT
   {
     plat_write_file(to, "kept");
     const auto ec = platform::replace_file(dir / "absent.tmp", to);
-    CHECK(static_cast<bool>(ec));
+    CHECK(ec.value() != 0);
     CHECK(plat_read_file(to) == "kept");
   }
 }

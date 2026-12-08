@@ -6,8 +6,10 @@
  *            see LICENSING.md
  *
  * POSIX implementations are the calls gtopt made before (getpid, isatty,
- * setenv, pthread_setname_np), unchanged; Windows ones use
+ * setenv, unsetenv, pthread_setname_np); Windows ones use
  * GetCurrentProcessId, _isatty, _putenv_s and SetThreadDescription.
+ * These are the only places that change the process environment: every
+ * other set / unset (tests included) goes through set_env / unset_env.
  */
 
 #pragma once
@@ -35,6 +37,11 @@ namespace gtopt::platform
 bool set_env(const std::string& name,
              const std::string& value,
              bool overwrite = true) noexcept;
+
+/// Remove environment variable @p name (`unsetenv(name)`; on Windows
+/// `_putenv_s(name, "")`).  Removing an unset variable succeeds.
+/// Returns false when the call failed.
+bool unset_env(const std::string& name) noexcept;
 
 /// Name the calling thread for debuggers and `top -H` / Process
 /// Explorer.  Linux truncates to 15 characters, as before.  No-op on

@@ -45,6 +45,7 @@
 #include <system_error>
 
 #include <doctest/doctest.h>
+#include <gtopt/platform/process.hpp>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 #include <unistd.h>
@@ -170,7 +171,7 @@ std::filesystem::path gtopt_make_private_tmpdir(int argc, char** argv)
         base / std::format("gtoptTests-{}-{}-{:08x}", tag, ::getpid(), rd());
     // create_directory is atomic: true only for the process that made it.
     if (fs::create_directory(dir, ec) && !ec) {
-      if (::setenv("TMPDIR", dir.c_str(), 1) != 0) {
+      if (!gtopt::platform::set_env("TMPDIR", dir.string())) {
         fs::remove(dir, ec);
         return {};
       }

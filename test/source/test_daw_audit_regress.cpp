@@ -32,6 +32,7 @@
 #include <gtopt/json/json_strict.hpp>
 #include <gtopt/json/json_user_constraint.hpp>
 #include <gtopt/names_registry.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/unit_registry.hpp>
 
 using namespace gtopt;
@@ -69,16 +70,8 @@ bool contains(std::string_view text, std::string_view part)
 /// Sets GTOPT_JSON_LENIENT for the scope (tests run single-threaded).
 struct LenientScope
 {
-  LenientScope()
-  {
-    // NOLINTNEXTLINE(concurrency-mt-unsafe)
-    ::setenv(std::string {k_json_lenient_env}.c_str(), "1", 1);
-  }
-  ~LenientScope()
-  {
-    // NOLINTNEXTLINE(concurrency-mt-unsafe)
-    ::unsetenv(std::string {k_json_lenient_env}.c_str());
-  }
+  LenientScope() { platform::set_env(std::string {k_json_lenient_env}, "1"); }
+  ~LenientScope() { platform::unset_env(std::string {k_json_lenient_env}); }
   LenientScope(const LenientScope&) = delete;
   LenientScope(LenientScope&&) = delete;
   LenientScope& operator=(const LenientScope&) = delete;
