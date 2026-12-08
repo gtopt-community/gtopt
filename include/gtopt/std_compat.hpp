@@ -12,7 +12,8 @@
  *  - `std::move_only_function` (P0288),
  *  - `std::views::enumerate` (P2164),
  *  - `std::views::cartesian_product` (P2374),
- *  - `std::atomic<std::shared_ptr<T>>` (P0718).
+ *  - `std::atomic<std::shared_ptr<T>>` (P0718),
+ *  - `std::function_ref` (P0792, C++26; libstdc++ 15 lacks it too).
  *
  * `gtopt::compat::` names each of them.  When the standard library has
  * the facility (its feature-test macro is defined) the name IS the
@@ -367,6 +368,64 @@ using atomic_shared_ptr = std::atomic<std::shared_ptr<T>>;
 #else
 template<typename T>
 using atomic_shared_ptr = fallback::atomic_shared_ptr<T>;
+#endif
+
+// ─── function_ref ──────────────────────────────────────────────────────────
+
+namespace fallback
+{
+
+/// Non-owning reference to a callable (the P0792 subset gtopt uses:
+/// a plain `R(Args...)` signature, built from an lvalue or a temporary
+/// that outlives the call).  Besides the missing `std::function_ref`, it
+/// is the workaround for a clang 21-23 + libc++ miscompile: a
+/// `std::function` built from a lambda inside a generic lambda that runs
+/// from `std::apply` (gtopt's `visit_elements`) leaves libc++'s
+/// `__func` vtable members un-instantiated (undefined symbols at link).
+/// A function_ref has no vtable, just one thunk function.
+template<typename Signature>
+class function_ref;
+
+template<typename R, typename... Args>
+class function_ref<R(Args...)>
+{
+public:
+  template<typename F>
+    requires(!std::same_as<std::remove_cvref_t<F>, function_ref>
+             && !std::is_function_v<std::remove_reference_t<F>>
+             && std::is_invocable_r_v<R, std::remove_reference_t<F>&, Args...>)
+  // NOLINTNEXTLINE(google-explicit-constructor,bugprone-forwarding-reference-overload)
+  constexpr function_ref(F&& f) noexcept
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+      : m_obj_(const_cast<void*>(static_cast<const void*>(std::addressof(f))))
+      , m_thunk_(&thunk<std::remove_reference_t<F>>)
+  {
+  }
+
+  R operator()(Args... args) const
+  {
+    return m_thunk_(m_obj_, std::forward<Args>(args)...);
+  }
+
+private:
+  template<typename T>
+  static R thunk(void* obj, Args... args)
+  {
+    return std::invoke(*static_cast<T*>(obj), std::forward<Args>(args)...);
+  }
+
+  void* m_obj_;
+  R (*m_thunk_)(void*, Args...);
+};
+
+}  // namespace fallback
+
+#if defined(__cpp_lib_function_ref)
+template<typename Signature>
+using function_ref = std::function_ref<Signature>;
+#else
+template<typename Signature>
+using function_ref = fallback::function_ref<Signature>;
 #endif
 
 }  // namespace gtopt::compat

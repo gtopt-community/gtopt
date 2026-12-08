@@ -361,7 +361,7 @@ bool FlowLP::add_to_output(OutputContext& out) const
 bool FlowLP::update_aperture(
     LinearInterface& li,
     const ScenarioLP& base_scenario,
-    const std::function<std::optional<double>(StageUid, BlockUid)>& value_fn,
+    compat::function_ref<std::optional<double>(StageUid, BlockUid)> value_fn,
     const StageLP& stage) const
 {
   if (!is_active(stage)) {

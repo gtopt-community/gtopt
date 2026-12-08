@@ -22,6 +22,7 @@
 #include <gtopt/junction_lp.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/scenario.hpp>
+#include <gtopt/std_compat.hpp>
 #include <gtopt/utils.hpp>
 
 namespace gtopt
@@ -128,7 +129,7 @@ public:
   [[nodiscard]] bool update_aperture(
       LinearInterface& li,
       const ScenarioLP& base_scenario,
-      const std::function<std::optional<double>(StageUid, BlockUid)>& value_fn,
+      compat::function_ref<std::optional<double>(StageUid, BlockUid)> value_fn,
       const StageLP& stage) const;
 
   /// True when this flow carries AR(1) recursion rows for the given

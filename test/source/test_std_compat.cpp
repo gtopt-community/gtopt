@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <ranges>
 #include <string>
@@ -201,4 +202,48 @@ TEST_CASE("compat::fallback::atomic_shared_ptr")  // NOLINT
   }  // join
   CHECK(bad.load() == 0);
   CHECK(*b.load() >= 0);
+}
+
+TEST_CASE("compat::fallback::function_ref calls without owning")  // NOLINT
+{
+  using Ref = gtopt::compat::fallback::function_ref<int(int, int)>;
+  const auto call = [](Ref f, int a, int b) { return f(a, b); };
+
+  SUBCASE("temporary lambda for the duration of the call")
+  {
+    CHECK(call([](int a, int b) { return a + b; }, 2, 3) == 5);
+  }
+
+  SUBCASE("refers to the callable, does not copy it")
+  {
+    int calls = 0;
+    auto counting = [&calls](int a, int b)
+    {
+      ++calls;
+      return a * b;
+    };
+    const Ref r {counting};
+    CHECK(r(4, 5) == 20);
+    CHECK(r(1, 7) == 7);
+    CHECK(calls == 2);
+  }
+
+  SUBCASE("mutable callable keeps its state across calls")
+  {
+    auto acc = [sum = 0](int a, int b) mutable
+    {
+      sum += a + b;
+      return sum;
+    };
+    const Ref r {acc};
+    CHECK(r(1, 1) == 2);
+    CHECK(r(2, 2) == 6);
+  }
+
+  SUBCASE("wraps a std::function and converts the result")
+  {
+    const std::function<long(int, int)> fn = [](int a, int b)
+    { return static_cast<long>(a - b); };
+    CHECK(call(fn, 9, 4) == 5);
+  }
 }
