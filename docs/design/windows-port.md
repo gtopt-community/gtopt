@@ -1,10 +1,9 @@
 # Design note: native Windows port
 
-Status: **in progress** (owner request 2026-12-04).  Branch
-`feat/windows-build`.  M1 started: a platform layer, CMake
-presets, a vcpkg manifest and a manual Windows workflow are in the
-branch; a first native compile of the core library ran on a Windows 11
-host (results below).
+Status: **in progress** (owner request 2026-12-04).  M1 started: a
+platform layer, CMake presets, a vcpkg manifest and a manual Windows
+workflow are in the tree; a first native compile of the core library
+ran on a Windows 11 host (results below).
 
 Today gtopt runs on Windows only through WSL2 (`install-wsl.ps1`).  The
 goal is a native `gtopt.exe` with the same LP, the same results and the
@@ -347,7 +346,7 @@ cmake --build --preset windows-msys2
 
 ## 9. Validating under Wine (cross build from Linux)
 
-Owner guidance for #801: gtopt's kernel calls are basic, so a Linux
+Owner guidance: gtopt's kernel calls are basic, so a Linux
 host running the MinGW binaries under Wine is the first Windows
 validation; a Windows VM / the `windows-2025` runner comes after.
 
@@ -365,8 +364,7 @@ validation; a Windows VM / the `windows-2025` runner comes after.
   libsodium, OpenBLAS, xxHash, doctest.  MSYS2 now ships the pinned
   Arrow and HiGHS, so no vcpkg build was needed for this validation.
   Every package's sha256 is checked against `ucrt64.db` before
-  unpacking; archives and `SOURCES.txt` live in
-  `~/data/fuentes/msys2/ucrt64-<date>/`.
+  unpacking; archives are kept with a `SOURCES.txt` next to them.
 - Link: `-lstdc++exp` (`std::print`, `<stacktrace>`) and `-lpthread`
   (libstdc++'s gthreads on MinGW are winpthreads).
 - Wine 10.0 (Ubuntu 26.04 `wine`, `wine64`).
@@ -381,7 +379,7 @@ validation; a Windows VM / the `windows-2025` runner comes after.
   a native MSYS2 shell too).
 
 ```bash
-SYSROOT=~/.local/opt/msys2-ucrt64-20261205/ucrt64
+SYSROOT=/path/to/msys2-ucrt64-<date>/ucrt64  # unpacked ucrt64 packages
 BUILD_DIR=$(bash tools/mk_scratch_build.sh --in-tree win)
 GTOPT_MSYS2_SYSROOT=$SYSROOT cmake -S all -B "$BUILD_DIR" -G Ninja \
   --toolchain "$PWD/cmake_local/toolchains/mingw-w64-clang-msys2.cmake" \
@@ -467,8 +465,8 @@ sources also build for Linux (g++-15) unchanged.
 | `tools/windows_wine_check.sh` end to end | every step passes except that one subset case |
 
 The remaining failure is known: the cascade level directory named
-`L0_2node "q"` is invalid on Windows.  Wine cannot
-create symlinks, so the output-certificate case skips that part.
+`L0_2node "q"` is invalid on Windows.  Wine cannot create symlinks,
+so the output-certificate case skips that part.
 `Storage auto-scale - written outputs are identical` failed in one
 run and passed in the next: it depends on a degenerate optimum.
 
@@ -480,14 +478,12 @@ Bugs that the Wine runs found, each with its own fix:
   imports were not next to the executable;
 - every file read as "writable by others", because `perms` is fake
   on Windows;
-- the solver library identity read the plugin's import thunk
- ;
+- the solver library identity read the plugin's import thunk;
 - tests deleted files they still held open, and put Windows paths into
   JSON text;
-- found while building: `std::add_sat` is gone in libstdc++ 16
- , the Windows `SetThreadDescription` call never
-  compiled, and `-fstack-clash-protection` broke clang
-  MinGW.
+- found while building: `std::add_sat` is gone in libstdc++ 16, the
+  Windows `SetThreadDescription` call never compiled, and
+  `-fstack-clash-protection` broke clang MinGW.
 
 Notes for whoever runs it:
 
