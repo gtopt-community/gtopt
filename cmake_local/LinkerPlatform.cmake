@@ -50,7 +50,7 @@ function(gtopt_rpath_layout _out _type _absolute _system)
     set(_value "${_o}" "${_o}/../lib" ${_absolute})
   else()
     # <prefix>/lib/gtopt/plugins: the linked solver library directories
-    # before <prefix>/lib (gtopt-dev#804)
+    # before <prefix>/lib
     set(_value "${_o}" ${_absolute} ${_system} "${_o}/../..")
   endif()
   set(${_out} "${_value}" PARENT_SCOPE)

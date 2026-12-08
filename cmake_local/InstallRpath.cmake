@@ -28,13 +28,23 @@ locations and filters out well-known system directories.
 Search paths (never an empty entry, which ld.so treats as the current
 working directory):
 
-* executable (``<prefix>/bin``): ``$ORIGIN``, ``$ORIGIN/../lib``;
-* plugin (``<prefix>/lib/gtopt/plugins``): ``$ORIGIN``, ``$ORIGIN/../..``
-  (= ``<prefix>/lib``);
+``$ORIGIN`` below is ``@loader_path`` on macOS (Mach-O ``LC_RPATH``),
+from ``gtopt_rpath_layout()`` in ``LinkerPlatform.cmake``.
 
-followed by the absolute non-system library directories.  The executable
-deliberately has no ``$ORIGIN/../..`` entry: for ``~/.local/bin/gtopt`` it
-would make ``$HOME`` a library search directory.
+* executable (``<prefix>/bin``): ``$ORIGIN``, ``$ORIGIN/../lib``, then the
+  absolute non-system library directories;
+* plugin (``<prefix>/lib/gtopt/plugins``): ``$ORIGIN``, then the absolute
+  directories of the libraries it links (the solver library: non-system
+  ones, then system ones such as ``/usr/lib/x86_64-linux-gnu`` for an apt
+  libhighs), then ``$ORIGIN/../..`` (= ``<prefix>/lib``) last.  A plugin
+  must load the solver library it was linked against: with
+  ``<prefix>/lib`` first, a stray older ``libhighs.so.1`` left in
+  ``~/.local/lib`` was loaded instead of the HiGHS the plugin was built
+  with.  ``$ORIGIN`` stays first, so a bundle that ships
+  the solver library next to the plugin still uses its own.
+
+The executable deliberately has no ``$ORIGIN/../..`` entry: for
+``~/.local/bin/gtopt`` it would make ``$HOME`` a library search directory.
 
 ``gtopt_install_with_rpath()`` installs the target with ``install(PROGRAMS)``
 and sets the install ``RUNPATH`` with ``file(RPATH_SET)``.  It replaces
@@ -46,6 +56,7 @@ therefore kept at least as long as the install value.
 #]=======================================================================]
 
 include_guard(GLOBAL)
+include("${CMAKE_CURRENT_LIST_DIR}/LinkerPlatform.cmake")
 
 # Helper: try to resolve the library path for an imported target.
 # Checks IMPORTED_LOCATION, then every IMPORTED_LOCATION_<CONFIG>, and
@@ -90,6 +101,9 @@ endfunction()
 function(configure_install_rpath _target)
   set(_system_lib_dirs "^(/usr/lib|/usr/lib64|/lib|/lib64|/usr/lib/x86_64-linux-gnu|/usr/lib/aarch64-linux-gnu|/usr/lib/arm-linux-gnueabihf|/usr/lib/powerpc64le-linux-gnu|/usr/lib/s390x-linux-gnu)$")
   set(_install_rpaths "")
+  # System directories of linked shared libraries: only used for plugins
+  # (searched before <prefix>/lib, see the module documentation).
+  set(_system_rpaths "")
 
   # Determine which targets to inspect for link libraries
   set(_lib_targets ${ARGN})
@@ -123,6 +137,8 @@ function(configure_install_rpath _target)
           get_filename_component(_dir "${_loc}" DIRECTORY)
           if(NOT _dir MATCHES "${_system_lib_dirs}")
             list(APPEND _install_rpaths "${_dir}")
+          else()
+            list(APPEND _system_rpaths "${_dir}")
           endif()
         endif()
       elseif(_type STREQUAL "INTERFACE_LIBRARY")
@@ -138,8 +154,21 @@ function(configure_install_rpath _target)
                   get_filename_component(_idir "${_iloc}" DIRECTORY)
                   if(NOT _idir MATCHES "${_system_lib_dirs}")
                     list(APPEND _install_rpaths "${_idir}")
+                  else()
+                    list(APPEND _system_rpaths "${_idir}")
                   endif()
                 endif()
+              endif()
+            elseif(_ilib AND EXISTS "${_ilib}" AND NOT IS_DIRECTORY "${_ilib}")
+              # Plain library path inside an INTERFACE target: what
+              # pkg_check_modules(... IMPORTED_TARGET) makes (PkgConfig::IPOPT,
+              # PkgConfig::HIGHS).  Skipping these left the Ipopt NLP plugin
+              # with no Ipopt directory in its install RPATH.
+              get_filename_component(_idir "${_ilib}" DIRECTORY)
+              if(NOT _idir MATCHES "${_system_lib_dirs}")
+                list(APPEND _install_rpaths "${_idir}")
+              else()
+                list(APPEND _system_rpaths "${_idir}")
               endif()
             endif()
           endforeach()
@@ -150,6 +179,8 @@ function(configure_install_rpath _target)
       get_filename_component(_dir "${_item}" DIRECTORY)
       if(NOT _dir MATCHES "${_system_lib_dirs}")
         list(APPEND _install_rpaths "${_dir}")
+      else()
+        list(APPEND _system_rpaths "${_dir}")
       endif()
     endif()
   endforeach()
@@ -157,17 +188,10 @@ function(configure_install_rpath _target)
   # Filter empty entries and duplicates.
   list(FILTER _install_rpaths EXCLUDE REGEX "^$")
   list(REMOVE_DUPLICATES _install_rpaths)
+  list(FILTER _system_rpaths EXCLUDE REGEX "^$")
+  list(REMOVE_DUPLICATES _system_rpaths)
 
-  # Layout-relative entries: `$ORIGIN` (sibling libraries, e.g. the CI
-  # artifact that ships libspdlog / libhighs next to the binary and plugins)
-  # plus the path from the install location to <prefix>/lib, where the
-  # shared libspdlog.so.1.17 is installed.
   get_target_property(_type ${_target} TYPE)
-  if(_type STREQUAL "EXECUTABLE")
-    set(_relative "$ORIGIN" "$ORIGIN/../lib")  # <prefix>/bin
-  else()
-    set(_relative "$ORIGIN" "$ORIGIN/../..")  # <prefix>/lib/gtopt/plugins
-  endif()
 
   # Install value: build-tree directories (e.g. a from-source spdlog) are
   # meaningless after install and are dropped.
@@ -178,17 +202,28 @@ function(configure_install_rpath _target)
       list(APPEND _absolute_install "${_dir}")
     endif()
   endforeach()
-  set(_install_value ${_relative} ${_absolute_install})
+  # Layout-relative entries: `$ORIGIN` (sibling libraries, e.g. the CI
+  # artifact that ships libspdlog / libhighs next to the binary and plugins)
+  # plus the path from the install location to <prefix>/lib, where the
+  # shared libspdlog.so.1.17 is installed.
+  # (<prefix>/lib/gtopt/plugins: the linked solver library directories
+  # before <prefix>/lib, so a stray same-soname library there is never
+  # loaded instead.)  `$ORIGIN` on ELF, `@loader_path` on
+  # Mach-O (LinkerPlatform.cmake).
+  gtopt_rpath_layout(_install_value "${_type}" "${_absolute_install}"
+                     "${_system_rpaths}")
+  gtopt_rpath_origin(_origin)
 
   # Build-tree value: `$ORIGIN` plus absolute directories only, padded with
   # build-tree directories so file(RPATH_SET) at install time always fits.
-  set(_build_value "$ORIGIN" "${CMAKE_BINARY_DIR}/lib" ${_install_rpaths})
+  set(_build_value "${_origin}" "${CMAKE_BINARY_DIR}/lib" ${_install_rpaths})
   list(JOIN _install_value ":" _install_str)
   list(JOIN _build_value ":" _build_str)
   string(LENGTH "${_install_str}" _install_len)
   string(LENGTH "${_build_str}" _build_len)
   set(_pad 0)
-  while(_build_len LESS _install_len)
+  # (Mach-O: each LC_RPATH is its own load command, nothing to pad.)
+  while(NOT APPLE AND _build_len LESS _install_len)
     math(EXPR _pad "${_pad} + 1")
     list(APPEND _build_value "${CMAKE_BINARY_DIR}/lib/rpath-pad-${_pad}")
     list(JOIN _build_value ":" _build_str)
@@ -211,6 +246,15 @@ function(gtopt_install_with_rpath _target _destination)
   set(_optional "")
   if(GTOPT_SEALED AND _destination STREQUAL "lib/gtopt/plugins")
     set(_optional OPTIONAL)
+  endif()
+  # Mach-O: file(RPATH_SET) edits ELF / XCOFF only.  install(TARGETS)
+  # rewrites LC_RPATH with install_name_tool, and the empty-entry padding
+  # problem below is ELF-only (one load command per Mach-O rpath).
+  if(APPLE)
+    install(TARGETS ${_target}
+            RUNTIME DESTINATION "${_destination}" ${_optional}
+            LIBRARY DESTINATION "${_destination}" ${_optional})
+    return()
   endif()
   install(PROGRAMS "$<TARGET_FILE:${_target}>" DESTINATION "${_destination}"
           ${_optional})
