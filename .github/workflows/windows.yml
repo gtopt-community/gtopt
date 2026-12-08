@@ -55,7 +55,10 @@ jobs:
       # A full MSYS2 update can replace the runtime and end the shell,
       # so it runs in its own steps (twice: core first, then the rest).
       - name: Update MSYS2 (core)
-        run: pacman -Syuu --noconfirm || true
+        # pacman ends every MSYS2 process (this shell too) after a core
+        # update, so the step "fails" by design; the next one finishes.
+        continue-on-error: true
+        run: pacman -Syuu --noconfirm
 
       - name: Update MSYS2 (packages)
         run: pacman -Syuu --noconfirm
