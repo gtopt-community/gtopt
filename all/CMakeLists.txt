@@ -162,6 +162,16 @@ if(GTOPT_BUILD_TESTS)
   add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../test" test)
 endif()
 
+# Windows: the DLLs the executables and plugins import go next to the
+# executables (plugins load without PATH; cmake_local/WindowsRuntimeDlls).
+if(WIN32)
+  include(WindowsRuntimeDlls)
+  get_property(_gtopt_plugin_modules GLOBAL PROPERTY GTOPT_PLUGIN_MODULE_TARGETS)
+  gtopt_windows_runtime_dlls(
+    DESTINATIONS gtoptStandalone gtoptTests
+    PLUGIN_TARGETS ${_gtopt_plugin_modules})
+endif()
+
 if(GTOPT_BUILD_FUZZERS)
   add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../fuzz" fuzz)
 endif()

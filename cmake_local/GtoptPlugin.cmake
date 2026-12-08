@@ -106,6 +106,8 @@ function(gtopt_add_solver_plugin)
     TARGET_DIRECTORY ${_P_NAME}
     PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
   )
+  # Every plugin module (WindowsRuntimeDlls.cmake stages their imports).
+  set_property(GLOBAL APPEND PROPERTY GTOPT_PLUGIN_MODULE_TARGETS ${_P_NAME})
   # The table is generated once the directory has added every library the
   # plugin links (the osi plugin adds Clp/Cbc after this call).
   set(_inc_dir "${CMAKE_CURRENT_BINARY_DIR}/${_P_NAME}_linked_libraries")
