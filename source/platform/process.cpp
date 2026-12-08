@@ -32,7 +32,8 @@
 #  include <io.h>
 #  include <windows.h>
 #else
-#  include <signal.h>
+#  include <csignal>
+
 #  include <sys/resource.h>
 #  include <unistd.h>
 #  ifdef __linux__

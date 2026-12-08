@@ -50,29 +50,33 @@ namespace gtopt::platform
 /// Whether files carry POSIX owner/permission bits (false on Windows).
 inline constexpr bool has_posix_modes = !is_windows;
 
+/// open_fd flags: unsigned so that `o_a | o_b` is a bitwise operation on
+/// unsigned operands (the O_* macros are signed ints).
+using open_flags = unsigned;
+
 #if GTOPT_PLATFORM_POSIX
-inline constexpr int o_rdonly = O_RDONLY;
-inline constexpr int o_wronly = O_WRONLY;
-inline constexpr int o_rdwr = O_RDWR;
-inline constexpr int o_creat = O_CREAT;
-inline constexpr int o_excl = O_EXCL;
-inline constexpr int o_trunc = O_TRUNC;
-inline constexpr int o_append = O_APPEND;
-inline constexpr int o_cloexec = O_CLOEXEC;
-inline constexpr int o_nofollow = O_NOFOLLOW;
-inline constexpr int o_directory = O_DIRECTORY;
+inline constexpr open_flags o_rdonly = static_cast<open_flags>(O_RDONLY);
+inline constexpr open_flags o_wronly = static_cast<open_flags>(O_WRONLY);
+inline constexpr open_flags o_rdwr = static_cast<open_flags>(O_RDWR);
+inline constexpr open_flags o_creat = static_cast<open_flags>(O_CREAT);
+inline constexpr open_flags o_excl = static_cast<open_flags>(O_EXCL);
+inline constexpr open_flags o_trunc = static_cast<open_flags>(O_TRUNC);
+inline constexpr open_flags o_append = static_cast<open_flags>(O_APPEND);
+inline constexpr open_flags o_cloexec = static_cast<open_flags>(O_CLOEXEC);
+inline constexpr open_flags o_nofollow = static_cast<open_flags>(O_NOFOLLOW);
+inline constexpr open_flags o_directory = static_cast<open_flags>(O_DIRECTORY);
 #else
-inline constexpr int o_rdonly = _O_RDONLY;
-inline constexpr int o_wronly = _O_WRONLY;
-inline constexpr int o_rdwr = _O_RDWR;
-inline constexpr int o_creat = _O_CREAT;
-inline constexpr int o_excl = _O_EXCL;
-inline constexpr int o_trunc = _O_TRUNC;
-inline constexpr int o_append = _O_APPEND;
-inline constexpr int o_cloexec = _O_NOINHERIT;
+inline constexpr open_flags o_rdonly = static_cast<open_flags>(_O_RDONLY);
+inline constexpr open_flags o_wronly = static_cast<open_flags>(_O_WRONLY);
+inline constexpr open_flags o_rdwr = static_cast<open_flags>(_O_RDWR);
+inline constexpr open_flags o_creat = static_cast<open_flags>(_O_CREAT);
+inline constexpr open_flags o_excl = static_cast<open_flags>(_O_EXCL);
+inline constexpr open_flags o_trunc = static_cast<open_flags>(_O_TRUNC);
+inline constexpr open_flags o_append = static_cast<open_flags>(_O_APPEND);
+inline constexpr open_flags o_cloexec = static_cast<open_flags>(_O_NOINHERIT);
 // Private bits (not UCRT flags): open_fd implements and strips them.
-inline constexpr int o_nofollow = 0x10000000;
-inline constexpr int o_directory = 0x20000000;
+inline constexpr open_flags o_nofollow = 0x10000000U;
+inline constexpr open_flags o_directory = 0x20000000U;
 #endif
 
 /// Signed byte count of read_fd / write_fd (-1 on error, errno set).
@@ -80,7 +84,7 @@ using io_ssize_t = std::int64_t;
 
 /// open(2) of @p path; the descriptor, or -1 with errno set.
 [[nodiscard]] int open_fd(const std::filesystem::path& path,
-                          int flags,
+                          open_flags flags,
                           unsigned mode = 0) noexcept;
 
 [[nodiscard]] io_ssize_t read_fd(int fd, void* buf, std::size_t n) noexcept;

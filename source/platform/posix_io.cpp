@@ -22,12 +22,13 @@ namespace gtopt::platform
 #if GTOPT_PLATFORM_POSIX
 
 int open_fd(const std::filesystem::path& path,
-            int flags,
+            open_flags flags,
             unsigned mode) noexcept
 {
   // open(2) is variadic by POSIX (the mode argument).
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
-  return ::open(path.c_str(), flags, static_cast<mode_t>(mode));
+  return ::open(
+      path.c_str(), static_cast<int>(flags), static_cast<mode_t>(mode));
 }
 
 io_ssize_t read_fd(int fd, void* buf, std::size_t n) noexcept
@@ -88,7 +89,7 @@ constexpr std::size_t max_io_chunk = 1U << 30U;
 }  // namespace
 
 int open_fd(const std::filesystem::path& path,
-            int flags,
+            open_flags flags,
             unsigned mode) noexcept
 {
   if ((flags & o_directory) != 0) {
@@ -103,7 +104,8 @@ int open_fd(const std::filesystem::path& path,
       return -1;
     }
   }
-  const int crt_flags = (flags & ~(o_nofollow | o_directory)) | _O_BINARY;
+  const auto crt_flags = static_cast<int>((flags & ~(o_nofollow | o_directory))
+                                          | static_cast<open_flags>(_O_BINARY));
   const int crt_mode = (mode & 0200U) != 0 ? (_S_IREAD | _S_IWRITE) : _S_IREAD;
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): CRT API
   return ::_wopen(path.c_str(), crt_flags, crt_mode);

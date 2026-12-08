@@ -728,10 +728,10 @@ std::expected<int, std::string> sandbox_open_fd(const fs::path& path,
     return sb->open_fd(path, flags, access);
   }
   constexpr unsigned default_mode = 0666;
-  // open(2) flags are a signed int by POSIX (O_* are int constants).
-  // NOLINTNEXTLINE(bugprone-signed-bitwise)
-  const int fd =
-      platform::open_fd(path, flags | platform::o_cloexec, default_mode);
+  const int fd = platform::open_fd(
+      path,
+      static_cast<platform::open_flags>(flags) | platform::o_cloexec,
+      default_mode);
   if (fd < 0) {
     return std::unexpected(
         std::format("cannot open '{}': {}", path.string(), errno_text(errno)));
