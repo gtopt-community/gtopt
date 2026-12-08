@@ -253,7 +253,7 @@ void SolverRegistry::discover_plugins(const std::filesystem::path& dir)
 
     // Match libgtopt_solver_*.so (.dll) — record path for lazy loading
     if (filename.starts_with("libgtopt_solver_")
-        && filename.ends_with(platform::shared_library_suffix))
+        && filename.ends_with(platform::plugin_suffix))
     {
       // Avoid recording duplicates (same canonical path)
       const auto canon = std::filesystem::weakly_canonical(path, ec);
@@ -1613,8 +1613,8 @@ bool SolverRegistry::ensure_solver_loaded_impl(std::string_view solver_name,
   // Try loading pending plugins one by one until we find the solver.
   // We infer the solver name from the plugin filename to try the most
   // likely candidate first (e.g., "highs" → libgtopt_solver_highs.so).
-  const auto target = std::format(
-      "libgtopt_solver_{}{}", solver_name, platform::shared_library_suffix);
+  const auto target =
+      std::format("libgtopt_solver_{}{}", solver_name, platform::plugin_suffix);
 
   // First pass: try the best-match filename.
   for (auto it = m_pending_paths_.begin(); it != m_pending_paths_.end();) {

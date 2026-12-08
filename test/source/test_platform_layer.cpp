@@ -70,11 +70,19 @@ TEST_CASE("platform constants match the build platform")  // NOLINT
 #if GTOPT_PLATFORM_WINDOWS
   CHECK(platform::is_windows);
   CHECK(platform::shared_library_suffix == ".dll");
+  CHECK(platform::plugin_suffix == ".dll");
   CHECK(platform::path_list_separator == ';');
 #else
   CHECK_FALSE(platform::is_windows);
-  CHECK(platform::shared_library_suffix == ".so");
+  CHECK(platform::shared_library_suffix
+        == (platform::is_apple ? ".dylib" : ".so"));
+  CHECK(platform::plugin_suffix == ".so");
   CHECK(platform::path_list_separator == ':');
+#endif
+#ifdef GTOPT_TEST_MODULE_SUFFIX
+  // what CMake names the plugins (MODULE) and shared libraries
+  CHECK(platform::plugin_suffix == GTOPT_TEST_MODULE_SUFFIX);
+  CHECK(platform::shared_library_suffix == GTOPT_TEST_SHARED_LIBRARY_SUFFIX);
 #endif
   CHECK(GTOPT_PLATFORM_WINDOWS + GTOPT_PLATFORM_POSIX == 1);
 }

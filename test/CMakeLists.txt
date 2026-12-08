@@ -306,6 +306,15 @@ if(GTOPT_HIGHS_PIN_VERSION)
   )
 endif()
 
+# The plugin / shared-library suffixes CMake uses on this platform, so
+# test_platform_layer.cpp checks platform::plugin_suffix and
+# shared_library_suffix against them (macOS: .so modules, .dylib libraries).
+target_compile_definitions(
+  ${PROJECT_NAME}
+  PRIVATE GTOPT_TEST_MODULE_SUFFIX="${CMAKE_SHARED_MODULE_SUFFIX}"
+          GTOPT_TEST_SHARED_LIBRARY_SUFFIX="${CMAKE_SHARED_LIBRARY_SUFFIX}"
+)
+
 # ---- Ensure solver plugins are rebuilt before running tests ----
 include(GtoptPlugin)
 gtopt_require_solver_plugins(${PROJECT_NAME})

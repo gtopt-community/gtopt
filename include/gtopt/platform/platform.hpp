@@ -32,8 +32,23 @@ namespace gtopt::platform
 /// True on a Windows build (MinGW-w64, clang-cl or MSVC).
 inline constexpr bool is_windows = GTOPT_PLATFORM_WINDOWS != 0;
 
-/// File-name suffix of a shared library / plugin on this platform.
-inline constexpr std::string_view shared_library_suffix =
+/// True on a macOS build (Mach-O).
+#if defined(__APPLE__)
+inline constexpr bool is_apple = true;
+#else
+inline constexpr bool is_apple = false;
+#endif
+
+/// File-name suffix of a shared library on this platform (CMake's
+/// `CMAKE_SHARED_LIBRARY_SUFFIX`): `.dll`, `.dylib` (macOS), `.so`.
+inline constexpr std::string_view shared_library_suffix = is_windows
+    ? std::string_view {".dll"}
+    : (is_apple ? std::string_view {".dylib"} : std::string_view {".so"});
+
+/// File-name suffix of a gtopt plugin.  Plugins are CMake MODULE
+/// libraries (`CMAKE_SHARED_MODULE_SUFFIX`): `.so` on Linux and also on
+/// macOS (a Mach-O bundle, not a `.dylib`), `.dll` on Windows.
+inline constexpr std::string_view plugin_suffix =
     is_windows ? std::string_view {".dll"} : std::string_view {".so"};
 
 /// Separator of PATH-like environment lists (`PATH`, `GTOPT_PLUGIN_DIR`).

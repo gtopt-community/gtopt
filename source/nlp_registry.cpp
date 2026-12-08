@@ -175,7 +175,7 @@ void NlpRegistry::discover_plugins(const std::filesystem::path& dir)
   for (const auto& e : std::filesystem::directory_iterator(d, ec)) {
     const auto fn = e.path().filename().string();
     if (!e.is_regular_file() || !fn.starts_with("libgtopt_nlp_")
-        || !fn.ends_with(platform::shared_library_suffix))
+        || !fn.ends_with(platform::plugin_suffix))
     {
       continue;
     }
@@ -425,7 +425,7 @@ void print_nlp_solvers(std::ostream& out)
     out << std::format(
         "\nNo NLP solver plugins (libgtopt_nlp_*{}) found: AC-OPF uses "
         "the SLP route (ac_opf_solver = slp).\n",
-        platform::shared_library_suffix);
+        platform::plugin_suffix);
   } else {
     // one bare name per line, like the LP block
     out << "\nAvailable NLP solvers (kind nlp):\n";

@@ -30,6 +30,7 @@
 #include <gtopt/as_label.hpp>
 #include <gtopt/build_info.hpp>
 #include <gtopt/platform/dynlib.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/platform/process.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/sealed_loader.hpp>
@@ -785,9 +786,8 @@ void probe_plugin(Registry& r, Backend b)
 {
   auto& slot_entry = r.at(b);
   auto& info = slot_entry.info;
-  const auto file = std::format("libgtopt_sparse_lu_{}{}",
-                                backend_name(b),
-                                platform::shared_library_suffix);
+  const auto file = std::format(
+      "libgtopt_sparse_lu_{}{}", backend_name(b), platform::plugin_suffix);
   for (const auto& dir : plugin_dirs()) {
     std::error_code ec;
     const auto path = std::filesystem::weakly_canonical(dir / file, ec);
