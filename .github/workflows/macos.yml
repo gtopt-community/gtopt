@@ -1,0 +1,93 @@
+name: macOS
+
+# Manual macOS build + C++ test run (workflow_dispatch only, never on
+# push / PR / schedule, to keep the public CI light).
+#
+# Runner: macos-14 (Apple silicon).  Compiler: Homebrew LLVM clang with
+# its libc++ (Apple clang lags the C++26 library features gtopt uses).
+# Dependencies come from Homebrew; Arrow is whatever Homebrew ships, so
+# the configure-time Arrow pin is relaxed with
+# GTOPT_ALLOW_UNPINNED_ARROW=ON.  HiGHS is the only solver plugin and
+# the run pins GTOPT_SOLVER=highs.  Python tests are off.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ctest_regex:
+        description: "Optional ctest -R regex (empty = all C++ tests)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GTOPT_SOLVER: highs
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Homebrew dependencies
+        run: |
+          brew update
+          brew install llvm ninja ccache apache-arrow boost spdlog \
+            jemalloc zstd lz4 snappy libsodium highs graphviz cairo
+          {
+            echo "LLVM_PREFIX=$(brew --prefix llvm)"
+            echo "HIGHS_PREFIX=$(brew --prefix highs)"
+            echo "BREW_PREFIX=$(brew --prefix)"
+          } >> "$GITHUB_ENV"
+
+      - name: Tool versions
+        run: |
+          "$LLVM_PREFIX/bin/clang++" --version
+          cmake --version
+          brew list --versions apache-arrow highs boost spdlog
+
+      - name: Configure
+        run: |
+          set -o pipefail
+          cmake -S all -B build -G Ninja -DCMAKE_BUILD_TYPE=CIFast \
+            -DCMAKE_C_COMPILER="$LLVM_PREFIX/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$LLVM_PREFIX/bin/clang++" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_PREFIX_PATH="$BREW_PREFIX" \
+            -DHIGHS_ROOT_DIR="$HIGHS_PREFIX" \
+            -DGTOPT_ALLOW_UNPINNED_ARROW=ON \
+            -DGTOPT_FAST_LINKER=OFF \
+            2>&1 | tee configure.log
+
+      - name: Build
+        run: |
+          set -o pipefail
+          cmake --build build -j"$(sysctl -n hw.ncpu)" -- -k 0 2>&1 \
+            | tee build.log
+
+      - name: Test
+        run: |
+          set -o pipefail
+          ulimit -c unlimited
+          cd build
+          regex="${{ github.event.inputs.ctest_regex }}"
+          ctest --output-on-failure -j"$(sysctl -n hw.ncpu)" \
+            ${regex:+-R "$regex"} 2>&1 | tee ctest_output.log
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: macos-logs
+          path: |
+            configure.log
+            build.log
+            build/ctest_output.log
+          if-no-files-found: ignore
