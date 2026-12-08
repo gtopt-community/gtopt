@@ -11,12 +11,15 @@
  * Helpers are prefixed `plat_` for unity builds.
  */
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -30,6 +33,8 @@
 #include "tmp_dir_helpers.hpp"
 
 #if GTOPT_PLATFORM_POSIX
+#  include <sys/resource.h>
+#  include <sys/wait.h>
 #  include <unistd.h>
 #  ifdef __linux__
 #    include <pthread.h>
@@ -278,6 +283,91 @@ TEST_CASE(
   {
     platform::set_current_thread_name(nullptr);
   }
+}
+
+TEST_CASE("platform::open_file_limits and raise_open_file_limit")  // NOLINT
+{
+#if GTOPT_PLATFORM_POSIX
+  const auto limits = platform::open_file_limits();
+  REQUIRE(limits.has_value());
+  CHECK(limits.value_or(platform::OpenFileLimits {}).soft
+        <= limits.value_or(platform::OpenFileLimits {}).hard);
+
+  // Lower the soft limit in a forked child (the parent keeps its own),
+  // then raise it back: the soft limit reaches the hard one, at most the
+  // 65536 ceiling (macOS: also OPEN_MAX).  The child starts no thread and
+  // reports through its exit status only.
+  const pid_t pid = ::fork();
+  REQUIRE(pid >= 0);
+  if (pid == 0) {
+    rlimit rl {};
+    if (::getrlimit(RLIMIT_NOFILE, &rl) != 0) {
+      ::_exit(10);
+    }
+    const rlim_t hard = rl.rlim_max;
+    rl.rlim_cur = 64;
+    if (::setrlimit(RLIMIT_NOFILE, &rl) != 0) {
+      ::_exit(11);
+    }
+    const auto raised = platform::raise_open_file_limit();
+    rlimit now {};
+    if (!raised || ::getrlimit(RLIMIT_NOFILE, &now) != 0) {
+      ::_exit(12);
+    }
+    const auto now_soft = now.rlim_cur == RLIM_INFINITY
+        ? std::numeric_limits<std::uint64_t>::max()
+        : static_cast<std::uint64_t>(now.rlim_cur);
+    if (raised->after != now_soft || raised->before != 64) {
+      ::_exit(13);  // before / after are the limits in effect
+    }
+    if (now.rlim_cur <= 64) {
+      ::_exit(14);  // not raised at all
+    }
+    if (now_soft > platform::open_file_limit_ceiling) {
+      ::_exit(16);  // never above the ceiling
+    }
+#  ifndef __APPLE__
+    const auto expected = std::min<std::uint64_t>(
+        hard == RLIM_INFINITY ? std::numeric_limits<std::uint64_t>::max()
+                              : static_cast<std::uint64_t>(hard),
+        platform::open_file_limit_ceiling);
+    if (now_soft != expected) {
+      ::_exit(15);  // Linux: soft = min(hard, ceiling)
+    }
+    // A soft limit already above the ceiling is never lowered.
+    if (hard == RLIM_INFINITY || hard > platform::open_file_limit_ceiling + 1) {
+      rlimit high = now;
+      high.rlim_cur =
+          static_cast<rlim_t>(platform::open_file_limit_ceiling + 1);
+      if (::setrlimit(RLIMIT_NOFILE, &high) != 0) {
+        ::_exit(17);
+      }
+      const auto again = platform::raise_open_file_limit();
+      if (!again || again->after != platform::open_file_limit_ceiling + 1) {
+        ::_exit(18);
+      }
+    }
+#  else
+    std::ignore = hard;
+#  endif
+    ::_exit(0);
+  }
+  int status = 0;
+  REQUIRE(::waitpid(pid, &status, 0) == pid);
+  REQUIRE(WIFEXITED(status));
+  CHECK(WEXITSTATUS(status) == 0);
+  // The parent's limit is untouched by the child.
+  CHECK(platform::open_file_limits().value_or(platform::OpenFileLimits {}).soft
+        == limits.value_or(platform::OpenFileLimits {}).soft);
+#else
+  // Windows: the C runtime's fixed descriptor table.
+  const auto limits = platform::open_file_limits();
+  REQUIRE(limits.has_value());
+  CHECK(limits.value_or(platform::OpenFileLimits {}).hard == 8192);
+  const auto raised = platform::raise_open_file_limit();
+  REQUIRE(raised.has_value());
+  CHECK(raised.value_or(platform::OpenFileLimitRaise {}).after >= 512);
+#endif
 }
 
 TEST_CASE("platform::replace_file replaces an existing file")  // NOLINT

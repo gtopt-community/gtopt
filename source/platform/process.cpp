@@ -9,7 +9,10 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -26,9 +29,13 @@
 #  include <io.h>
 #  include <windows.h>
 #else
+#  include <sys/resource.h>
 #  include <unistd.h>
 #  ifdef __linux__
 #    include <pthread.h>
+#  endif
+#  ifdef __APPLE__
+#    include <sys/syslimits.h>  // OPEN_MAX
 #  endif
 #endif
 
@@ -96,6 +103,59 @@ void set_current_thread_name([[maybe_unused]] const char* name) noexcept
 #  endif
 }
 
+namespace
+{
+
+[[nodiscard]] std::uint64_t rlim_to_u64(rlim_t v) noexcept
+{
+  return v == RLIM_INFINITY ? std::numeric_limits<std::uint64_t>::max()
+                            : static_cast<std::uint64_t>(v);
+}
+
+}  // namespace
+
+std::optional<OpenFileLimits> open_file_limits() noexcept
+{
+  rlimit rl {};
+  if (::getrlimit(RLIMIT_NOFILE, &rl) != 0) {
+    return std::nullopt;
+  }
+  return OpenFileLimits {
+      .soft = rlim_to_u64(rl.rlim_cur),
+      .hard = rlim_to_u64(rl.rlim_max),
+  };
+}
+
+std::optional<OpenFileLimitRaise> raise_open_file_limit() noexcept
+{
+  rlimit rl {};
+  if (::getrlimit(RLIMIT_NOFILE, &rl) != 0) {
+    return std::nullopt;
+  }
+  const auto before = rlim_to_u64(rl.rlim_cur);
+  const auto ceiling = static_cast<rlim_t>(open_file_limit_ceiling);
+#  ifdef __APPLE__
+  // macOS refuses a soft limit above OPEN_MAX (EINVAL), even when the
+  // hard limit is RLIM_INFINITY.
+  const rlim_t target =
+      std::min({rl.rlim_max, ceiling, static_cast<rlim_t>(OPEN_MAX)});
+#  else
+  const rlim_t target = std::min(rl.rlim_max, ceiling);
+#  endif
+  if (rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < target) {
+    rlimit raised = rl;
+    raised.rlim_cur = target;
+    if (::setrlimit(RLIMIT_NOFILE, &raised) == 0) {
+      rl = raised;
+    }
+  }
+  return OpenFileLimitRaise {
+      .before = before,
+      .after = rlim_to_u64(rl.rlim_cur),
+      .hard = rlim_to_u64(rl.rlim_max),
+  };
+}
+
 #else  // GTOPT_PLATFORM_WINDOWS
 
 std::int64_t current_pid() noexcept
@@ -148,6 +208,37 @@ void set_current_thread_name(const char* name) noexcept
     return;
   }
   std::ignore = ::SetThreadDescription(::GetCurrentThread(), wide.c_str());
+}
+
+namespace
+{
+/// The C runtime's fixed descriptor table (`_NHANDLE_`): low-level
+/// descriptors, which Arrow's file streams use, never exceed it.
+constexpr std::uint64_t windows_crt_descriptor_limit = 8192;
+}  // namespace
+
+std::optional<OpenFileLimits> open_file_limits() noexcept
+{
+  return OpenFileLimits {
+      .soft = windows_crt_descriptor_limit,
+      .hard = windows_crt_descriptor_limit,
+  };
+}
+
+std::optional<OpenFileLimitRaise> raise_open_file_limit() noexcept
+{
+  // The stdio stream limit (default 512) is the only adjustable one; the
+  // descriptor table is fixed.
+  const auto before = static_cast<std::uint64_t>(::_getmaxstdio());
+  if (before < windows_crt_descriptor_limit) {
+    std::ignore =
+        ::_setmaxstdio(static_cast<int>(windows_crt_descriptor_limit));
+  }
+  return OpenFileLimitRaise {
+      .before = before,
+      .after = static_cast<std::uint64_t>(::_getmaxstdio()),
+      .hard = windows_crt_descriptor_limit,
+  };
 }
 
 #endif

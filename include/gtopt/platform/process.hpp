@@ -16,6 +16,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include <gtopt/platform/platform.hpp>
@@ -55,5 +56,43 @@ inline constexpr std::size_t max_thread_name_length = 15;
 /// platform, so callers may pass any name.  nullptr is a no-op.  No-op
 /// on platforms without thread names.
 void set_current_thread_name(const char* name) noexcept;
+
+/// Soft and hard limits of open files of the process (`RLIMIT_NOFILE`).
+/// An unlimited value is `std::numeric_limits<std::uint64_t>::max()`.
+struct OpenFileLimits
+{
+  std::uint64_t soft {0};
+  std::uint64_t hard {0};
+};
+
+/// The open-file limits of the process; nullopt when the query failed.
+/// Windows has no `RLIMIT_NOFILE`: Arrow opens files as C
+/// runtime descriptors (`_wsopen_s`), whose table holds at most 8192
+/// entries whatever the process does, so both limits are 8192 there.
+[[nodiscard]] std::optional<OpenFileLimits> open_file_limits() noexcept;
+
+/// Ceiling of `raise_open_file_limit`: enough for the
+/// `per_scene` output layout of any real case, far from the multi-million
+/// hard limits some hosts set (a huge soft limit slows down code that
+/// walks every descriptor, e.g. close-on-fork loops).
+inline constexpr std::uint64_t open_file_limit_ceiling = 65'536;
+
+/// The soft open-file limit before and after `raise_open_file_limit`.
+struct OpenFileLimitRaise
+{
+  std::uint64_t before {0};
+  std::uint64_t after {0};
+  std::uint64_t hard {0};
+};
+
+/// Raise the soft open-file limit towards the hard one, at most to
+/// `open_file_limit_ceiling` (`setrlimit`; on macOS also at most
+/// `OPEN_MAX`, which the kernel enforces); a soft limit already above the
+/// ceiling is left alone.  Called once at the start of a run: the
+/// `per_scene` output layout keeps one file per (stream, scene) open while
+/// a scene is written.  Windows: the C runtime's descriptor table is fixed
+/// (`open_file_limits`); the stdio stream limit is raised to it with
+/// `_setmaxstdio`.  nullopt when the limit cannot be read.
+std::optional<OpenFileLimitRaise> raise_open_file_limit() noexcept;
 
 }  // namespace gtopt::platform
