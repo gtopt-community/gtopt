@@ -26,6 +26,7 @@
 #include <gtopt/builtin_defaults.hpp>
 #include <gtopt/config_file.hpp>
 #include <gtopt/defaults_file_hash.hpp>
+#include <gtopt/platform/file_security.hpp>
 #include <gtopt/process_util.hpp>
 #include <gtopt/sha256.hpp>
 #include <spdlog/spdlog.h>
@@ -43,12 +44,7 @@ constexpr std::string_view k_meta_schema_key = "schema-version";
 
 [[nodiscard]] bool others_can_write(const fs::path& p) noexcept
 {
-  std::error_code ec;
-  const auto st = fs::status(p, ec);
-  if (ec) {
-    return false;
-  }
-  return (st.permissions() & fs::perms::others_write) != fs::perms::none;
+  return platform::others_can_write(p);
 }
 
 template<typename T>

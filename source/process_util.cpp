@@ -16,6 +16,7 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <gtopt/platform/file_security.hpp>
 #include <gtopt/process_util.hpp>
 #include <spdlog/spdlog.h>
 #include <sys/stat.h>
@@ -54,8 +55,7 @@ bool is_world_writable_directory(const std::filesystem::path& dir) noexcept
   if (ec || !std::filesystem::is_directory(st)) {
     return false;
   }
-  return (st.permissions() & std::filesystem::perms::others_write)
-      != std::filesystem::perms::none;
+  return platform::others_can_write(dir);
 }
 
 std::string find_trusted_executable(std::string_view name)

@@ -31,6 +31,11 @@
 
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <gtopt/platform/dynlib.hpp>
+#include <gtopt/platform/file_security.hpp>
+#include <gtopt/platform/platform.hpp>
+#include <gtopt/platform/posix_io.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/build_info.hpp>
 #include <gtopt/process_util.hpp>
 #include <gtopt/run_manifest.hpp>
@@ -265,14 +270,8 @@ void SolverRegistry::discover_plugins(const std::filesystem::path& dir)
 
 std::string_view insecure_plugin_location(const std::filesystem::path& path)
 {
-  std::error_code ec;
-  const auto st = std::filesystem::status(path, ec);
-  if (ec) {
-    return {};  // dlopen reports the real error
-  }
-  if ((st.permissions() & std::filesystem::perms::others_write)
-      != std::filesystem::perms::none)
-  {
+  // A missing / unreadable file is not refused here: dlopen reports it.
+  if (platform::others_can_write(path)) {
     return "the file is world-writable";
   }
   if (is_world_writable_directory(path.parent_path())) {
