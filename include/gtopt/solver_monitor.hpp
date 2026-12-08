@@ -48,12 +48,9 @@
 
 #include <gtopt/hardware_info.hpp>
 #include <gtopt/path_sandbox.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/sddp_pool.hpp>
 #include <gtopt/work_pool.hpp>
-
-#ifdef __linux__
-#  include <pthread.h>
-#endif
 
 #ifndef SPDLOG_ACTIVE_LEVEL
 #  define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
@@ -194,7 +191,7 @@ public:
   /// Start the background sampling thread.
   /// @param pool         The work pool to sample statistics from.
   /// @param start_time   Reference time-point for timestamp computation.
-  /// @param thread_name  Name to assign the background thread (Linux only).
+  /// @param thread_name  Name to assign the background thread (Linux, Windows).
   template<typename Pool>
   void start(Pool& pool,
              std::chrono::steady_clock::time_point start_time,
@@ -207,9 +204,7 @@ public:
     m_thread_ = std::jthread {
         [this, &pool, start_time, thread_name](const std::stop_token& stoken)
         {
-#ifdef __linux__
-          pthread_setname_np(pthread_self(), thread_name);
-#endif
+          platform::set_current_thread_name(thread_name);
           while (!stoken.stop_requested()) {
             const auto now = std::chrono::steady_clock::now();
             const double elapsed =

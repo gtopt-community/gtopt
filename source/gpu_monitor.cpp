@@ -16,8 +16,8 @@
  * (dlopen the plugin, dlsym optional symbols, degrade gracefully).
  */
 
-#include <dlfcn.h>
 #include <gtopt/gpu_monitor.hpp>
+#include <gtopt/platform/dynlib.hpp>
 #include <gtopt/sealed_mode.hpp>
 #include <spdlog/spdlog.h>
 
@@ -79,7 +79,7 @@ struct GpuMonitor::Nvml
       shutdown();
     }
     if (handle != nullptr) {
-      ::dlclose(handle);
+      platform::dynlib_close(handle);
     }
   }
 };
@@ -92,12 +92,16 @@ std::shared_ptr<GpuMonitor::Nvml> GpuMonitor::open_nvml(int& out_count)
   if (sealed::active()) {
     return nullptr;  // sealed: NVML is not a manifest-listed library
   }
-  void* handle = ::dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);
+  // NVML ships as nvml.dll in System32 with the NVIDIA driver on Windows.
+  constexpr const char* nvml_name =
+      platform::is_windows ? "nvml.dll" : "libnvidia-ml.so.1";
+  void* handle = platform::dynlib_open(nvml_name);
   if (handle == nullptr) {
     return nullptr;  // no driver / GPU-less host — behave as before
   }
 
-  const auto sym = [handle](const char* name) { return ::dlsym(handle, name); };
+  const auto sym = [handle](const char* name)
+  { return platform::dynlib_symbol(handle, name); };
 
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
   auto* init = reinterpret_cast<nvmlInit_fn>(sym("nvmlInit_v2"));

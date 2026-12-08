@@ -27,9 +27,9 @@
 #include <string_view>
 #include <utility>
 
-#include <dlfcn.h>
 #include <gtopt/as_label.hpp>
 #include <gtopt/build_info.hpp>
+#include <gtopt/platform/dynlib.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/sealed_loader.hpp>
 #include <gtopt/sealed_mode.hpp>
@@ -727,18 +727,18 @@ namespace
   if (sealed::active()) {
     // Verified against the signed install manifest, loaded from the
     // verified descriptor (include/gtopt/sealed_loader.hpp).
-    auto verified = sealed::dlopen_running(path, RTLD_NOW | RTLD_LOCAL);
+    auto verified = sealed::dlopen_running(path, platform::dynlib_now_local);
     if (!verified) {
       return std::unexpected(
           sealed::load_refusal("sparse LU plugin", path, verified.error()));
     }
     return *verified;
   }
-  void* h = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+  void* h = platform::dynlib_open(path);
   if (h == nullptr) {
-    const char* err = ::dlerror();
-    return std::unexpected(
-        std::format("{}: {}", path.string(), err != nullptr ? err : "dlopen"));
+    const auto err = platform::dynlib_last_error();
+    return std::unexpected(std::format(
+        "{}: {}", path.string(), err.empty() ? std::string {"dlopen"} : err));
   }
   return h;
 }
@@ -751,7 +751,7 @@ namespace
 {
   using tag_fn = const char* (*)();
   // dlsym returns void*; POSIX guarantees the conversion.
-  void* tag_sym = ::dlsym(h, "gtopt_plugin_build_tag");
+  void* tag_sym = platform::dynlib_symbol(h, "gtopt_plugin_build_tag");
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
   auto* tag = reinterpret_cast<tag_fn>(tag_sym);
   const char* t = tag != nullptr ? tag() : nullptr;
@@ -766,7 +766,7 @@ namespace
   if (d.verdict == IntegrityVerdict::warn) {
     spdlog::warn("{}", d.message);
   }
-  auto* sym = ::dlsym(h, k_plugin_entry);
+  auto* sym = platform::dynlib_symbol(h, k_plugin_entry);
   if (sym == nullptr) {
     return std::unexpected(
         std::format("{}: no {}", path.string(), k_plugin_entry));
@@ -787,7 +787,9 @@ void probe_plugin(Registry& r, Backend b)
 {
   auto& slot_entry = r.at(b);
   auto& info = slot_entry.info;
-  const auto file = std::format("libgtopt_sparse_lu_{}.so", backend_name(b));
+  const auto file = std::format("libgtopt_sparse_lu_{}{}",
+                                backend_name(b),
+                                platform::shared_library_suffix);
   for (const auto& dir : plugin_dirs()) {
     std::error_code ec;
     const auto path = std::filesystem::weakly_canonical(dir / file, ec);

@@ -1,0 +1,42 @@
+/**
+ * @file      platform.hpp
+ * @brief     Operating-system detection for the gtopt platform layer
+ * @date      2026-12-04
+ * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
+ *            see LICENSING.md
+ *
+ * The headers under `gtopt/platform/` are the one place where gtopt calls
+ * operating-system APIs that differ between POSIX (Linux) and Windows:
+ * dynamic libraries, process identity, terminals, environment, thread
+ * names and file replacement.  Each function keeps the POSIX
+ * implementation that gtopt used before the layer existed, unchanged,
+ * and adds a Windows implementation (or a documented stub) behind
+ * `GTOPT_PLATFORM_WINDOWS`.  See docs/design/windows-port.md.
+ */
+
+#pragma once
+
+#if defined(_WIN32)
+#  define GTOPT_PLATFORM_WINDOWS 1
+#  define GTOPT_PLATFORM_POSIX 0
+#else
+#  define GTOPT_PLATFORM_WINDOWS 0
+#  define GTOPT_PLATFORM_POSIX 1
+#endif
+
+#include <string_view>
+
+namespace gtopt::platform
+{
+
+/// True on a Windows build (MinGW-w64, clang-cl or MSVC).
+inline constexpr bool is_windows = GTOPT_PLATFORM_WINDOWS != 0;
+
+/// File-name suffix of a shared library / plugin on this platform.
+inline constexpr std::string_view shared_library_suffix =
+    is_windows ? std::string_view {".dll"} : std::string_view {".so"};
+
+/// Separator of PATH-like environment lists (`PATH`, `GTOPT_PLUGIN_DIR`).
+inline constexpr char path_list_separator = is_windows ? ';' : ':';
+
+}  // namespace gtopt::platform

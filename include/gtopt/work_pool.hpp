@@ -54,13 +54,10 @@
 #include <gtopt/cpu_monitor.hpp>
 #include <gtopt/hardware_info.hpp>
 #include <gtopt/memory_monitor.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/resource_governor.hpp>
 #include <gtopt/work_pool_diagnostics.hpp>
 #include <spdlog/spdlog.h>
-
-#ifdef __linux__
-#  include <pthread.h>
-#endif
 
 namespace gtopt
 {
@@ -865,9 +862,7 @@ public:
         stats_thread_ = std::jthread {
             [this](const std::stop_token& stoken)
             {
-#ifdef __linux__
-              pthread_setname_np(pthread_self(), "WPStats");
-#endif
+              platform::set_current_thread_name("WPStats");
               constexpr auto log_interval = std::chrono::seconds(30);
               while (!stoken.stop_requested() && running_) {
                 std::unique_lock lock(stats_mutex_);
@@ -1475,10 +1470,8 @@ private:
     workers_.emplace_back(
         [this, i = total](const std::stop_token& stoken)
         {
-#ifdef __linux__
           const auto thread_name = std::format("WP-{}-{}", name_, i);
-          pthread_setname_np(pthread_self(), thread_name.substr(0, 15).c_str());
-#endif
+          platform::set_current_thread_name(thread_name.substr(0, 15).c_str());
           worker_loop(stoken);
         });
   }

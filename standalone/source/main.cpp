@@ -5,7 +5,7 @@
 
 #include <gtopt/gtopt_cli.hpp>
 #include <gtopt/gtopt_main.hpp>
-#include <unistd.h>
+#include <gtopt/platform/process.hpp>
 
 // ---- jemalloc runtime configuration ----
 // When jemalloc is linked (GTOPT_HAVE_JEMALLOC, set by CMake), bake a good
@@ -60,5 +60,5 @@ int main(int argc, char** argv)
     args.assign(all_args.begin() + 1, all_args.end());
   }
   return gtopt::gtopt_cli_main(
-      args, std::cout, std::cerr, ::isatty(STDOUT_FILENO) != 0);
+      args, std::cout, std::cerr, gtopt::platform::stdout_is_terminal());
 }

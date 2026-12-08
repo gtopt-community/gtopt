@@ -38,6 +38,7 @@
 #include <gtopt/names_registry.hpp>
 #include <gtopt/nlp_registry.hpp>
 #include <gtopt/path_sandbox.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/plugin_check_default.hpp>
 #include <gtopt/resolve_planning_args.hpp>
 #include <gtopt/run_manifest.hpp>
@@ -620,20 +621,17 @@ int print_builtin_defaults(std::ostream& out, std::ostream& err)
           << text << "'\n";
       return 1;
     }
-    ::setenv(std::string {k_plugin_trust_env}.c_str(),
-             std::string {to_string(*mode)}.c_str(),
-             1);
+    platform::set_env(std::string {k_plugin_trust_env},
+                      std::string {to_string(*mode)});
   }
   // --verify-binary travels as GTOPT_VERIFY_BINARY (gtopt_main reads it).
   if (vm.contains("verify-binary")) {
-    // NOLINTNEXTLINE(concurrency-mt-unsafe)
-    ::setenv(std::string {install_manifest::verify_env}.c_str(), "1", 1);
+    platform::set_env(std::string {install_manifest::verify_env}, "1");
   }
   // --json-lenient travels as GTOPT_JSON_LENIENT, read by every JSON
   // parse site (planning files, --set overlays, user-constraint files).
   if (get_opt<bool>(vm, "json-lenient").value_or(false)) {
-    // NOLINTNEXTLINE(concurrency-mt-unsafe)
-    ::setenv(std::string {k_json_lenient_env}.c_str(), "1", 1);
+    platform::set_env(std::string {k_json_lenient_env}, "1");
   }
   for (const auto& [flag, env] :
        {
@@ -649,8 +647,7 @@ int print_builtin_defaults(std::ostream& out, std::ostream& err)
         return 1;
       }
       const auto abs = std::filesystem::absolute(*file, ec);
-      ::setenv(
-          std::string {env}.c_str(), (ec ? *file : abs.string()).c_str(), 1);
+      platform::set_env(std::string {env}, ec ? *file : abs.string());
     }
   }
 

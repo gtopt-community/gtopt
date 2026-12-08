@@ -115,7 +115,14 @@ if(CMAKE_CXX_LINK_PIE_SUPPORTED)
 endif()
 
 # ---- Linker ----------------------------------------------------------------
-if(NOT APPLE)
+if(WIN32)
+  # PE/COFF (MinGW-w64 ld / lld): ASLR + DEP; the ELF -z flags do not
+  # exist there (docs/design/windows-port.md).
+  add_link_options("LINKER:--dynamicbase" "LINKER:--nxcompat"
+                   "LINKER:--high-entropy-va")
+  list(APPEND _gtopt_hardening_flags
+       "--dynamicbase --nxcompat --high-entropy-va")
+elseif(NOT APPLE)
   add_link_options("LINKER:-z,relro" "LINKER:-z,now" "LINKER:-z,noexecstack")
   list(APPEND _gtopt_hardening_flags "-z relro -z now -z noexecstack")
 endif()
