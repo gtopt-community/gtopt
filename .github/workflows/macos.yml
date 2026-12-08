@@ -20,13 +20,13 @@ on:
         required: false
         default: ""
       runner:
-        description: "macOS runner image (arm64 macos-latest or Intel macos-15-intel)"
+        description: "macOS runner image (arm64 only: Homebrew ships no Intel bottles, so an Intel run builds ~77 formulae from source and times out)"
         required: false
         default: macos-latest
         type: choice
         options:
           - macos-latest
-          - macos-15-intel
+          - macos-15
 
 permissions:
   contents: read
