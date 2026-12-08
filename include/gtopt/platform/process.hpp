@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
@@ -43,9 +44,16 @@ bool set_env(const std::string& name,
 /// Returns false when the call failed.
 bool unset_env(const std::string& name) noexcept;
 
+/// Longest thread name, without the terminating NUL: Linux keeps 16
+/// bytes per thread name, and `pthread_setname_np` refuses (ERANGE) a
+/// longer one instead of truncating it.
+inline constexpr std::size_t max_thread_name_length = 15;
+
 /// Name the calling thread for debuggers and `top -H` / Process
-/// Explorer.  Linux truncates to 15 characters, as before.  No-op on
-/// platforms without thread names.
+/// Explorer.  A name longer than `max_thread_name_length` characters is
+/// cut to its first `max_thread_name_length` characters here, on every
+/// platform, so callers may pass any name.  nullptr is a no-op.  No-op
+/// on platforms without thread names.
 void set_current_thread_name(const char* name) noexcept;
 
 }  // namespace gtopt::platform

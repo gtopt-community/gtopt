@@ -6,9 +6,12 @@
  *            see LICENSING.md
  */
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <string>
+#include <string_view>
 #include <tuple>
 
 #include <gtopt/platform/process.hpp>
@@ -31,6 +34,22 @@
 
 namespace gtopt::platform
 {
+
+namespace
+{
+
+/// @p name cut to `max_thread_name_length` characters, NUL-terminated,
+/// without a heap allocation (the callers are noexcept).
+[[maybe_unused, nodiscard]] std::array<char, max_thread_name_length + 1>
+short_thread_name(const char* name) noexcept
+{
+  std::array<char, max_thread_name_length + 1> buf {};
+  std::ranges::copy(std::string_view {name}.substr(0, max_thread_name_length),
+                    buf.begin());
+  return buf;
+}
+
+}  // namespace
 
 #if GTOPT_PLATFORM_POSIX
 
@@ -69,7 +88,11 @@ bool unset_env(const std::string& name) noexcept
 void set_current_thread_name([[maybe_unused]] const char* name) noexcept
 {
 #  ifdef __linux__
-  pthread_setname_np(pthread_self(), name);
+  if (name == nullptr) {
+    return;
+  }
+  const auto buf = short_thread_name(name);
+  pthread_setname_np(pthread_self(), buf.data());
 #  endif
 }
 
@@ -112,10 +135,17 @@ void set_current_thread_name(const char* name) noexcept
   if (name == nullptr) {
     return;
   }
-  // SetThreadDescription takes UTF-16; thread names are ASCII.
-  std::wstring wide;
-  for (const char* p = name; *p != '\0'; ++p) {
-    wide.push_back(static_cast<wchar_t>(static_cast<unsigned char>(*p)));
+  // SetThreadDescription takes UTF-16: convert the cut UTF-8 name into a
+  // stack buffer (no heap, the function is noexcept).  Each UTF-8 byte
+  // yields at most one UTF-16 unit, so the buffer always fits.
+  const auto narrow = short_thread_name(name);
+  std::array<wchar_t, max_thread_name_length + 1> wide {};
+  constexpr int wide_size = max_thread_name_length + 1;
+  if (::MultiByteToWideChar(
+          CP_UTF8, 0, narrow.data(), -1, wide.data(), wide_size)
+      == 0)
+  {
+    return;
   }
   std::ignore = ::SetThreadDescription(::GetCurrentThread(), wide.c_str());
 }

@@ -1471,7 +1471,8 @@ private:
         [this, i = total](const std::stop_token& stoken)
         {
           const auto thread_name = std::format("WP-{}-{}", name_, i);
-          platform::set_current_thread_name(thread_name.substr(0, 15).c_str());
+          // set_current_thread_name cuts it to 15 characters.
+          platform::set_current_thread_name(thread_name.c_str());
           worker_loop(stoken);
         });
   }

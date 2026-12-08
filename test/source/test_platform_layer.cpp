@@ -17,6 +17,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <thread>
 #include <tuple>
 
 #include <doctest/doctest.h>
@@ -205,10 +206,61 @@ TEST_CASE("platform::set_current_thread_name names the thread")  // NOLINT
   REQUIRE(pthread_getname_np(pthread_self(), buf.data(), buf.size()) == 0);
   CHECK(std::string {buf.data()} == "plat-test");
 #endif
-  // nullptr is tolerated on Windows; on Linux the caller never passes it.
-#if GTOPT_PLATFORM_WINDOWS
-  platform::set_current_thread_name(nullptr);
+}
+
+TEST_CASE(
+    "platform::set_current_thread_name cuts a long name to 15 chars")  // NOLINT
+{
+  // pthread_setname_np refuses (ERANGE) a name longer than 15 characters
+  // and leaves the thread unnamed: "MonolithicMonitor" (17) and
+  // "SDDPAsyncMonitor" (16) were never named.  The wrapper cuts it.
+  CHECK(platform::max_thread_name_length == 15);
+  const std::string long_name = "MonolithicMonitor-and-more";
+  std::string seen;
+  std::jthread worker {
+      [&]
+      {
+        platform::set_current_thread_name(long_name.c_str());
+#ifdef __linux__
+        std::array<char, 16> buf {};
+        if (pthread_getname_np(pthread_self(), buf.data(), buf.size()) == 0) {
+          seen = buf.data();
+        }
 #endif
+      },
+  };
+  worker.join();
+#ifdef __linux__
+  CHECK(seen == long_name.substr(0, platform::max_thread_name_length));
+  CHECK(seen == "MonolithicMonit");
+#endif
+
+  SUBCASE("exactly 15 characters is kept whole")
+  {
+    const std::string name15 = "abcdefghijklmno";
+    std::string got;
+    std::jthread t {
+        [&]
+        {
+          platform::set_current_thread_name(name15.c_str());
+#ifdef __linux__
+          std::array<char, 16> buf {};
+          if (pthread_getname_np(pthread_self(), buf.data(), buf.size()) == 0) {
+            got = buf.data();
+          }
+#endif
+        },
+    };
+    t.join();
+#ifdef __linux__
+    CHECK(got == name15);
+#endif
+  }
+
+  SUBCASE("nullptr is a no-op")
+  {
+    platform::set_current_thread_name(nullptr);
+  }
 }
 
 TEST_CASE("platform::replace_file replaces an existing file")  // NOLINT
