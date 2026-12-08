@@ -16,6 +16,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 
@@ -26,6 +27,15 @@ namespace gtopt::platform
 
 /// Id of the running process (`getpid()` / `GetCurrentProcessId()`).
 [[nodiscard]] std::int64_t current_pid() noexcept;
+
+/// Whether process @p pid may still be running: true when it is alive or
+/// when this process may not query it (POSIX `kill(pid, 0)` EPERM,
+/// Windows access denied); false only when it surely does not exist.
+[[nodiscard]] bool process_may_be_alive(std::int64_t pid) noexcept;
+
+/// Absolute path of the running executable (`/proc/self/exe`,
+/// `GetModuleFileNameW`); empty when it cannot be determined.
+[[nodiscard]] std::filesystem::path executable_path();
 
 /// True when standard output is a terminal (`isatty(STDOUT_FILENO)`).
 [[nodiscard]] bool stdout_is_terminal() noexcept;

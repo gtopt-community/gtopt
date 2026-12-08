@@ -8,13 +8,16 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 
 #include <gtopt/platform/process.hpp>
@@ -29,6 +32,7 @@
 #  include <io.h>
 #  include <windows.h>
 #else
+#  include <signal.h>
 #  include <sys/resource.h>
 #  include <unistd.h>
 #  ifdef __linux__
@@ -63,6 +67,26 @@ short_thread_name(const char* name) noexcept
 std::int64_t current_pid() noexcept
 {
   return ::getpid();
+}
+
+bool process_may_be_alive(std::int64_t pid) noexcept
+{
+  // pid <= 0 would address a process group, not a process.
+  if (pid <= 0 || pid > std::int64_t {std::numeric_limits<pid_t>::max()}) {
+    return false;
+  }
+  // Live (0) or not ours to signal (EPERM): may be alive.
+  return ::kill(static_cast<pid_t>(pid), 0) == 0 || errno != ESRCH;
+}
+
+std::filesystem::path executable_path()
+{
+  std::error_code ec;
+  auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+  if (ec) {
+    return {};
+  }
+  return exe;
 }
 
 bool stdout_is_terminal() noexcept
@@ -161,6 +185,42 @@ std::optional<OpenFileLimitRaise> raise_open_file_limit() noexcept
 std::int64_t current_pid() noexcept
 {
   return ::GetCurrentProcessId();
+}
+
+bool process_may_be_alive(std::int64_t pid) noexcept
+{
+  if (pid <= 0 || pid > std::int64_t {0xFFFFFFFF}) {
+    return false;
+  }
+  HANDLE h = ::OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                           FALSE,
+                           static_cast<DWORD>(pid));
+  if (h == nullptr) {
+    // ERROR_INVALID_PARAMETER: no such process; anything else (access
+    // denied) means it exists but is not ours.
+    return ::GetLastError() != ERROR_INVALID_PARAMETER;
+  }
+  const bool running = ::WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+  ::CloseHandle(h);
+  return running;
+}
+
+std::filesystem::path executable_path()
+{
+  std::wstring buf(MAX_PATH, L'\0');
+  for (int i = 0; i < 8; ++i) {
+    const DWORD n = ::GetModuleFileNameW(
+        nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    if (n == 0) {
+      return {};
+    }
+    if (n < buf.size()) {
+      buf.resize(n);
+      return std::filesystem::path {buf};
+    }
+    buf.resize(buf.size() * 2);  // truncated: retry with a larger buffer
+  }
+  return {};
 }
 
 bool stdout_is_terminal() noexcept
