@@ -789,6 +789,12 @@ IntegrityDecision check_solver_library_identity(
   if (records == nullptr || loaded.path.empty()) {
     return make(IntegrityVerdict::ok, "unchecked", {});
   }
+  // Windows: the linked-libraries table is generated from ELF dynamic
+  // sections and stays empty for a PE plugin (its PE form is milestone
+  // M2/M6, docs/design/windows-port.md), so there is nothing to compare.
+  if (platform::is_windows && records->empty()) {
+    return make(IntegrityVerdict::ok, "unchecked (no PE table)", {});
+  }
   const auto describe_loaded = [&loaded]
   {
     return std::format(
