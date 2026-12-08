@@ -22,6 +22,7 @@
 #include <gtopt/sddp_method.hpp>
 
 #include "sddp_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -42,8 +43,7 @@ TEST_CASE("FcutLogWriter — disabled writer emits nothing")  // NOLINT
 {
   const auto dir =
       std::filesystem::temp_directory_path() / "__fcutlog_disabled__";
-  std::filesystem::remove_all(dir);
-
+  gtopt::test::remove_test_path(dir);
   FcutLogWriter log;
   log.configure(/*enabled=*/false, dir.string());
   CHECK_FALSE(log.enabled());
@@ -56,14 +56,13 @@ TEST_CASE("FcutLogWriter — disabled writer emits nothing")  // NOLINT
   log2.configure(/*enabled=*/true, "");
   CHECK_FALSE(log2.enabled());
 
-  std::filesystem::remove_all(dir);
+  gtopt::test::remove_test_path(dir);
 }
 
 TEST_CASE("FcutLogWriter — records append atomically with newline")  // NOLINT
 {
   const auto dir = std::filesystem::temp_directory_path() / "__fcutlog_write__";
-  std::filesystem::remove_all(dir);
-
+  gtopt::test::remove_test_path(dir);
   FcutLogWriter log;
   log.configure(/*enabled=*/true, dir.string());
   REQUIRE(log.enabled());
@@ -84,7 +83,7 @@ TEST_CASE("FcutLogWriter — records append atomically with newline")  // NOLINT
   CHECK(text.find("\nrhs: >= 532.547\n") != std::string::npos);
   CHECK(text.ends_with("rows=1\n"));  // trailing newline auto-appended
 
-  std::filesystem::remove_all(dir);
+  gtopt::test::remove_test_path(dir);
 }
 
 TEST_CASE("format_fcut_cut_lines — link identity + rhs sense")  // NOLINT
@@ -140,8 +139,7 @@ TEST_CASE("SDDPMethod — fcut_log writes gtopt_fcut.log records")  // NOLINT
 
   const auto log_dir =
       std::filesystem::temp_directory_path() / "__fcutlog_e2e__";
-  std::filesystem::remove_all(log_dir);
-
+  gtopt::test::remove_test_path(log_dir);
   SDDPOptions sddp_opts;
   sddp_opts.max_iterations = 5;
   sddp_opts.convergence_tol = 1e-4;
@@ -171,7 +169,7 @@ TEST_CASE("SDDPMethod — fcut_log writes gtopt_fcut.log records")  // NOLINT
   CHECK(text.find(" dest=") != std::string::npos);
   CHECK(text.find(" rows=") != std::string::npos);
 
-  std::filesystem::remove_all(log_dir);
+  gtopt::test::remove_test_path(log_dir);
 }
 
 TEST_CASE("SDDPMethod — fcut_log disabled leaves no file")  // NOLINT
@@ -181,8 +179,7 @@ TEST_CASE("SDDPMethod — fcut_log disabled leaves no file")  // NOLINT
 
   const auto log_dir =
       std::filesystem::temp_directory_path() / "__fcutlog_off__";
-  std::filesystem::remove_all(log_dir);
-
+  gtopt::test::remove_test_path(log_dir);
   SDDPOptions sddp_opts;
   sddp_opts.max_iterations = 3;
   sddp_opts.convergence_tol = 1e-4;
@@ -196,5 +193,5 @@ TEST_CASE("SDDPMethod — fcut_log disabled leaves no file")  // NOLINT
   CHECK_FALSE(
       std::filesystem::exists(log_dir / std::string(FcutLogWriter::filename)));
 
-  std::filesystem::remove_all(log_dir);
+  gtopt::test::remove_test_path(log_dir);
 }

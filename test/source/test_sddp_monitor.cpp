@@ -31,6 +31,8 @@
 #include <gtopt/solver_status.hpp>
 #include <unistd.h>
 
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 // ─── SolverStatusSnapshot tests
@@ -345,7 +347,7 @@ TEST_CASE("write_solver_status produces valid JSON")  // NOLINT
   CHECK(content.find("\"realtime\"") != std::string::npos);
 
   // Clean up
-  std::filesystem::remove(tmp_file);
+  gtopt::test::remove_test_path(tmp_file);
 }
 
 TEST_CASE("write_solver_status handles empty results")  // NOLINT
@@ -377,7 +379,7 @@ TEST_CASE("write_solver_status handles empty results")  // NOLINT
   CHECK(content.find("\"status\": \"initializing\"") != std::string::npos);
   CHECK(content.find("\"history\": [") != std::string::npos);
 
-  std::filesystem::remove(tmp_file);
+  gtopt::test::remove_test_path(tmp_file);
 }
 
 TEST_CASE(
@@ -413,7 +415,7 @@ TEST_CASE(
   CHECK(content.find("\"status\": \"converged\"") != std::string::npos);
   CHECK(content.find("\"converged\": true") != std::string::npos);
 
-  std::filesystem::remove(tmp_file);
+  gtopt::test::remove_test_path(tmp_file);
 }
 
 // ─── Split iteration/realtime status tests ─────────────────────────────────
@@ -490,7 +492,7 @@ TEST_CASE(
   const auto tmp_file = (std::filesystem::temp_directory_path()
                          / "gtopt_test_sddp_status_periodic.json")
                             .string();
-  std::filesystem::remove(tmp_file);
+  gtopt::test::remove_test_path(tmp_file);
 
   const SolverStatusSnapshot snap {
       .iteration_index = IterationIndex {7},
@@ -517,7 +519,7 @@ TEST_CASE(
   CHECK(content.find("\"realtime\"") != std::string::npos);
   CHECK(content.find("\"pool_process_rss_mb\"") != std::string::npos);
 
-  std::filesystem::remove(tmp_file);
+  gtopt::test::remove_test_path(tmp_file);
 }
 
 namespace
@@ -661,5 +663,5 @@ TEST_CASE(  // NOLINT
   CHECK(content.find("\"status\": \"running\"") == std::string::npos);
   CHECK(content.find("\"converged\": false") != std::string::npos);
 
-  std::filesystem::remove(tmp_file);
+  gtopt::test::remove_test_path(tmp_file);
 }

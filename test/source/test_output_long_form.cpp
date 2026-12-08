@@ -37,6 +37,8 @@
 #include <parquet/file_reader.h>
 #include <parquet/metadata.h>
 
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 namespace  // NOLINT
@@ -119,7 +121,7 @@ TEST_CASE(
   auto [system, simulation] = make_tiny_system();
   const auto tmpdir =
       std::filesystem::temp_directory_path() / "gtopt_lf_schema";
-  std::filesystem::remove_all(tmpdir);
+  gtopt::test::remove_test_path(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -148,7 +150,7 @@ TEST_CASE(
   CHECK(table->schema()->field(2)->type()->id() == arrow::Type::INT32);
   CHECK(table->schema()->field(3)->type()->id() == arrow::Type::INT32);
 
-  std::filesystem::remove_all(tmpdir);
+  gtopt::test::remove_test_path(tmpdir);
 }
 
 TEST_CASE(
@@ -205,7 +207,7 @@ TEST_CASE(
 
   const auto tmpdir =
       std::filesystem::temp_directory_path() / "gtopt_lf_big_uid";
-  std::filesystem::remove_all(tmpdir);
+  gtopt::test::remove_test_path(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -242,12 +244,11 @@ TEST_CASE(
       combined->column(4)->chunk(0));
   CHECK(static_cast<double>(val_col->Value(0)) == doctest::Approx(100.0));
 
-  std::filesystem::remove_all(tmpdir);
-
+  gtopt::test::remove_test_path(tmpdir);
   // The CSV writer shares the int32 key table: no 16-bit wrap either.
   const auto csvdir =
       std::filesystem::temp_directory_path() / "gtopt_lf_big_uid_csv";
-  std::filesystem::remove_all(csvdir);
+  gtopt::test::remove_test_path(csvdir);
   std::filesystem::create_directories(csvdir);
   PlanningOptions csv_opts = opts;
   csv_opts.output_directory = csvdir.string();
@@ -270,7 +271,7 @@ TEST_CASE(
   CHECK(header.find("uid") != std::string::npos);
   CHECK(row.starts_with("65537,66000,70000,101333,"));
 
-  std::filesystem::remove_all(csvdir);
+  gtopt::test::remove_test_path(csvdir);
 }
 
 TEST_CASE("output long-form: value column is float32 when 1 <= d <= 7")
@@ -278,7 +279,7 @@ TEST_CASE("output long-form: value column is float32 when 1 <= d <= 7")
 {
   auto [system, simulation] = make_tiny_system();
   const auto tmpdir = std::filesystem::temp_directory_path() / "gtopt_lf_f32";
-  std::filesystem::remove_all(tmpdir);
+  gtopt::test::remove_test_path(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -299,14 +300,14 @@ TEST_CASE("output long-form: value column is float32 when 1 <= d <= 7")
   CHECK(table->schema()->field(4)->name() == "value");
   CHECK(table->schema()->field(4)->type()->id() == arrow::Type::FLOAT);
 
-  std::filesystem::remove_all(tmpdir);
+  gtopt::test::remove_test_path(tmpdir);
 }
 
 TEST_CASE("output long-form: value column is float64 when d >= 8")  // NOLINT
 {
   auto [system, simulation] = make_tiny_system();
   const auto tmpdir = std::filesystem::temp_directory_path() / "gtopt_lf_f64";
-  std::filesystem::remove_all(tmpdir);
+  gtopt::test::remove_test_path(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -327,7 +328,7 @@ TEST_CASE("output long-form: value column is float64 when d >= 8")  // NOLINT
   CHECK(table->schema()->field(4)->name() == "value");
   CHECK(table->schema()->field(4)->type()->id() == arrow::Type::DOUBLE);
 
-  std::filesystem::remove_all(tmpdir);
+  gtopt::test::remove_test_path(tmpdir);
 }
 
 TEST_CASE(
@@ -342,7 +343,7 @@ TEST_CASE(
   // prediction for whatever value is stored.
   auto [system, simulation] = make_tiny_system();
   const auto tmpdir = std::filesystem::temp_directory_path() / "gtopt_lf_rtc";
-  std::filesystem::remove_all(tmpdir);
+  gtopt::test::remove_test_path(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -382,7 +383,7 @@ TEST_CASE(
     CHECK(reapplied == v_stored);
   }
 
-  std::filesystem::remove_all(tmpdir);
+  gtopt::test::remove_test_path(tmpdir);
 }
 
 TEST_CASE("output long-form: exact-zero rows are dropped")  // NOLINT
@@ -392,7 +393,7 @@ TEST_CASE("output long-form: exact-zero rows are dropped")  // NOLINT
   // from the long-form output.
   auto [system, simulation] = make_tiny_system();
   const auto tmpdir = std::filesystem::temp_directory_path() / "gtopt_lf_drop";
-  std::filesystem::remove_all(tmpdir);
+  gtopt::test::remove_test_path(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -423,7 +424,7 @@ TEST_CASE("output long-form: exact-zero rows are dropped")  // NOLINT
   CHECK(uids_present.contains(int32_t {1}));
   CHECK_FALSE(uids_present.contains(int32_t {2}));
 
-  std::filesystem::remove_all(tmpdir);
+  gtopt::test::remove_test_path(tmpdir);
 }
 
 TEST_CASE("LpReplayBuffer::clear() empties every container")  // NOLINT
@@ -470,7 +471,7 @@ TEST_CASE("SystemLP::total_write_ms / total_write_cells accumulate")  // NOLINT
 
   auto [system, simulation] = make_tiny_system();
   const auto tmpdir = std::filesystem::temp_directory_path() / "gtopt_lf_cum";
-  std::filesystem::remove_all(tmpdir);
+  gtopt::test::remove_test_path(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -486,7 +487,7 @@ TEST_CASE("SystemLP::total_write_ms / total_write_cells accumulate")  // NOLINT
   CHECK(SystemLP::total_write_cells() > cells_before);
   CHECK(SystemLP::total_write_ms() >= ms_before);
 
-  std::filesystem::remove_all(tmpdir);
+  gtopt::test::remove_test_path(tmpdir);
 }
 
 TEST_CASE("output long-form: dual files keep zero cells")  // NOLINT
@@ -513,7 +514,7 @@ TEST_CASE("output long-form: dual files keep zero cells")  // NOLINT
       .capacity = 50.0,
   });
   const auto tmpdir = std::filesystem::temp_directory_path() / "gtopt_lf_dual";
-  std::filesystem::remove_all(tmpdir);
+  gtopt::test::remove_test_path(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -575,5 +576,5 @@ TEST_CASE("output long-form: dual files keep zero cells")  // NOLINT
     CHECK(gen_uid->Value(i) != 2);
   }
 
-  std::filesystem::remove_all(tmpdir);
+  gtopt::test::remove_test_path(tmpdir);
 }

@@ -50,6 +50,16 @@ namespace gtopt::test
   return path;
 }
 
+/// Best-effort removal of a test file or directory: never throws.  On
+/// Windows a file still open in the test (a parquet reader, an ifstream,
+/// a log writer) cannot be deleted ("Sharing violation"); it is then left
+/// in the private TMPDIR, which `main.cpp` removes after the run.
+inline void remove_test_path(const std::filesystem::path& path) noexcept
+{
+  std::error_code ec;
+  std::filesystem::remove_all(path, ec);
+}
+
 /// Like `unique_test_path`, but the directory is created (empty).
 [[nodiscard]] inline std::filesystem::path unique_test_dir(std::string_view tag)
 {
