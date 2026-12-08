@@ -37,6 +37,7 @@
 #include <gtopt/line_lp.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/saturating.hpp>
 #include <gtopt/solver_monitor.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/work_pool.hpp>
@@ -1350,7 +1351,7 @@ AcOpfStats AcOpfRunner::run()
         : 0;
     st.warm += outs[c].warm != "none" ? 1 : 0;
     st.fallbacks += r.fallback ? 1 : 0;
-    st.iterations = std::add_sat(st.iterations, r.iterations);
+    st.iterations = gtopt::add_sat(st.iterations, r.iterations);
     st.cost_dc += bc.cost_dc * dur;
     if (std::isfinite(r.cost)) {
       st.cost_ac += r.cost * dur;

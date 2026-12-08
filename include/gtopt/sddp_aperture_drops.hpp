@@ -48,6 +48,7 @@
 #include <gtopt/basic_types.hpp>
 #include <gtopt/iteration.hpp>
 #include <gtopt/phase.hpp>
+#include <gtopt/saturating.hpp>
 #include <gtopt/scene.hpp>
 
 namespace gtopt
@@ -114,7 +115,7 @@ struct ApertureDropRecord
 /// `SolverStatusSnapshot` and in `PlanningLP::SddpSummary`) are plain
 /// `int`: they are bounded by scenes x phases x apertures x iterations
 /// (~1e7 on real cases, far below 2^31).  The whole-solve / cascade
-/// totals are summed with `std::add_sat`, so even an out-of-range run
+/// totals are summed with `gtopt::add_sat`, so even an out-of-range run
 /// saturates at INT_MAX instead of overflowing.
 struct ApertureIterationCounts
 {
@@ -130,7 +131,7 @@ struct ApertureIterationCounts
 
   [[nodiscard]] constexpr auto dropped() const noexcept -> int
   {
-    return std::add_sat(infeasible, failed);
+    return gtopt::add_sat(infeasible, failed);
   }
 };
 
@@ -171,7 +172,7 @@ struct ApertureSummary
 
   [[nodiscard]] constexpr auto dropped() const noexcept -> int
   {
-    return std::add_sat(infeasible, failed);
+    return gtopt::add_sat(infeasible, failed);
   }
 
   /// Dropped share of the aperture solves (0 when nothing was solved).

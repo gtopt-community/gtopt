@@ -16,6 +16,7 @@
 #include <tuple>
 #include <vector>
 
+#include <gtopt/saturating.hpp>
 #include <gtopt/sddp_aperture_drops.hpp>
 #include <spdlog/spdlog.h>
 
@@ -85,15 +86,15 @@ void ApertureSummary::accumulate(const ApertureSummary& other)
 {
   const bool was_empty = solves == 0 && dropped() == 0 && fcuts == 0;
   // Whole-run (cascade) totals: saturate instead of overflowing `int`.
-  solves = std::add_sat(solves, other.solves);
-  infeasible = std::add_sat(infeasible, other.infeasible);
-  failed = std::add_sat(failed, other.failed);
-  fcuts = std::add_sat(fcuts, other.fcuts);
-  fcut_fallbacks = std::add_sat(fcut_fallbacks, other.fcut_fallbacks);
-  switched_to_hard = std::add_sat(switched_to_hard, other.switched_to_hard);
-  iterations = std::add_sat(iterations, other.iterations);
-  distinct_dropped = std::add_sat(distinct_dropped, other.distinct_dropped);
-  persistent = std::add_sat(persistent, other.persistent);
+  solves = gtopt::add_sat(solves, other.solves);
+  infeasible = gtopt::add_sat(infeasible, other.infeasible);
+  failed = gtopt::add_sat(failed, other.failed);
+  fcuts = gtopt::add_sat(fcuts, other.fcuts);
+  fcut_fallbacks = gtopt::add_sat(fcut_fallbacks, other.fcut_fallbacks);
+  switched_to_hard = gtopt::add_sat(switched_to_hard, other.switched_to_hard);
+  iterations = gtopt::add_sat(iterations, other.iterations);
+  distinct_dropped = gtopt::add_sat(distinct_dropped, other.distinct_dropped);
+  persistent = gtopt::add_sat(persistent, other.persistent);
   dropped_in_last_iteration = other.dropped_in_last_iteration;
   if (was_empty) {
     first = other.first;
@@ -196,7 +197,7 @@ ApertureDropRecord ApertureDropTracker::record(
 
   if (counted > 0) {
     m_scene_iteration_drops_[SceneIterKey {scene, iter}] += counted;
-    m_total_drops_ = std::add_sat(m_total_drops_, counted);
+    m_total_drops_ = gtopt::add_sat(m_total_drops_, counted);
   }
   out.all_already_persistent = all_escalated;
   return out;
@@ -310,11 +311,11 @@ ApertureSummary ApertureDropTracker::summary(std::size_t top_n) const
   ApertureSummary s;
   for (const auto& c : m_iteration_counts_ | std::views::values) {
     // Whole-solve totals: saturate instead of overflowing `int`.
-    s.solves = std::add_sat(s.solves, c.solves);
-    s.infeasible = std::add_sat(s.infeasible, c.infeasible);
-    s.failed = std::add_sat(s.failed, c.failed);
-    s.fcuts = std::add_sat(s.fcuts, c.fcuts);
-    s.fcut_fallbacks = std::add_sat(s.fcut_fallbacks, c.fcut_fallbacks);
+    s.solves = gtopt::add_sat(s.solves, c.solves);
+    s.infeasible = gtopt::add_sat(s.infeasible, c.infeasible);
+    s.failed = gtopt::add_sat(s.failed, c.failed);
+    s.fcuts = gtopt::add_sat(s.fcuts, c.fcuts);
+    s.fcut_fallbacks = gtopt::add_sat(s.fcut_fallbacks, c.fcut_fallbacks);
   }
   s.iterations = static_cast<int>(m_iteration_counts_.size());
   if (!m_iteration_counts_.empty()) {
