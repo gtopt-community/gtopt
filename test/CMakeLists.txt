@@ -113,6 +113,50 @@ file(GLOB sources CONFIGURE_DEPENDS
 )
 list(FILTER sources EXCLUDE REGEX "test_benchmark_")
 
+# Windows (docs/design/windows-port.md, milestone M3): test files that
+# exercise POSIX-only mechanisms (fork, posix_spawn, dlopen/ELF, rlimits,
+# uid/umask, signals beyond the console events, the openat2 sandbox, the
+# sealed loader) are not built on Windows yet.  Each is ported (or split
+# into a portable and a POSIX part) as the feature it tests is ported.
+if(WIN32)
+  # test_atomic_file: posix_spawn, rlimits, O_TMPFILE, umask (the portable
+  # part is in test_platform_windows_port.cpp); the credential, cut
+  # audit/seal, install manifest and run-policy tests set POSIX modes
+  # (chmod 0644 / 0755) that their checks then read.
+  set(GTOPT_TEST_POSIX_ONLY
+      test_atomic_file
+      test_case_credential
+      test_case_credential_units
+      test_cut_audit
+      test_cut_audit_e2e
+      test_cut_audit_parquet
+      test_cut_audit_part2_e2e
+      test_cut_seal
+      test_cut_seal_file
+      test_install_manifest
+      test_run_policy_case_keys
+      test_check_lp_spawn
+      test_confidential_mode
+      test_fixedmilp_warmstart
+      test_nlp_registry
+      test_off_mode_collection_drop
+      test_path_sandbox
+      test_plugin_integrity
+      test_plugin_trust
+      test_process_util
+      test_run_policy
+      test_sealed_loader
+      test_secure_file
+      test_signal_manager
+      test_signal_manager_solve
+      test_solver_registry)
+  foreach(_posix_only IN LISTS GTOPT_TEST_POSIX_ONLY)
+    list(FILTER sources EXCLUDE REGEX "/${_posix_only}\\.cpp$")
+  endforeach()
+  list(LENGTH GTOPT_TEST_POSIX_ONLY _n_posix_only)
+  message(STATUS "Windows: ${_n_posix_only} POSIX-only test files not built")
+endif()
+
 if(NOT GTOPT_BUILD_HEAVY_UNIT_TESTS)
   # Exclude the cascade/SDDP families entirely.  They are uniformly heavy
   # (every TEST_CASE runs a full planning solve), so file-level gating is

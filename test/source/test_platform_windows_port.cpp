@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
+/**
+ * @file      test_platform_windows_port.cpp
+ * @brief     Platform-layer pieces added for the Windows port: posix_io,
+ *            spawn, process liveness, executable path, signal numbers,
+ *            thread names on both platforms
+ * @date      2026-12-05
+ * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
+ *            see LICENSING.md
+ *
+ * Every test runs on Linux and on Windows (native or under Wine, see
+ * tools/windows_wine_check.sh); the Windows-only parts are guarded.
+ * Helpers are prefixed `pwp_` for unity builds.
+ */
+
+#include <array>
+#include <cerrno>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <doctest/doctest.h>
+#include <gtopt/platform/platform.hpp>
+#include <gtopt/platform/posix_io.hpp>
+#include <gtopt/platform/process.hpp>
+#include <gtopt/platform/signals.hpp>
+#include <gtopt/platform/spawn.hpp>
+
+#include "tmp_dir_helpers.hpp"
+
+#if GTOPT_PLATFORM_WINDOWS
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#endif
+
+using namespace gtopt;
+
+namespace
+{
+
+[[nodiscard]] std::string pwp_read(const std::filesystem::path& p)
+{
+  std::ifstream in {p, std::ios::binary};
+  return {std::istreambuf_iterator<char> {in},
+          std::istreambuf_iterator<char> {}};
+}
+
+}  // namespace
+
+TEST_CASE("platform::windows_quote_arg follows the MSVC rules")  // NOLINT
+{
+  using platform::windows_quote_arg;
+  CHECK(windows_quote_arg("plain") == "plain");
+  CHECK(windows_quote_arg("C:\\dir\\file.json") == "C:\\dir\\file.json");
+  CHECK(windows_quote_arg("") == "\"\"");
+  CHECK(windows_quote_arg("two words") == "\"two words\"");
+  CHECK(windows_quote_arg("tab\there") == "\"tab\there\"");
+  // An embedded quote: escaped, and its preceding backslashes doubled.
+  CHECK(windows_quote_arg("say \"hi\"") == R"("say \"hi\"")");
+  CHECK(windows_quote_arg(R"(a\"b)") == R"("a\\\"b")");
+  // Trailing backslashes before the closing quote are doubled ...
+  CHECK(windows_quote_arg("C:\\my dir\\") == R"("C:\my dir\\")");
+  // ... backslashes elsewhere are literal.
+  CHECK(windows_quote_arg("a b\\c") == R"("a b\c")");
+  CHECK(platform::windows_command_line({"prog", "x y", "z"})
+        == R"(prog "x y" z)");
+}
+
+TEST_CASE("platform::posix_io round trip")  // NOLINT
+{
+  const auto dir = gtopt::test::unique_test_dir("pwp_io");
+  const auto file = dir / "data.bin";
+  const std::string text = "line 1\nline 2\r\n\x01\x02 binary";
+
+  const int wfd =
+      platform::open_fd(file,
+                        platform::o_wronly | platform::o_creat
+                            | platform::o_excl | platform::o_cloexec,
+                        0600);
+  REQUIRE(wfd >= 0);
+  CHECK(platform::write_fd(wfd, text.data(), text.size())
+        == static_cast<platform::io_ssize_t>(text.size()));
+  CHECK(platform::fsync_fd(wfd) == 0);
+  CHECK(platform::fchmod_fd(wfd, 0600) == 0);
+  CHECK(platform::fd_is_regular_file(wfd));
+  CHECK(platform::fd_is_private_regular_file(wfd));
+  CHECK(platform::close_fd(wfd) == 0);
+  // Binary mode on Windows: no CRLF translation.
+  CHECK(pwp_read(file) == text);
+
+  SUBCASE("O_EXCL refuses an existing file")
+  {
+    const int fd = platform::open_fd(
+        file, platform::o_wronly | platform::o_creat | platform::o_excl, 0600);
+    CHECK(fd < 0);
+    CHECK(errno == EEXIST);
+  }
+
+  SUBCASE("read back through a descriptor")
+  {
+    const int rfd = platform::open_fd(file, platform::o_rdonly);
+    REQUIRE(rfd >= 0);
+    std::array<char, 64> buf {};
+    const auto n = platform::read_fd(rfd, buf.data(), buf.size());
+    CHECK(n == static_cast<platform::io_ssize_t>(text.size()));
+    CHECK(std::string {buf.data(), static_cast<std::size_t>(n)} == text);
+    CHECK(platform::close_fd(rfd) == 0);
+  }
+
+  SUBCASE("rename_path replaces an existing target")
+  {
+    const auto other = dir / "other.bin";
+    {
+      std::ofstream out {other, std::ios::binary};
+      out << "old";
+    }
+    CHECK(platform::rename_path(file, other) == 0);
+    CHECK(pwp_read(other) == text);
+    CHECK_FALSE(std::filesystem::exists(file));
+  }
+
+  SUBCASE("unlink_path")
+  {
+    CHECK(platform::unlink_path(file) == 0);
+    CHECK_FALSE(std::filesystem::exists(file));
+    CHECK(platform::unlink_path(file) != 0);
+    CHECK(errno == ENOENT);
+  }
+
+  SUBCASE("a directory is not opened by o_directory on Windows")
+  {
+    const int fd = platform::open_fd(
+        dir, platform::o_rdonly | platform::o_directory | platform::o_cloexec);
+    if constexpr (platform::is_windows) {
+      CHECK(fd < 0);
+      CHECK(errno == EISDIR);
+    } else {
+      CHECK(fd >= 0);
+      CHECK_FALSE(platform::fd_is_regular_file(fd));
+      platform::close_fd(fd);
+    }
+  }
+
+  SUBCASE("o_nofollow refuses a symlink")
+  {
+    const auto link = dir / "link.bin";
+    std::error_code ec;
+    std::filesystem::create_symlink(file, link, ec);
+    if (ec) {
+      // Windows without the symlink privilege / developer mode.
+      MESSAGE("symlink not available here: " << ec.message());
+      return;
+    }
+    const int fd =
+        platform::open_fd(link, platform::o_rdonly | platform::o_nofollow);
+    CHECK(fd < 0);
+    CHECK(errno == ELOOP);
+  }
+}
+
+TEST_CASE("platform::process_may_be_alive")  // NOLINT
+{
+  CHECK(platform::process_may_be_alive(platform::current_pid()));
+  CHECK_FALSE(platform::process_may_be_alive(0));
+  CHECK_FALSE(platform::process_may_be_alive(-5));
+  // A pid far above any pid_max / Windows pid in use.
+  CHECK_FALSE(platform::process_may_be_alive(std::int64_t {0x7FFFFFF0}));
+}
+
+TEST_CASE("platform::executable_path names gtoptTests")  // NOLINT
+{
+  const auto exe = platform::executable_path();
+  REQUIRE_FALSE(exe.empty());
+  CHECK(exe.is_absolute());
+  CHECK(std::filesystem::exists(exe));
+  CHECK(exe.filename().string().starts_with("gtoptTests"));
+  if constexpr (platform::is_windows) {
+    CHECK(exe.extension() == ".exe");
+  }
+}
+
+TEST_CASE("platform signal numbers")  // NOLINT
+{
+  CHECK(platform::is_native_signal(SIGINT));
+  CHECK(platform::is_native_signal(SIGTERM));
+  CHECK(platform::is_native_signal(SIGABRT));
+  // The virtual signals never collide with a native one.
+  for (const int sig : {SIGHUP, SIGUSR1, SIGUSR2, SIGTSTP, SIGCONT, SIGPIPE}) {
+    CHECK(sig != SIGINT);
+    CHECK(sig != SIGTERM);
+    CHECK(platform::is_native_signal(sig) != platform::is_windows);
+  }
+}
+
+TEST_CASE("platform::set_current_thread_name is visible to the OS")  // NOLINT
+{
+  std::string seen;
+  std::jthread worker {
+      [&seen]
+      {
+        platform::set_current_thread_name("gtopt-pwp-name");
+#if GTOPT_PLATFORM_WINDOWS
+        PWSTR desc = nullptr;
+        if (SUCCEEDED(::GetThreadDescription(::GetCurrentThread(), &desc))
+            && desc != nullptr)
+        {
+          for (const wchar_t* p = desc; *p != L'\0'; ++p) {
+            seen.push_back(static_cast<char>(*p));
+          }
+          ::LocalFree(desc);
+        }
+#else
+        seen = "gtopt-pwp-name";  // pinned by test_platform_layer.cpp
+#endif
+      },
+  };
+  worker.join();
+  CHECK(seen == "gtopt-pwp-name");
+}
+
+#if GTOPT_PLATFORM_WINDOWS
+
+TEST_CASE("platform::spawn_and_wait runs a program (Windows)")  // NOLINT
+{
+  std::array<wchar_t, MAX_PATH> sysdir {};
+  REQUIRE(::GetSystemDirectoryW(sysdir.data(), MAX_PATH) > 0);
+  const auto cmd = std::filesystem::path {sysdir.data()} / "cmd.exe";
+  REQUIRE(std::filesystem::exists(cmd));
+
+  SUBCASE("exit code")
+  {
+    const auto out = platform::spawn_and_wait(
+        cmd, {"/c", "exit 7"}, platform::SpawnStdio::null);
+    CHECK(out.started);
+    CHECK(out.exit_code == 7);
+  }
+
+  SUBCASE("captured output")
+  {
+    const auto out = platform::spawn_and_wait(
+        cmd, {"/c", "echo gtopt-spawn-ok"}, platform::SpawnStdio::capture);
+    CHECK(out.started);
+    CHECK(out.exit_code == 0);
+    CHECK(out.output.contains("gtopt-spawn-ok"));
+  }
+
+  SUBCASE("a relative program path is refused")
+  {
+    const auto out = platform::spawn_and_wait(
+        "cmd.exe", {"/c", "exit 0"}, platform::SpawnStdio::null);
+    CHECK_FALSE(out.started);
+    CHECK_FALSE(out.error.empty());
+  }
+
+  SUBCASE("a missing program reports why")
+  {
+    const auto out = platform::spawn_and_wait(
+        cmd.parent_path() / "gtopt-no-such-program.exe",
+        {},
+        platform::SpawnStdio::null);
+    CHECK_FALSE(out.started);
+    CHECK(out.error.contains("CreateProcessW"));
+  }
+}
+
+#endif  // GTOPT_PLATFORM_WINDOWS
