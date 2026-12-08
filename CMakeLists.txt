@@ -228,6 +228,12 @@ CPMAddPackage(
 # source/memory_compress.cpp only, so there is no system package to
 # install on any host / CI image and no runtime library.  It only hashes
 # gtopt's own in-memory bytes (no external input), hence no dep-audit row.
+# Always the pinned download, never a system package: with
+# CPM_USE_LOCAL_PACKAGES ON a system xxhash (Homebrew installs one as a
+# ccache dependency; Debian's libxxhash-dev) is taken by find_package and
+# leaves xxhash_SOURCE_DIR empty, so the header check below aborts.
+set(_gtopt_save_cpm_local "${CPM_USE_LOCAL_PACKAGES}")
+set(CPM_USE_LOCAL_PACKAGES OFF)
 CPMAddPackage(
   NAME xxhash
   GITHUB_REPOSITORY Cyan4973/xxHash
@@ -235,6 +241,8 @@ CPMAddPackage(
   GIT_TAG e626a72bc2321cd320e953a0ccf1584cad60f363 # v0.8.3
   DOWNLOAD_ONLY YES
 )
+set(CPM_USE_LOCAL_PACKAGES "${_gtopt_save_cpm_local}")
+unset(_gtopt_save_cpm_local)
 if(NOT EXISTS "${xxhash_SOURCE_DIR}/xxhash.h")
   message(FATAL_ERROR "xxHash: xxhash.h not found in '${xxhash_SOURCE_DIR}'")
 endif()
