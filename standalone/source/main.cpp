@@ -5,7 +5,9 @@
 
 #include <gtopt/gtopt_cli.hpp>
 #include <gtopt/gtopt_main.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/platform/process.hpp>
+#include <spdlog/spdlog.h>
 
 // ---- jemalloc runtime configuration ----
 // When jemalloc is linked (GTOPT_HAVE_JEMALLOC, set by CMake), bake a good
@@ -59,6 +61,14 @@ int main(int argc, char** argv)
   if (!all_args.empty()) {
     args.assign(all_args.begin() + 1, all_args.end());
   }
-  return gtopt::gtopt_cli_main(
+  const int rc = gtopt::gtopt_cli_main(
       args, std::cout, std::cerr, gtopt::platform::stdout_is_terminal());
+  if constexpr (gtopt::platform::is_windows) {
+    // Stop the async logger's workers while they still run.  On Windows
+    // ExitProcess terminates every other thread BEFORE the DLLs' static
+    // destructors run, so spdlog.dll's registry would then join a dead
+    // worker under the loader lock and the process never exits.
+    spdlog::shutdown();
+  }
+  return rc;
 }

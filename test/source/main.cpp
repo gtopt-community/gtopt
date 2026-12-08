@@ -287,5 +287,10 @@ int main(int argc, char** argv)
     static_cast<void>(std::fputs(e.what(), stderr));
     static_cast<void>(std::fputs("\n", stderr));
   }
+#if GTOPT_PLATFORM_WINDOWS
+  // Join the async logger's workers while they run (see standalone main:
+  // ExitProcess kills them before spdlog.dll's destructors join them).
+  spdlog::shutdown();
+#endif
   return rc;
 }
