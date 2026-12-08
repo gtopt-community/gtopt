@@ -328,6 +328,7 @@ public:
       std::chrono::seconds {60},
   };
 
+#if !defined(_WIN32)  // fork-based probe: POSIX only
   /** @brief Child-side hardening right after `fork()` in the validation
    * probe: arm `PR_SET_PDEATHSIG(SIGKILL)` so the child dies with its
    * parent, then compare `getppid()` with @p parent_pid (captured BEFORE
@@ -348,6 +349,7 @@ public:
    */
   [[nodiscard]] static std::optional<int> wait_child_with_timeout(
       pid_t pid, std::chrono::milliseconds timeout) noexcept;
+#endif
 
   ~SolverRegistry();
 

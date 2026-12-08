@@ -16,15 +16,16 @@
 #include <span>
 #include <string_view>
 
-#include <dlfcn.h>
 #include <gtopt/build_info.hpp>
 #include <gtopt/nlp_registry.hpp>
+#include <gtopt/platform/dynlib.hpp>
+#include <gtopt/platform/platform.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/sealed_loader.hpp>
 #include <gtopt/sealed_mode.hpp>
 #include <gtopt/solver_registry.hpp>
 #include <spdlog/spdlog.h>
-#include <unistd.h>
 
 namespace gtopt
 {
@@ -39,13 +40,7 @@ using create_fn = NlpBackend* (*)(const char*);
 
 [[nodiscard]] std::filesystem::path exe_directory()
 {
-  std::array<char, 4096> buf {};
-  const auto len = ::readlink("/proc/self/exe", buf.data(), buf.size() - 1);
-  if (len <= 0) {
-    return {};
-  }
-  buf[static_cast<std::size_t>(len)] = '\0';
-  return std::filesystem::path(buf.data()).parent_path();
+  return platform::executable_path().parent_path();
 }
 
 /// min (x0 − 1)² + (x1 − 2)²  s.t.  x0 + x1 ≤ 2:  x* = (0.5, 1.5).
@@ -180,7 +175,7 @@ void NlpRegistry::discover_plugins(const std::filesystem::path& dir)
   for (const auto& e : std::filesystem::directory_iterator(d, ec)) {
     const auto fn = e.path().filename().string();
     if (!e.is_regular_file() || !fn.starts_with("libgtopt_nlp_")
-        || !fn.ends_with(".so"))
+        || !fn.ends_with(platform::shared_library_suffix))
     {
       continue;
     }
@@ -235,29 +230,25 @@ bool NlpRegistry::load(const std::filesystem::path& path)
   if (sealed::active()) {
     // Verified against the signed install manifest, loaded from the
     // verified descriptor (include/gtopt/sealed_loader.hpp).
-    auto verified = sealed::dlopen_running(path, RTLD_NOW | RTLD_LOCAL);
+    auto verified = sealed::dlopen_running(path, platform::dynlib_now_local);
     if (!verified) {
       return refuse(sealed::load_refusal("NLP plugin", path, verified.error()));
     }
     h = *verified;
   } else {
-    h = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    h = platform::dynlib_open(path);
   }
   if (h == nullptr) {
-    const char* err = ::dlerror();
+    const auto err = platform::dynlib_last_error();
     return refuse(std::format("NLP plugin {}: dlopen failed: {}",
                               path.string(),
-                              err != nullptr ? err : "?"));
+                              err.empty() ? std::string {"?"} : err));
   }
-  const auto sym = [&](const char* name) { return ::dlsym(h, name); };
-  // dlsym returns void*; POSIX guarantees the object-to-function
-  // pointer conversion, which C++ only spells as reinterpret_cast.
-  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* abi = reinterpret_cast<abi_fn>(sym("gtopt_nlp_abi_version"));
-  auto* tag = reinterpret_cast<name_fn>(sym("gtopt_plugin_build_tag"));
-  auto* names = reinterpret_cast<names_fn>(sym("gtopt_nlp_names"));
-  auto* create = reinterpret_cast<create_fn>(sym("gtopt_create_nlp_backend"));
-  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+  auto* abi = platform::dynlib_function<abi_fn>(h, "gtopt_nlp_abi_version");
+  auto* tag = platform::dynlib_function<name_fn>(h, "gtopt_plugin_build_tag");
+  auto* names = platform::dynlib_function<names_fn>(h, "gtopt_nlp_names");
+  auto* create =
+      platform::dynlib_function<create_fn>(h, "gtopt_create_nlp_backend");
   // A refused plugin is never dlclose()d (the SolverRegistry policy,
   // solver_registry.cpp: handles stay open for the process lifetime).
   // dlopen already ran the initialisers of the plugin and its
@@ -431,8 +422,10 @@ void print_nlp_solvers(std::ostream& out)
   auto& reg = NlpRegistry::instance();
   const auto names = reg.available();
   if (names.empty()) {
-    out << "\nNo NLP solver plugins (libgtopt_nlp_*.so) found: AC-OPF uses "
-           "the SLP route (ac_opf_solver = slp).\n";
+    out << std::format(
+        "\nNo NLP solver plugins (libgtopt_nlp_*{}) found: AC-OPF uses "
+        "the SLP route (ac_opf_solver = slp).\n",
+        platform::shared_library_suffix);
   } else {
     // one bare name per line, like the LP block
     out << "\nAvailable NLP solvers (kind nlp):\n";

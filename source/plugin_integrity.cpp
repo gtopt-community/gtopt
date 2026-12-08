@@ -22,15 +22,29 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
-#include <elf.h>
+#include <gtopt/platform/file_security.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/sha256.hpp>
 #include <gtopt/solver_cfg.hpp>
-#include <link.h>
 #include <spdlog/spdlog.h>
-#include <sys/stat.h>
+
+#if GTOPT_PLATFORM_POSIX
+#  include <elf.h>
+#  include <link.h>
+#  include <sys/stat.h>
+#else
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#endif
 
 namespace gtopt
 {
@@ -38,6 +52,7 @@ namespace gtopt
 namespace
 {
 
+#if GTOPT_PLATFORM_POSIX
 /// Upper bounds on what we read from a file (defensive: a corrupt header
 /// must not make us allocate gigabytes).
 constexpr std::uint64_t k_max_note_bytes = std::uint64_t {1} << 20U;
@@ -126,6 +141,7 @@ std::vector<std::string> split_path_list(std::string_view list)
   }
   return out;
 }
+#endif  // GTOPT_PLATFORM_POSIX
 
 IntegrityDecision make(IntegrityVerdict v, std::string status, std::string msg)
 {
@@ -143,6 +159,13 @@ IntegrityDecision make(IntegrityVerdict v, std::string status, std::string msg)
 std::expected<ElfIdentity, std::string> read_elf_identity(
     const std::filesystem::path& path)
 {
+#if GTOPT_PLATFORM_WINDOWS
+  // PE images carry no GNU build-id / soname / runpath: plugin identity
+  // on Windows is the SHA-256 of the file (docs/design/windows-port.md,
+  // section 3.4); callers treat this like a file without a build-id.
+  return std::unexpected(
+      std::format("{} is a Windows PE image (no ELF identity)", path.string()));
+#else
   if constexpr (std::endian::native != std::endian::little) {
     return std::unexpected("ELF inspection supports little-endian hosts only");
   }
@@ -292,8 +315,10 @@ std::expected<ElfIdentity, std::string> read_elf_identity(
     id.runpath_is_rpath = true;
   }
   return id;
+#endif
 }
 
+#if GTOPT_PLATFORM_POSIX
 namespace
 {
 
@@ -361,6 +386,57 @@ std::optional<LoadedObject> find_loaded_object(const void* address)
   ::dl_iterate_phdr(find_object_cb, &ctx);
   return std::move(ctx.found);
 }
+#else
+std::optional<LoadedObject> find_loaded_object(const void* address)
+{
+  if (address == nullptr) {
+    return std::nullopt;
+  }
+  // A function the plugin imports without __declspec(dllimport) is
+  // addressed through the import thunk in the plugin itself
+  // (`jmp qword ptr [rip + disp32]`, FF 25): follow it to the IAT slot,
+  // which holds the address in the DLL that exports it.  Without this a
+  // solver library in its own DLL reads as "linked into the plugin".
+  {
+    std::array<unsigned char, 6> code {};
+    std::memcpy(code.data(), address, code.size());
+    if (code[0] == 0xFF && code[1] == 0x25) {
+      std::int32_t disp = 0;
+      std::memcpy(&disp, code.data() + 2, sizeof(disp));
+      const auto slot = std::bit_cast<std::uintptr_t>(address) + code.size()
+          + static_cast<std::intptr_t>(disp);
+      const void* target = nullptr;
+      std::memcpy(&target, std::bit_cast<const void*>(slot), sizeof(target));
+      if (target != nullptr) {
+        address = target;
+      }
+    }
+  }
+  HMODULE module = nullptr;
+  if (::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                               | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           static_cast<LPCWSTR>(address),
+                           &module)
+      == 0)
+  {
+    return std::nullopt;
+  }
+  std::wstring buf(32768, L'\0');
+  const DWORD n =
+      ::GetModuleFileNameW(module, buf.data(), static_cast<DWORD>(buf.size()));
+  if (n == 0 || n >= buf.size()) {
+    return std::nullopt;
+  }
+  buf.resize(n);
+  LoadedObject obj;
+  obj.is_main_program = module == ::GetModuleHandleW(nullptr);
+  std::error_code ec;
+  const std::filesystem::path p {buf};
+  const auto canon = std::filesystem::canonical(p, ec);
+  obj.path = ec ? p : canon;
+  return obj;  // no build-id on PE: identity by SHA-256 of obj.path
+}
+#endif
 
 std::string short_build_id(std::string_view build_id)
 {
@@ -1057,6 +1133,12 @@ std::filesystem::path pinned_plugin_directory(
 std::string plugin_ownership_problem(const std::filesystem::path& path,
                                      unsigned euid)
 {
+#if GTOPT_PLATFORM_WINDOWS
+  std::ignore = euid;
+  const auto problem = [](const std::filesystem::path& p,
+                          std::string_view what) -> std::string
+  { return platform::windows_write_access_problem(p, what); };
+#else
   const auto problem = [euid](const std::filesystem::path& p,
                               std::string_view what) -> std::string
   {
@@ -1081,6 +1163,7 @@ std::string plugin_ownership_problem(const std::filesystem::path& path,
     }
     return {};
   };
+#endif
   if (auto why = problem(path, "file"); !why.empty()) {
     return why;
   }

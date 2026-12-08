@@ -17,18 +17,22 @@
 #include <string_view>
 #include <vector>
 
-#include <fcntl.h>  // O_RDONLY, O_WRONLY
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/lp_debug_writer.hpp>
 #include <gtopt/path_sandbox.hpp>
+#include <gtopt/platform/spawn.hpp>
 #include <gtopt/process_util.hpp>
 #include <gtopt/work_pool.hpp>
-#include <spawn.h>  // posix_spawn
 #include <spdlog/spdlog.h>
-#include <sys/wait.h>  // waitpid
-#include <unistd.h>  // STDIN_FILENO
 #include <zlib.h>
 #include <zstd.h>
+
+#if GTOPT_PLATFORM_POSIX
+#  include <fcntl.h>  // O_RDONLY, O_WRONLY
+#  include <spawn.h>  // posix_spawn
+#  include <sys/wait.h>  // waitpid
+#  include <unistd.h>  // STDIN_FILENO
+#endif
 
 namespace gtopt
 {
@@ -36,6 +40,7 @@ namespace gtopt
 namespace
 {
 
+#if GTOPT_PLATFORM_POSIX
 /// RAII wrapper for posix_spawn_file_actions_t.
 struct LpSpawnActions
 {
@@ -100,6 +105,18 @@ bool run_external(const std::string& bin,
     return false;
   }
 }
+#else
+/// Run the executable @p bin with the argument vector @p args (no shell,
+/// CreateProcessW with MSVC-rule quoting).  stdin/stdout/stderr are bound
+/// to NUL.  Returns true when the child exits 0.
+bool run_external(const std::string& bin,
+                  const std::vector<std::string>& args) noexcept
+{
+  const auto out =
+      platform::spawn_and_wait(bin, args, platform::SpawnStdio::null);
+  return out.started && out.exit_code == 0;
+}
+#endif
 
 /// Absolute form of @p path, so it can never be mistaken for a command-line
 /// option by the external tool (a relative path may start with '-').

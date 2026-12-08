@@ -15,12 +15,15 @@
 #include <utility>
 #include <vector>
 
-#include <fcntl.h>
 #include <gtopt/platform/file_security.hpp>
+#include <gtopt/platform/posix_io.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/process_util.hpp>
 #include <spdlog/spdlog.h>
-#include <sys/stat.h>
-#include <unistd.h>  // access, environ
+
+#if GTOPT_PLATFORM_POSIX
+#  include <unistd.h>  // access, environ
+#endif
 
 namespace gtopt
 {
@@ -32,17 +35,22 @@ namespace
 [[nodiscard]] bool is_executable_file(const std::filesystem::path& candidate)
 {
   std::error_code ec;
+#if GTOPT_PLATFORM_POSIX
   return std::filesystem::is_regular_file(candidate, ec)
       && ::access(candidate.c_str(), X_OK) == 0;
+#else
+  // Windows has no execute bit: a regular `.exe` file is executable.
+  return std::filesystem::is_regular_file(candidate, ec)
+      && candidate.extension() == ".exe";
+#endif
 }
 
 }  // namespace
 
 std::filesystem::path executable_directory()
 {
-  std::error_code ec;
-  const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
-  if (ec || exe.empty()) {
+  const auto exe = platform::executable_path();
+  if (exe.empty()) {
     return {};
   }
   return exe.parent_path();
@@ -60,13 +68,22 @@ bool is_world_writable_directory(const std::filesystem::path& dir) noexcept
 
 std::string find_trusted_executable(std::string_view name)
 {
-  if (name.empty() || name.contains('/')) {
+  if (name.empty() || name.contains('/')
+      || (platform::is_windows && (name.contains('\\') || name.contains(':'))))
+  {
     return {};
+  }
+  // Windows: `zstd` names `zstd.exe`.
+  std::string file_name {name};
+  if (platform::is_windows && !name.ends_with(".exe")) {
+    file_name += ".exe";
   }
 
   // 1. Next to the running executable: tools that ship with gtopt.
   if (const auto exe_dir = executable_directory(); !exe_dir.empty()) {
-    if (const auto candidate = exe_dir / name; is_executable_file(candidate)) {
+    if (const auto candidate = exe_dir / file_name;
+        is_executable_file(candidate))
+    {
       return candidate.string();
     }
   }
@@ -78,12 +95,12 @@ std::string find_trusted_executable(std::string_view name)
   }
   std::string_view rest {path_env};
   while (true) {
-    const auto colon = rest.find(':');
+    const auto colon = rest.find(platform::path_list_separator);
     const auto dir = rest.substr(0, colon);
-    if (!dir.empty() && dir.front() == '/') {
+    if (!dir.empty() && std::filesystem::path {dir}.is_absolute()) {
       const std::filesystem::path dir_path {dir};
       if (!is_world_writable_directory(dir_path)) {
-        if (const auto candidate = dir_path / name;
+        if (const auto candidate = dir_path / file_name;
             is_executable_file(candidate))
         {
           return candidate.string();
@@ -112,19 +129,19 @@ bool create_exclusive_file(const std::filesystem::path& path) noexcept
   // included, O_NOFOLLOW for good measure) and the file is born 0600, so
   // there is no window in which it exists with the umask's mode (another
   // user could open it then and keep the fd) and no chmod by path.
-  constexpr mode_t owner_rw = S_IRUSR | S_IWUSR;
-  // open(2) is variadic by POSIX (the mode argument).
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
-  const int fd = ::open(path.c_str(),
-                        O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-                        owner_rw);
+  constexpr unsigned owner_rw = 0600;
+  const int fd = platform::open_fd(path,
+                                   platform::o_wronly | platform::o_creat
+                                       | platform::o_excl | platform::o_nofollow
+                                       | platform::o_cloexec,
+                                   owner_rw);
   if (fd < 0) {
     return false;
   }
   // The umask can only clear bits; make the mode exact anyway (on the fd,
-  // never by path).
-  const bool ok = ::fchmod(fd, owner_rw) == 0;
-  return ::close(fd) == 0 && ok;
+  // never by path).  Windows: no mode bits (the DACL is inherited).
+  const bool ok = platform::fchmod_fd(fd, owner_rw) == 0;
+  return platform::close_fd(fd) == 0 && ok;
 }
 
 std::vector<std::pair<std::string, std::string>> gtopt_environment(

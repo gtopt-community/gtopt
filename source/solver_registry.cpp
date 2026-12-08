@@ -29,14 +29,12 @@
 #include <string_view>
 #include <thread>
 
-#include <dlfcn.h>
-#include <fcntl.h>
+#include <gtopt/build_info.hpp>
 #include <gtopt/platform/dynlib.hpp>
 #include <gtopt/platform/file_security.hpp>
 #include <gtopt/platform/platform.hpp>
 #include <gtopt/platform/posix_io.hpp>
 #include <gtopt/platform/process.hpp>
-#include <gtopt/build_info.hpp>
 #include <gtopt/process_util.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/run_policy.hpp>
@@ -47,9 +45,13 @@
 #include <spdlog/details/null_mutex.h>
 #include <spdlog/sinks/base_sink.h>
 #include <spdlog/spdlog.h>
-#include <sys/prctl.h>
-#include <sys/wait.h>
-#include <unistd.h>
+
+#if GTOPT_PLATFORM_POSIX
+#  include <fcntl.h>
+#  include <sys/prctl.h>
+#  include <sys/wait.h>
+#  include <unistd.h>
+#endif
 
 namespace gtopt
 {
@@ -60,14 +62,8 @@ namespace
 /// Resolve the directory containing the current executable.
 std::filesystem::path exe_directory()
 {
-  // Linux: /proc/self/exe
-  std::array<char, 4096> buf {};
-  const auto len = ::readlink("/proc/self/exe", buf.data(), buf.size() - 1);
-  if (len <= 0) {
-    return {};
-  }
-  buf[static_cast<size_t>(len)] = '\0';
-  return std::filesystem::path(buf.data()).parent_path();
+  // Linux: /proc/self/exe; Windows: GetModuleFileNameW.
+  return platform::executable_path().parent_path();
 }
 
 /// Join a vector of strings with a separator.
@@ -253,8 +249,10 @@ void SolverRegistry::discover_plugins(const std::filesystem::path& dir)
     const auto& path = entry.path();
     const auto filename = path.filename().string();
 
-    // Match libgtopt_solver_*.so — record path for lazy loading
-    if (filename.starts_with("libgtopt_solver_") && filename.ends_with(".so")) {
+    // Match libgtopt_solver_*.so (.dll) — record path for lazy loading
+    if (filename.starts_with("libgtopt_solver_")
+        && filename.ends_with(platform::shared_library_suffix))
+    {
       // Avoid recording duplicates (same canonical path)
       const auto canon = std::filesystem::weakly_canonical(path, ec);
       const auto& to_store = ec ? path : canon;
@@ -690,9 +688,12 @@ bool SolverRegistry::load_plugin(const std::filesystem::path& path)
   // Production mode: only files root or this user owns, not writable by
   // group or others (the same for their directory).
   if (plugin_trust_mode_from_env() == PluginTrustMode::strict) {
-    if (const auto why = plugin_ownership_problem(path, ::geteuid());
-        !why.empty())
-    {
+#if GTOPT_PLATFORM_POSIX
+    const unsigned euid = ::geteuid();
+#else
+    const unsigned euid = 0;  // Windows: owner / DACL rule instead
+#endif
+    if (const auto why = plugin_ownership_problem(path, euid); !why.empty()) {
       const auto msg =
           std::format("Refusing to load plugin {} (plugin trust 'strict'): {}",
                       path.string(),
@@ -765,7 +766,7 @@ bool SolverRegistry::load_plugin(const std::filesystem::path& path)
   // verified descriptor (include/gtopt/sealed_loader.hpp).
   void* handle = nullptr;
   if (sealed::active()) {
-    auto verified = sealed::dlopen_running(path, RTLD_NOW | RTLD_LOCAL);
+    auto verified = sealed::dlopen_running(path, platform::dynlib_now_local);
     if (!verified) {
       const auto msg =
           sealed::load_refusal("solver plugin", path, verified.error());
@@ -779,13 +780,13 @@ bool SolverRegistry::load_plugin(const std::filesystem::path& path)
         "manifest",
         path.string());
   } else {
-    handle = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    handle = platform::dynlib_open(path);
   }
   if (handle == nullptr) {
-    const auto* err = ::dlerror();
+    const auto err = platform::dynlib_last_error();
     const auto msg = std::format("Failed to load plugin {}: {}",
                                  path.string(),
-                                 (err != nullptr) ? err : "unknown");
+                                 err.empty() ? std::string {"unknown"} : err);
     SPDLOG_WARN("{}", msg);
     m_load_errors_.push_back(msg);
     return false;
@@ -997,7 +998,7 @@ protected:
     const char* data = buf.data();
     auto left = buf.size();
     while (left > 0) {
-      const auto n = ::write(STDERR_FILENO, data, left);
+      const auto n = platform::write_fd(2, data, left);
       if (n < 0) {
         if (errno == EINTR) {
           continue;
@@ -1163,6 +1164,7 @@ struct ProbeAttempt
       && a.code != probe_orphan;
 }
 
+#if GTOPT_PLATFORM_POSIX
 /// Read what the probe child wrote to @p fd (non-blocking, bounded).
 [[nodiscard]] std::string read_probe_message(int fd)
 {
@@ -1188,6 +1190,7 @@ struct ProbeAttempt
   }
   return text;
 }
+#endif
 
 /// Turn a probe outcome into the validation verdict and log why a solver
 /// is dropped.  @p code is the probe exit code (`std::nullopt` when the
@@ -1230,6 +1233,7 @@ struct ProbeAttempt
 
 }  // namespace
 
+#if GTOPT_PLATFORM_POSIX
 bool SolverRegistry::arm_child_parent_death_signal(pid_t parent_pid) noexcept
 {
   // Die with the parent: if `gtopt --solvers` is killed (e.g. by a caller's
@@ -1279,6 +1283,7 @@ std::optional<int> SolverRegistry::wait_child_with_timeout(
   while (::waitpid(pid, &status, 0) == -1 && errno == EINTR) {}
   return std::nullopt;
 }
+#endif
 
 void SolverRegistry::reset_default_logger_after_fork() noexcept
 {
@@ -1307,6 +1312,7 @@ void SolverRegistry::reset_default_logger_after_fork() noexcept
 namespace
 {
 
+#if GTOPT_PLATFORM_POSIX
 /// " (SIGSEGV)"-style label of the signals a probe child typically dies of.
 [[nodiscard]] std::string_view signal_label(int sig) noexcept
 {
@@ -1327,6 +1333,7 @@ namespace
       return "";
   }
 }
+#endif
 
 /// One probe attempt in a fork child (see `validate_solver_subprocess`).
 [[nodiscard]] ProbeAttempt probe_solver_once(
@@ -1341,7 +1348,11 @@ namespace
   // GTOPT_SOLVER would fall back to another backend.  A TSan build is a
   // development build against known-good solver libraries: run the same
   // probe in-process instead.
-  if constexpr (k_tsan_build) {
+  // Windows has no fork(): the probe runs in-process there too (a solver
+  // that crashes in the probe takes gtopt down with it, as in TSan
+  // builds; docs/design/windows-port.md, section 3.1).
+  if constexpr (k_tsan_build || platform::is_windows) {
+    std::ignore = timeout;
     std::string what;
     const int code = run_solver_probe(create_fn, solver_name, what);
     return {
@@ -1351,6 +1362,7 @@ namespace
     };
   }
 
+#if GTOPT_PLATFORM_POSIX
   // The child reports its exception message through this pipe (the exit
   // code alone cannot say *why* the probe failed).  Best effort: without
   // a pipe the probe still runs and only the message is lost.
@@ -1474,6 +1486,7 @@ namespace
   }
   const int code = WEXITSTATUS(status);
   return {.code = code, .detail = describe_probe_code(code, what)};
+#endif
 }
 
 }  // namespace
@@ -1603,7 +1616,8 @@ bool SolverRegistry::ensure_solver_loaded_impl(std::string_view solver_name,
   // Try loading pending plugins one by one until we find the solver.
   // We infer the solver name from the plugin filename to try the most
   // likely candidate first (e.g., "highs" → libgtopt_solver_highs.so).
-  const auto target = std::format("libgtopt_solver_{}.so", solver_name);
+  const auto target = std::format(
+      "libgtopt_solver_{}{}", solver_name, platform::shared_library_suffix);
 
   // First pass: try the best-match filename.
   for (auto it = m_pending_paths_.begin(); it != m_pending_paths_.end();) {

@@ -33,6 +33,10 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#ifdef _WIN32
+#  include <io.h>
+#endif
+
 namespace gtopt
 {
 
@@ -48,8 +52,13 @@ public:
     }
     (void)std::fflush(stdout);
     st.saved_fd = ::dup(STDOUT_FILENO);  // NOLINT(android-cloexec-dup)
+#ifdef _WIN32
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
+    const int devnull = ::_open("NUL", _O_WRONLY | _O_NOINHERIT);
+#else
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
     const int devnull = ::open("/dev/null", O_WRONLY | O_CLOEXEC);
+#endif
     if (st.saved_fd >= 0 && devnull >= 0) {
       (void)::dup2(devnull, STDOUT_FILENO);
     }

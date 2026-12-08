@@ -7,20 +7,21 @@
  *            see LICENSING.md
  */
 
+#include <array>
 #include <cerrno>
 #include <charconv>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <stdexcept>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 
-#include <fcntl.h>
 #include <gtopt/cut_seal.hpp>
+#include <gtopt/platform/posix_io.hpp>
 #include <sodium.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace gtopt
 {
@@ -57,11 +58,13 @@ namespace
 
 void fsync_dir(const std::filesystem::path& dir)
 {
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
-  const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  // Windows: a directory cannot be opened (open_fd fails) and needs no
+  // sync: the MoveFileExW rename already wrote through.
+  const int fd = platform::open_fd(
+      dir, platform::o_rdonly | platform::o_directory | platform::o_cloexec);
   if (fd >= 0) {
-    std::ignore = ::fsync(fd);
-    ::close(fd);
+    std::ignore = platform::fsync_fd(fd);
+    platform::close_fd(fd);
   }
 }
 
@@ -330,15 +333,14 @@ auto CutSealKey::file_mac_hex(const std::filesystem::path& path,
                               std::string_view kind_tag) const
     -> std::expected<std::pair<std::string, std::uint64_t>, std::string>
 {
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
-  const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  const int fd = platform::open_fd(
+      path, platform::o_rdonly | platform::o_cloexec | platform::o_nofollow);
   if (fd < 0) {
     return std::unexpected(
         std::format("cannot open {}: {}", path.string(), errno_text()));
   }
-  struct stat st {};
-  if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-    ::close(fd);
+  if (!platform::fd_is_regular_file(fd)) {
+    platform::close_fd(fd);
     return std::unexpected(
         std::format("{}: not a regular file", path.string()));
   }
@@ -347,13 +349,13 @@ auto CutSealKey::file_mac_hex(const std::filesystem::path& path,
   FileMac mac {sub, m_run_id_, kind_tag};
   std::vector<std::uint8_t> buf(mac_chunk_bytes);
   while (true) {
-    const auto n = ::read(fd, buf.data(), buf.size());
+    const auto n = platform::read_fd(fd, buf.data(), buf.size());
     if (n < 0) {
       if (errno == EINTR) {
         continue;
       }
       const auto msg = errno_text();
-      ::close(fd);
+      platform::close_fd(fd);
       return std::unexpected(std::format("read {}: {}", path.string(), msg));
     }
     if (n == 0) {
@@ -361,7 +363,7 @@ auto CutSealKey::file_mac_hex(const std::filesystem::path& path,
     }
     mac.update(std::span {buf}.first(static_cast<std::size_t>(n)));
   }
-  ::close(fd);
+  platform::close_fd(fd);
   const auto size = mac.size();
   return std::pair {mac.final_hex(), size};
 }
@@ -377,23 +379,30 @@ auto read_seal_sidecar(const std::filesystem::path& path)
     -> std::expected<std::optional<CutSealSidecar>, std::string>
 {
   const auto sidecar = seal_sidecar_path(path);
-  struct stat lst {};
-  if (::lstat(sidecar.c_str(), &lst) != 0) {
-    if (errno == ENOENT) {
+  // lstat(2) semantics: the sidecar itself, never a symlink's target.
+  std::error_code lec;
+  const auto lst = std::filesystem::symlink_status(sidecar, lec);
+  if (lec || !std::filesystem::exists(lst)) {
+    if (!lec || lec == std::errc::no_such_file_or_directory) {
       return std::optional<CutSealSidecar> {};
     }
     return std::unexpected(
-        std::format("cannot stat {}: {}", sidecar.string(), errno_text()));
+        std::format("cannot stat {}: {}", sidecar.string(), lec.message()));
   }
-  if (S_ISLNK(lst.st_mode) || !S_ISREG(lst.st_mode)) {
+  if (!std::filesystem::is_regular_file(lst)) {
     return std::unexpected(
         std::format("seal sidecar {} is not a regular file", sidecar.string()));
   }
-  if (std::cmp_greater(lst.st_size, max_sidecar_bytes)) {
+  const auto sidecar_size = std::filesystem::file_size(sidecar, lec);
+  if (lec) {
+    return std::unexpected(
+        std::format("cannot stat {}: {}", sidecar.string(), lec.message()));
+  }
+  if (std::cmp_greater(sidecar_size, max_sidecar_bytes)) {
     return std::unexpected(
         std::format("seal sidecar {} is too large ({} bytes)",
                     sidecar.string(),
-                    lst.st_size));
+                    sidecar_size));
   }
   std::ifstream in(sidecar, std::ios::binary);
   if (!in) {
@@ -508,19 +517,35 @@ std::expected<void, std::string> atomic_private_write(
   }
   const auto dir = final_path.has_parent_path() ? final_path.parent_path()
                                                 : std::filesystem::path {"."};
-  auto templ =
-      (dir / (final_path.filename().string() + ".tmp-XXXXXX")).string();
-  // mkstemp creates the file O_EXCL with mode 0600.
-  const int fd = ::mkstemp(templ.data());
+  // A private temporary next to the target: O_EXCL with mode 0600 and a
+  // random suffix (mkstemp semantics, portable through the platform
+  // layer; Windows has no mkstemp).
+  constexpr int max_tries = 100;
+  std::filesystem::path tmp;
+  int fd = -1;
+  for (int i = 0; i < max_tries && fd < 0; ++i) {
+    std::array<unsigned char, 6> rnd {};
+    randombytes_buf(rnd.data(), rnd.size());
+    tmp = dir
+        / (final_path.filename().string() + ".tmp-"
+           + to_hex(rnd.data(), rnd.size()));
+    fd = platform::open_fd(tmp,
+                           platform::o_wronly | platform::o_creat
+                               | platform::o_excl | platform::o_cloexec
+                               | platform::o_nofollow,
+                           0600U);
+    if (fd < 0 && errno != EEXIST) {
+      break;
+    }
+  }
   if (fd < 0) {
     return std::unexpected(
         std::format("cannot create a private temporary for {}: {}",
                     final_path.string(),
                     errno_text()));
   }
-  const std::filesystem::path tmp {templ};
-  ::fchmod(fd, S_IRUSR | S_IWUSR);
-  ::close(fd);
+  std::ignore = platform::fchmod_fd(fd, 0600U);
+  platform::close_fd(fd);
   const auto cleanup = [&]
   {
     std::error_code rm_ec;
@@ -531,36 +556,33 @@ std::expected<void, std::string> atomic_private_write(
     return r;
   }
   // flush the data before the rename makes it visible
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
-  const int wfd = ::open(tmp.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  const int wfd = platform::open_fd(
+      tmp, platform::o_rdonly | platform::o_cloexec | platform::o_nofollow);
   if (wfd < 0) {
     const auto msg = errno_text();
     cleanup();
     return std::unexpected(
         std::format("cannot reopen {}: {}", tmp.string(), msg));
   }
-  struct stat st {};
-  if (::fstat(wfd, &st) != 0 || !S_ISREG(st.st_mode)
-      || (st.st_mode & (mode_t {S_IRWXG} | mode_t {S_IRWXO})) != 0)
-  {
-    ::close(wfd);
+  if (!platform::fd_is_private_regular_file(wfd)) {
+    platform::close_fd(wfd);
     cleanup();
     return std::unexpected(std::format(
         "{}: not a private regular file after writing", tmp.string()));
   }
-  if (::fsync(wfd) != 0) {
+  if (platform::fsync_fd(wfd) != 0) {
     const auto msg = errno_text();
-    ::close(wfd);
+    platform::close_fd(wfd);
     cleanup();
     return std::unexpected(std::format("fsync {}: {}", tmp.string(), msg));
   }
-  ::close(wfd);
+  platform::close_fd(wfd);
   if (std::filesystem::is_symlink(final_path, ec)) {
     cleanup();
     return std::unexpected(std::format(
         "refusing to write {}: it is a symbolic link", final_path.string()));
   }
-  if (::rename(tmp.c_str(), final_path.c_str()) != 0) {
+  if (platform::rename_path(tmp, final_path) != 0) {
     const auto msg = errno_text();
     cleanup();
     return std::unexpected(std::format(

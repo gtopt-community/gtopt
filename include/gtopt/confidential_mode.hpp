@@ -195,10 +195,13 @@ private:
   std::vector<SealedSource> m_sources_ {};
   std::vector<seal::PublicKey> m_extra_recipients_ {};
   std::filesystem::path m_output_root_ {};
+#ifndef _WIN32
+  // Core-dump settings saved by activation and restored by reset (POSIX).
   bool m_dumps_saved_ {false};
   int m_saved_dumpable_ {1};
   unsigned long long m_saved_core_cur_ {0};
   unsigned long long m_saved_core_max_ {0};
+#endif
 };
 
 /// True when the output (`<class>/<field>_<sol|dual|cost>` file) can

@@ -21,15 +21,20 @@
 #include <string_view>
 #include <vector>
 
-#include <fcntl.h>  // O_CLOEXEC for pipe2()
-
-// POSIX process-spawning without a command processor (replaces popen/system).
+// Process spawning without a command processor (replaces popen/system):
+// posix_spawn on POSIX, CreateProcessW (platform::spawn_and_wait) on
+// Windows.
 #include <gtopt/check_lp.hpp>
+#include <gtopt/platform/spawn.hpp>
 #include <gtopt/process_util.hpp>
-#include <spawn.h>  // posix_spawn, posix_spawn_file_actions_t
 #include <spdlog/spdlog.h>
-#include <sys/wait.h>  // waitpid
-#include <unistd.h>  // pipe2, read, close, STDOUT_FILENO, STDERR_FILENO
+
+#if GTOPT_PLATFORM_POSIX
+#  include <fcntl.h>  // O_CLOEXEC for pipe2()
+#  include <spawn.h>  // posix_spawn, posix_spawn_file_actions_t
+#  include <sys/wait.h>  // waitpid
+#  include <unistd.h>  // pipe2, read, close, STDOUT_FILENO, STDERR_FILENO
+#endif
 
 namespace gtopt
 {
@@ -37,6 +42,7 @@ namespace gtopt
 namespace
 {
 
+#if GTOPT_PLATFORM_POSIX
 /**
  * @brief RAII wrapper for @c posix_spawn_file_actions_t.
  *
@@ -101,6 +107,7 @@ struct UniqueFd
     }
   }
 };
+#endif
 
 /// Maximum bytes of child output captured before truncation.
 constexpr std::size_t kMaxCapturedOutput = 64UZ * 1024UZ;  // 64 KB
@@ -138,7 +145,7 @@ struct SpawnResult
 [[nodiscard]] SpawnResult spawn_tool(std::string_view tool_name,
                                      const std::vector<std::string>& extra_args,
                                      bool capture_output,
-                                     int timeout_seconds)
+                                     [[maybe_unused]] int timeout_seconds)
 {
   const std::string bin = find_trusted_executable(tool_name);
   if (bin.empty()) {
@@ -147,6 +154,26 @@ struct SpawnResult
         tool_name);
     return {};
   }
+
+#if GTOPT_PLATFORM_WINDOWS
+  // No `timeout` wrapper: Windows' timeout.exe is a different tool (it
+  // sleeps), and the diagnostic tools run to completion.
+  SPDLOG_DEBUG("spawn_tool: spawning {} (capture={})", bin, capture_output);
+  auto out =
+      platform::spawn_and_wait(bin,
+                               extra_args,
+                               capture_output ? platform::SpawnStdio::capture
+                                              : platform::SpawnStdio::inherit,
+                               kMaxCapturedOutput);
+  if (!out.started) {
+    SPDLOG_DEBUG("spawn_tool: CreateProcessW failed: {}", out.error);
+    return {};
+  }
+  return SpawnResult {
+      .exited_ok = out.exit_code == 0,
+      .output = std::move(out.output),
+  };
+#else
 
   // Build the argument list — no shell is involved.
   // When a timeout is requested and the `timeout` utility is available,
@@ -268,6 +295,7 @@ struct SpawnResult
   }
 
   return result;
+#endif
 }
 
 }  // namespace

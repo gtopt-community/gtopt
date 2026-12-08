@@ -23,11 +23,15 @@
 
 #include <fcntl.h>
 #include <gtopt/path_sandbox.hpp>
+#include <gtopt/platform/posix_io.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <spdlog/spdlog.h>
-#include <sys/stat.h>
-#include <sys/syscall.h>
-#include <unistd.h>
+
+#if GTOPT_PLATFORM_POSIX
+#  include <sys/stat.h>
+#  include <sys/syscall.h>
+#  include <unistd.h>
+#endif
 
 #if defined(__linux__) && __has_include(<linux/openat2.h>) \
     && defined(SYS_openat2)
@@ -81,12 +85,13 @@ struct FdGuard
   ~FdGuard()
   {
     if (fd >= 0) {
-      ::close(fd);
+      platform::close_fd(fd);
     }
   }
   [[nodiscard]] int release() noexcept { return std::exchange(fd, -1); }
 };
 
+#if GTOPT_PLATFORM_POSIX
 /// `openat2(dirfd, rel, RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`.
 /// Returns -1 with errno set; errno ENOSYS when the kernel (or the build)
 /// lacks openat2.
@@ -95,7 +100,7 @@ struct FdGuard
                                   int flags,
                                   unsigned mode) noexcept
 {
-#if GTOPT_HAVE_OPENAT2
+#  if GTOPT_HAVE_OPENAT2
   open_how how {};
   how.flags = static_cast<std::uint64_t>(flags);
   // open(2) flags are a signed int by POSIX; O_* are int constants.
@@ -107,15 +112,16 @@ struct FdGuard
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
   const auto rc = ::syscall(SYS_openat2, dirfd, rel, &how, sizeof(how));
   return static_cast<int>(rc);
-#else
+#  else
   (void)dirfd;
   (void)rel;
   (void)flags;
   (void)mode;
   errno = ENOSYS;
   return -1;
-#endif
+#  endif
 }
+#endif
 
 }  // namespace
 
@@ -195,7 +201,7 @@ struct PathSandbox::Impl
   {
     for (const auto& r : roots) {
       if (r.fd >= 0) {
-        ::close(r.fd);
+        platform::close_fd(r.fd);
       }
     }
   }
@@ -334,6 +340,14 @@ std::expected<PathSandbox, std::string> PathSandbox::create(
   if (config.root.empty()) {
     return std::unexpected(std::string {"path sandbox: empty root"});
   }
+#if GTOPT_PLATFORM_WINDOWS
+  // Not ported (docs/design/windows-port.md, sections 3.4 and M6): no
+  // openat2 / O_NOFOLLOW-by-handle equivalent yet, so refuse rather than
+  // confine with a weaker, racy check.
+  return std::unexpected(std::string {
+      "path sandbox (--sandbox-root / GTOPT_SANDBOX_ROOT) is not available "
+      "on Windows yet (docs/design/windows-port.md, milestone M6)"});
+#else
   auto impl = std::make_shared<Impl>();
   impl->no_symlinks = config.no_symlinks;
 
@@ -384,6 +398,7 @@ std::expected<PathSandbox, std::string> PathSandbox::create(
     }
   }
   return PathSandbox {std::move(impl)};
+#endif
 }
 
 std::expected<fs::path, std::string> PathSandbox::check(
@@ -400,6 +415,14 @@ std::expected<int, std::string> PathSandbox::open_fd(const fs::path& path,
                                                      int flags,
                                                      SandboxAccess access) const
 {
+#if GTOPT_PLATFORM_WINDOWS
+  // Unreachable: PathSandbox::create refuses on Windows.
+  std::ignore = path;
+  std::ignore = flags;
+  std::ignore = access;
+  return std::unexpected(
+      std::string {"path sandbox is not available on Windows yet"});
+#else
   auto res = m_impl_->resolve(path, access);
   if (!res) {
     return std::unexpected(std::move(res.error()));
@@ -461,11 +484,18 @@ std::expected<int, std::string> PathSandbox::open_fd(const fs::path& path,
     (void)::fchmod(fd, k_sandbox_file_mode);
   }
   return fd;
+#endif
 }
 
 std::expected<void, std::string> PathSandbox::create_directories(
     const fs::path& path) const
 {
+#if GTOPT_PLATFORM_WINDOWS
+  // Unreachable: PathSandbox::create refuses on Windows.
+  std::ignore = path;
+  return std::unexpected(
+      std::string {"path sandbox is not available on Windows yet"});
+#else
   auto res = m_impl_->resolve(path, SandboxAccess::write);
   if (!res) {
     return std::unexpected(std::move(res.error()));
@@ -518,6 +548,7 @@ std::expected<void, std::string> PathSandbox::create_directories(
     dir.fd = next;
   }
   return {};
+#endif
 }
 
 const fs::path& PathSandbox::root() const noexcept
@@ -686,7 +717,7 @@ void sandbox_require_write(const fs::path& path, std::string_view what)
   if (!fd) {
     fail(fd.error());
   }
-  ::close(*fd);
+  platform::close_fd(*fd);
 }
 
 std::expected<int, std::string> sandbox_open_fd(const fs::path& path,
@@ -698,8 +729,9 @@ std::expected<int, std::string> sandbox_open_fd(const fs::path& path,
   }
   constexpr unsigned default_mode = 0666;
   // open(2) flags are a signed int by POSIX (O_* are int constants).
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,bugprone-signed-bitwise)
-  const int fd = ::open(path.c_str(), flags | O_CLOEXEC, default_mode);
+  // NOLINTNEXTLINE(bugprone-signed-bitwise)
+  const int fd =
+      platform::open_fd(path, flags | platform::o_cloexec, default_mode);
   if (fd < 0) {
     return std::unexpected(
         std::format("cannot open '{}': {}", path.string(), errno_text(errno)));
@@ -800,7 +832,7 @@ template<typename Stream>
     // No procfs: the checked open above is the only guard (documented).
     out.open(path, mode);
   }
-  ::close(*fd);
+  platform::close_fd(*fd);
   return out;
 }
 

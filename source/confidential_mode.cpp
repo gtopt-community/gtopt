@@ -243,8 +243,16 @@ std::expected<void, std::string> ConfidentialMode::enter()
         "confidential market mode (sealed inputs): debug / trace logging "
         "(-v, --log-level debug|trace, --trace-log) is not allowed"});
   }
+#ifdef _WIN32
+  // Not ported (docs/design/windows-port.md, M6): nothing here keeps the
+  // decrypted offers out of a crash dump (WER), so refuse instead of
+  // running with the protection silently missing.
+  return std::unexpected(std::string {
+      "confidential market mode (sealed inputs) is not available on Windows "
+      "yet: crash dumps cannot be disabled (docs/design/windows-port.md, "
+      "milestone M6)"});
+#else
   const std::scoped_lock lock(m_mutex_);
-#ifndef _WIN32
   // Intentional exception to the "core dumps always on" rule: a core of a
   // confidential run holds the decrypted offers.
   rlimit rl {};
@@ -261,12 +269,12 @@ std::expected<void, std::string> ConfidentialMode::enter()
   (void)::prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
   // NOLINTEND(cppcoreguidelines-pro-type-vararg)
 #  endif
-#endif
   m_active_.store(true, std::memory_order_release);
   spdlog::warn(
       "confidential market mode: sealed inputs in use; core dumps, model "
       "files, solver log files and value diagnostics are disabled");
   return {};
+#endif
 }
 
 std::expected<std::shared_ptr<seal::PlainBuffer>, std::string>
