@@ -116,11 +116,11 @@ std::optional<OpenFileLimitRaise> raise_open_file_limit() noexcept;
 /// For hashing / inspecting the binary itself.
 [[nodiscard]] std::filesystem::path running_image_path();
 
-#if GTOPT_PLATFORM_POSIX
-/// The process environment for `posix_spawn`: `environ` (macOS:
-/// `*_NSGetEnviron()`; a shared library cannot use `environ` there).
+/// The process environment block: `environ` (macOS: `*_NSGetEnviron()`,
+/// a shared library cannot use `environ` there; Windows: `_environ`).
 [[nodiscard]] char* const* process_environment() noexcept;
 
+#if GTOPT_PLATFORM_POSIX
 /// `pipe2(fds, O_CLOEXEC)`: a pipe whose two ends are close-on-exec.
 /// Linux uses pipe2 (atomic); macOS has no pipe2 and uses
 /// `pipe_cloexec_fcntl`.  0 on success, -1 with errno on failure.

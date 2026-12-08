@@ -346,6 +346,11 @@ std::filesystem::path running_image_path()
   return executable_path();
 }
 
+char* const* process_environment() noexcept
+{
+  return _environ;
+}
+
 namespace
 {
 /// The C runtime's fixed descriptor table (`_NHANDLE_`): low-level
