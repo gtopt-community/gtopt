@@ -288,7 +288,7 @@ TEST_CASE(
       }} ]
     }}
   }})",
-      tmpdir.string());
+      tmpdir.generic_string());
 
   Planning base;
   base.merge(parse_planning_json(json));
@@ -391,7 +391,7 @@ TEST_CASE(  // NOLINT
       }} ]
     }}
   }})",
-      tmpdir.string());
+      tmpdir.generic_string());
 
   Planning base;
   base.merge(parse_planning_json(json));

@@ -1543,7 +1543,7 @@ TEST_CASE(  // NOLINT
       ]
     }}
   }})",
-                                         uc_path.string());
+                                         uc_path.generic_string());
 
   const auto stem =
       write_tmp_json("gtopt_main_uc_file", std::string_view(planning_json));
