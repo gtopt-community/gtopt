@@ -11,6 +11,13 @@
 #include <gtopt/memory_monitor.hpp>
 #include <spdlog/spdlog.h>
 
+#ifdef __APPLE__
+#  include <cstdint>
+
+#  include <mach/mach.h>
+#  include <sys/sysctl.h>
+#endif
+
 namespace gtopt
 {
 
@@ -78,6 +85,62 @@ double parse_proc_count_line(std::string_view line) noexcept
   }
   return static_cast<double>(val);
 }
+
+#ifdef __APPLE__
+/// macOS has no /proc: total from sysctl hw.memsize, available =
+/// free + inactive + purgeable + speculative pages (what the kernel can
+/// hand out without paging, as MemAvailable), swap from vm.swapusage,
+/// the process RSS from task_info, swap-in/out page counts from the VM
+/// statistics.  No per-process swap figure exists (stays 0).  A failed
+/// call leaves the field as it was.
+void apple_memory_snapshot(MemorySnapshot& snap) noexcept
+{
+  constexpr double mib = 1024.0 * 1024.0;
+  std::uint64_t memsize = 0;
+  std::size_t len = sizeof(memsize);
+  if (::sysctlbyname("hw.memsize", &memsize, &len, nullptr, 0) == 0
+      && memsize > 0)
+  {
+    snap.total_mb = static_cast<double>(memsize) / mib;
+  }
+
+  static const mach_port_t host = ::mach_host_self();
+  vm_statistics64_data_t vm {};
+  mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): Mach API
+  if (::host_statistics64(
+          host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm), &count)
+      == KERN_SUCCESS)
+  {
+    const auto pages = static_cast<double>(vm.free_count)
+        + static_cast<double>(vm.inactive_count)
+        + static_cast<double>(vm.purgeable_count)
+        + static_cast<double>(vm.speculative_count);
+    snap.available_mb = pages * static_cast<double>(vm_kernel_page_size) / mib;
+    snap.vmstat_pswpin = static_cast<double>(vm.swapins);
+    snap.vmstat_pswpout = static_cast<double>(vm.swapouts);
+  }
+
+  xsw_usage swap {};
+  len = sizeof(swap);
+  if (::sysctlbyname("vm.swapusage", &swap, &len, nullptr, 0) == 0) {
+    snap.swap_total_mb = static_cast<double>(swap.xsu_total) / mib;
+    snap.swap_used_mb = static_cast<double>(swap.xsu_used) / mib;
+  }
+
+  mach_task_basic_info_data_t task {};
+  count = MACH_TASK_BASIC_INFO_COUNT;
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): Mach API
+  if (::task_info(::mach_task_self(),
+                  MACH_TASK_BASIC_INFO,
+                  reinterpret_cast<task_info_t>(&task),
+                  &count)
+      == KERN_SUCCESS)
+  {
+    snap.process_rss_mb = static_cast<double>(task.resident_size) / mib;
+  }
+}
+#endif
 
 }  // namespace
 
@@ -181,6 +244,9 @@ MemorySnapshot MemoryMonitor::get_system_memory_snapshot(
   } catch (const std::exception& e) {
     SPDLOG_WARN("MemoryMonitor: /proc parse error: {}", e.what());
   }
+#ifdef __APPLE__
+  apple_memory_snapshot(snap);
+#endif
 
   return snap;
 }

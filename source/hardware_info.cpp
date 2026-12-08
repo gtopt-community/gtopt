@@ -17,6 +17,10 @@
 #  include <utility>
 
 #  include <spdlog/spdlog.h>
+#elif defined(__APPLE__)
+#  include <cstddef>
+
+#  include <sys/sysctl.h>
 #endif
 
 namespace gtopt
@@ -109,6 +113,16 @@ std::atomic<double> g_quota_pct {0.0};
     // operators investigating unexpected core counts can spot the cause
     // without needing to reproduce the probe failure.
     SPDLOG_TRACE("Physical-core probe failed: {}", ex.what());
+  }
+#elif defined(__APPLE__)
+  // Physical cores (performance + efficiency on Apple silicon; Intel
+  // Macs: without Hyper-Threading siblings).
+  int cores = 0;
+  std::size_t len = sizeof(cores);
+  if (::sysctlbyname("hw.physicalcpu", &cores, &len, nullptr, 0) == 0
+      && cores > 0)
+  {
+    return static_cast<unsigned>(cores);
   }
 #endif
 

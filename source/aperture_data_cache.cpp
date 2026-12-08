@@ -25,6 +25,10 @@
 #include <gtopt/utils.hpp>
 #include <spdlog/spdlog.h>
 
+#ifdef __APPLE__
+#  include <mach/mach.h>
+#endif
+
 namespace gtopt
 {
 
@@ -39,6 +43,21 @@ namespace
 /// is irrelevant.
 [[nodiscard]] std::int64_t read_process_vmrss_kib() noexcept
 {
+#ifdef __APPLE__
+  // No procfs: the task's resident size.
+  mach_task_basic_info_data_t task {};
+  mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): Mach API
+  if (::task_info(::mach_task_self(),
+                  MACH_TASK_BASIC_INFO,
+                  reinterpret_cast<task_info_t>(&task),
+                  &count)
+      == KERN_SUCCESS)
+  {
+    return static_cast<std::int64_t>(task.resident_size / 1024);
+  }
+  return 0;
+#else
   try {
     std::ifstream f("/proc/self/status");
     std::string label;
@@ -54,6 +73,7 @@ namespace
     // Best-effort diagnostic — never let a failed read break the load.
   }
   return 0;
+#endif
 }
 
 /// Info needed to load one parquet file.

@@ -13,6 +13,10 @@
 #include <gtopt/cpu_monitor.hpp>
 #include <spdlog/spdlog.h>
 
+#ifdef __APPLE__
+#  include <mach/mach.h>
+#endif
+
 namespace gtopt
 {
 
@@ -22,6 +26,35 @@ double CPUMonitor::get_system_cpu_usage(double fallback_value) noexcept
   static constinit std::atomic<uint64_t> last_total = 0;
   static constinit std::atomic<size_t> call_count = 0;
 
+#ifdef __APPLE__
+  // No /proc/stat: the host's cumulative CPU ticks (user, system, idle,
+  // nice), the same idle / total delta as below.
+  static const mach_port_t host = ::mach_host_self();
+  host_cpu_load_info_data_t info {};
+  mach_msg_type_number_t count = HOST_CPU_LOAD_INFO_COUNT;
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): Mach API
+  if (::host_statistics(host,
+                        HOST_CPU_LOAD_INFO,
+                        reinterpret_cast<host_info_t>(&info),
+                        &count)
+      != KERN_SUCCESS)
+  {
+    return fallback_value;
+  }
+  const uint64_t idle = info.cpu_ticks[CPU_STATE_IDLE];
+  uint64_t total = 0;
+  for (const auto ticks : info.cpu_ticks) {
+    total += ticks;
+  }
+  const auto idle_delta = idle - last_idle.exchange(idle);
+  const auto total_delta = total - last_total.exchange(total);
+  call_count.fetch_add(1, std::memory_order_relaxed);
+  return total_delta != 0 ? 100.0
+          * (1.0
+             - (static_cast<double>(idle_delta)
+                / static_cast<double>(total_delta)))
+                          : 0.0;
+#else
   constexpr std::string_view proc_stat_path = "/proc/stat";
   constexpr size_t min_stats = 4;  // Minimum required CPU stats
 
@@ -96,6 +129,7 @@ double CPUMonitor::get_system_cpu_usage(double fallback_value) noexcept
   } catch (...) {
     return fallback_value;
   }
+#endif
 }
 
 void CPUMonitor::start()
