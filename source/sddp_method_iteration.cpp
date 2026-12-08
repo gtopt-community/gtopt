@@ -26,12 +26,15 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <expected>
 #include <filesystem>
 #include <format>
+#include <future>
 #include <map>
 #include <ranges>
 #include <set>
 #include <span>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -60,6 +63,32 @@
 
 namespace gtopt
 {
+
+namespace
+{
+// Per-scene futures are held in plain (non-template) structs, not as
+// `std::future<std::expected<T, Error>>` vector elements directly:
+// libc++ 22 relocates vector elements under a guard that compares
+// `reverse_iterator<element*>`s, and ADL through the element's template
+// arguments finds `expected`'s heterogeneous `operator==`, whose
+// constraint then depends on itself (hard error).  A non-template
+// wrapper has no template arguments to drag `expected` into ADL.
+struct ForwardSceneFuture
+{
+  std::future<std::expected<double, Error>> fut;
+};
+
+struct BackwardSceneFuture
+{
+  std::future<std::expected<int, Error>> fut;
+};
+
+struct BackwardPhaseFuture
+{
+  SceneIndex scene_index;
+  std::future<std::expected<int, Error>> fut;
+};
+}  // namespace
 
 void SDDPMethod::update_max_kappa(SceneIndex scene_index,
                                   PhaseIndex phase_index,
@@ -1214,7 +1243,7 @@ auto SDDPMethod::run_forward_pass_all_scenes(
   // the simulation retry loop to detect "no progress" attempts.
   const auto cuts_before_pass = m_cut_store_.num_stored_cuts();
 
-  std::vector<std::future<std::expected<double, Error>>> futures;
+  std::vector<ForwardSceneFuture> futures;
   futures.reserve(num_scenes);
 
   // Forward-pass scene drivers run on the coordinator tier: one dedicated
@@ -1233,9 +1262,11 @@ auto SDDPMethod::run_forward_pass_all_scenes(
       futures.emplace_back();
       continue;
     }
-    futures.push_back(coord.run_driver(
-        [this, scene_index, iteration_index, &opts]
-        { return forward_pass(scene_index, opts, iteration_index); }));
+    futures.push_back({
+        .fut = coord.run_driver(
+            [this, scene_index, iteration_index, &opts]
+            { return forward_pass(scene_index, opts, iteration_index); }),
+    });
   }
 
   ForwardPassOutcome out;
@@ -1256,7 +1287,7 @@ auto SDDPMethod::run_forward_pass_all_scenes(
       continue;
     }
 
-    auto fwd = futures[scene_index].get();
+    auto fwd = futures[scene_index].fut.get();
     auto& rs = m_scene_retry_state_[scene_index];
     if (!fwd.has_value() && fwd.error().code == ErrorCode::Cancelled) {
       // Cooperative stop mid-pass: not an infeasibility.  Leave the
@@ -1493,7 +1524,7 @@ auto SDDPMethod::run_backward_pass_all_scenes(
       apertures_label());
 
   const auto bwd_start = std::chrono::steady_clock::now();
-  std::vector<std::future<std::expected<int, Error>>> futures;
+  std::vector<BackwardSceneFuture> futures;
   futures.reserve(num_scenes);
 
   // Backward-pass scene drivers run on the coordinator tier: one thread
@@ -1508,23 +1539,24 @@ auto SDDPMethod::run_backward_pass_all_scenes(
       continue;
     }
     const bool use_ap = m_options_.apertures_requested();
-    futures.push_back(use_ap
-                          ? coord.run_driver(
-                                [this, scene_index, &bwd_opts, iteration_index]
-                                {
-                                  return backward_pass_with_apertures(
-                                      scene_index, bwd_opts, iteration_index);
-                                })
-                          : coord.run_driver(
-                                [this, scene_index, &bwd_opts, iteration_index]
-                                {
-                                  return backward_pass(
-                                      scene_index, bwd_opts, iteration_index);
-                                }));
+    futures.push_back({
+        .fut = use_ap ? coord.run_driver(
+                            [this, scene_index, &bwd_opts, iteration_index]
+                            {
+                              return backward_pass_with_apertures(
+                                  scene_index, bwd_opts, iteration_index);
+                            })
+                      : coord.run_driver(
+                            [this, scene_index, &bwd_opts, iteration_index]
+                            {
+                              return backward_pass(
+                                  scene_index, bwd_opts, iteration_index);
+                            }),
+    });
   }
 
   BackwardPassOutcome out;
-  for (auto& fut : futures) {
+  for (auto& [fut] : futures) {
     auto bwd = fut.get();
     if (!bwd.has_value() && bwd.error().code == ErrorCode::Cancelled) {
       // Cooperative stop: the cuts already installed are valid.
@@ -1653,8 +1685,7 @@ auto SDDPMethod::run_backward_pass_synchronized(
     }
 
     // Submit all feasible scenes for this phase step in parallel
-    std::vector<std::pair<SceneIndex, std::future<std::expected<int, Error>>>>
-        futures;
+    std::vector<BackwardPhaseFuture> futures;
     futures.reserve(num_scenes);
 
     // The phase-by-phase synchronised path serialises phase steps with
@@ -1861,7 +1892,7 @@ auto SDDPMethod::run_backward_pass_synchronized(
             bwd_req));
       }
       for (auto& f : rel_futures) {
-        f.get();
+        std::ignore = f.get();
       }
     }
 
