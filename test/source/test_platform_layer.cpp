@@ -120,6 +120,9 @@ TEST_CASE("platform::dynlib_open loads the C runtime")  // NOLINT
 #if GTOPT_PLATFORM_WINDOWS
   constexpr const char* crt = "ucrtbase.dll";
   constexpr const char* sym = "malloc";
+#elif defined(__APPLE__)
+  constexpr const char* crt = "/usr/lib/libSystem.B.dylib";
+  constexpr const char* sym = "getpid";
 #else
   constexpr const char* crt = "libc.so.6";
   constexpr const char* sym = "getpid";

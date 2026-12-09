@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <system_error>
 
 #include <doctest/doctest.h>
 #include <gtopt/solver_param_file.hpp>
@@ -36,6 +37,29 @@ namespace
   std::ofstream {dir / "solvers" / "cplex.prm"} << "CPLEX Parameter File\n";
   return dir;
 }
+
+/// Run with the process cwd in @p dir (restored on exit).
+class ScopedCwd
+{
+public:
+  explicit ScopedCwd(const std::filesystem::path& dir)
+      : m_old_ {std::filesystem::current_path()}
+  {
+    std::filesystem::current_path(dir);
+  }
+  ~ScopedCwd()
+  {
+    std::error_code ec;
+    std::filesystem::current_path(m_old_, ec);
+  }
+  ScopedCwd(const ScopedCwd&) = delete;
+  ScopedCwd(ScopedCwd&&) = delete;
+  auto operator=(const ScopedCwd&) -> ScopedCwd& = delete;
+  auto operator=(ScopedCwd&&) -> ScopedCwd& = delete;
+
+private:
+  std::filesystem::path m_old_;
+};
 
 [[nodiscard]] SolverOptions with_param_file(const std::string& path)
 {
@@ -130,7 +154,11 @@ TEST_CASE(
 
   SUBCASE("the input_directory copy wins over a working-directory copy")
   {
-    // Same relative path under the CWD and under input_directory.
+    // Same relative path under the CWD and under input_directory.  The
+    // CWD is the case dir itself, so the relative path has no "..": one
+    // relative to the build dir climbs out of case_dir when the temp dir
+    // is shallower than the build dir (macOS /private/var/folders/...).
+    const ScopedCwd cwd {dir};
     const auto rel =
         std::filesystem::relative(file, std::filesystem::current_path());
     REQUIRE(rel.is_relative());

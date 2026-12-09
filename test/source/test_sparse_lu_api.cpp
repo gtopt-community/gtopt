@@ -339,7 +339,13 @@ TEST_CASE("sparse LU: exe_dir and the plugin search path")  // NOLINT
     // close to PATH_MAX: the old fixed 4096-byte readlink buffer kept
     // only a prefix of a longer target without an error
     fs::path target {"/"};
-    for (int i = 0; i < 39; ++i) {
+#ifdef __APPLE__
+    // Darwin caps a symlink target at PATH_MAX = 1024 (ENAMETOOLONG).
+    constexpr int segments = 9;
+#else
+    constexpr int segments = 39;
+#endif
+    for (int i = 0; i < segments; ++i) {
       target /= std::string(100, static_cast<char>('a' + (i % 26)));
     }
     target /= "gtopt";

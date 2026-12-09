@@ -55,7 +55,11 @@ jobs:
       - name: Install Homebrew dependencies
         run: |
           brew update
-          brew install llvm ninja ccache apache-arrow boost spdlog \
+          # No Homebrew spdlog: gtopt builds its own (std::format, via
+          # CPM); the fmt-based Homebrew libspdlog.1.17.dylib has the same
+          # install name and, found first through /opt/homebrew/lib, made
+          # a copied gtopt abort with "Symbol not found: spdlog::...".
+          brew install llvm ninja ccache apache-arrow boost \
             jemalloc zstd lz4 snappy libsodium highs graphviz cairo
           {
             echo "LLVM_PREFIX=$(brew --prefix llvm)"
@@ -76,7 +80,7 @@ jobs:
         run: |
           "$LLVM_PREFIX/bin/clang++" --version
           cmake --version
-          brew list --versions apache-arrow highs boost spdlog
+          brew list --versions apache-arrow highs boost
           echo "cores: $(sysctl -n hw.ncpu)," \
             "memory: $(( $(sysctl -n hw.memsize) / 1048576 )) MiB"
           vm_stat | head -n 6
@@ -137,16 +141,26 @@ jobs:
           cp build/plugins/libgtopt_* "$P/lib/gtopt/plugins/"
           # Every non-system dylib gtopt and the plugins load, followed
           # recursively (Homebrew LLVM libc++, Arrow, Boost, HiGHS, ...).
-          search=("$LLVM_PREFIX/lib/c++" "$LLVM_PREFIX/lib" \
-                  "$HIGHS_PREFIX/lib" "$BREW_PREFIX/lib")
+          search=("$LLVM_PREFIX/lib/c++" "$LLVM_PREFIX/lib/unwind" \
+                  "$LLVM_PREFIX/lib" "$HIGHS_PREFIX/lib" "$BREW_PREFIX/lib")
+          # LC_RPATH entries of $1, @loader_path / @executable_path expanded.
+          rpaths() {
+            otool -l "$1" | awk '/cmd LC_RPATH/ {r = 1; next}
+              r && $1 == "path" {print $2; r = 0}' |
+              sed -e "s|@loader_path|$(dirname "$1")|" \
+                  -e "s|@executable_path|$PWD/build/standalone|"
+          }
           resolve() {  # $1 = install name, $2 = the file that loads it
             case "$1" in
               /usr/lib/* | /System/*) return 0 ;;
               @rpath/* | @loader_path/* | @executable_path/*)
+                # dyld order: the loader's own LC_RPATHs (then the main
+                # program's), then the fallback directories.
                 local leaf=${1#*/} d
-                for d in "$(dirname "$2")" "${search[@]}"; do
+                while read -r d; do
                   if [ -f "$d/$leaf" ]; then echo "$d/$leaf"; return 0; fi
-                done
+                done < <(rpaths "$2"; rpaths build/standalone/gtopt
+                         dirname "$2"; printf '%s\n' "${search[@]}")
                 echo "unresolved: $1 (from $2)" >&2 ;;
               *) echo "$1" ;;
             esac
