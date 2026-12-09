@@ -27,6 +27,21 @@
 #include <strong_type/formattable.hpp>
 #include <strong_type/strong_type.hpp>
 
+// gtopt::uid_t (below) shadows the POSIX ::uid_t for any code under
+// `using namespace gtopt` (every test file).  macOS SDK headers name
+// `uid_t` unqualified (glibc's use `__uid_t`), so a <unistd.h> /
+// <sys/stat.h> / <signal.h> first parsed after such a using-directive
+// (e.g. through boost/config.hpp in a test unity batch) fails with
+// "reference to 'uid_t' is ambiguous".  Parse them here, before the
+// alias exists; their include guards make later includes no-ops.
+#ifndef _WIN32
+#  include <csignal>
+
+#  include <sys/stat.h>
+#  include <sys/types.h>
+#  include <unistd.h>
+#endif
+
 namespace gtopt
 {
 
