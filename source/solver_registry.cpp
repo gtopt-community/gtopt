@@ -322,13 +322,14 @@ bool SolverRegistry::verify_plugin_file(const std::filesystem::path& path,
                                         PluginReport& report)
 {
   report.path = path;
-  const auto elf = read_elf_identity(path);
-  if (!elf) {
-    // Not a readable ELF: dlopen will fail with its own, clearer error.
-    SPDLOG_DEBUG("Plugin identity not checked: {}", elf.error());
+  // ELF build-id, or the LC_UUID of a Mach-O plugin (macOS).
+  auto own_id = read_file_build_id(path);
+  if (!own_id) {
+    // Neither ELF nor Mach-O: dlopen will fail with its own, clearer error.
+    SPDLOG_DEBUG("Plugin identity not checked: {}", own_id.error());
     return true;
   }
-  report.build_id = elf->build_id;
+  report.build_id = std::move(*own_id);
   const auto manifest = read_build_id_manifest(path);
   report.build_id_check = check_plugin_build_id(
       path.string(),

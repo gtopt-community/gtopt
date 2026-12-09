@@ -23,6 +23,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -460,6 +461,129 @@ TEST_CASE("parse_macho_identity - malformed images are errors")  // NOLINT
     REQUIRE(r.has_value());
     CHECK(r.value_or(MachOIdentity {}).install_name == "abcdefghzzzzzzzz");
   }
+}
+
+namespace
+{
+
+void pi_put_be32(std::vector<std::byte>& out, std::uint32_t v)
+{
+  for (int shift = 24; shift >= 0; shift -= 8) {
+    out.push_back(
+        static_cast<std::byte>((v >> static_cast<unsigned>(shift)) & 0xffU));
+  }
+}
+
+void pi_write_bytes(const std::filesystem::path& p,
+                    const std::vector<std::byte>& bytes)
+{
+  std::ofstream out(p, std::ios::binary);
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  out.write(reinterpret_cast<const char*>(bytes.data()),
+            static_cast<std::streamsize>(bytes.size()));
+}
+
+/// A universal file: an x86_64 slice with @p other, then an arm64 slice
+/// with @p arm64 (each at a 4096-aligned offset).
+std::vector<std::byte> pi_fat_image(const std::vector<std::byte>& other,
+                                    const std::vector<std::byte>& arm64)
+{
+  std::vector<std::byte> out;
+  pi_put_be32(out, 0xcafebabeU);
+  pi_put_be32(out, 2);
+  const std::uint32_t off1 = 4096;
+  const std::uint32_t off2 = 8192;
+  for (const auto& [cpu, off, size] :
+       {std::tuple {0x01000007U, off1, other.size()},
+        std::tuple {0x0100000cU, off2, arm64.size()}})
+  {
+    pi_put_be32(out, cpu);
+    pi_put_be32(out, 0);
+    pi_put_be32(out, off);
+    pi_put_be32(out, static_cast<std::uint32_t>(size));
+    pi_put_be32(out, 12);
+  }
+  out.resize(off1, std::byte {0});
+  out.insert(out.end(), other.begin(), other.end());
+  out.resize(off2, std::byte {0});
+  out.insert(out.end(), arm64.begin(), arm64.end());
+  return out;
+}
+
+}  // namespace
+
+TEST_CASE("read_macho_identity / read_file_build_id - plugin files")  // NOLINT
+{
+  // The plugin file's own id on macOS: its LC_UUID, as the build-id
+  // manifest written by PluginBuildIdManifest.cmake (otool -l) records it.
+  const auto dir = pi_make_tmp_dir("macho_file");
+  const auto image = pi_macho_image("@rpath/libgtopt_solver_x.so", true);
+
+  SUBCASE("thin image")
+  {
+    const auto f = dir / "thin.so";
+    pi_write_bytes(f, image);
+    const auto id = read_macho_identity(f);
+    REQUIRE(id.has_value());
+    CHECK(id.value_or(MachOIdentity {}).uuid
+          == "00112233445566778899aabbccddeeff");
+    CHECK(read_file_build_id(f).value_or("")
+          == "00112233445566778899aabbccddeeff");
+    // The manifest check then compares it like an ELF build-id.
+    const auto ok = check_plugin_build_id(
+        f.string(),
+        std::string_view {"00112233445566778899aabbccddeeff"},
+        std::string_view {"00112233445566778899aabbccddeeff"},
+        PluginIntegrityPolicy {.mode = PluginCheckMode::error});
+    CHECK(ok.status == "match");
+    const auto bad = check_plugin_build_id(
+        f.string(),
+        std::string_view {"deadbeefdeadbeefdeadbeefdeadbeef"},
+        std::string_view {"00112233445566778899aabbccddeeff"},
+        PluginIntegrityPolicy {.mode = PluginCheckMode::error});
+    CHECK(bad.verdict == IntegrityVerdict::refuse);
+  }
+
+  SUBCASE("universal file: the slice of the requested CPU type")
+  {
+    auto other = pi_macho_image("@rpath/other.so", false);
+    const auto f = dir / "fat.so";
+    pi_write_bytes(f, pi_fat_image(other, image));
+    CHECK(read_macho_identity(f, 0x0100000cU).value_or(MachOIdentity {}).uuid
+          == "00112233445566778899aabbccddeeff");
+    const auto x86 = read_macho_identity(f, 0x01000007U);
+    REQUIRE(x86.has_value());
+    CHECK(x86.value_or(MachOIdentity {}).install_name == "@rpath/other.so");
+    CHECK(x86.value_or(MachOIdentity {}).uuid.empty());
+    const auto none = read_macho_identity(f, 0x12345678U);
+    REQUIRE_FALSE(none.has_value());
+    CHECK(none.error().contains("without a slice"));
+  }
+
+  SUBCASE("truncated, foreign or missing files are errors")
+  {
+    const auto cut = dir / "cut.so";
+    pi_write_bytes(cut,
+                   std::vector<std::byte>(image.begin(), image.begin() + 40));
+    CHECK_FALSE(read_macho_identity(cut).has_value());
+    const auto text = dir / "text.so";
+    pi_write_file(text, "not a binary at all, just some text\n");
+    CHECK_FALSE(read_macho_identity(text).has_value());
+    CHECK_FALSE(read_file_build_id(text).has_value());
+    CHECK_FALSE(read_macho_identity(dir / "missing.so").has_value());
+    auto huge = image;
+    huge[20] = std::byte {0};
+    huge[21] = std::byte {0};
+    huge[22] = std::byte {0};
+    huge[23] = std::byte {0x40};  // sizeofcmds = 1 GiB
+    const auto h = dir / "huge.so";
+    pi_write_bytes(h, huge);
+    const auto r = read_macho_identity(h);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().contains("too large"));
+  }
+
+  std::filesystem::remove_all(dir);
 }
 
 #ifdef __APPLE__

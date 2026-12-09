@@ -170,14 +170,29 @@ function(gtopt_add_solver_plugin)
   gtopt_install_with_rpath(${_P_NAME} lib/gtopt/plugins)
 
   # Build-id manifest: `<plugin>.so.build-id` next to the plugin, written
-  # after every link from the ELF note (readelf -n).  One sidecar per plugin
+  # after every link from the ELF note (readelf -n; on macOS the Mach-O
+  # LC_UUID, otool -l).  One sidecar per plugin
   # (not one shared file) so parallel plugin links never race on it.
   # SolverRegistry compares the plugin's build-id with it BEFORE dlopen and
   # refuses a mismatch (a .so swapped or copied without its manifest).
   # Installed with the plugin: install-time RPATH_SET / strip keep the note.
-  if(CMAKE_READELF AND NOT APPLE AND NOT WIN32)
+  # macOS: the plugin's own LC_UUID (otool -l) takes the build-id's place.
+  set(_bid_tool "")
+  if(APPLE)
+    if(CMAKE_OTOOL)
+      set(_bid_tool "-DOTOOL=${CMAKE_OTOOL}")
+    else()
+      find_program(GTOPT_OTOOL otool)
+      if(GTOPT_OTOOL)
+        set(_bid_tool "-DOTOOL=${GTOPT_OTOOL}")
+      endif()
+    endif()
+  elseif(CMAKE_READELF AND NOT WIN32)
+    set(_bid_tool "-DREADELF=${CMAKE_READELF}")
+  endif()
+  if(_bid_tool)
     add_custom_command(TARGET ${_P_NAME} POST_BUILD
-      COMMAND ${CMAKE_COMMAND} "-DREADELF=${CMAKE_READELF}"
+      COMMAND ${CMAKE_COMMAND} "${_bid_tool}"
               "-DFILE=$<TARGET_FILE:${_P_NAME}>"
               -P "${GTOPT_PLUGIN_CMAKE_DIR}/PluginBuildIdManifest.cmake"
       COMMENT "Writing build-id manifest for ${_P_NAME}"

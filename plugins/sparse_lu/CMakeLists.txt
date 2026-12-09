@@ -35,9 +35,23 @@ function(gtopt_add_sparse_lu_plugin name source include_dir)
   if(NOT APPLE AND NOT WIN32)
     target_link_options(${_t} PRIVATE "LINKER:--build-id=sha1")
   endif()
-  if(CMAKE_READELF AND NOT APPLE AND NOT WIN32)
+  # macOS: the plugin's own LC_UUID (otool -l) takes the build-id's place.
+  set(_bid_tool "")
+  if(APPLE)
+    if(CMAKE_OTOOL)
+      set(_bid_tool "-DOTOOL=${CMAKE_OTOOL}")
+    else()
+      find_program(GTOPT_OTOOL otool)
+      if(GTOPT_OTOOL)
+        set(_bid_tool "-DOTOOL=${GTOPT_OTOOL}")
+      endif()
+    endif()
+  elseif(CMAKE_READELF AND NOT WIN32)
+    set(_bid_tool "-DREADELF=${CMAKE_READELF}")
+  endif()
+  if(_bid_tool)
     add_custom_command(TARGET ${_t} POST_BUILD
-      COMMAND ${CMAKE_COMMAND} "-DREADELF=${CMAKE_READELF}"
+      COMMAND ${CMAKE_COMMAND} "${_bid_tool}"
               "-DFILE=$<TARGET_FILE:${_t}>"
               -P "${PROJECT_SOURCE_DIR}/cmake_local/PluginBuildIdManifest.cmake"
       COMMENT "Writing build-id manifest for ${_t}"

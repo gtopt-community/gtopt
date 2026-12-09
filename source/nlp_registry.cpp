@@ -211,13 +211,14 @@ bool NlpRegistry::load(const std::filesystem::path& path)
     return refuse(std::format(
         "NLP plugin {} {}: {}", path.string(), k_plugin_refused_marker, why));
   }
-  if (const auto elf = read_elf_identity(path)) {
+  // ELF build-id, or the LC_UUID of a Mach-O plugin (macOS).
+  if (const auto own_id = read_file_build_id(path)) {
     const auto manifest = read_build_id_manifest(path);
     const auto d = check_plugin_build_id(
         path.string(),
         manifest ? std::optional<std::string_view> {*manifest} : std::nullopt,
-        elf->build_id.empty() ? std::nullopt
-                              : std::optional<std::string_view> {elf->build_id},
+        own_id->empty() ? std::nullopt
+                        : std::optional<std::string_view> {*own_id},
         policy);
     if (d.verdict == IntegrityVerdict::refuse) {
       return refuse(d.message);

@@ -24,6 +24,7 @@
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include <gtopt/platform/file_security.hpp>
 #include <gtopt/platform/platform.hpp>
@@ -246,6 +247,139 @@ std::expected<MachOIdentity, std::string> parse_macho_identity(
     off += size;
   }
   return id;
+}
+
+namespace
+{
+
+[[nodiscard]] std::uint32_t macho_be32(std::span<const std::byte> bytes,
+                                       std::size_t offset)
+{
+  std::array<unsigned char, 4> b {};
+  std::memcpy(b.data(), bytes.subspan(offset, b.size()).data(), b.size());
+  return (static_cast<std::uint32_t>(b[0]) << 24U)
+      | (static_cast<std::uint32_t>(b[1]) << 16U)
+      | (static_cast<std::uint32_t>(b[2]) << 8U)
+      | static_cast<std::uint32_t>(b[3]);
+}
+
+constexpr std::uint32_t k_macho_fat_magic = 0xcafebabeU;  // FAT_MAGIC (BE)
+constexpr std::size_t k_macho_fat_arch = 20;  // sizeof(fat_arch)
+constexpr std::uint32_t k_macho_max_fat_arches = 32;
+/// Load commands larger than this are not a sane image.
+constexpr std::uint32_t k_macho_max_sizeofcmds = 16U << 20U;
+
+/// Read @p size bytes at @p offset; empty on a short read.
+[[nodiscard]] std::vector<std::byte> macho_read(std::ifstream& in,
+                                                std::uint64_t offset,
+                                                std::size_t size)
+{
+  std::vector<std::byte> out(size);
+  in.clear();
+  in.seekg(static_cast<std::streamoff>(offset));
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  in.read(reinterpret_cast<char*>(out.data()),
+          static_cast<std::streamsize>(size));
+  if (!in || static_cast<std::size_t>(in.gcount()) != size) {
+    out.clear();
+  }
+  return out;
+}
+
+}  // namespace
+
+std::uint32_t macho_host_cputype() noexcept
+{
+#if defined(__aarch64__) || defined(__arm64__)
+  return 0x0100000cU;  // CPU_TYPE_ARM64
+#elif defined(__x86_64__)
+  return 0x01000007U;  // CPU_TYPE_X86_64
+#else
+  return 0;
+#endif
+}
+
+std::expected<MachOIdentity, std::string> read_macho_identity(
+    const std::filesystem::path& path, std::uint32_t cputype)
+{
+  std::ifstream in(path, std::ios::binary);
+  if (!in) {
+    return std::unexpected(std::format("{}: cannot open", path.string()));
+  }
+  std::uint64_t base = 0;
+  auto head = macho_read(in, 0, k_macho_header_64);
+  if (head.empty()) {
+    return std::unexpected(
+        std::format("{}: shorter than a Mach-O header", path.string()));
+  }
+  if (macho_be32(head, 0) == k_macho_fat_magic) {
+    // Universal file: the slice of @p cputype.
+    const std::uint32_t n = macho_be32(head, 4);
+    if (n == 0 || n > k_macho_max_fat_arches) {
+      return std::unexpected(std::format(
+          "{}: bad universal header ({} slices)", path.string(), n));
+    }
+    const auto arches = macho_read(in, 8, n * k_macho_fat_arch);
+    if (arches.empty()) {
+      return std::unexpected(
+          std::format("{}: truncated universal header", path.string()));
+    }
+    bool found = false;
+    for (std::uint32_t i = 0; i < n; ++i) {
+      const auto arch =
+          std::span(arches).subspan(i * k_macho_fat_arch, k_macho_fat_arch);
+      if (macho_be32(arch, 0) == cputype) {
+        base = macho_be32(arch, 8);
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      return std::unexpected(
+          std::format("{}: universal file without a slice for CPU type {:#x}",
+                      path.string(),
+                      cputype));
+    }
+    head = macho_read(in, base, k_macho_header_64);
+    if (head.empty()) {
+      return std::unexpected(
+          std::format("{}: truncated universal slice", path.string()));
+    }
+  }
+  if (macho_u32(head, 0) != k_macho_magic_64) {
+    return std::unexpected(std::format(
+        "{}: not a 64-bit little-endian Mach-O image", path.string()));
+  }
+  const std::uint32_t sizeofcmds = macho_u32(head, 20);
+  if (sizeofcmds > k_macho_max_sizeofcmds) {
+    return std::unexpected(
+        std::format("{}: Mach-O load commands too large ({} bytes)",
+                    path.string(),
+                    sizeofcmds));
+  }
+  const auto image = macho_read(in, base, k_macho_header_64 + sizeofcmds);
+  if (image.empty()) {
+    return std::unexpected(
+        std::format("{}: Mach-O load commands truncated", path.string()));
+  }
+  auto id = parse_macho_identity(image);
+  if (!id) {
+    return std::unexpected(std::format("{}: {}", path.string(), id.error()));
+  }
+  return id;
+}
+
+std::expected<std::string, std::string> read_file_build_id(
+    const std::filesystem::path& path)
+{
+  auto elf = read_elf_identity(path);
+  if (elf) {
+    return std::move(elf->build_id);
+  }
+  if (const auto macho = read_macho_identity(path)) {
+    return macho->uuid;
+  }
+  return std::unexpected(std::move(elf.error()));
 }
 
 // ── ELF inspection ─────────────────────────────────────────────────────────

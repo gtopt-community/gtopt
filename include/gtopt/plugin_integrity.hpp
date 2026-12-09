@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <optional>
@@ -72,6 +73,24 @@ struct MachOIdentity
 /// malformed load command.
 [[nodiscard]] std::expected<MachOIdentity, std::string> parse_macho_identity(
     std::span<const std::byte> image);
+
+/// CPU type (`CPU_TYPE_ARM64` / `CPU_TYPE_X86_64`) of this build, the
+/// slice read from a universal Mach-O file; 0 on other architectures.
+[[nodiscard]] std::uint32_t macho_host_cputype() noexcept;
+
+/// `parse_macho_identity` of the Mach-O file @p path without loading it: a
+/// thin 64-bit image, or the @p cputype slice of a universal file.  Error
+/// for an unreadable, truncated or non-Mach-O file.
+[[nodiscard]] std::expected<MachOIdentity, std::string> read_macho_identity(
+    const std::filesystem::path& path,
+    std::uint32_t cputype = macho_host_cputype());
+
+/// The id a plugin's build-id manifest (`<plugin>.build-id`) records for
+/// @p path: the ELF GNU build-id, else the Mach-O LC_UUID (32 lowercase hex
+/// digits); "" when the file has none.  Error (the ELF reader's message)
+/// when the file is neither.
+[[nodiscard]] std::expected<std::string, std::string> read_file_build_id(
+    const std::filesystem::path& path);
 
 /// An object mapped into this process.
 struct LoadedObject
