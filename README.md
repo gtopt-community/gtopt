@@ -561,6 +561,20 @@ which).
   - **[PJM](https://www.pjm.com) examples**: PJM's 5-bus teaching system
     and the 3-bus example of PJM's 2017 fast-start pricing proposal.
 
+<sub>**Terms.**
+**SDDP**: Stochastic Dual Dynamic Programming, the method that plans the use of reservoirs over months or years under uncertain inflows and computes the value of water.
+**UC**: unit commitment, deciding which plants are on in each hour, with start-up costs, minimum output and minimum up/down times (a mixed-integer problem).
+**SCED**: security-constrained economic dispatch, the real-time dispatch (every 5 minutes in the US) that sets each committed plant's output within line limits.
+**OPF**: optimal power flow, the least-cost dispatch that respects the network.
+**DC OPF** uses the linear (DC) approximation of the network, active power only.
+**AC check**: an AC power-flow run on the dispatch to verify voltages, reactive power and losses.
+**LinDistFlow**: a linear power-flow model for radial distribution feeders.
+**HVDC**: high-voltage direct current.
+**PLEXOS**, **PSR SDDP / NCP**, **PSS®E**, **MATPOWER**: the commercial or open tools whose models the cases were converted from.
+**PLP**: the CEN's long-term hydrothermal programme.
+**ISP**: AEMO's Integrated System Plan.
+**PET**: Chile's transmission expansion planning process.</sub>
+
 **Benchmarks**: standard test systems, example systems of other tools
 and published case studies, to compare GTOpt with other models
 ([benchmarks/](https://github.com/gtopt-community/gtopt-cases/tree/main/benchmarks)).
