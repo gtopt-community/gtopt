@@ -111,6 +111,20 @@ jobs:
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             2>&1 | tee configure.log
 
+      # gtopt refuses a defaults file / plugin in a directory that broad
+      # groups may modify (platform/file_security.hpp).  The runner's D:
+      # drive lets Authenticated Users write, and the checkout inherits
+      # that, so the build tree gets a private DACL (the runner user,
+      # Administrators, SYSTEM; no inheritance), as under a user profile.
+      - name: Private ACL on the build tree
+        shell: pwsh
+        run: |
+          icacls build-windows-msys2 /inheritance:r /grant:r `
+            "${env:USERNAME}:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" `
+            "*S-1-5-18:(OI)(CI)F" /T /C /Q
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          icacls build-windows-msys2
+
       - name: Build library, standalone, unit tests
         # Build presets live in all/CMakePresets.json, not the repo root, so
         # build the preset binary dir directly.
@@ -135,6 +149,11 @@ jobs:
           # (cmake_local/WindowsRuntimeDlls.cmake).
           cp "$B"/standalone/*.dll "$P/bin/"
           cp "$B"/plugins/libgtopt_solver_highs.dll "$P/lib/gtopt/plugins/"
+          # <prefix>/share/gtopt: the built-in option defaults (read from
+          # ../share/gtopt/gtopt-defaults.conf next to bin/) and the unit /
+          # naming catalogs.
+          mkdir -p "$P/share/gtopt"
+          cp share/gtopt/* "$P/share/gtopt/"
           # Cross-check with ldd: every DLL resolved from the UCRT64 tree
           # must be in bin/ (plugins load without PATH: LoadLibraryExW
           # searches the plugin's and the executable's directory only).
@@ -159,6 +178,7 @@ jobs:
             echo "Layout"
             echo "  bin/gtopt.exe                           the solver"
             echo "  bin/*.dll                               runtime DLLs (MSYS2 UCRT64 packages)"
+            echo "  share/gtopt/                            built-in option defaults, catalogs"
             echo "  lib/gtopt/plugins/libgtopt_solver_highs.dll  HiGHS LP/MIP plugin"
             echo
             echo "Run (PowerShell or cmd; no MSYS2 needed):"
@@ -178,6 +198,15 @@ jobs:
             echo "MSYS2 package."
           } > "$P/README.txt"
           ls -l "$P/bin" "$P/lib/gtopt/plugins"
+
+      - name: Private ACL on the package
+        shell: pwsh
+        run: |
+          $p = Join-Path $env:RUNNER_TEMP gtopt-windows-x64
+          icacls $p /inheritance:r /grant:r `
+            "${env:USERNAME}:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" `
+            "*S-1-5-18:(OI)(CI)F" /T /C /Q
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Smoke the package (system PATH only)
         run: |
