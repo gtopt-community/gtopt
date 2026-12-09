@@ -103,6 +103,23 @@ jobs:
           git config --global --list || true
           time git ls-remote https://github.com/StableCoder/cmake-scripts HEAD
 
+      # gtopt refuses a defaults file / plugin in a directory that broad
+      # groups may modify (platform/file_security.hpp).  The runner's D:
+      # drive lets Authenticated Users write, and the checkout inherits
+      # that, so the build tree gets a private DACL (the runner user,
+      # Administrators, SYSTEM; no inheritance), as under a user profile.
+      # The empty dir gets the DACL before configure, so every file CMake
+      # and the build write inherits it.
+      - name: Private ACL on the build tree
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build-windows-msys2 | Out-Null
+          icacls build-windows-msys2 /inheritance:r /grant:r `
+            "${env:USERNAME}:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" `
+            "*S-1-5-18:(OI)(CI)F"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          icacls build-windows-msys2
+
       - name: Configure (preset windows-msys2)
         timeout-minutes: 40
         run: |
@@ -111,24 +128,12 @@ jobs:
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             2>&1 | tee configure.log
 
-      # gtopt refuses a defaults file / plugin in a directory that broad
-      # groups may modify (platform/file_security.hpp).  The runner's D:
-      # drive lets Authenticated Users write, and the checkout inherits
-      # that, so the build tree gets a private DACL (the runner user,
-      # Administrators, SYSTEM; no inheritance), as under a user profile.
-      - name: Private ACL on the build tree
-        shell: pwsh
-        run: |
-          icacls build-windows-msys2 /inheritance:r /grant:r `
-            "${env:USERNAME}:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" `
-            "*S-1-5-18:(OI)(CI)F" /T /C /Q
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          icacls build-windows-msys2
-
       - name: Build library, standalone, unit tests
         # Build presets live in all/CMakePresets.json, not the repo root, so
         # build the preset binary dir directly.
-        run: cmake --build build-windows-msys2 -- -k 0
+        run: |
+          ls -la build-windows-msys2 | head -20
+          cmake --build build-windows-msys2 -- -k 0
 
       - name: Smoke (ieee_4b_ori, HiGHS)
         run: |
