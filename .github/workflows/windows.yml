@@ -139,6 +139,21 @@ jobs:
         run: |
           build-windows-msys2/standalone/gtopt.exe --solver highs \
             cases/ieee_4b_ori/ieee_4b_ori.json -d "$RUNNER_TEMP/ieee_4b"
+          # Expected obj_value: 5000 (cases/ieee_4b_ori/output).
+          cat "$(cygpath -u "$RUNNER_TEMP")/ieee_4b/solution.csv"
+
+      # Same private DACL as the build tree, on the empty package dir so
+      # every copied file inherits it (icacls /T on existing files left
+      # gtopt.exe "Permission denied" for MSYS2 bash, run 48376463543).
+      - name: Private ACL on the package
+        shell: pwsh
+        run: |
+          $p = Join-Path $env:RUNNER_TEMP gtopt-windows-x64
+          New-Item -ItemType Directory -Force $p | Out-Null
+          icacls $p /inheritance:r /grant:r `
+            "${env:USERNAME}:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" `
+            "*S-1-5-18:(OI)(CI)F"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package binaries (gtopt.exe, HiGHS plugin, runtime DLLs)
         id: package
@@ -146,7 +161,7 @@ jobs:
           set -euo pipefail
           B=build-windows-msys2
           P="$(cygpath -u "$RUNNER_TEMP")/gtopt-windows-x64"
-          rm -rf "$P"
+          # $P was created (empty, private ACL) by the previous step.
           mkdir -p "$P/bin" "$P/lib/gtopt/plugins"
           cp "$B/standalone/gtopt.exe" "$P/bin/"
           # The runtime DLLs gtopt.exe and the plugins import were copied
@@ -204,15 +219,6 @@ jobs:
           } > "$P/README.txt"
           ls -l "$P/bin" "$P/lib/gtopt/plugins"
 
-      - name: Private ACL on the package
-        shell: pwsh
-        run: |
-          $p = Join-Path $env:RUNNER_TEMP gtopt-windows-x64
-          icacls $p /inheritance:r /grant:r `
-            "${env:USERNAME}:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" `
-            "*S-1-5-18:(OI)(CI)F" /T /C /Q
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
       - name: Smoke the package (system PATH only)
         run: |
           set -euo pipefail
@@ -222,6 +228,7 @@ jobs:
           PATH="/c/Windows/System32:/c/Windows" "$P/bin/gtopt.exe" \
             --solver highs cases/ieee_4b_ori/ieee_4b_ori.json \
             -d "$RUNNER_TEMP/ieee_4b_pkg"
+          cat "$(cygpath -u "$RUNNER_TEMP")/ieee_4b_pkg/solution.csv"
 
       - name: Upload binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
