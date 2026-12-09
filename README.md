@@ -470,20 +470,96 @@ cases ready to run with GTOpt 1.1.0 or later (1.2.0 for the Australian
 expansion case), built with its converters (inputs only, provided AS
 IS), sorted by country, plus benchmarks.
 
-**Systems by country**: real systems from data published by system
-operators and regulators, plus synthetic or historical systems that
-represent a region (each case README says which):
+**Systems by country**: real power systems built from the models and
+data that their operators and regulators publish, plus synthetic or
+historical systems that stand for a real region (each case README says
+which).
 
-| Country | System · source | Case types | Cases |
-|---|---|---|---|
-| <img src="https://flagcdn.com/w40/au.png" width="20" align="absmiddle" alt="Australia"> [Australia](https://github.com/gtopt-community/gtopt-cases/tree/main/australia) | [NEM](https://github.com/gtopt-community/gtopt-cases/tree/main/australia) (National Electricity Market) · [AEMO](https://www.aemo.com.au) | Weekly dispatch | 4 weeks of 2027, one per season, from the 2026 ISP PLEXOS model |
-| <img src="https://flagcdn.com/w40/cl.png" width="20" align="absmiddle" alt="Chile"> [Chile](https://github.com/gtopt-community/gtopt-cases/tree/main/chile) | [SEN](https://github.com/gtopt-community/gtopt-cases/tree/main/chile#readme) (national system) · [CEN](https://www.coordinador.cl) | Daily operation; SDDP; transmission planning | • 14 daily operation programmes of one week each (PLEXOS)<br>• hydrothermal SDDP over 2, 5 and 23 years (PLP)<br>• PET 2027 transmission planning bases (PLP) |
-| <img src="https://flagcdn.com/w40/cl.png" width="20" align="absmiddle" alt="Chile"> [Chile](https://github.com/gtopt-community/gtopt-cases/tree/main/chile/distribution) | [SEA (Aysén)](https://github.com/gtopt-community/gtopt-cases/tree/main/chile/distribution) (medium-size system) · [SEC](https://www.sec.cl), [CNE](https://www.cne.cl) | Transmission + distribution | • Hybrid system: DC backbone, LinDistFlow feeders and AC check<br>• also ships with GTOpt in [`cases/aysen_sea`](cases/aysen_sea/README.md) |
-| <img src="https://flagcdn.com/w40/gt.png" width="20" align="absmiddle" alt="Guatemala"> [Guatemala](https://github.com/gtopt-community/gtopt-cases/tree/main/guatemala) | [SNI](https://github.com/gtopt-community/gtopt-cases/tree/main/guatemala) (Sistema Nacional Interconectado) · [AMM](https://www.amm.org.gt), [EOR](https://www.enteoperador.org) | Daily/weekly dispatch; power flow; SDDP | • NCP daily and weekly dispatch<br>• 6 PSS®E network snapshots<br>• 6 annual SDDP programmes |
-| <img src="https://flagcdn.com/w40/ie.png" width="20" align="absmiddle" alt="Ireland"> [Ireland](https://github.com/gtopt-community/gtopt-cases/tree/main/ireland) | [SEM](https://github.com/gtopt-community/gtopt-cases/tree/main/ireland) (Single Electricity Market, Ireland and Northern Ireland) · [SEM Committee](https://www.semcommittee.com), [EirGrid](https://www.eirgrid.ie) | Unit commitment | • 4 weeks of 2025, one per season (PLEXOS)<br>• downloaded and converted on demand |
-| <img src="https://flagcdn.com/w40/pe.png" width="20" align="absmiddle" alt="Peru"> [Peru](https://github.com/gtopt-community/gtopt-cases/tree/main/peru) | [SEIN](https://github.com/gtopt-community/gtopt-cases/tree/main/peru) (Sistema Eléctrico Interconectado Nacional) · [COES](https://www.coes.org.pe) | SDDP | 4 annual SDDP programmes, 2026–2029 |
-| <img src="https://flagcdn.com/w40/pl.png" width="20" align="absmiddle" alt="Poland"> [Poland](https://github.com/gtopt-community/gtopt-cases/tree/main/poland) | [Polish grid](https://github.com/gtopt-community/gtopt-cases/tree/main/poland) · [MATPOWER](https://matpower.org) `case3375wp` | DC OPF | 3,374-bus network of the Polish system (winter peak), single hour |
-| <img src="https://flagcdn.com/w40/us.png" width="20" align="absmiddle" alt="United States"> [United States](https://github.com/gtopt-community/gtopt-cases/tree/main/usa) | [Texas](https://github.com/gtopt-community/gtopt-cases/tree/main/usa) · [ERCOT](https://www.ercot.com); Western US · [WECC](https://www.wecc.org); [PJM](https://www.pjm.com); US Midwest · [AEP](https://www.aep.com); New England · [ISO-NE](https://www.iso-ne.com) | DC OPF; UC + SCED; pricing examples | Synthetic or historical systems representative of a region:<br>• Texas (ACTIVSg2000) and Western US (ACTIVSg10k) DC OPF<br>• RTS-GMLC day-ahead UC + 5-min SCED (US Southwest)<br>• IEEE 14/30/57/118 (historical AEP Midwest portions, 1961–62)<br>• NREL-118 week<br>• PJM 5-bus and PJM 2017 fast-start pricing examples |
+- <img src="https://flagcdn.com/w40/au.png" width="20" align="absmiddle" alt="Australia"> **[Australia](https://github.com/gtopt-community/gtopt-cases/tree/main/australia): the National Electricity Market (NEM)**.
+  The NEM is the interconnected grid and wholesale market of eastern and
+  southern Australia: Queensland, New South Wales, Victoria, South
+  Australia and Tasmania. It is operated by the
+  [Australian Energy Market Operator (AEMO)](https://www.aemo.com.au).
+  The cases come from AEMO's 2026 Integrated System Plan (ISP) PLEXOS
+  model:
+  - four one-week hourly dispatches of 2027, one per season, with 15
+    sub-regions and the renewable energy zones;
+  - two expansion-planning prototypes for FY2028–FY2030.
+- <img src="https://flagcdn.com/w40/cl.png" width="20" align="absmiddle" alt="Chile"> **[Chile](https://github.com/gtopt-community/gtopt-cases/tree/main/chile): two systems.**
+  - **[National Electric System (SEN)](https://github.com/gtopt-community/gtopt-cases/tree/main/chile#readme)**.
+    The SEN is Chile's main grid, a long hydrothermal system with large
+    solar and wind shares that runs from Arica in the north to Chiloé in
+    the south. It is operated by the
+    [Coordinador Eléctrico Nacional (CEN)](https://www.coordinador.cl).
+    The cases are:
+    - the CEN's daily operation programmes: the week-ahead hourly unit
+      commitment and dispatch that the operator publishes every day
+      (PLEXOS), 14 dates;
+    - the long-term hydrothermal programme (PLP), a stochastic SDDP
+      over 2, 5 and 23 years that sets the value of water in the
+      reservoirs;
+    - the base cases of the 2027 transmission expansion planning process
+      (PET 2027).
+  - **[Aysén medium-size system (SEA)](https://github.com/gtopt-community/gtopt-cases/tree/main/chile/distribution)**.
+    The SEA is a small isolated system in Chilean Patagonia, supplied by
+    hydro, wind and diesel and regulated by the
+    [SEC](https://www.sec.cl) and the [CNE](https://www.cne.cl). Its case
+    was rebuilt from public data:
+    - a hybrid transmission plus distribution model, with the
+      high-voltage backbone in DC, every distribution feeder in
+      LinDistFlow, and an AC check of the dispatch;
+    - it also ships with GTOpt in
+      [`cases/aysen_sea`](cases/aysen_sea/README.md).
+- <img src="https://flagcdn.com/w40/gt.png" width="20" align="absmiddle" alt="Guatemala"> **[Guatemala](https://github.com/gtopt-community/gtopt-cases/tree/main/guatemala): the National Interconnected System (SNI)**.
+  The SNI is Guatemala's grid, operated by the wholesale market
+  administrator [AMM](https://www.amm.org.gt) and connected to the
+  Central American regional market run by the
+  [EOR](https://www.enteoperador.org). The cases come from the AMM's
+  published models:
+  - the daily and weekly dispatch programmes (PSR NCP);
+  - six PSS®E network snapshots of the AMM long-term study, for power
+    flow;
+  - six annual hydrothermal SDDP programmes (PSR SDDP).
+- <img src="https://flagcdn.com/w40/ie.png" width="20" align="absmiddle" alt="Ireland"> **[Ireland](https://github.com/gtopt-community/gtopt-cases/tree/main/ireland): the Single Electricity Market (SEM)**.
+  The SEM is the all-island market of Ireland and Northern Ireland: one
+  price zone, a high wind share, and HVDC links to Great Britain. It is
+  regulated by the [SEM Committee](https://www.semcommittee.com) and
+  operated by [EirGrid](https://www.eirgrid.ie) and SONI. The cases come
+  from the SEM PLEXOS Forecast Model 2024–2032:
+  - four one-week unit commitments of 2025, one per season;
+  - downloaded and converted on your machine.
+- <img src="https://flagcdn.com/w40/pe.png" width="20" align="absmiddle" alt="Peru"> **[Peru](https://github.com/gtopt-community/gtopt-cases/tree/main/peru): the National Interconnected Electric System (SEIN)**.
+  The SEIN is Peru's national grid, a hydrothermal system, operated by
+  the [COES](https://www.coes.org.pe). The cases are:
+  - four annual hydrothermal SDDP cases, 2026–2029, from the COES study
+    that checks the firm reserve margin.
+- <img src="https://flagcdn.com/w40/pl.png" width="20" align="absmiddle" alt="Poland"> **[Poland](https://github.com/gtopt-community/gtopt-cases/tree/main/poland): the Polish transmission system**.
+  This is the 400/220/110 kV network of Poland at the winter 2007–08
+  evening peak, prepared by Roman Korab (Silesian University of
+  Technology) and distributed with [MATPOWER](https://matpower.org). The
+  case is:
+  - a single-hour DC optimal power flow over 3,374 buses.
+- <img src="https://flagcdn.com/w40/us.png" width="20" align="absmiddle" alt="United States"> **[United States](https://github.com/gtopt-community/gtopt-cases/tree/main/usa): synthetic and historical systems that represent real regions**.
+  None of these is a real operator's network today. Each one stands for
+  a region:
+  - **Texas, synthetic**: ACTIVSg2000, a 2,000-bus synthetic grid drawn
+    over the [ERCOT](https://www.ercot.com) footprint by Texas A&M; DC
+    optimal power flow.
+  - **Western US, synthetic**: ACTIVSg10k, a 10,000-bus synthetic grid
+    over the Western Interconnection ([WECC](https://www.wecc.org));
+    DC optimal power flow.
+  - **US Southwest, synthetic**: RTS-GMLC, the IEEE reliability test
+    system placed in the Southwest by NREL with real 2020 solar, wind
+    and load profiles; day-ahead unit commitment and 5-minute real-time
+    dispatch.
+  - **US Midwest, historical**: IEEE 14, 30, 57 and 118 buses, portions
+    of the American Electric Power ([AEP](https://www.aep.com)) system
+    as it was in 1961–62; NREL-118 adds a week of renewable and reserve
+    data to the 118-bus system.
+  - **New England, historical**: the 39-bus New England equivalent
+    ([ISO-NE](https://www.iso-ne.com) region).
+  - **[PJM](https://www.pjm.com) examples**: PJM's 5-bus teaching system
+    and the 3-bus example of PJM's 2017 fast-start pricing proposal.
 
 **Benchmarks**: standard test systems, example systems of other tools
 and published case studies, to compare GTOpt with other models
