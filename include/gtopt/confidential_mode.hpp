@@ -198,7 +198,9 @@ private:
 #ifndef _WIN32
   // Core-dump settings saved by activation and restored by reset (POSIX).
   bool m_dumps_saved_ {false};
-  int m_saved_dumpable_ {1};
+#  ifdef __linux__
+  int m_saved_dumpable_ {1};  // prctl(PR_GET_DUMPABLE): Linux only
+#  endif
   unsigned long long m_saved_core_cur_ {0};
   unsigned long long m_saved_core_max_ {0};
 #endif
