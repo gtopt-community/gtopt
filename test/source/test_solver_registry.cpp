@@ -91,8 +91,10 @@ TEST_CASE(
   const auto status = SolverRegistry::wait_child_with_timeout(
       pid, std::chrono::milliseconds {1500});
   REQUIRE(status.has_value());
-  CHECK(WIFEXITED(status.value_or(0)));
-  CHECK(WEXITSTATUS(status.value_or(0)) == 7);
+  // An lvalue: Darwin's W* macros take the address of their argument.
+  const int st = status.value_or(0);
+  CHECK(WIFEXITED(st));
+  CHECK(WEXITSTATUS(st) == 7);
 }
 
 TEST_CASE(
@@ -134,8 +136,9 @@ TEST_CASE(
     const auto status = SolverRegistry::wait_child_with_timeout(
         pid, std::chrono::milliseconds {1500});
     REQUIRE(status.has_value());
-    CHECK(WIFEXITED(status.value_or(0)));
-    CHECK(WEXITSTATUS(status.value_or(0)) == (match ? 0 : 1));
+    const int st = status.value_or(0);  // lvalue for Darwin's W* macros
+    CHECK(WIFEXITED(st));
+    CHECK(WEXITSTATUS(st) == (match ? 0 : 1));
   }
 }
 
@@ -198,8 +201,9 @@ TEST_CASE(
   const auto gc_status = SolverRegistry::wait_child_with_timeout(
       grandchild, std::chrono::milliseconds {1500});
   REQUIRE(gc_status.has_value());  // died on its own, not via the timeout
-  CHECK(WIFSIGNALED(gc_status.value_or(0)));
-  CHECK(WTERMSIG(gc_status.value_or(0)) == SIGKILL);
+  const int gc_st = gc_status.value_or(0);  // lvalue for Darwin's W* macros
+  CHECK(WIFSIGNALED(gc_st));
+  CHECK(WTERMSIG(gc_st) == SIGKILL);
 
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
   (void)::prctl(PR_SET_CHILD_SUBREAPER, was_subreaper, 0, 0, 0);
