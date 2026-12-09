@@ -8,7 +8,8 @@ name: macOS
 # Dependencies come from Homebrew; Arrow is whatever Homebrew ships, so
 # the configure-time Arrow pin is relaxed with
 # GTOPT_ALLOW_UNPINNED_ARROW=ON.  HiGHS is the only solver plugin and
-# the run pins GTOPT_SOLVER=highs.  Python tests are off.  The binaries
+# the run pins GTOPT_SOLVER=highs.  Python tests are off; ctest runs the
+# fast tier by default (input ctest_exclude_labels).  The binaries
 # (gtopt, the HiGHS plugin and the Homebrew dylibs they load, with a
 # README) are published as the artifact gtopt-macos-<runner>-<sha>.
 
@@ -19,6 +20,10 @@ on:
         description: "Optional ctest -R regex (empty = all C++ tests)"
         required: false
         default: ""
+      ctest_exclude_labels:
+        description: "ctest -LE label regex (default: the fast tier; empty = every test)"
+        required: false
+        default: "slow|diag|heavy|perf|solver_matrix"
       runner:
         description: "macOS runner image (arm64 only: Homebrew ships no Intel bottles, so an Intel run builds ~77 formulae from source and times out)"
         required: false
@@ -77,12 +82,28 @@ jobs:
             2>&1 | tee configure.log
 
       - name: Build
+        id: build
         run: |
           set -o pipefail
           cmake --build build -j"$(sysctl -n hw.ncpu)" -- -k 0 2>&1 \
             | tee build.log
 
+      - name: Test
+        env:
+          CTEST_REGEX: ${{ github.event.inputs.ctest_regex }}
+          CTEST_EXCLUDE: ${{ github.event.inputs.ctest_exclude_labels }}
+        run: |
+          set -o pipefail
+          ulimit -c unlimited
+          cd build
+          regex="$CTEST_REGEX"
+          exclude="$CTEST_EXCLUDE"
+          ctest --output-on-failure -j"$(sysctl -n hw.ncpu)" \
+            ${regex:+-R "$regex"} ${exclude:+-LE "$exclude"} 2>&1 \
+            | tee ctest_output.log
+
       - name: Package binaries (gtopt, HiGHS plugin, dylibs)
+        if: always() && steps.build.outcome == 'success'
         run: |
           set -euo pipefail
           P="$RUNNER_TEMP/gtopt-macos"
@@ -150,20 +171,12 @@ jobs:
           ls -l "$P/bin" "$P/lib/gtopt/plugins" "$P/lib/deps"
 
       - name: Upload binaries
+        if: always() && steps.build.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: gtopt-macos-${{ github.event.inputs.runner || 'macos-latest' }}-${{ github.sha }}
           path: ${{ runner.temp }}/gtopt-macos
           if-no-files-found: error
-
-      - name: Test
-        run: |
-          set -o pipefail
-          ulimit -c unlimited
-          cd build
-          regex="${{ github.event.inputs.ctest_regex }}"
-          ctest --output-on-failure -j"$(sysctl -n hw.ncpu)" \
-            ${regex:+-R "$regex"} 2>&1 | tee ctest_output.log
 
       - name: Upload logs
         if: always()
