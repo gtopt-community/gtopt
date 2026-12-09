@@ -517,7 +517,8 @@ TEST_CASE("read_macho_identity / read_file_build_id - plugin files")  // NOLINT
   // The plugin file's own id on macOS: its LC_UUID, as the build-id
   // manifest written by PluginBuildIdManifest.cmake (otool -l) records it.
   const auto dir = pi_make_tmp_dir("macho_file");
-  const auto image = pi_macho_image("@rpath/libgtopt_solver_x.so", true);
+  const auto image =
+      pi_macho_image("@rpath/libgtopt_solver_x.so", /*with_uuid=*/true);
 
   SUBCASE("thin image")
   {
@@ -546,7 +547,7 @@ TEST_CASE("read_macho_identity / read_file_build_id - plugin files")  // NOLINT
 
   SUBCASE("universal file: the slice of the requested CPU type")
   {
-    auto other = pi_macho_image("@rpath/other.so", false);
+    auto other = pi_macho_image("@rpath/other.so", /*with_uuid=*/false);
     const auto f = dir / "fat.so";
     pi_write_bytes(f, pi_fat_image(other, image));
     CHECK(read_macho_identity(f, 0x0100000cU).value_or(MachOIdentity {}).uuid

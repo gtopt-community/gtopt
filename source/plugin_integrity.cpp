@@ -280,7 +280,7 @@ constexpr std::uint32_t k_macho_max_sizeofcmds = 16U << 20U;
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
   in.read(reinterpret_cast<char*>(out.data()),
           static_cast<std::streamsize>(size));
-  if (!in || static_cast<std::size_t>(in.gcount()) != size) {
+  if (!in || std::cmp_not_equal(in.gcount(), size)) {
     out.clear();
   }
   return out;
@@ -292,7 +292,7 @@ std::uint32_t macho_host_cputype() noexcept
 {
 #if defined(__aarch64__) || defined(__arm64__)
   return 0x0100000cU;  // CPU_TYPE_ARM64
-#elif defined(__x86_64__)
+#elifdef __x86_64__
   return 0x01000007U;  // CPU_TYPE_X86_64
 #else
   return 0;
