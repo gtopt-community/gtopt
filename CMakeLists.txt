@@ -844,6 +844,7 @@ foreach(
   PkgConfig::SODIUM
   PkgConfig::LZ4
   PkgConfig::SNAPPY
+  Snappy::snappy
 )
   if(TARGET ${_gtopt_imported})
     get_target_property(_gtopt_is_imported ${_gtopt_imported} IMPORTED)
@@ -899,6 +900,11 @@ message(STATUS "gtopt: GTOPT_TEST_* hooks: ${GTOPT_TEST_HOOKS}")
 # Optional compression codec for low_memory mode
 if(TARGET PkgConfig::SNAPPY)
   target_link_libraries(${PROJECT_NAME} PUBLIC PkgConfig::SNAPPY)
+  target_compile_definitions(${PROJECT_NAME} PUBLIC GTOPT_HAS_SNAPPY=1)
+  message(STATUS "Snappy found — in-memory codec snappy enabled")
+elseif(TARGET Snappy::snappy)
+  # CMake package fallback (Homebrew: SnappyConfig.cmake, no snappy.pc).
+  target_link_libraries(${PROJECT_NAME} PUBLIC Snappy::snappy)
   target_compile_definitions(${PROJECT_NAME} PUBLIC GTOPT_HAS_SNAPPY=1)
   message(STATUS "Snappy found — in-memory codec snappy enabled")
 elseif(SNAPPY_FOUND)
