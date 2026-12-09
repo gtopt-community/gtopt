@@ -112,7 +112,9 @@ jobs:
             2>&1 | tee configure.log
 
       - name: Build library, standalone, unit tests
-        run: cmake --build --preset windows-msys2 -- -k 0
+        # Build presets live in all/CMakePresets.json, not the repo root, so
+        # build the preset binary dir directly.
+        run: cmake --build build-windows-msys2 -- -k 0
 
       - name: Smoke (ieee_4b_ori, HiGHS)
         run: |
