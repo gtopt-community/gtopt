@@ -170,6 +170,84 @@ IntegrityDecision make(IntegrityVerdict v, std::string status, std::string msg)
 
 }  // namespace
 
+// ── Mach-O inspection ──────────────────────────────────────────────────────
+
+namespace
+{
+
+[[nodiscard]] std::uint32_t macho_u32(std::span<const std::byte> bytes,
+                                      std::size_t offset)
+{
+  std::array<unsigned char, 4> b {};
+  std::memcpy(b.data(), bytes.subspan(offset, b.size()).data(), b.size());
+  return static_cast<std::uint32_t>(b[0])
+      | (static_cast<std::uint32_t>(b[1]) << 8U)
+      | (static_cast<std::uint32_t>(b[2]) << 16U)
+      | (static_cast<std::uint32_t>(b[3]) << 24U);
+}
+
+constexpr std::uint32_t k_macho_magic_64 = 0xfeedfacfU;  // MH_MAGIC_64
+constexpr std::size_t k_macho_header_64 = 32;  // sizeof(mach_header_64)
+constexpr std::uint32_t k_macho_lc_id_dylib = 0xdU;  // LC_ID_DYLIB
+constexpr std::uint32_t k_macho_lc_uuid = 0x1bU;  // LC_UUID
+
+}  // namespace
+
+std::expected<MachOIdentity, std::string> parse_macho_identity(
+    std::span<const std::byte> image)
+{
+  if (image.size() < k_macho_header_64) {
+    return std::unexpected(std::string("Mach-O image shorter than its header"));
+  }
+  if (macho_u32(image, 0) != k_macho_magic_64) {
+    return std::unexpected(
+        std::string("not a 64-bit little-endian Mach-O image"));
+  }
+  const std::uint32_t ncmds = macho_u32(image, 16);
+  const std::uint32_t sizeofcmds = macho_u32(image, 20);
+  if (sizeofcmds > image.size() - k_macho_header_64) {
+    return std::unexpected(std::format(
+        "Mach-O load commands ({} bytes) exceed the image", sizeofcmds));
+  }
+  const auto cmds = image.subspan(k_macho_header_64, sizeofcmds);
+  MachOIdentity id;
+  std::size_t off = 0;
+  for (std::uint32_t i = 0; i < ncmds; ++i) {
+    if (cmds.size() - off < 8) {
+      return std::unexpected(
+          std::format("Mach-O load command {} is truncated", i));
+    }
+    const std::uint32_t cmd = macho_u32(cmds, off);
+    const std::uint32_t size = macho_u32(cmds, off + 4);
+    if (size < 8 || size > cmds.size() - off) {
+      return std::unexpected(
+          std::format("Mach-O load command {} has a bad size {}", i, size));
+    }
+    const auto lc = cmds.subspan(off, size);
+    if (cmd == k_macho_lc_uuid && size >= 24) {
+      id.uuid.clear();
+      for (const auto byte : lc.subspan(8, 16)) {
+        id.uuid += std::format("{:02x}", std::to_integer<unsigned>(byte));
+      }
+    } else if (cmd == k_macho_lc_id_dylib && size >= 24) {
+      const std::uint32_t name_off = macho_u32(lc, 8);
+      if (name_off >= 24 && name_off < size) {
+        // NUL-terminated inside the command (searched there, never past).
+        const auto name = lc.subspan(name_off);
+        const auto end = std::ranges::find(name, std::byte {0});
+        id.install_name.reserve(
+            static_cast<std::size_t>(std::ranges::distance(name.begin(), end)));
+        for (const auto byte : std::ranges::subrange(name.begin(), end)) {
+          id.install_name.push_back(
+              static_cast<char>(std::to_integer<unsigned char>(byte)));
+        }
+      }
+    }
+    off += size;
+  }
+  return id;
+}
+
 // ── ELF inspection ─────────────────────────────────────────────────────────
 
 #if GTOPT_PLUGIN_INTEGRITY_ELF
@@ -493,6 +571,23 @@ std::optional<LoadedObject> find_loaded_object_dladdr(const void* address)
   obj.path = ec ? name : canon;
   // glibc reports the main program as argv[0]; dyld by its full path.
   obj.is_main_program = !exe.empty() && obj.path == exe;
+  // Mach-O: dli_fbase is the image's mach_header_64 (what
+  // _dyld_get_image_header returns for it), mapped with its load
+  // commands; read LC_UUID / LC_ID_DYLIB there.  An ELF base starts with
+  // 0x7f 'E' 'L' 'F' and is left alone (no build-id from this form).
+  if (info.dli_fbase != nullptr) {
+    const auto* base = static_cast<const std::byte*>(info.dli_fbase);
+    std::array<std::byte, k_macho_header_64> header {};
+    std::memcpy(header.data(), base, header.size());
+    if (macho_u32(header, 0) == k_macho_magic_64) {
+      const std::size_t total =
+          k_macho_header_64 + std::size_t {macho_u32(header, 20)};
+      if (const auto id = parse_macho_identity(std::span(base, total))) {
+        obj.build_id = id->uuid;
+        obj.soname = id->install_name;
+      }
+    }
+  }
   return obj;
 }
 #endif

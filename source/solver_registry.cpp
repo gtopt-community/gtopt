@@ -413,6 +413,9 @@ void SolverRegistry::verify_loaded_plugin(void* handle,
       {
         SolverLibraryReport lib {.solver = solver};
         SolverBuildInfo info {};
+        // Mach-O install name of the mapped image ("" on ELF: DT_SONAME
+        // is read from the file below).
+        std::string library_soname;
         if (info_fn != nullptr && info_fn(solver.c_str(), &info) > 0) {
           lib.reported = true;
           lib.compiled = {
@@ -428,6 +431,7 @@ void SolverRegistry::verify_loaded_plugin(void* handle,
           if (const auto obj = find_loaded_object(info.library_anchor)) {
             lib.library_path = obj->path;
             lib.library_build_id = obj->build_id;
+            library_soname = obj->soname;
             lib.statically_linked = (obj->path == plugin_canon);
           }
         }
@@ -495,6 +499,8 @@ void SolverRegistry::verify_loaded_plugin(void* handle,
         if (!lib.statically_linked && !loaded.path.empty() && linked) {
           if (const auto elf = read_elf_identity(loaded.path)) {
             loaded.soname = elf->soname;
+          } else {
+            loaded.soname = library_soname;
           }
           if (const auto* rec = match_linked_library(*linked, loaded)) {
             lib.expected_library_path = rec->path;

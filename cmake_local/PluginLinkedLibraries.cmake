@@ -8,7 +8,14 @@
 # file) even when it reports the expected version.
 #
 #   cmake -DREADELF=<readelf or ""> -DLIBS=<a|b|c> -DOUT=<file.inc>
-#         [-DFULL_HASH=ON] -P PluginLinkedLibraries.cmake
+#         [-DOTOOL=<otool> -DARCH=<arm64|x86_64>] [-DFULL_HASH=ON]
+#         -P PluginLinkedLibraries.cmake
+#
+# ELF (.so): soname = DT_SONAME, id = GNU build-id (readelf).  Mach-O
+# (.dylib, macOS): soname = the install name (LC_ID_DYLIB), id = LC_UUID as
+# 32 lowercase hex digits (otool -l; the slice ARCH of a universal file),
+# which SolverRegistry compares with the LC_UUID in the mapped image's
+# header.
 #
 # FULL_HASH=ON (CMake option GTOPT_SOLVER_LIB_FULL_HASH) records the SHA-256
 # of every library, not only of those without a build-id; gtopt then also
@@ -34,12 +41,21 @@ foreach(_lib IN LISTS _libs)
   endif()
   file(REAL_PATH "${_lib}" _real)
   get_filename_component(_name "${_real}" NAME)
-  if(NOT _name MATCHES "\\.so(\\.[0-9]+)*$")
+  set(_macho FALSE)
+  if(_name MATCHES "\\.dylib$")
+    file(READ "${_real}" _magic LIMIT 4 HEX)
+    # MH_MAGIC_64 (little-endian bytes cf fa ed fe) or a universal file.
+    if(NOT _magic MATCHES "^(cffaedfe|cafebabe)$")
+      continue()
+    endif()
+    set(_macho TRUE)
+  elseif(NOT _name MATCHES "\\.so(\\.[0-9]+)*$")
     continue()  # static archive, object file, ...
-  endif()
-  file(READ "${_real}" _magic LIMIT 4 HEX)
-  if(NOT _magic STREQUAL "7f454c46")
-    continue()  # linker script (e.g. libm.so), not an ELF object
+  else()
+    file(READ "${_real}" _magic LIMIT 4 HEX)
+    if(NOT _magic STREQUAL "7f454c46")
+      continue()  # linker script (e.g. libm.so), not an ELF object
+    endif()
   endif()
   if(_real IN_LIST _seen)
     continue()
@@ -48,7 +64,21 @@ foreach(_lib IN LISTS _libs)
 
   set(_soname "")
   set(_build_id "")
-  if(READELF)
+  if(_macho AND OTOOL)
+    set(_arch_args "")
+    if(ARCH)
+      set(_arch_args -arch "${ARCH}")
+    endif()
+    execute_process(COMMAND "${OTOOL}" ${_arch_args} -l "${_real}"
+                    OUTPUT_VARIABLE _cmds ERROR_QUIET)
+    if(_cmds MATCHES "cmd LC_ID_DYLIB\n[^\n]*\n[ \t]*name ([^\n]+) \\(offset")
+      set(_soname "${CMAKE_MATCH_1}")
+    endif()
+    if(_cmds MATCHES "cmd LC_UUID\n[^\n]*\n[ \t]*uuid ([0-9A-Fa-f-]+)")
+      string(REPLACE "-" "" _uuid "${CMAKE_MATCH_1}")
+      string(TOLOWER "${_uuid}" _build_id)
+    endif()
+  elseif(READELF)
     execute_process(COMMAND "${READELF}" -d "${_real}"
                     OUTPUT_VARIABLE _dyn ERROR_QUIET)
     if(_dyn MATCHES "Library soname: \\[([^]]+)\\]")

@@ -24,6 +24,7 @@
 #include <expected>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -47,16 +48,40 @@ struct ElfIdentity
 
 /// Read build-id, soname and runpath from the ELF file @p path without
 /// loading it.  Returns an error string for unreadable / non-ELF64-LE files,
-/// and always on hosts without <elf.h> (macOS: plugins are Mach-O, their
-/// identity is not checked there).
+/// and always on hosts without <elf.h> (macOS: plugins are Mach-O, see
+/// `parse_macho_identity`).
 [[nodiscard]] std::expected<ElfIdentity, std::string> read_elf_identity(
     const std::filesystem::path& path);
+
+// ── Mach-O inspection ──────────────────────────────────────────────────────
+
+/// Identity fields of a 64-bit Mach-O image (macOS dylib / executable).
+struct MachOIdentity
+{
+  std::string uuid {};  ///< LC_UUID as 32 lowercase hex digits, "" if none
+  std::string install_name {};  ///< LC_ID_DYLIB name, "" if none
+};
+
+/// Parse the identity of a 64-bit little-endian Mach-O image from @p image:
+/// its `mach_header_64` followed by the load commands (the rest of the
+/// file is not needed).  Pure byte parsing, built on every host: macOS
+/// feeds it the header of an image mapped in memory, the tests a
+/// synthetic image.  The UUID is the build-time record's id
+/// (cmake_local/PluginLinkedLibraries.cmake, `otool -l`), the install
+/// name its soname.  Error for a short buffer, another magic or a
+/// malformed load command.
+[[nodiscard]] std::expected<MachOIdentity, std::string> parse_macho_identity(
+    std::span<const std::byte> image);
 
 /// An object mapped into this process.
 struct LoadedObject
 {
   std::filesystem::path path {};  ///< canonical path ("" if unknown)
-  std::string build_id {};  ///< from the in-memory PT_NOTE, "" if none
+  /// From the in-memory PT_NOTE (ELF) or LC_UUID (Mach-O), "" if none.
+  std::string build_id {};
+  /// Mach-O install name (LC_ID_DYLIB) of the mapped image; "" on ELF,
+  /// where the caller reads DT_SONAME from the file.
+  std::string soname {};
   bool is_main_program {false};
 };
 
@@ -66,10 +91,12 @@ struct LoadedObject
 [[nodiscard]] std::optional<LoadedObject> find_loaded_object(
     const void* address);
 
-/// `dladdr` form of `find_loaded_object`: the object's canonical path and
-/// whether it is the main program, never a build-id.  What macOS uses;
-/// built on every host with <dlfcn.h> so Linux tests it against the ELF
-/// form.
+/// `dladdr` form of `find_loaded_object`: the object's canonical path,
+/// whether it is the main program and, for a Mach-O image (macOS), the
+/// LC_UUID and install name read from its in-memory header (`dli_fbase`,
+/// the image's `mach_header_64`, as `_dyld_get_image_header` returns it).
+/// What macOS uses; built on every host with <dlfcn.h> so Linux tests it
+/// against the ELF form (there it gives no build-id).
 [[nodiscard]] std::optional<LoadedObject> find_loaded_object_dladdr(
     const void* address);
 

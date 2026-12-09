@@ -633,6 +633,67 @@ TEST_CASE("check_solver_library_identity decision")  // NOLINT
   }
 }
 
+TEST_CASE("check_solver_library_identity - Mach-O UUID")  // NOLINT
+{
+  // macOS records (PluginLinkedLibraries.cmake via otool): soname = the
+  // install name, build_id = LC_UUID; the loaded side comes from the
+  // in-memory header (find_loaded_object_dladdr).  Same semantics as ELF.
+  const std::vector<LinkedLibraryRecord> linked {
+      {
+          .soname = "/opt/homebrew/opt/highs/lib/libhighs.1.16.dylib",
+          .build_id = "00112233445566778899aabbccddeeff",
+          .path = "/opt/homebrew/Cellar/highs/1.16.1/lib/libhighs.1.16.1.dylib",
+      },
+  };
+  LoadedLibraryIdentity loaded {
+      // dyld's canonical path: another file name than the record's.
+      .path = "/opt/homebrew/Cellar/highs/1.16.1/lib/libhighs.1.16.dylib",
+      .soname = "/opt/homebrew/opt/highs/lib/libhighs.1.16.dylib",
+      .build_id = "00112233445566778899aabbccddeeff",
+  };
+  const auto check = [&linked](const LoadedLibraryIdentity& l)
+  {
+    return check_solver_library_identity(
+        "highs", &linked, l, /*statically_linked=*/false, {}, k_err);
+  };
+
+  SUBCASE("matched by install name, same UUID: verified")
+  {
+    CHECK(match_linked_library(linked, loaded) == linked.data());
+    const auto d = check(loaded);
+    CHECK(d.verdict == IntegrityVerdict::ok);
+    CHECK(d.status == "verified");
+  }
+
+  SUBCASE("same install name, other UUID: refused")
+  {
+    loaded.build_id = "ffeeddccbbaa99887766554433221100";
+    const auto d = check(loaded);
+    CHECK(d.verdict == IntegrityVerdict::refuse);
+    CHECK(d.status == "FOREIGN");
+  }
+
+  SUBCASE("image without LC_UUID: unverified, refused")
+  {
+    loaded.build_id.clear();
+    const auto d = check(loaded);
+    CHECK(d.verdict == IntegrityVerdict::refuse);
+    CHECK(d.status == "unverified");
+  }
+
+  SUBCASE("another library (other install name and file): refused")
+  {
+    const LoadedLibraryIdentity foreign {
+        .path = "/tmp/evil/libhighs.dylib",
+        .soname = "@rpath/libhighs.dylib",
+        .build_id = "00112233445566778899aabbccddeeff",
+    };
+    const auto d = check(foreign);
+    CHECK(d.verdict == IntegrityVerdict::refuse);
+    CHECK(d.status == "FOREIGN");
+  }
+}
+
 TEST_CASE("check_solver_library_identity - full-library hash")  // NOLINT
 {
   // GTOPT_SOLVER_LIB_FULL_HASH=ON: the record carries both the build-id and

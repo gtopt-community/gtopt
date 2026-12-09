@@ -20,9 +20,11 @@
 #include <iterator>
 #include <memory>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <dlfcn.h>
 #include <doctest/doctest.h>
@@ -314,6 +316,167 @@ TEST_CASE("read_elf_identity - wrapping string table offset")  // NOLINT
   std::filesystem::remove_all(dir);
 }
 #endif  // PI_ELF_HOST
+
+// ── Mach-O identity (macOS plugins; parsed on every host) ─────────────────
+
+namespace
+{
+
+void pi_put_u32(std::vector<std::byte>& out, std::uint32_t v)
+{
+  for (unsigned shift = 0; shift < 32; shift += 8) {
+    out.push_back(static_cast<std::byte>((v >> shift) & 0xffU));
+  }
+}
+
+/// A minimal 64-bit Mach-O dylib image: header, LC_ID_DYLIB @p name and
+/// LC_UUID 00 11 22 .. ff (load commands padded to 8 bytes).
+std::vector<std::byte> pi_macho_image(std::string_view name, bool with_uuid)
+{
+  std::vector<std::byte> cmds;
+  // LC_ID_DYLIB: cmd, cmdsize, name offset 24, timestamp, versions, name.
+  const auto id_size =
+      static_cast<std::uint32_t>((24 + name.size() + 1 + 7) / 8 * 8);
+  pi_put_u32(cmds, 0xdU);
+  pi_put_u32(cmds, id_size);
+  pi_put_u32(cmds, 24);
+  pi_put_u32(cmds, 2);
+  pi_put_u32(cmds, 0x10000U);
+  pi_put_u32(cmds, 0x10000U);
+  for (const char c : name) {
+    cmds.push_back(static_cast<std::byte>(c));
+  }
+  cmds.resize(cmds.size() + (id_size - 24 - name.size()), std::byte {0});
+  std::uint32_t ncmds = 1;
+  if (with_uuid) {
+    pi_put_u32(cmds, 0x1bU);
+    pi_put_u32(cmds, 24);
+    for (unsigned i = 0; i < 16; ++i) {
+      cmds.push_back(static_cast<std::byte>(i * 0x11U));
+    }
+    ++ncmds;
+  }
+  std::vector<std::byte> image;
+  pi_put_u32(image, 0xfeedfacfU);  // MH_MAGIC_64
+  pi_put_u32(image, 0x0100000cU);  // CPU_TYPE_ARM64
+  pi_put_u32(image, 0);
+  pi_put_u32(image, 6);  // MH_DYLIB
+  pi_put_u32(image, ncmds);
+  pi_put_u32(image, static_cast<std::uint32_t>(cmds.size()));
+  pi_put_u32(image, 0);
+  pi_put_u32(image, 0);
+  image.insert(image.end(), cmds.begin(), cmds.end());
+  return image;
+}
+
+}  // namespace
+
+TEST_CASE("parse_macho_identity - install name and LC_UUID")  // NOLINT
+{
+  const std::string name = "/opt/homebrew/opt/highs/lib/libhighs.1.16.dylib";
+  const auto image = pi_macho_image(name, /*with_uuid=*/true);
+  const auto id = parse_macho_identity(image);
+  REQUIRE(id.has_value());
+  const auto v = id.value_or(MachOIdentity {});
+  CHECK(v.install_name == name);
+  // Same spelling as the build-time record (otool's uuid, no dashes).
+  CHECK(v.uuid == "00112233445566778899aabbccddeeff");
+
+  SUBCASE("trailing file content is ignored")
+  {
+    auto longer = image;
+    longer.resize(longer.size() + 4096, std::byte {0x5a});
+    CHECK(parse_macho_identity(longer).value_or(MachOIdentity {}).uuid
+          == v.uuid);
+  }
+
+  SUBCASE("no LC_UUID: empty id, install name kept")
+  {
+    const auto r = parse_macho_identity(pi_macho_image("@rpath/libx.dylib",
+                                                       /*with_uuid=*/false));
+    REQUIRE(r.has_value());
+    CHECK(r.value_or(MachOIdentity {}).uuid.empty());
+    CHECK(r.value_or(MachOIdentity {}).install_name == "@rpath/libx.dylib");
+  }
+}
+
+TEST_CASE("parse_macho_identity - malformed images are errors")  // NOLINT
+{
+  const auto good = pi_macho_image("libh.dylib", /*with_uuid=*/true);
+
+  SUBCASE("short buffer")
+  {
+    CHECK_FALSE(parse_macho_identity(std::span(good).first(16)).has_value());
+    CHECK_FALSE(parse_macho_identity({}).has_value());
+  }
+
+  SUBCASE("ELF magic is not Mach-O")
+  {
+    auto elf = good;
+    elf[0] = std::byte {0x7f};
+    elf[1] = std::byte {'E'};
+    elf[2] = std::byte {'L'};
+    elf[3] = std::byte {'F'};
+    const auto r = parse_macho_identity(elf);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().contains("not a 64-bit"));
+  }
+
+  SUBCASE("sizeofcmds past the end")
+  {
+    auto bad = good;
+    bad[20] = std::byte {0xff};
+    bad[21] = std::byte {0xff};
+    CHECK_FALSE(parse_macho_identity(bad).has_value());
+  }
+
+  SUBCASE("a load command larger than the commands")
+  {
+    auto bad = good;
+    bad[32 + 4] = std::byte {0xff};  // cmdsize of LC_ID_DYLIB
+    bad[32 + 5] = std::byte {0x7f};
+    const auto r = parse_macho_identity(bad);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().contains("bad size"));
+  }
+
+  SUBCASE("ncmds beyond sizeofcmds: truncated, never read past it")
+  {
+    auto bad = good;
+    bad[16] = std::byte {9};
+    const auto r = parse_macho_identity(bad);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().contains("truncated"));
+  }
+
+  SUBCASE("install name without NUL stops at the command end")
+  {
+    auto open = pi_macho_image("abcdefgh", /*with_uuid=*/false);
+    // 24 + 8 + 1 -> padded to 40: fill the padding with non-NUL bytes.
+    for (std::size_t i = 32 + 24 + 8; i < 32 + 40; ++i) {
+      open[i] = std::byte {'z'};
+    }
+    const auto r = parse_macho_identity(open);
+    REQUIRE(r.has_value());
+    CHECK(r.value_or(MachOIdentity {}).install_name == "abcdefghzzzzzzzz");
+  }
+}
+
+#ifdef __APPLE__
+TEST_CASE("find_loaded_object_dladdr reads the Mach-O LC_UUID")  // NOLINT
+{
+  // libSystem's getpid: the image header in the dyld shared cache still
+  // carries LC_ID_DYLIB and LC_UUID.
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  const auto obj =
+      find_loaded_object_dladdr(reinterpret_cast<const void*>(&::getpid));
+  REQUIRE(obj.has_value());
+  const auto o = obj.value_or(LoadedObject {});
+  CHECK(o.build_id.size() == 32);
+  CHECK(o.soname.starts_with("/usr/lib/"));
+  CHECK_FALSE(o.is_main_program);
+}
+#endif
 
 TEST_CASE("parse_build_id_manifest")  // NOLINT
 {

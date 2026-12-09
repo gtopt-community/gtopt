@@ -207,7 +207,7 @@ endfunction()
 _gtopt_plugin_linked_libraries(<target> <inc_dir>)  (internal, deferred)
 
 Generate ``<inc_dir>/gtopt_plugin_linked_libraries.inc`` -- soname, GNU
-build-id (else SHA-256) and real path of every shared library ``<target>``
+build-id (Mach-O: install name and LC_UUID; else SHA-256) and real path of every shared library ``<target>``
 links -- with PluginLinkedLibraries.cmake, as a build step that reruns when
 one of those libraries changes.  Imported targets are resolved to their
 files (INTERFACE targets one level through INTERFACE_LINK_LIBRARIES).
@@ -254,10 +254,29 @@ function(_gtopt_plugin_linked_libraries _target _inc_dir)
   if(CMAKE_READELF AND NOT APPLE AND NOT WIN32)
     set(_readelf "${CMAKE_READELF}")
   endif()
+  # Mach-O (macOS): otool reads the install name (LC_ID_DYLIB) and LC_UUID.
+  set(_otool "")
+  set(_arch "")
+  if(APPLE)
+    if(CMAKE_OTOOL)
+      set(_otool "${CMAKE_OTOOL}")
+    else()
+      find_program(_otool_prog otool)
+      if(_otool_prog)
+        set(_otool "${_otool_prog}")
+      endif()
+    endif()
+    if(CMAKE_OSX_ARCHITECTURES)
+      list(GET CMAKE_OSX_ARCHITECTURES 0 _arch)
+    else()
+      set(_arch "${CMAKE_SYSTEM_PROCESSOR}")
+    endif()
+  endif()
   file(MAKE_DIRECTORY "${_inc_dir}")
   add_custom_command(
     OUTPUT "${_out}"
-    COMMAND ${CMAKE_COMMAND} "-DREADELF=${_readelf}" "-DLIBS=${_joined}"
+    COMMAND ${CMAKE_COMMAND} "-DREADELF=${_readelf}" "-DOTOOL=${_otool}"
+            "-DARCH=${_arch}" "-DLIBS=${_joined}"
             "-DOUT=${_out}" "-DFULL_HASH=${GTOPT_SOLVER_LIB_FULL_HASH}"
             -P "${_script}"
     DEPENDS ${_files} "${_script}"
