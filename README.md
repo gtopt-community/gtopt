@@ -446,9 +446,9 @@ a hybrid transmission + distribution case rebuilt from public data
 generation), with the backbone in DC, every feeder in LinDistFlow and
 an AC check of the dispatch, compared with the published energy, peak,
 generation mix and losses ([`cases/aysen_sea`](cases/aysen_sea/README.md)).
-The same cases, and others from Australia, Guatemala, Ireland, Peru and
-Poland, together with standard benchmark systems and published case
-studies, are published in [gtopt-cases](#cases-and-benchmarks-gtopt-cases).
+The same cases, and others from Australia, Guatemala, Ireland, Peru,
+Poland and the United States, together with standard benchmark systems
+and published case studies, are published in [gtopt-cases](#cases-and-benchmarks-gtopt-cases).
 **External reference systems and models**: IEEE 4/9/14/30/57/118-bus
 and RTS-24 networks, MATPOWER `case3375wp`, DC OPF results from
 pandapower, the SDDP.jl hydro-valley and hydro-thermal examples and
@@ -468,20 +468,22 @@ The public companion repository
 [**gtopt-cases**](https://github.com/gtopt-community/gtopt-cases) holds
 cases ready to run with GTOpt 1.1.0 or later (1.2.0 for the Australian
 expansion case), built with its converters (inputs only, provided AS
-IS).  It has two parts.
+IS), sorted by country, plus benchmarks.
 
-**Real systems**, from data published by system operators and
-regulators:
+**Systems by country**: real systems from data published by system
+operators and regulators, plus synthetic or historical systems that
+represent a region (each case README says which):
 
-| Country | System · publisher | Cases |
-|---|---|---|
-| <img src="https://flagcdn.com/w40/au.png" width="20" align="absmiddle" alt="Australia"> [Australia](https://github.com/gtopt-community/gtopt-cases/tree/main/australia) | NEM · AEMO | 4 weekly dispatches, one per season of 2027 (2026 ISP PLEXOS model) |
-| <img src="https://flagcdn.com/w40/cl.png" width="20" align="absmiddle" alt="Chile"> [Chile](https://github.com/gtopt-community/gtopt-cases/tree/main/chile) | SEN · CEN | 14 daily operation programmes (one week each, PLEXOS); SDDP of 2, 5 and 23 years (PLP); PET 2027 transmission planning bases (PLP) |
-| <img src="https://flagcdn.com/w40/cl.png" width="20" align="absmiddle" alt="Chile"> [Chile](https://github.com/gtopt-community/gtopt-cases/tree/main/chile) | SEA (Aysén) · SEC, CNE | Hybrid transmission + distribution system: DC backbone, LinDistFlow feeders, AC check; ships with GTOpt in [`cases/aysen_sea`](cases/aysen_sea/README.md) |
-| <img src="https://flagcdn.com/w40/gt.png" width="20" align="absmiddle" alt="Guatemala"> [Guatemala](https://github.com/gtopt-community/gtopt-cases/tree/main/guatemala) | SNI · AMM, EOR | NCP daily/weekly dispatch; 6 PSS®E snapshots; 6 annual SDDP programmes |
-| <img src="https://flagcdn.com/w40/ie.png" width="20" align="absmiddle" alt="Ireland"> [Ireland](https://github.com/gtopt-community/gtopt-cases/tree/main/ireland) | SEM · SEM Committee | 4 weekly unit commitments, one per season of 2025 (PLEXOS), downloaded and converted on demand |
-| <img src="https://flagcdn.com/w40/pe.png" width="20" align="absmiddle" alt="Peru"> [Peru](https://github.com/gtopt-community/gtopt-cases/tree/main/peru) | SEIN · COES | 4 annual SDDP cases (2026-2029) |
-| <img src="https://flagcdn.com/w40/pl.png" width="20" align="absmiddle" alt="Poland"> [Poland](https://github.com/gtopt-community/gtopt-cases/tree/main/poland) | MATPOWER `case3375wp` | 3,374-bus DC OPF |
+| Country | System · source | Case types | Cases |
+|---|---|---|---|
+| <img src="https://flagcdn.com/w40/au.png" width="20" align="absmiddle" alt="Australia"> [Australia](https://github.com/gtopt-community/gtopt-cases/tree/main/australia) | NEM · AEMO | Weekly dispatch | 4 weeks of 2027, one per season, from the 2026 ISP PLEXOS model |
+| <img src="https://flagcdn.com/w40/cl.png" width="20" align="absmiddle" alt="Chile"> [Chile](https://github.com/gtopt-community/gtopt-cases/tree/main/chile) | SEN · CEN | Daily operation; SDDP; transmission planning | 14 daily operation programmes of one week each (PLEXOS); hydrothermal SDDP over 2, 5 and 23 years (PLP); PET 2027 transmission planning bases (PLP) |
+|  | SEA (Aysén) · SEC, CNE | Transmission + distribution | Hybrid system: DC backbone, LinDistFlow feeders and AC check; also ships with GTOpt in [`cases/aysen_sea`](cases/aysen_sea/README.md) |
+| <img src="https://flagcdn.com/w40/gt.png" width="20" align="absmiddle" alt="Guatemala"> [Guatemala](https://github.com/gtopt-community/gtopt-cases/tree/main/guatemala) | SNI · AMM, EOR | Daily/weekly dispatch; power flow; SDDP | NCP daily and weekly dispatch; 6 PSS®E network snapshots; 6 annual SDDP programmes |
+| <img src="https://flagcdn.com/w40/ie.png" width="20" align="absmiddle" alt="Ireland"> [Ireland](https://github.com/gtopt-community/gtopt-cases/tree/main/ireland) | SEM · SEM Committee | Unit commitment | 4 weeks of 2025, one per season (PLEXOS); downloaded and converted on demand |
+| <img src="https://flagcdn.com/w40/pe.png" width="20" align="absmiddle" alt="Peru"> [Peru](https://github.com/gtopt-community/gtopt-cases/tree/main/peru) | SEIN · COES | SDDP | 4 annual SDDP programmes, 2026–2029 |
+| <img src="https://flagcdn.com/w40/pl.png" width="20" align="absmiddle" alt="Poland"> [Poland](https://github.com/gtopt-community/gtopt-cases/tree/main/poland) | Polish grid · MATPOWER `case3375wp` | DC OPF | 3,374-bus network of the Polish system (winter peak), single hour |
+| <img src="https://flagcdn.com/w40/us.png" width="20" align="absmiddle" alt="United States"> [United States](https://github.com/gtopt-community/gtopt-cases/tree/main/usa) | ERCOT, WECC, PJM, AEP, US Southwest | DC OPF; UC + SCED; pricing examples | Synthetic or historical systems representative of a region: Texas (ACTIVSg2000) and Western US (ACTIVSg10k) DC OPF; RTS-GMLC day-ahead UC + 5-min SCED (US Southwest); IEEE 14/30/57/118 (historical AEP Midwest portions, 1961–62); NREL-118 week; PJM 5-bus and PJM 2017 fast-start pricing examples |
 
 **Benchmarks**: standard test systems, example systems of other tools
 and published case studies, to compare GTOpt with other models
