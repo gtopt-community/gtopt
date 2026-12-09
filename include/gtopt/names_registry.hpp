@@ -34,6 +34,7 @@
 #pragma once
 
 #include <filesystem>
+#include <flat_set>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -149,8 +150,10 @@ private:
   /// `m_alias_to_canonical_` from each entry's `dialect` field; entries
   /// with an empty `dialect` are omitted (no warning surface possible).
   gtopt::flat_map<std::string, std::string> m_alias_to_dialect_;
-  /// Global aliases flagged `"deprecated": true` (value unused).
-  gtopt::flat_map<std::string, bool> m_deprecated_aliases_;
+  /// Global aliases flagged `"deprecated": true`.  A set, not a
+  /// flat_map<..., bool>: libc++ rejects vector<bool> as a flat_map
+  /// value container.
+  std::flat_set<std::string> m_deprecated_aliases_;
   /// (canonical, dialect) → alias inverse index.  Populated alongside
   /// the forward indices in `build_from_json`.  Keyed by the dialect
   /// string so the output rewrite can pick the alias matching the

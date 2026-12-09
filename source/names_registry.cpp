@@ -178,7 +178,7 @@ void NamesRegistry::build_from_json(std::string_view json_content)
     }
     m_canonical_to_aliases_[entry.canonical].emplace_back(entry.alt);
     if (entry.deprecated.value_or(false)) {
-      m_deprecated_aliases_.emplace(entry.alt, true);
+      m_deprecated_aliases_.emplace(entry.alt);
     }
     if (!entry.dialect.empty()) {
       m_alias_to_dialect_.emplace(entry.alt, entry.dialect);
