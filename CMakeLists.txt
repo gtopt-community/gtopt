@@ -924,6 +924,17 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT APPLE)
   target_link_libraries(${PROJECT_NAME} PUBLIC stdc++)
 endif()
 
+# Mach-O: the library holds two weak undefined references that an ELF link
+# resolves to null when nothing defines them: gtopt_sealed_marker
+# (sealed_mode.cpp; defined only by the Linux sealed link) and mallctl
+# (gtopt_main.cpp; jemalloc, off on macOS).  ld64 rejects an undefined
+# symbol, weak or not, unless told to leave it for dyld (-U); dyld then
+# binds the weak import to null, as on Linux.
+if(APPLE)
+  target_link_options(${PROJECT_NAME} PUBLIC "LINKER:-U,_gtopt_sealed_marker"
+                      "LINKER:-U,_mallctl")
+endif()
+
 # ---- Unity build ----
 # Exclude gtopt_main.cpp from unity batching — it pulls in the full JSON
 # and LP machinery (json_planning.hpp, planning_lp.hpp, etc.) and takes
