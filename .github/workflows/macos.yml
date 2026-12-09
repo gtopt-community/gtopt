@@ -46,7 +46,9 @@ env:
 jobs:
   build:
     runs-on: ${{ github.event.inputs.runner || 'macos-latest' }}
-    timeout-minutes: 240
+    # The 3-core / 7 GB arm64 runner needs ~1 h for the library alone;
+    # 330 min leaves room under the 360 min hosted-runner limit.
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -61,11 +63,23 @@ jobs:
             echo "BREW_PREFIX=$(brew --prefix)"
           } >> "$GITHUB_ENV"
 
+      # Compiler cache across reruns (Homebrew ccache, saved per runner).
+      - name: setup ccache
+        uses: hendrikmuhs/ccache-action@d62db5f07c26379fc4b4e0916f098a92573c3b03 # v1.2.23
+        with:
+          key: gtopt-macos-${{ github.event.inputs.runner || 'macos-latest' }}
+          restore-keys: |
+            gtopt-macos-${{ github.event.inputs.runner || 'macos-latest' }}-
+          max-size: 2G
+
       - name: Tool versions
         run: |
           "$LLVM_PREFIX/bin/clang++" --version
           cmake --version
           brew list --versions apache-arrow highs boost spdlog
+          echo "cores: $(sysctl -n hw.ncpu)," \
+            "memory: $(( $(sysctl -n hw.memsize) / 1048576 )) MiB"
+          vm_stat | head -n 6
 
       - name: Configure
         run: |
@@ -79,14 +93,24 @@ jobs:
             -DHIGHS_ROOT_DIR="$HIGHS_PREFIX" \
             -DGTOPT_ALLOW_UNPINNED_ARROW=ON \
             -DGTOPT_FAST_LINKER=OFF \
+            -DGTOPT_TEST_UNITY_BATCH_SIZE=4 \
             2>&1 | tee configure.log
 
+      # The library with every core, then the rest (the gtoptTests unity
+      # batches need several GB each) two at a time: three of them at
+      # once swapped the 7 GB runner for 3-10 min per batch.  Ninja
+      # prints the elapsed seconds on every line; memory after each part.
       - name: Build
         id: build
+        env:
+          NINJA_STATUS: "[%f/%t %es] "
         run: |
           set -o pipefail
-          cmake --build build -j"$(sysctl -n hw.ncpu)" -- -k 0 2>&1 \
-            | tee build.log
+          cmake --build build --target gtopt -j"$(sysctl -n hw.ncpu)" \
+            -- -k 0 2>&1 | tee build.log
+          vm_stat | head -n 6
+          cmake --build build -j2 -- -k 0 2>&1 | tee -a build.log
+          vm_stat | head -n 6
 
       - name: Test
         env:
