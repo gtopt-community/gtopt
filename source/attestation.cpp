@@ -25,10 +25,10 @@
 #include <vector>
 
 #include <daw/json/daw_json_link.h>
-#include <fcntl.h>
 #include <gtopt/attestation.hpp>
 #include <gtopt/json/json_parse_policy.hpp>
-#include <unistd.h>
+#include <gtopt/platform/posix_io.hpp>
+#include <gtopt/platform/process.hpp>
 
 namespace gtopt::attestation
 {
@@ -358,12 +358,15 @@ std::expected<void, std::string> write_file_atomic(const fs::path& path,
   // same path never share a temp file.  The ".tmp" suffix is kept: the
   // output-directory walk of the certificate skips it.
   static std::atomic<std::uint64_t> counter {0};
-  const auto tmp = fs::path {
-      std::format("{}.{}.{}.tmp", path.string(), ::getpid(), ++counter)};
-  // open(2) is variadic by POSIX (the mode argument).
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
-  const int fd = ::open(
-      tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0666);
+  const auto tmp = fs::path {std::format(
+      "{}.{}.{}.tmp", path.string(), platform::current_pid(), ++counter)};
+  // o_nofollow: a symlink planted at the temp name is refused (POSIX
+  // O_NOFOLLOW; Windows: open_fd refuses a reparse point with ELOOP).
+  const int fd = platform::open_fd(tmp,
+                                   platform::o_wronly | platform::o_creat
+                                       | platform::o_excl | platform::o_nofollow
+                                       | platform::o_cloexec,
+                                   0666);
   if (fd < 0) {
     return std::unexpected(std::format(
         "cannot write {}: {}",
@@ -381,25 +384,25 @@ std::expected<void, std::string> write_file_atomic(const fs::path& path,
                     std::error_code {err, std::generic_category()}.message()));
   };
   for (std::string_view rest = text; !rest.empty();) {
-    const auto n = ::write(fd, rest.data(), rest.size());
+    const auto n = platform::write_fd(fd, rest.data(), rest.size());
     if (n < 0 && errno == EINTR) {
       continue;
     }
     if (n <= 0) {
       const int err = n < 0 ? errno : EIO;
-      ::close(fd);
+      platform::close_fd(fd);
       return fail("write", err);
     }
     rest.remove_prefix(static_cast<std::size_t>(n));
   }
   // A failed flush / close (ENOSPC, EIO, quota) must never be renamed
   // over the target as if the data were complete.
-  if (::fsync(fd) != 0) {
+  if (platform::fsync_fd(fd) != 0) {
     const int err = errno;
-    ::close(fd);
+    platform::close_fd(fd);
     return fail("flush", err);
   }
-  if (::close(fd) != 0) {
+  if (platform::close_fd(fd) != 0) {
     return fail("close", errno);
   }
   std::error_code ec;

@@ -350,9 +350,8 @@ void SolverRegistry::verify_loaded_plugin(void* handle,
                                           PluginReport& report)
 {
   // ── Build tag: same gtopt build as this binary? ──
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* tag_fn = reinterpret_cast<solver_plugin_build_tag_fn>(
-      ::dlsym(handle, "gtopt_plugin_build_tag"));
+  auto* tag_fn = platform::dynlib_function<solver_plugin_build_tag_fn>(
+      handle, "gtopt_plugin_build_tag");
   const char* tag = (tag_fn != nullptr) ? tag_fn() : nullptr;
   if (tag != nullptr) {
     report.build_tag = tag;
@@ -370,18 +369,16 @@ void SolverRegistry::verify_loaded_plugin(void* handle,
   }
 
   // ── Solver library: compiled vs runtime version, real path ──
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* info_fn = reinterpret_cast<solver_plugin_build_info_fn>(
-      ::dlsym(handle, "gtopt_solver_build_info"));
+  auto* info_fn = platform::dynlib_function<solver_plugin_build_info_fn>(
+      handle, "gtopt_solver_build_info");
   // Optional: the solver release this gtopt pins (e.g. HiGHS 1.16.0).
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* pin_fn = reinterpret_cast<solver_plugin_version_pin_fn>(
-      ::dlsym(handle, "gtopt_solver_version_pin"));
+  auto* pin_fn = platform::dynlib_function<solver_plugin_version_pin_fn>(
+      handle, "gtopt_solver_version_pin");
   // Optional: identity of the shared libraries the plugin was linked
   // against (build-time record), for the solver-library identity check.
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* linked_fn = reinterpret_cast<solver_plugin_linked_libraries_fn>(
-      ::dlsym(handle, "gtopt_plugin_linked_libraries"));
+  auto* linked_fn =
+      platform::dynlib_function<solver_plugin_linked_libraries_fn>(
+          handle, "gtopt_plugin_linked_libraries");
   std::optional<std::vector<LinkedLibraryRecord>> linked;
   if (linked_fn != nullptr) {
     int version = 0;
@@ -792,18 +789,14 @@ bool SolverRegistry::load_plugin(const std::filesystem::path& path)
     return false;
   }
 
-  // Resolve required symbols.  reinterpret_cast is unavoidable here:
-  // POSIX dlsym returns void* and the C++ standard provides no other
-  // way to convert that to a function pointer.
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* name_fn = reinterpret_cast<solver_plugin_name_fn>(
-      ::dlsym(handle, "gtopt_plugin_name"));
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* names_fn = reinterpret_cast<solver_plugin_names_fn>(
-      ::dlsym(handle, "gtopt_solver_names"));
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* factory_fn = reinterpret_cast<solver_backend_factory_fn>(
-      ::dlsym(handle, "gtopt_create_backend"));
+  // Resolve required symbols (dlsym / GetProcAddress through the
+  // platform layer, which owns the object-to-function pointer cast).
+  auto* name_fn = platform::dynlib_function<solver_plugin_name_fn>(
+      handle, "gtopt_plugin_name");
+  auto* names_fn = platform::dynlib_function<solver_plugin_names_fn>(
+      handle, "gtopt_solver_names");
+  auto* factory_fn = platform::dynlib_function<solver_backend_factory_fn>(
+      handle, "gtopt_create_backend");
 
   if (name_fn == nullptr || names_fn == nullptr || factory_fn == nullptr) {
     const auto msg =
@@ -818,25 +811,23 @@ bool SolverRegistry::load_plugin(const std::filesystem::path& path)
   // the solver's +infinity value without instantiating a backend.
   // Plugins built before this entry existed report nullptr; callers
   // fall back to instance-level query.
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* infinity_fn = reinterpret_cast<solver_plugin_infinity_fn>(
-      ::dlsym(handle, "gtopt_solver_infinity"));
+  auto* infinity_fn = platform::dynlib_function<solver_plugin_infinity_fn>(
+      handle, "gtopt_solver_infinity");
 
   // Optional symbol: `gtopt_solver_resource_descriptor` declares the
   // solver's resource class (CPU vs GPU) + estimated per-solve VRAM so the
   // work-pool admission layer can classify tasks before dispatch.  Plugins
   // that don't export it (all CPU solvers) report nullptr — treated as
   // CPU-class, today's behaviour.
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* resource_desc_fn = reinterpret_cast<solver_plugin_resource_desc_fn>(
-      ::dlsym(handle, "gtopt_solver_resource_descriptor"));
+  auto* resource_desc_fn =
+      platform::dynlib_function<solver_plugin_resource_desc_fn>(
+          handle, "gtopt_solver_resource_descriptor");
 
   // Check ABI version compatibility.  Plugins built against a different
   // SolverBackend vtable layout would crash at runtime; reject them
   // early with a clear diagnostic instead.
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* abi_fn = reinterpret_cast<solver_plugin_abi_version_fn>(
-      ::dlsym(handle, "gtopt_plugin_abi_version"));
+  auto* abi_fn = platform::dynlib_function<solver_plugin_abi_version_fn>(
+      handle, "gtopt_plugin_abi_version");
   const int plugin_abi = (abi_fn != nullptr) ? abi_fn() : 0;
   if (plugin_abi != k_solver_abi_version) {
     const auto msg = std::format(
