@@ -80,6 +80,9 @@ include(cmake/tools.cmake)
 # ---- Hardening flags (no-op when already included by all/) ----
 include(Hardening)
 
+# ---- macOS + LLVM clang: the compiler's own libc++ (no-op elsewhere) ----
+include(MacLibcxx)
+
 # Sealed build (GTOPT_SEALED / GTOPT_STATIC_BUILD, default OFF; must
 # precede every find_package / find_library so a static build picks
 # static archives).
