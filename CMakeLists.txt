@@ -935,6 +935,14 @@ if(APPLE)
                       "LINKER:-U,_mallctl")
 endif()
 
+# MinGW-w64 libstdc++ keeps std::print's Windows console helpers
+# (std::__open_terminal, std::__write_to_terminal) in libstdc++exp, which
+# g++ does not link by default (the clang cross toolchain file adds it
+# through CMAKE_CXX_STANDARD_LIBRARIES; a duplicate is harmless).
+if(MINGW)
+  target_link_libraries(${PROJECT_NAME} PUBLIC stdc++exp)
+endif()
+
 # ---- Unity build ----
 # Exclude gtopt_main.cpp from unity batching — it pulls in the full JSON
 # and LP machinery (json_planning.hpp, planning_lp.hpp, etc.) and takes
