@@ -445,7 +445,7 @@ a hybrid transmission + distribution case rebuilt from public data
 (geolocated distribution transformers, plant lists, published
 generation), with the backbone in DC, every feeder in LinDistFlow and
 an AC check of the dispatch, compared with the published energy, peak,
-generation mix and losses ([`cases/aysen_sea`](cases/aysen_sea/README.md)).
+generation mix and losses ([gtopt-cases](https://github.com/gtopt-community/gtopt-cases/tree/main/chile/distribution)).
 The same cases, and others from Australia, Guatemala, Ireland, Peru,
 Poland and the United States, together with standard benchmark systems
 and published case studies, are published in [gtopt-cases](#cases-and-benchmarks-gtopt-cases).
@@ -507,9 +507,7 @@ which).
     was rebuilt from public data:
     - a hybrid transmission plus distribution model, with the
       high-voltage backbone in DC, every distribution feeder in
-      LinDistFlow, and an AC check of the dispatch;
-    - it also ships with GTOpt in
-      [`cases/aysen_sea`](cases/aysen_sea/README.md).
+      LinDistFlow, and an AC check of the dispatch.
 - <img src="https://flagcdn.com/w40/gt.png" width="20" align="absmiddle" alt="Guatemala"> **[Guatemala](https://github.com/gtopt-community/gtopt-cases/tree/main/guatemala): the National Interconnected System (SNI)**.
   The SNI is Guatemala's grid, operated by the wholesale market
   administrator [AMM](https://www.amm.org.gt) and connected to the
