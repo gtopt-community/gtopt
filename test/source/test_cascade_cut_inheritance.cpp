@@ -42,6 +42,7 @@
 #include <gtopt/json/json_cascade_options.hpp>
 #include <gtopt/json/json_planning.hpp>
 #include <gtopt/planning_lp.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/sddp_cut_io.hpp>
 #include <gtopt/sddp_cut_store.hpp>
 #include <gtopt/sddp_cut_store_enums.hpp>
@@ -1516,6 +1517,9 @@ TEST_CASE(  // NOLINT
 TEST_CASE(  // NOLINT
     "Cascade cut transfer uses a private temp dir, not a predictable path")
 {
+  if constexpr (gtopt::platform::is_windows) {
+    return;  // planting the symlink needs a privilege Windows users lack
+  }
   // The level-to-level cut file used to be
   // `$TMPDIR/cascade_cuts_<pid>_<level>.parquet`: a name another local
   // user can predict and pre-plant as a symlink.  Plant exactly that
