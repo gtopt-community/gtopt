@@ -1251,23 +1251,27 @@ TEST_CASE("LinearInterface - log file handling")
   const std::string log_file =
       (std::filesystem::temp_directory_path() / "gtopt_test_lp_log").string();
 
-  LinearInterface interface(std::string_view {}, log_file);
+  // Scoped: the interface keeps its log file open while it lives, and
+  // Windows cannot remove an open file.
+  {
+    LinearInterface interface(std::string_view {}, log_file);
 
-  const auto x1 = interface.add_col(SparseCol {
-      .uppb = 10.0,
-      .cost = 1.0,
-  });
+    const auto x1 = interface.add_col(SparseCol {
+        .uppb = 10.0,
+        .cost = 1.0,
+    });
 
-  SparseRow row;
-  row[x1] = 1.0;
-  row.uppb = 5.0;
-  (void)interface.add_row(row);  // NOLINT
+    SparseRow row;
+    row[x1] = 1.0;
+    row.uppb = 5.0;
+    (void)interface.add_row(row);  // NOLINT
 
-  SolverOptions opts;
-  opts.log_level = 1;
+    SolverOptions opts;
+    opts.log_level = 1;
 
-  auto result = interface.resolve(opts);
-  REQUIRE(result.has_value());
+    auto result = interface.resolve(opts);
+    REQUIRE(result.has_value());
+  }
 
   // Clean up log file
   const std::string log_filename = log_file + ".log";
@@ -1816,26 +1820,30 @@ TEST_CASE("LinearInterface - set_log_file direct call")  // NOLINT
 {
   using namespace gtopt;
 
-  LinearInterface li;
   const auto log_stem =
       (std::filesystem::temp_directory_path() / "test_direct_log").string();
-  li.set_log_file(log_stem);
+  // Scoped: the interface keeps its log file open while it lives, and
+  // Windows cannot remove an open file.
+  {
+    LinearInterface li;
+    li.set_log_file(log_stem);
 
-  const auto x1 = li.add_col(SparseCol {
-      .uppb = 10.0,
-      .cost = 1.0,
-  });
+    const auto x1 = li.add_col(SparseCol {
+        .uppb = 10.0,
+        .cost = 1.0,
+    });
 
-  SparseRow row;
-  row[x1] = 1.0;
-  row.uppb = 5.0;
-  (void)li.add_row(row);  // NOLINT
+    SparseRow row;
+    row[x1] = 1.0;
+    row.uppb = 5.0;
+    (void)li.add_row(row);  // NOLINT
 
-  // Solve with logging enabled — exercises open/close log handler
-  SolverOptions opts;
-  opts.log_level = 1;
-  auto result = li.resolve(opts);
-  REQUIRE(result.has_value());
+    // Solve with logging enabled — exercises open/close log handler
+    SolverOptions opts;
+    opts.log_level = 1;
+    auto result = li.resolve(opts);
+    REQUIRE(result.has_value());
+  }
 
   // Cleanup
   const std::string log_file = log_stem + ".log";

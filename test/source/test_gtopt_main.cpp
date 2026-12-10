@@ -1746,6 +1746,13 @@ TEST_CASE(  // NOLINT
     const auto log_dir =
         std::filesystem::temp_directory_path() / "gtopt_main_trace_gated_auto";
     std::filesystem::remove_all(log_dir);
+    // gtopt_main attaches the trace sink to the current default logger.
+    // Give it a throwaway one: otherwise the sink lands on the test
+    // runner's static logger and keeps trace_1.log open (and written)
+    // for the rest of the process.
+    spdlog::set_default_logger(std::make_shared<spdlog::logger>(
+        "gtopt_main_trace_scratch",
+        std::make_shared<spdlog::sinks::stderr_color_sink_mt>()));
     auto result = gtopt_main(MainOptions {
         .planning_files = {stem.string()},
         .lp_only = true,
@@ -1764,10 +1771,10 @@ TEST_CASE(  // NOLINT
       }
     }
     CHECK(found_trace);
-    // gtopt_main left its trace sink on the global logger, holding
-    // trace_<N>.log open, and its periodic log flusher still points at
-    // that logger; Windows cannot delete an open file, so stop the
-    // flusher and put a console logger back before removing the dir.
+    // The scratch logger holds trace_<N>.log open, and gtopt_main's
+    // periodic log flusher still points at it; Windows cannot delete an
+    // open file, so stop the flusher and drop the scratch logger before
+    // removing the dir.
     configure_log_flush(0.0);
     spdlog::set_default_logger(std::make_shared<spdlog::logger>(
         "gtopt_main_trace_console",
