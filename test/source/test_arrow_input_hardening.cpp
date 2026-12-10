@@ -284,9 +284,13 @@ TEST_CASE("Compressed input respects max_decompressed_bytes")  // NOLINT
                 *table, arrow::default_memory_pool(), *out, 1'048'576, props)
                 .ok());
     REQUIRE((*out)->Close().ok());
-    std::ifstream in(plain, std::ios::binary);
-    const std::string bytes((std::istreambuf_iterator<char>(in)),
-                            std::istreambuf_iterator<char>());
+    std::string bytes;
+    {
+      // Closed before the remove: Windows cannot delete an open file.
+      std::ifstream in(plain, std::ios::binary);
+      bytes.assign(std::istreambuf_iterator<char>(in),
+                   std::istreambuf_iterator<char>());
+    }
     std::filesystem::remove(plain);
     REQUIRE(bytes.size() > cap);
     write_compressed_file(

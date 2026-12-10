@@ -21,6 +21,7 @@
 #include <expected>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -31,6 +32,8 @@
 #include <gtopt/planning.hpp>
 #include <gtopt/solver_options.hpp>
 #include <gtopt/solver_registry.hpp>
+#include <spdlog/sinks/stdout_color_sinks.h>
+#include <spdlog/spdlog.h>
 
 using namespace gtopt;
 
@@ -1754,6 +1757,12 @@ TEST_CASE(  // NOLINT
       }
     }
     CHECK(found_trace);
+    // gtopt_main left its trace sink on the global logger, holding
+    // trace_<N>.log open; Windows cannot delete an open file, so put a
+    // console logger back before removing the dir.
+    spdlog::set_default_logger(std::make_shared<spdlog::logger>(
+        "gtopt_main_trace_console",
+        std::make_shared<spdlog::sinks::stderr_color_sink_mt>()));
     std::filesystem::remove_all(log_dir);
   }
 }

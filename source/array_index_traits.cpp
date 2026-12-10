@@ -17,10 +17,12 @@
 #include <format>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -47,6 +49,33 @@ namespace gtopt
 namespace
 {
 
+/// Closes an Arrow input at scope exit.  Arrow releases the OS file
+/// handle only with the last reference, and a reader (or what it
+/// returns) may hold one past the read; Windows cannot delete or rename a
+/// file that still has an open handle.  Every read here therefore closes
+/// its input as soon as it is done (Close is idempotent).
+class ArrowInputCloser
+{
+public:
+  explicit ArrowInputCloser(std::shared_ptr<arrow::io::FileInterface> file)
+      : m_file_(std::move(file))
+  {
+  }
+  ArrowInputCloser(const ArrowInputCloser&) = delete;
+  ArrowInputCloser(ArrowInputCloser&&) = delete;
+  ArrowInputCloser& operator=(const ArrowInputCloser&) = delete;
+  ArrowInputCloser& operator=(ArrowInputCloser&&) = delete;
+  ~ArrowInputCloser()
+  {
+    if (m_file_) {
+      std::ignore = m_file_->Close();
+    }
+  }
+
+private:
+  std::shared_ptr<arrow::io::FileInterface> m_file_;
+};
+
 // Open a compressed file and return a decompressed InputStream.
 [[nodiscard]] auto open_compressed_stream(const std::string& filename,
                                           arrow::Compression::type codec_type)
@@ -68,6 +97,7 @@ namespace
 {
   ARROW_ASSIGN_OR_RAISE(const auto stream,
                         open_compressed_stream(filename, codec_type));
+  const ArrowInputCloser close_stream {stream};
 
   // Read compressed stream in chunks into a buffer builder
   arrow::BufferBuilder builder;
@@ -159,6 +189,7 @@ namespace
       [&](std::shared_ptr<arrow::io::InputStream> stream,
           std::string_view source_label) -> arrow::Result<ArrowTable>
   {
+    const ArrowInputCloser close_stream {stream};
     ARROW_ASSIGN_OR_RAISE(const auto reader,
                           arrow::csv::TableReader::Make(io_context,
                                                         std::move(stream),
@@ -325,6 +356,7 @@ namespace
     if (ofile.ok()) {
       const std::shared_ptr<arrow::io::RandomAccessFile> input =
           std::move(ofile).ValueUnsafe();
+      const ArrowInputCloser close_input {input};
       std::unique_ptr<parquet::arrow::FileReader> reader;
       SPDLOG_DEBUG("parquet_read_table: creating Parquet reader for '{}'",
                    filename);
