@@ -30,6 +30,7 @@
 #include <gtopt/as_label.hpp>
 #include <gtopt/gtopt_main.hpp>
 #include <gtopt/planning.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/solver_options.hpp>
 #include <gtopt/solver_registry.hpp>
 #include <spdlog/sinks/stdout_color_sinks.h>
@@ -1026,6 +1027,11 @@ TEST_CASE("gtopt_main - lp_debug writes LP files to log directory")  // NOLINT
 TEST_CASE(  // NOLINT
     "gtopt_main - lp_debug log_directory with shell metacharacters")
 {
+  if constexpr (gtopt::platform::is_windows) {
+    // The payload embeds an absolute path with a drive letter: ':' cannot
+    // be in a Windows directory name.
+    return;
+  }
   // The LP debug file path (derived from log_directory) must never reach a
   // shell: the directory name below must be treated as plain text, and the
   // compressed debug LP must still be written inside it.
@@ -1619,8 +1625,8 @@ TEST_CASE(  // NOLINT
       ]
     }}
   }})",
-                                         uc_path_1.string(),
-                                         uc_path_2.string());
+                                         uc_path_1.generic_string(),
+                                         uc_path_2.generic_string());
 
   const auto stem =
       write_tmp_json("gtopt_main_uc_files", std::string_view(planning_json));

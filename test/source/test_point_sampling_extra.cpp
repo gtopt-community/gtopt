@@ -351,6 +351,7 @@ TEST_CASE(  // NOLINT
   REQUIRE(rows.size() == g.t.size());
   CHECK(rows.front().starts_with("1,1,point,0,"));
   CHECK(rows.back().starts_with("1,5,point,24,"));
+  bt.close();  // Windows cannot remove a file that is still open
 
   // a node outside its cell (t swapped onto the wrong side) is rejected
   Grid bad = g;

@@ -1247,7 +1247,9 @@ TEST_CASE("LinearInterface - log file handling")
 {
   using namespace gtopt;
 
-  const std::string log_file = "/tmp/gtopt_test_lp_log";
+  // Under the (private) temp dir: "/tmp" does not exist on Windows.
+  const std::string log_file =
+      (std::filesystem::temp_directory_path() / "gtopt_test_lp_log").string();
 
   LinearInterface interface(std::string_view {}, log_file);
 
@@ -1815,7 +1817,9 @@ TEST_CASE("LinearInterface - set_log_file direct call")  // NOLINT
   using namespace gtopt;
 
   LinearInterface li;
-  li.set_log_file("/tmp/test_direct_log");
+  const auto log_stem =
+      (std::filesystem::temp_directory_path() / "test_direct_log").string();
+  li.set_log_file(log_stem);
 
   const auto x1 = li.add_col(SparseCol {
       .uppb = 10.0,
@@ -1834,7 +1838,7 @@ TEST_CASE("LinearInterface - set_log_file direct call")  // NOLINT
   REQUIRE(result.has_value());
 
   // Cleanup
-  const std::string log_file = "/tmp/test_direct_log.log";
+  const std::string log_file = log_stem + ".log";
   if (std::filesystem::exists(log_file)) {
     std::filesystem::remove(log_file);
   }

@@ -27,6 +27,7 @@
 #include <gtopt/kappa_mode.hpp>
 #include <gtopt/names_registry.hpp>
 #include <gtopt/path_sandbox.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/security_checks.hpp>
 #include <gtopt/solver_registry.hpp>
@@ -484,6 +485,9 @@ TEST_CASE("gtopt_cli_main - run exit codes")  // NOLINT
 
 TEST_CASE("gtopt_cli_main - --sandbox-root confines the run")  // NOLINT
 {
+  if constexpr (gtopt::platform::is_windows) {
+    return;  // the path sandbox is POSIX-only (test_path_sandbox too)
+  }
   struct SandboxGuard
   {
     SandboxGuard() = default;

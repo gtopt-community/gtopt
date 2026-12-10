@@ -909,7 +909,10 @@ TEST_CASE(
         continue;
       }
       const auto p = entry.path().string();
-      if (p.contains("/errors/") || p.contains("regress-")) {
+      // generic_string: '/' separators on Windows too.
+      if (const auto g = entry.path().generic_string();
+          g.contains("/errors/") || g.contains("regress-"))
+      {
         continue;  // intentionally malformed fixtures
       }
       CAPTURE(p);
