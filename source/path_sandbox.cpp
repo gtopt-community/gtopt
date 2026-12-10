@@ -7,7 +7,9 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <cctype>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -23,6 +25,7 @@
 
 #include <fcntl.h>
 #include <gtopt/path_sandbox.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/platform/posix_io.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/std_compat.hpp>
@@ -164,6 +167,46 @@ std::optional<std::string> unsafe_relative_path(std::string_view rel)
   return std::nullopt;
 }
 
+namespace
+{
+/// Why @p name cannot be a Windows file name (Win32 naming rules): one of
+/// `< > : " | ? *` or a control character, a trailing dot or space, or a
+/// reserved device name (CON, PRN, AUX, NUL, COM1-9, LPT1-9, with or
+/// without an extension).  Checked on Windows only, where creating such a
+/// directory fails late ("Invalid argument") or names a device.
+std::optional<std::string> windows_unsafe_file_name(std::string_view name)
+{
+  constexpr std::string_view reserved_chars = R"(<>:"|?*)";
+  if (std::ranges::any_of(name,
+                          [&](char c)
+                          {
+                            return static_cast<unsigned char>(c) < 0x20
+                                || reserved_chars.contains(c);
+                          }))
+  {
+    return std::string {
+        R"(contains a character Windows forbids in a file name (< > : " | ? * or a control character))"};
+  }
+  if (!name.empty() && (name.back() == '.' || name.back() == ' ')) {
+    return std::string {"ends with a dot or a space (not kept by Windows)"};
+  }
+  std::string stem {name.substr(0, name.find('.'))};
+  std::ranges::transform(stem,
+                         stem.begin(),
+                         [](unsigned char c)
+                         { return static_cast<char>(std::toupper(c)); });
+  constexpr std::array<std::string_view, 4> devices {
+      "CON", "PRN", "AUX", "NUL"};
+  const bool numbered = stem.size() == 4
+      && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem[3] >= '1'
+      && stem[3] <= '9';
+  if (numbered || std::ranges::contains(devices, std::string_view {stem})) {
+    return std::format("is the reserved Windows device name '{}'", stem);
+  }
+  return std::nullopt;
+}
+}  // namespace
+
 std::optional<std::string> unsafe_path_component(std::string_view name)
 {
   if (auto why = unsafe_relative_path(name)) {
@@ -174,6 +217,11 @@ std::optional<std::string> unsafe_path_component(std::string_view name)
   }
   if (name == ".") {
     return std::string {"is '.'"};
+  }
+  if constexpr (platform::is_windows) {
+    if (auto why = windows_unsafe_file_name(name)) {
+      return why;
+    }
   }
   return std::nullopt;
 }

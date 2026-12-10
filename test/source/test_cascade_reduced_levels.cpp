@@ -27,6 +27,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 #include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
@@ -35,6 +36,7 @@
 #include <gtopt/cascade_options.hpp>
 #include <gtopt/json/json_planning.hpp>
 #include <gtopt/planning_lp.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <unistd.h>  // ::getpid()
 
 #include "cascade_helpers.hpp"
@@ -283,6 +285,27 @@ TEST_CASE("Cascade level names must be one safe path component")  // NOLINT
     REQUIRE(err.has_value());
     CHECK(err.value_or("").contains("level_array[3].name"));
   }
+  if constexpr (gtopt::platform::is_windows) {
+    // Not a valid Windows file name (Win32 naming rules).
+    for (const auto* const bad : {"L0 \"q\"",
+                                  "a:b",
+                                  "a*",
+                                  "a?",
+                                  "a|b",
+                                  "a<b",
+                                  "a>b",
+                                  "lvl.",
+                                  "lvl ",
+                                  "CON",
+                                  "nul",
+                                  "com1",
+                                  "LPT9.txt"})
+    {
+      CAPTURE(bad);
+      const CascadeLevel lvl {.name = OptName {bad}};
+      CHECK(cascade_level_name_error(lvl, 0).has_value());
+    }
+  }
   CHECK_FALSE(cascade_level_name_error(CascadeLevel {}, 0).has_value());
   CHECK_FALSE(
       cascade_level_name_error(CascadeLevel {.name = OptName {"L0 2node"}}, 0)
@@ -320,6 +343,16 @@ TEST_CASE("Cascade level names must be one safe path component")  // NOLINT
   std::filesystem::remove_all(out_dir, ec);
 }
 
+namespace
+{
+/// Level name of the write_level_outputs test and its JSON form.
+constexpr std::string_view k_quoted_level =
+    gtopt::platform::is_windows ? "L0_2node q" : R"(L0_2node "q")";
+constexpr std::string_view k_quoted_level_json = gtopt::platform::is_windows
+    ? R"("name": "L0_2node q",)"
+    : R"("name": "L0_2node \"q\"",)";
+}  // namespace
+
 TEST_CASE("Cascade write_level_outputs: one output set per level")  // NOLINT
 {
   const auto out_dir = std::filesystem::temp_directory_path()
@@ -343,8 +376,10 @@ TEST_CASE("Cascade write_level_outputs: one output set per level")  // NOLINT
   cascade.write_level_outputs = OptBool {true};
   cascade.level_array = {
       CascadeLevel {
-          // A quote in the name: level_summary.json must escape it.
-          .name = OptName {R"(L0_2node "q")"},
+          // A quote in the name: level_summary.json must escape it (POSIX
+          // only: Windows forbids '"' in a file name, so the level name,
+          // a sub-directory, is refused there).
+          .name = OptName {k_quoted_level},
           .model_options =
               ModelOptions {
                   .use_kirchhoff = OptBool {false},
@@ -368,7 +403,7 @@ TEST_CASE("Cascade write_level_outputs: one output set per level")  // NOLINT
   REQUIRE(solver.level_stats().size() == 2);
   planning_lp.write_out();
 
-  const auto l0 = out_dir / R"(L0_2node "q")";
+  const auto l0 = out_dir / k_quoted_level;
   CHECK(std::filesystem::exists(l0 / "solution.csv"));
   CHECK(std::filesystem::exists(l0 / "level_summary.json"));
   CHECK(std::filesystem::exists(l0 / "solver_status.json"));
@@ -404,7 +439,7 @@ TEST_CASE("Cascade write_level_outputs: one output set per level")  // NOLINT
   std::ifstream l0_summary(l0 / "level_summary.json");
   const std::string l0_json {std::istreambuf_iterator<char> {l0_summary}, {}};
   CHECK(l0_json.contains("\"inherited_cuts\": null"));
-  CHECK(l0_json.contains(R"("name": "L0_2node \"q\"",)"));
+  CHECK(l0_json.contains(k_quoted_level_json));
 
   std::error_code ec;
   std::filesystem::remove(reduced_path, ec);
