@@ -277,7 +277,7 @@ jobs:
             sleep 30
             old=$(powershell -NoProfile -Command \
               "Get-Process gtoptTests -ErrorAction SilentlyContinue | Where-Object { \$_.StartTime -and ((Get-Date) - \$_.StartTime).TotalSeconds -gt 300 } | ForEach-Object { \$_.Id }" 2>/dev/null \
-              | tr -d '\r')
+              | tr -d '\r' || true)
             for w in $old; do
               case "$seen" in *" $w "*) continue ;; esac
               seen="$seen$w "
