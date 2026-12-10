@@ -23,6 +23,7 @@
 #include <gtopt/line_enums.hpp>
 #include <gtopt/planning_enums.hpp>
 #include <gtopt/planning_options_lp.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/sha256.hpp>
 
 #include "tmp_dir_helpers.hpp"
@@ -334,8 +335,13 @@ TEST_CASE("load_defaults_file - missing and unsafe files")  // NOLINT
     CHECK(r.error().contains("not found"));
   }
 
+  // The two chmod cases are POSIX-only: on Windows fs::permissions does
+  // not touch the DACL that platform::others_can_write inspects there.
   SUBCASE("world-writable file is refused")
   {
+    if constexpr (gtopt::platform::is_windows) {
+      return;
+    }
     const auto path = write_file(dir, k_valid_body);
     fs::permissions(path, fs::perms::others_write, fs::perm_options::add);
     const auto r = load_defaults_file(path, {}, k_test_specs);
@@ -345,6 +351,9 @@ TEST_CASE("load_defaults_file - missing and unsafe files")  // NOLINT
 
   SUBCASE("file in a world-writable directory is refused")
   {
+    if constexpr (gtopt::platform::is_windows) {
+      return;
+    }
     const auto sub = dir / "open";
     fs::create_directories(sub);
     const auto path = write_file(sub, k_valid_body);

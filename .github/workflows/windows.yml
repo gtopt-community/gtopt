@@ -121,11 +121,21 @@ jobs:
             "*S-1-5-18:(OI)(CI)F"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           icacls build-windows-msys2
+          # Same for the tests' private temp dirs (GTOPT_TEST_TMP_BASE):
+          # outside the checkout, and the tests write defaults files and
+          # plugins there that gtopt must accept.
+          $t = Join-Path $env:RUNNER_TEMP gtopt-test-tmp
+          New-Item -ItemType Directory -Force $t | Out-Null
+          icacls $t /inheritance:r /grant:r `
+            "${env:USERNAME}:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" `
+            "*S-1-5-18:(OI)(CI)F"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Configure (preset windows-msys2)
         timeout-minutes: 40
         run: |
           cmake -S all --preset windows-msys2 --log-level=VERBOSE \
+            -DGTOPT_TEST_TMP_BASE="$(cygpath -m "$RUNNER_TEMP")/gtopt-test-tmp" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             2>&1 | tee configure.log
