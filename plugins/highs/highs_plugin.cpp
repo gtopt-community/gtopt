@@ -68,6 +68,17 @@ gtopt::SolverBackend* gtopt_create_backend(  // NOLINT
   return nullptr;
 }
 
+// Release this thread's HiGHS task executor (joins its worker threads)
+// while the process still runs.  On Windows the executor's destructor
+// otherwise runs in libhighs' DLL detach, after ExitProcess has already
+// terminated the workers, and waits for them forever (exit hang seen in
+// CI: ExitProcess -> LdrShutdownProcess -> libhighs -> winpthread join).
+// A later run() rebuilds the executor.
+void gtopt_plugin_shutdown()  // NOLINT
+{
+  Highs::resetGlobalScheduler(/*blocking=*/true);
+}
+
 // Plugin-level infinity query (no instance allocated).  Shares the
 // `kHighsInf = 1e+30` constant with `HighsSolverBackend::infinity()`.
 double gtopt_solver_infinity(const char* solver_name)  // NOLINT

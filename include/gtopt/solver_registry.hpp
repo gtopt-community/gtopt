@@ -282,6 +282,17 @@ public:
    */
   [[nodiscard]] std::vector<PluginReport> plugin_reports() const;
 
+  /** @brief Release solver-global worker threads before process exit.
+   *
+   * Calls the optional `gtopt_plugin_shutdown` export of every loaded
+   * plugin (HiGHS: `Highs::resetGlobalScheduler(true)`), on the calling
+   * thread.  The executables call it before returning from main on
+   * Windows, where a solver library joining its already-terminated
+   * workers in a DLL detach destructor hangs the process at exit.  A later
+   * solve simply rebuilds what was released.  Safe to call repeatedly.
+   */
+  void shutdown_plugins() noexcept;
+
   /** @brief Return the directories that were searched for plugins. */
   [[nodiscard]] const std::vector<std::string>& searched_directories() const;
 
@@ -399,6 +410,9 @@ private:
     /// a backend.  nullptr for plugins that don't export it — treated as
     /// CPU-class by `resource_descriptor()` / `is_gpu_backed()`.
     solver_plugin_resource_desc_fn resource_desc_fn {};
+    /// Optional plugin entry `gtopt_plugin_shutdown` (see
+    /// `solver_plugin_shutdown_fn`); nullptr when not exported.
+    solver_plugin_shutdown_fn shutdown_fn {};
     std::string plugin_name;
     std::vector<std::string> solver_names;
     /// Identity checks done at load time (`--solvers`, run log).

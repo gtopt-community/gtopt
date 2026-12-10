@@ -46,6 +46,7 @@
 
 #include <doctest/doctest.h>
 #include <gtopt/platform/process.hpp>
+#include <gtopt/solver_registry.hpp>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 #include <unistd.h>
@@ -299,8 +300,10 @@ int main(int argc, char** argv)
     static_cast<void>(std::fputs("\n", stderr));
   }
 #if GTOPT_PLATFORM_WINDOWS
-  // Join the async logger's workers while they run (see standalone main:
-  // ExitProcess kills them before spdlog.dll's destructors join them).
+  // Join the solver plugins' worker threads (HiGHS' task executor) and
+  // the async logger's workers while they run (see standalone main:
+  // ExitProcess kills them before the DLLs' destructors join them).
+  gtopt::SolverRegistry::instance().shutdown_plugins();
   spdlog::shutdown();
 #endif
   return rc;

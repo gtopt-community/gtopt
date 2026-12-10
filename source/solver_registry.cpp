@@ -650,6 +650,7 @@ bool SolverRegistry::register_builtin_plugin(const BuiltinSolverPlugin& plugin)
       .create_fn = plugin.create,
       .infinity_fn = plugin.infinity,
       .resource_desc_fn = plugin.resource_descriptor,
+      .shutdown_fn = nullptr,
       .plugin_name = std::move(plugin_name),
       .solver_names = std::move(solver_names),
       .report = std::move(report),
@@ -832,6 +833,11 @@ bool SolverRegistry::load_plugin(const std::filesystem::path& path)
       platform::dynlib_function<solver_plugin_resource_desc_fn>(
           handle, "gtopt_solver_resource_descriptor");
 
+  // Optional symbol: `gtopt_plugin_shutdown` releases solver-global worker
+  // threads before process exit (see `solver_plugin_shutdown_fn`).
+  auto* shutdown_fn = platform::dynlib_function<solver_plugin_shutdown_fn>(
+      handle, "gtopt_plugin_shutdown");
+
   // Check ABI version compatibility.  Plugins built against a different
   // SolverBackend vtable layout would crash at runtime; reject them
   // early with a clear diagnostic instead.
@@ -888,6 +894,7 @@ bool SolverRegistry::load_plugin(const std::filesystem::path& path)
       .create_fn = factory_fn,
       .infinity_fn = infinity_fn,  // may be nullptr (older plugins)
       .resource_desc_fn = resource_desc_fn,  // may be nullptr (CPU solvers)
+      .shutdown_fn = shutdown_fn,  // may be nullptr (no global threads)
       .plugin_name = plugin_name,
       .solver_names = std::move(solver_names),
       .report = std::move(report),
@@ -1977,6 +1984,19 @@ bool SolverRegistry::has_mip_solver()
   const auto solvers = available_solvers();
   return std::ranges::any_of(
       solvers, [this](const std::string& s) { return supports_mip(s); });
+}
+
+void SolverRegistry::shutdown_plugins() noexcept
+{
+  try {
+    const std::scoped_lock lock(m_mutex_);
+    for (const auto& plugin : m_plugins_) {
+      if (plugin.shutdown_fn != nullptr) {
+        plugin.shutdown_fn();
+      }
+    }
+  } catch (...) {  // NOLINT(bugprone-empty-catch): best effort at exit
+  }
 }
 
 std::vector<PluginReport> SolverRegistry::plugin_reports() const

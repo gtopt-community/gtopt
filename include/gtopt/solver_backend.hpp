@@ -1268,4 +1268,17 @@ using solver_plugin_infinity_fn = double (*)(const char* solver_name);
 using solver_plugin_resource_desc_fn = int (*)(const char* solver_name,
                                                SolverResourceDescriptor* out);
 
+/// Plugin shutdown function type (optional export `gtopt_plugin_shutdown`):
+/// releases solver-global worker threads of the CALLING thread while the
+/// process is still running.  `SolverRegistry::shutdown_plugins()` calls
+/// it before the executable returns from main.
+///
+/// Why: on Windows, ExitProcess terminates every other thread first and
+/// only then runs the DLLs' detach-time destructors.  A solver library
+/// whose static / thread-local destructor joins its worker threads
+/// (HiGHS' task executor) then waits for threads that no longer exist,
+/// and the process never exits.  Plugins without solver-global threads
+/// do not export it; the symbol is optional, no ABI bump.
+using solver_plugin_shutdown_fn = void (*)();
+
 }  // namespace gtopt

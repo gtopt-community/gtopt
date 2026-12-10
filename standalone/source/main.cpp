@@ -7,6 +7,7 @@
 #include <gtopt/gtopt_main.hpp>
 #include <gtopt/platform/platform.hpp>
 #include <gtopt/platform/process.hpp>
+#include <gtopt/solver_registry.hpp>
 #include <spdlog/spdlog.h>
 
 // ---- jemalloc runtime configuration ----
@@ -64,10 +65,12 @@ int main(int argc, char** argv)
   const int rc = gtopt::gtopt_cli_main(
       args, std::cout, std::cerr, gtopt::platform::stdout_is_terminal());
   if constexpr (gtopt::platform::is_windows) {
-    // Stop the async logger's workers while they still run.  On Windows
+    // Stop the solver plugins' worker threads (HiGHS' task executor) and
+    // the async logger's workers while they still run.  On Windows
     // ExitProcess terminates every other thread BEFORE the DLLs' static
-    // destructors run, so spdlog.dll's registry would then join a dead
-    // worker under the loader lock and the process never exits.
+    // destructors run, so libhighs' executor and spdlog.dll's registry
+    // would then join dead workers and the process never exits.
+    gtopt::SolverRegistry::instance().shutdown_plugins();
     spdlog::shutdown();
   }
   return rc;
