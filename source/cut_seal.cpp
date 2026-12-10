@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <gtopt/cut_seal.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/platform/posix_io.hpp>
 #include <sodium.h>
 
@@ -555,9 +556,14 @@ std::expected<void, std::string> atomic_private_write(
     cleanup();
     return r;
   }
-  // flush the data before the rename makes it visible
+  // flush the data before the rename makes it visible.  Windows: _commit
+  // (FlushFileBuffers) needs a handle with write access and fails with
+  // EBADF on a read-only one, so the reopen asks for write access there
+  // (no O_TRUNC: the contents stay).  POSIX fsync works on O_RDONLY.
+  constexpr platform::open_flags flush_access =
+      platform::is_windows ? platform::o_wronly : platform::o_rdonly;
   const int wfd = platform::open_fd(
-      tmp, platform::o_rdonly | platform::o_cloexec | platform::o_nofollow);
+      tmp, flush_access | platform::o_cloexec | platform::o_nofollow);
   if (wfd < 0) {
     const auto msg = errno_text();
     cleanup();
