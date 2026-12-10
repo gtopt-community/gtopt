@@ -66,6 +66,7 @@
 #include <memory>
 #include <set>
 #include <span>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -78,6 +79,7 @@
 #include <gtopt/path_sandbox_arrow.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/run_manifest.hpp>
+#include <gtopt/scope_exit.hpp>
 #include <gtopt/sddp_cut_io.hpp>
 #include <gtopt/sddp_cut_io_internal.hpp>
 #include <gtopt/sddp_cut_transfer.hpp>
@@ -959,6 +961,11 @@ auto read_parquet_table(const std::string& filepath,
   }
   record_input_file(manifest_role::cuts, filepath, "parquet");
   std::shared_ptr<arrow::io::RandomAccessFile> input = *open_result;
+  // Close the OS handle on every exit, after the reader is gone: the
+  // parquet reader's pre-buffer may keep a reference to the file past
+  // ReadTable(), and Windows cannot delete a file that is still open.
+  const ScopeExit close_input {[file = *open_result]
+                               { std::ignore = file->Close(); }};
 
   if (file_seal != nullptr) {
     auto size = input->GetSize();

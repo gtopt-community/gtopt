@@ -31,6 +31,7 @@
 #include <gtopt/arrow_types.hpp>
 #include <gtopt/cut_audit.hpp>
 #include <gtopt/path_sandbox_arrow.hpp>
+#include <gtopt/scope_exit.hpp>
 #include <parquet/arrow/reader.h>
 #include <parquet/arrow/writer.h>
 #include <parquet/file_reader.h>
@@ -75,6 +76,10 @@ struct ArrowFile
     return std::unexpected(std::format(
         "cannot open {}: {}", path.string(), in.status().message()));
   }
+  // Close the OS handle on every exit, after the reader is gone: the
+  // parquet reader's pre-buffer may keep a reference to the file past
+  // ReadTable(), and Windows cannot delete a file that is still open.
+  const ScopeExit close_input {[file = *in] { std::ignore = file->Close(); }};
   std::unique_ptr<parquet::arrow::FileReader> reader;
 #if ARROW_VERSION_MAJOR >= 19
   auto of = parquet::arrow::OpenFile(*in, arrow::default_memory_pool());
