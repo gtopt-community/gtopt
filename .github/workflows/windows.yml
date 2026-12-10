@@ -74,6 +74,7 @@ jobs:
             git \
             mingw-w64-ucrt-x86_64-gcc \
             mingw-w64-ucrt-x86_64-lld \
+            mingw-w64-ucrt-x86_64-gdb \
             mingw-w64-ucrt-x86_64-cmake \
             mingw-w64-ucrt-x86_64-ninja \
             mingw-w64-ucrt-x86_64-ccache \
@@ -237,6 +238,33 @@ jobs:
           name: gtopt-windows-x64-${{ github.sha }}
           path: ${{ runner.temp }}/gtopt-windows-x64
           if-no-files-found: error
+
+      # Diagnostic: "SystemLP with reservoir production factor element"
+      # hung (run 48401302091).  Run it alone; if it is still running after
+      # 2 min, attach gdb and print every thread's stack, then kill it.
+      - name: Hang probe (reservoir production factor test)
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          cd build-windows-msys2/test
+          ./gtoptTests.exe \
+            -tc="SystemLP with reservoir production factor element" \
+            > hang_probe.log 2>&1 &
+          pid=$!
+          for _ in $(seq 1 60); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 2
+          done
+          if kill -0 "$pid" 2>/dev/null; then
+            winpid=$(cat "/proc/$pid/winpid")
+            echo "still running after 120 s: attaching gdb to $winpid"
+            gdb -p "$winpid" -batch -ex "info threads" \
+              -ex "thread apply all bt 40" 2>&1 | tail -n 400
+            kill "$pid" || true
+          else
+            rc=0; wait "$pid" || rc=$?; echo "exit status $rc"
+          fi
+          tail -n 60 hang_probe.log
 
       # --timeout: a per-test guard of the CI harness only (not of gtopt
       # solves).  Run 48401302091 hung 50 min in one test ("SystemLP with
