@@ -175,6 +175,17 @@ std::filesystem::path gtopt_make_private_tmpdir(int argc, char** argv)
         fs::remove(dir, ec);
         return {};
       }
+      if constexpr (gtopt::platform::is_windows) {
+        // temp_directory_path() on Windows (GetTempPathW) reads TMP, then
+        // TEMP, never TMPDIR: point both at the private dir too, or every
+        // test writes to the shared %TMP%.
+        if (!gtopt::platform::set_env("TMP", dir.string())
+            || !gtopt::platform::set_env("TEMP", dir.string()))
+        {
+          fs::remove(dir, ec);
+          return {};
+        }
+      }
       return dir;
     }
   }
