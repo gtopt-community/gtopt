@@ -183,12 +183,14 @@ add_executable(${PROJECT_NAME} ${sources})
 if(NOT APPLE AND NOT WIN32)
   target_link_options(${PROJECT_NAME} PRIVATE "LINKER:--build-id=sha1")
 endif()
-# MinGW-w64 GCC + GNU ld (native MSYS2 build): linking gtoptTests.exe ran
-# the GitHub windows-2025 runner's ld out of memory.  Besides CIFast's
-# -g0 there (cmake_local/BuildTypeDefault.cmake), ld trades speed for
-# memory and drops any debug info of other build types.  The clang/lld
-# cross build (toolchains/mingw-w64-clang-msys2) is not GNU.
-if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+# MinGW-w64 GCC + GNU ld: linking gtoptTests.exe ran the GitHub
+# windows-2025 runner's ld out of memory.  Besides CIFast's -g0 there
+# (cmake_local/BuildTypeDefault.cmake), GNU ld trades speed for memory and
+# drops any debug info of other build types.  The native MSYS2 preset now
+# links with lld (GTOPT_FAST_LINKER=ON, FastLinker.cmake), which needs
+# far less memory and does not take these GNU-only options.
+if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
+   AND NOT (GTOPT_FAST_LINKER AND LLD_LINKER))
   target_link_options(${PROJECT_NAME} PRIVATE "LINKER:--no-keep-memory"
                       "LINKER:--reduce-memory-overheads" "LINKER:--strip-debug")
 endif()

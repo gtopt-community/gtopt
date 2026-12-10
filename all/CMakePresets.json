@@ -43,7 +43,8 @@
       "cacheVariables": {
         "CMAKE_C_COMPILER": "gcc",
         "CMAKE_CXX_COMPILER": "g++",
-        "GTOPT_ALLOW_UNPINNED_ARROW": "ON"
+        "GTOPT_ALLOW_UNPINNED_ARROW": "ON",
+        "GTOPT_FAST_LINKER": "ON"
       }
     },
     {
