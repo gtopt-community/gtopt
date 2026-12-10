@@ -22,7 +22,9 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -31,6 +33,7 @@
 #include <gtopt/main_options.hpp>
 #include <spdlog/async.h>
 #include <spdlog/sinks/basic_file_sink.h>
+#include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 
 #include "tmp_dir_helpers.hpp"
@@ -82,6 +85,43 @@ std::shared_ptr<spdlog::logger> install_file_logger(
   spdlog::set_default_logger(logger);
   return logger;
 }
+
+/// Removes the test's log dir at scope exit, after the default logger is
+/// back on a console sink.  Declared right after the dir (before any
+/// logger handle), so it runs last: Windows cannot delete a log file
+/// that a file sink still holds open, so the file loggers must be gone
+/// first.  The async pool may hold the last reference for a moment, so
+/// the removal retries briefly.  POSIX: same result, first try.
+class LogFlushDirGuard
+{
+public:
+  explicit LogFlushDirGuard(std::filesystem::path dir)
+      : m_dir_(std::move(dir))
+  {
+  }
+  LogFlushDirGuard(const LogFlushDirGuard&) = delete;
+  LogFlushDirGuard(LogFlushDirGuard&&) = delete;
+  LogFlushDirGuard& operator=(const LogFlushDirGuard&) = delete;
+  LogFlushDirGuard& operator=(LogFlushDirGuard&&) = delete;
+  ~LogFlushDirGuard()
+  {
+    spdlog::set_default_logger(std::make_shared<spdlog::logger>(
+        "gtopt_log_flush_console",
+        std::make_shared<spdlog::sinks::stderr_color_sink_mt>()));
+    constexpr int attempts = 40;
+    for (int i = 0; i < attempts; ++i) {
+      std::error_code ec;
+      std::filesystem::remove_all(m_dir_, ec);
+      if (!ec) {
+        return;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds {50});
+    }
+  }
+
+private:
+  std::filesystem::path m_dir_;
+};
 
 /// Parse @p args with the gtopt CLI description.
 [[nodiscard]] MainOptions log_flush_parse_cli(
@@ -138,6 +178,7 @@ TEST_CASE("log flush - interval accessors and option parsing")  // NOLINT
 TEST_CASE("log flush - info line on disk after the interval")  // NOLINT
 {
   const auto dir = test::unique_test_dir("log_flush_periodic");
+  const LogFlushDirGuard dir_guard {dir};
   const auto path = dir / "gtopt_1.log";
   const auto logger = install_file_logger(path);
 
@@ -150,12 +191,12 @@ TEST_CASE("log flush - info line on disk after the interval")  // NOLINT
       path, "periodic-flush-marker-756", std::chrono::milliseconds {4000}));
 
   configure_log_flush(0.0);
-  std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("log flush - warn line on disk immediately")  // NOLINT
 {
   const auto dir = test::unique_test_dir("log_flush_warn");
+  const LogFlushDirGuard dir_guard {dir};
   const auto path = dir / "gtopt_1.log";
   install_file_logger(path);
 
@@ -172,12 +213,12 @@ TEST_CASE("log flush - warn line on disk immediately")  // NOLINT
   CHECK(log_flush_read_file(path).contains("info-before-warn-756"));
 
   configure_log_flush(0.0);
-  std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("log flush - phase boundary flush when enabled")  // NOLINT
 {
   const auto dir = test::unique_test_dir("log_flush_phase");
+  const LogFlushDirGuard dir_guard {dir};
   const auto path = dir / "gtopt_1.log";
   install_file_logger(path);
 
@@ -188,12 +229,12 @@ TEST_CASE("log flush - phase boundary flush when enabled")  // NOLINT
       path, "phase-boundary-marker-756", std::chrono::milliseconds {2000}));
 
   configure_log_flush(0.0);
-  std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("log flush - interval 0 disables the periodic flush")  // NOLINT
 {
   const auto dir = test::unique_test_dir("log_flush_off");
+  const LogFlushDirGuard dir_guard {dir};
   const auto path = dir / "gtopt_1.log";
   const auto logger = install_file_logger(path);
 
@@ -215,13 +256,12 @@ TEST_CASE("log flush - interval 0 disables the periodic flush")  // NOLINT
   flush_default_logger_best_effort();
   CHECK(wait_for_text(
       path, "disabled-flush-marker-756", std::chrono::milliseconds {2000}));
-
-  std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("log flush - retarget follows a replaced logger")  // NOLINT
 {
   const auto dir = test::unique_test_dir("log_flush_retarget");
+  const LogFlushDirGuard dir_guard {dir};
   const auto path_a = dir / "a.log";
   const auto path_b = dir / "b.log";
   install_file_logger(path_a);
@@ -248,5 +288,4 @@ TEST_CASE("log flush - retarget follows a replaced logger")  // NOLINT
   }
 
   configure_log_flush(0.0);
-  std::filesystem::remove_all(dir);
 }
