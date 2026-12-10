@@ -1,2 +1,8 @@
 # Large data files are stored as xz-compressed files (.dat.xz, .csv.xz).
 # Use scripts/plp_compress_case.sh to prepare PLP cases before committing.
+
+# Signed / hashed test fixtures must be byte-exact on every platform: no
+# CRLF conversion on a Windows checkout (core.autocrlf), or signatures and
+# hashes no longer match.
+test/fixtures/minisign/** -text
+test/fixtures/certification/** -text

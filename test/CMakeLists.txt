@@ -122,7 +122,8 @@ if(WIN32)
   # test_atomic_file: posix_spawn, rlimits, O_TMPFILE, umask (the portable
   # part is in test_platform_windows_port.cpp); the credential, cut
   # audit/seal, install manifest and run-policy tests set POSIX modes
-  # (chmod 0644 / 0755) that their checks then read.
+  # (chmod 0644 / 0755) that their checks then read; lp_debug_writer_path
+  # runs fake "#!/bin/sh" compressors from a PATH it controls.
   set(GTOPT_TEST_POSIX_ONLY
       test_atomic_file
       test_case_credential
@@ -134,6 +135,7 @@ if(WIN32)
       test_cut_seal
       test_cut_seal_file
       test_install_manifest
+      test_lp_debug_writer_path
       test_run_policy_case_keys
       test_check_lp_spawn
       test_confidential_mode
