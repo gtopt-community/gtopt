@@ -1771,14 +1771,19 @@ TEST_CASE(  // NOLINT
       }
     }
     CHECK(found_trace);
-    // The scratch logger holds trace_<N>.log open, and gtopt_main's
-    // periodic log flusher still points at it; Windows cannot delete an
-    // open file, so stop the flusher and drop the scratch logger before
-    // removing the dir.
+    // gtopt_main's sync logger ("gtopt_sync", built from the scratch
+    // logger's sinks) holds trace_<N>.log open, and its periodic log
+    // flusher still points at it; Windows cannot delete an open file.
+    // Stop the flusher, put a console logger back, and drop "gtopt_sync"
+    // from spdlog's registry too: set_default_logger() registers every
+    // default logger by name and never unregisters the previous one, so
+    // replacing the default alone keeps the file open.
     configure_log_flush(0.0);
     spdlog::set_default_logger(std::make_shared<spdlog::logger>(
         "gtopt_main_trace_console",
         std::make_shared<spdlog::sinks::stderr_color_sink_mt>()));
+    spdlog::drop("gtopt_sync");
+    spdlog::drop("gtopt_main_trace_scratch");
     std::filesystem::remove_all(log_dir);
   }
 }
