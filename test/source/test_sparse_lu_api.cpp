@@ -25,6 +25,7 @@
 #include <vector>
 
 #include <doctest/doctest.h>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/sparse_lu.hpp>
 #include <gtopt/sparse_lu_backend.hpp>
 
@@ -329,6 +330,9 @@ TEST_CASE("sparse LU: exe_dir and the plugin search path")  // NOLINT
 
   SUBCASE("exe_dir is the parent of the link target")
   {
+    if constexpr (gtopt::platform::is_windows) {
+      return;  // needs a symlink (a Windows privilege)
+    }
     const auto link = dir / "self";
     fs::create_symlink("/opt/gtopt/bin/gtopt", link);
     CHECK(detail::exe_dir(link) == fs::path {"/opt/gtopt/bin"});
@@ -336,6 +340,9 @@ TEST_CASE("sparse LU: exe_dir and the plugin search path")  // NOLINT
 
   SUBCASE("a long target is read whole, never truncated")
   {
+    if constexpr (gtopt::platform::is_windows) {
+      return;  // needs a symlink (a Windows privilege)
+    }
     // close to PATH_MAX: the old fixed 4096-byte readlink buffer kept
     // only a prefix of a longer target without an error
     fs::path target {"/"};

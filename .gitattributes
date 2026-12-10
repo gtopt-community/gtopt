@@ -6,3 +6,6 @@
 # hashes no longer match.
 test/fixtures/minisign/** -text
 test/fixtures/certification/** -text
+# Compiled into gtopt byte for byte (CMakeLists.txt) and compared with the
+# installed copy: keep LF on a Windows checkout too.
+share/gtopt/units_catalog.json text eol=lf

@@ -20,6 +20,7 @@
 
 #include <doctest/doctest.h>
 #include <gtopt/gtopt_main.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/plugin_check_default.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/solver_registry.hpp>
@@ -796,6 +797,12 @@ TEST_CASE("SolverRegistry - solver library identity is verified")  // NOLINT
       CHECK(lib.identity_check.verdict != IntegrityVerdict::refuse);
       if (lib.statically_linked) {
         CHECK(lib.identity_check.status == "static");
+      } else if (gtopt::platform::is_windows) {
+        // Known gap of the Windows port: no table of the DLLs a plugin was
+        // linked against yet (the ELF/Mach-O check reads the build-id /
+        // UUID), so the identity is reported, not verified.  Update this
+        // when the PE check lands.
+        CHECK(lib.identity_check.status == "unchecked (no PE table)");
       } else if (!lib.library_path.empty() && lib.reported) {
         CHECK(lib.identity_check.status
               == (k_solver_lib_full_hash ? "verified, sha256 verified"

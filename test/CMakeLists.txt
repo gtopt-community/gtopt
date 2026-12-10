@@ -378,17 +378,22 @@ set_tests_properties(gtoptTests.test_names_no_semicolon PROPERTIES TIMEOUT 120)
 
 # Arrow/Parquet pin (cmake_local/ArrowPin.cmake, tools/dep_audit.lock):
 # configure against fake Arrow packages -- another major fails, the
-# opt-out only warns, the pinned version passes.  No build needed.
-add_test(
-  NAME cmake.arrow_pin
-  COMMAND ${CMAKE_COMMAND} "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/.."
-          "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/arrow_pin_check"
-          "-DGENERATOR=${CMAKE_GENERATOR}"
-          "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
-          "-DPYTHON=${GTOPT_DEP_AUDIT_PYTHON}"
-          -P "${CMAKE_CURRENT_SOURCE_DIR}/check_arrow_pin.cmake"
-)
-set_tests_properties(cmake.arrow_pin PROPERTIES TIMEOUT 300)
+# opt-out only warns, the pinned version passes.  No build needed.  Not
+# registered when this build itself opts out of the pin
+# (GTOPT_ALLOW_UNPINNED_ARROW, e.g. the MSYS2 preset with the distro's
+# Arrow): the dep audit then sees the unpinned host Arrow and fails.
+if(NOT GTOPT_ALLOW_UNPINNED_ARROW)
+  add_test(
+    NAME cmake.arrow_pin
+    COMMAND ${CMAKE_COMMAND} "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/.."
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/arrow_pin_check"
+            "-DGENERATOR=${CMAKE_GENERATOR}"
+            "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+            "-DPYTHON=${GTOPT_DEP_AUDIT_PYTHON}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/check_arrow_pin.cmake"
+  )
+  set_tests_properties(cmake.arrow_pin PROPERTIES TIMEOUT 300)
+endif()
 
 # ELF / Mach-O link spellings (cmake_local/LinkerPlatform.cmake): both
 # branches checked on any host, Linux values unchanged.  No build needed.
