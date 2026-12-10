@@ -249,48 +249,54 @@ jobs:
           path: ${{ runner.temp }}/gtopt-windows-x64
           if-no-files-found: error
 
-      # Diagnostic: "SystemLP with reservoir production factor element"
-      # hung (run 48401302091).  Run it alone; if it is still running after
-      # 2 min, attach gdb and print every thread's stack, then kill it.
-      - name: Hang probe (reservoir production factor test)
-        continue-on-error: true
-        timeout-minutes: 15
-        run: |
-          cd build-windows-msys2/test
-          ./gtoptTests.exe \
-            -tc="SystemLP with reservoir production factor element" \
-            > hang_probe.log 2>&1 &
-          pid=$!
-          for _ in $(seq 1 60); do
-            kill -0 "$pid" 2>/dev/null || break
-            sleep 2
-          done
-          if kill -0 "$pid" 2>/dev/null; then
-            winpid=$(cat "/proc/$pid/winpid")
-            echo "still running after 120 s: attaching gdb to $winpid"
-            gdb -p "$winpid" -batch -ex "info threads" \
-              -ex "thread apply all bt 40" 2>&1 | tail -n 400
-            kill "$pid" || true
-          else
-            rc=0; wait "$pid" || rc=$?; echo "exit status $rc"
-          fi
-          tail -n 60 hang_probe.log
-
       # --timeout: a per-test guard of the CI harness only (not of gtopt
       # solves).  Run 48401302091 hung 50 min in one test ("SystemLP with
       # reservoir production factor element") until the job limit
       # cancelled the step, so the summary of the other ~2000 tests was
       # lost; a hung test now fails alone and the run reports every count.
+      # Exit-hang watchdog (diagnostic): a few random tests per run passed
+      # (doctest "Status: SUCCESS", exit-time GTOPT_SOLVE_EFFORT line) and
+      # then never exited (run 48458899180: 4 x 3600 s timeouts, job
+      # limit hit).  Any gtoptTests.exe alive for more than 300 s gets
+      # every thread's backtrace (gdb), then is stopped so ctest goes on
+      # and the counts are reported.  The dumps go to exit_hangs.log.
       - name: Unit tests (fast tier)
         run: |
           cd build-windows-msys2
           if [ -n "${{ inputs.ctest_regex }}" ]; then
-            ctest -R "${{ inputs.ctest_regex }}" -j4 --timeout 600 \
-              --output-on-failure
+            sel=(-R "${{ inputs.ctest_regex }}")
           else
-            ctest -LE "slow|diag|heavy|perf|solver_matrix" -j4 \
-              --timeout 600 --output-on-failure
+            sel=(-LE "slow|diag|heavy|perf|solver_matrix")
           fi
+          ctest "${sel[@]}" -j4 --timeout 600 --output-on-failure \
+            > ctest.log 2>&1 &
+          ctest_pid=$!
+          : > exit_hangs.log
+          seen=" "
+          while kill -0 "$ctest_pid" 2>/dev/null; do
+            sleep 30
+            old=$(powershell -NoProfile -Command \
+              "Get-Process gtoptTests -ErrorAction SilentlyContinue | Where-Object { ((Get-Date) - \$_.StartTime).TotalSeconds -gt 300 } | ForEach-Object { \$_.Id }" \
+              | tr -d '\r')
+            for w in $old; do
+              case "$seen" in *" $w "*) continue ;; esac
+              seen="$seen$w "
+              {
+                echo "=== gtoptTests.exe winpid $w alive > 300 s"
+                powershell -NoProfile -Command \
+                  "(Get-CimInstance Win32_Process -Filter 'ProcessId=$w').CommandLine"
+                gdb -p "$w" -batch -ex "info threads" \
+                  -ex "thread apply all bt 30" -ex "info sharedlibrary" 2>&1
+              } >> exit_hangs.log
+              powershell -NoProfile -Command "Stop-Process -Id $w -Force" || true
+            done
+          done
+          rc=0; wait "$ctest_pid" || rc=$?
+          cat ctest.log
+          if [ -s exit_hangs.log ]; then
+            echo "::group::exit hangs (gdb)"; cat exit_hangs.log; echo "::endgroup::"
+          fi
+          exit "$rc"
 
       - name: Upload logs
         if: always()
@@ -300,4 +306,6 @@ jobs:
           path: |
             configure.log
             build-windows-msys2/Testing/Temporary/LastTest.log
+            build-windows-msys2/ctest.log
+            build-windows-msys2/exit_hangs.log
           if-no-files-found: ignore
