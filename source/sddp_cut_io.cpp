@@ -17,6 +17,7 @@
 #include <limits>
 #include <set>
 #include <string>
+#include <tuple>
 
 #include <arrow/api.h>
 #include <arrow/compute/api.h>
@@ -103,6 +104,10 @@ namespace gtopt
     return std::unexpected(maybe_reader.status().ToString());
   }
   auto maybe_table = (*maybe_reader)->Read();
+  // Release the OS handle now: the reader's readahead may keep a
+  // reference to the input past Read(), and Windows cannot delete a
+  // file that is still open (Close is idempotent).
+  std::ignore = (*maybe_infile)->Close();
   if (!maybe_table.ok()) {
     return std::unexpected(maybe_table.status().ToString());
   }

@@ -626,6 +626,10 @@ std::expected<SeedCommitmentMap, Error> load_seed_commitment(
   }
   const auto& table_reader = *maybe_reader;
   auto maybe_table = table_reader->Read();
+  // Release the OS handle now: the reader's readahead may keep a
+  // reference to the input past Read(), and Windows cannot delete a
+  // file that is still open (Close is idempotent).
+  std::ignore = (*maybe_infile)->Close();
   if (!maybe_table.ok()) {
     return std::unexpected(Error {
         .code = ErrorCode::FileIOError,
