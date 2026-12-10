@@ -309,6 +309,8 @@ TEST_CASE("save_cuts_parquet writes a valid Parquet file")  // NOLINT
 
   CHECK(table->num_rows() >= 1);
 
+  // Windows cannot remove a file that is still open.
+  CHECK(input->Close().ok());
   std::filesystem::remove_all(dir);
 }
 
@@ -347,6 +349,8 @@ TEST_CASE(
   const std::shared_ptr<arrow::Table>& table = *otable;
   CHECK(table->num_rows() == 0);
 
+  // Windows cannot remove a file that is still open.
+  CHECK(input->Close().ok());
   std::filesystem::remove_all(dir);
 }
 

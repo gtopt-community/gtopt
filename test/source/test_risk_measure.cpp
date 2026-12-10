@@ -533,6 +533,8 @@ TEST_CASE("risk_measure.csv is written by PlanningLP::write_out")  // NOLINT
   const auto csv = ss.str();
   CHECK(csv.starts_with("scene,phase,scenario,probability,"));
   CHECK(std::ranges::count(csv, '\n') == 4);
+  // Windows cannot remove a file that is still open.
+  f.close();
   std::filesystem::remove_all(tmpdir);
 }
 

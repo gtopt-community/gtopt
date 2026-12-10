@@ -1786,6 +1786,8 @@ TEST_CASE(  // NOLINT
   REQUIRE(std::getline(f, data_line));
   CHECK_FALSE(data_line.empty());
 
+  // Windows cannot remove a file that is still open.
+  f.close();
   std::filesystem::remove_all(out_dir);
 }
 

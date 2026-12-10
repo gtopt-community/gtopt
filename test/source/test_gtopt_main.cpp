@@ -29,6 +29,7 @@
 #include <doctest/doctest.h>
 #include <gtopt/as_label.hpp>
 #include <gtopt/gtopt_main.hpp>
+#include <gtopt/log_flush.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/platform/platform.hpp>
 #include <gtopt/solver_options.hpp>
@@ -1764,8 +1765,10 @@ TEST_CASE(  // NOLINT
     }
     CHECK(found_trace);
     // gtopt_main left its trace sink on the global logger, holding
-    // trace_<N>.log open; Windows cannot delete an open file, so put a
-    // console logger back before removing the dir.
+    // trace_<N>.log open, and its periodic log flusher still points at
+    // that logger; Windows cannot delete an open file, so stop the
+    // flusher and put a console logger back before removing the dir.
+    configure_log_flush(0.0);
     spdlog::set_default_logger(std::make_shared<spdlog::logger>(
         "gtopt_main_trace_console",
         std::make_shared<spdlog::sinks::stderr_color_sink_mt>()));

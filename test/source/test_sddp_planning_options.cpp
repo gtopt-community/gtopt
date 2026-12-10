@@ -483,6 +483,8 @@ TEST_CASE(  // NOLINT
         != std::string::npos);
   CHECK(content.find("\"status\": \"running\"") == std::string::npos);
 
+  // Windows cannot remove a file that is still open.
+  ifs.close();
   std::filesystem::remove_all(tmp_dir);
 }
 

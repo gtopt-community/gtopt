@@ -98,7 +98,8 @@ TEST_CASE("unique_test_dir - distinct per call, inside TMPDIR")  // NOLINT
 
   const auto p = gtopt::test::unique_test_path("ptd_path");
   CHECK_FALSE(fs::exists(p));
-  CHECK(p.parent_path() == fs::temp_directory_path());
+  // equivalent, not ==: on Windows temp_directory_path() ends in a "\\".
+  CHECK(fs::equivalent(p.parent_path(), fs::temp_directory_path()));
 
   fs::remove_all(a);
   fs::remove_all(b);

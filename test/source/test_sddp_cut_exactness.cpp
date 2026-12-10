@@ -416,7 +416,9 @@ struct Knobs
       : std::format(
             R"(,"future_cost_array":[{{"uid":1,"name":"fcf","cuts_file":"{}",)"
             R"("mean_shift":{},"mode":"{}"}}])",
-            k.fcf_file,
+            // generic (forward-slash) form: a native Windows path would
+            // put invalid escapes ("\a") in the JSON string.
+            std::filesystem::path {k.fcf_file}.generic_string(),
             k.mean_shift ? "true" : "false",
             k.fcf_mode);
 
