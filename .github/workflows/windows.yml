@@ -276,7 +276,7 @@ jobs:
           while kill -0 "$ctest_pid" 2>/dev/null; do
             sleep 30
             old=$(powershell -NoProfile -Command \
-              "Get-Process gtoptTests -ErrorAction SilentlyContinue | Where-Object { ((Get-Date) - \$_.StartTime).TotalSeconds -gt 300 } | ForEach-Object { \$_.Id }" \
+              "Get-Process gtoptTests -ErrorAction SilentlyContinue | Where-Object { \$_.StartTime -and ((Get-Date) - \$_.StartTime).TotalSeconds -gt 300 } | ForEach-Object { \$_.Id }" 2>/dev/null \
               | tr -d '\r')
             for w in $old; do
               case "$seen" in *" $w "*) continue ;; esac
@@ -288,7 +288,9 @@ jobs:
                 gdb -p "$w" -batch -ex "info threads" \
                   -ex "thread apply all bt 30" -ex "info sharedlibrary" 2>&1
               } >> exit_hangs.log
-              powershell -NoProfile -Command "Stop-Process -Id $w -Force" || true
+              taskkill //F //PID "$w" >> exit_hangs.log 2>&1 \
+                || powershell -NoProfile -Command "Stop-Process -Id $w -Force" \
+                || true
             done
           done
           rc=0; wait "$ctest_pid" || rc=$?
