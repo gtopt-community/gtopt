@@ -33,6 +33,7 @@
 #include <gtopt/map_reserve.hpp>
 #include <gtopt/memory_compress.hpp>
 #include <gtopt/path_sandbox.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/solver_registry.hpp>
 #include <gtopt/utils.hpp>
 #include <spdlog/spdlog.h>
@@ -923,7 +924,8 @@ void LinearInterface::open_log_handler(const int log_level)
   if (!m_log_file_ptr_) {
     const auto file = std::format("{}.log", m_log_file_);
     sandbox_require_write(file, "solver log file");
-    m_log_file_ptr_ = log_file_ptr_t(std::fopen(file.c_str(), "ae"));
+    m_log_file_ptr_ = log_file_ptr_t(
+        std::fopen(file.c_str(), platform::fopen_append_cloexec));
 
     if (!m_log_file_ptr_) {
       throw std::runtime_error(std::format(

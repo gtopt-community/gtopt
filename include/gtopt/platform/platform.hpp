@@ -54,4 +54,10 @@ inline constexpr std::string_view plugin_suffix =
 /// Separator of PATH-like environment lists (`PATH`, `GTOPT_PLUGIN_DIR`).
 inline constexpr char path_list_separator = is_windows ? ';' : ':';
 
+/// `std::fopen` mode: append, not inherited by child processes.  The
+/// close-on-exec letter is glibc's `e` (O_CLOEXEC); the Windows CRT
+/// rejects an unknown mode letter (fopen fails with EINVAL) and spells
+/// it `N` (_O_NOINHERIT).
+inline constexpr const char* fopen_append_cloexec = is_windows ? "aN" : "ae";
+
 }  // namespace gtopt::platform

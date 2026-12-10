@@ -17,6 +17,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -40,7 +41,10 @@
 #  ifndef NOMINMAX
 #    define NOMINMAX
 #  endif
+#  include <io.h>
 #  include <windows.h>
+#else
+#  include <fcntl.h>
 #endif
 
 using namespace gtopt;
@@ -313,3 +317,33 @@ TEST_CASE("platform::spawn_and_wait runs a program (Windows)")  // NOLINT
 }
 
 #endif  // GTOPT_PLATFORM_WINDOWS
+
+TEST_CASE(
+    "platform::fopen_append_cloexec opens, appends, no inherit")  // NOLINT
+{
+  // The solver log files are opened with this mode.  glibc's "ae" made
+  // fopen fail with EINVAL on Windows, so every solve with a log file
+  // ("LinearInterface - log file handling", "log_mode detailed") failed.
+  const auto dir = gtopt::test::unique_test_dir("pwp_fopen_mode");
+  const auto path = dir / "solver.log";
+  for (const char* text : {"first ", "second"}) {
+    std::FILE* f =
+        std::fopen(path.string().c_str(), platform::fopen_append_cloexec);
+    REQUIRE(f != nullptr);
+#if GTOPT_PLATFORM_WINDOWS
+    DWORD flags = 0;
+    REQUIRE(::GetHandleInformation(
+                reinterpret_cast<HANDLE>(  // NOLINT(performance-no-int-to-ptr)
+                    ::_get_osfhandle(::_fileno(f))),
+                &flags)
+            != 0);
+    CHECK((flags & HANDLE_FLAG_INHERIT) == 0U);
+#else
+    CHECK((::fcntl(::fileno(f), F_GETFD) & FD_CLOEXEC) != 0);
+#endif
+    CHECK(std::fputs(text, f) >= 0);
+    CHECK(std::fclose(f) == 0);
+  }
+  CHECK(pwp_read(path) == "first second");
+  std::filesystem::remove_all(dir);
+}

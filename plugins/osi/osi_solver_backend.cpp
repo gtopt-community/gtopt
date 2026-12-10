@@ -31,6 +31,7 @@
 #include <coin/OsiClpSolverInterface.hpp>
 #include <coin/OsiSolverInterface.hpp>
 #include <gtopt/log_and_throw.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/solver_options.hpp>
 #include <gtopt/utils.hpp>
 
@@ -392,7 +393,7 @@ void OsiSolverBackend::reset_solver_()
     m_log_file_ptr_.reset(
         std::fopen(  // NOLINT(cppcoreguidelines-owning-memory)
             log_path.c_str(),
-            "ae"));
+            platform::fopen_append_cloexec));
     if (m_log_file_ptr_) {
       m_handler_ = std::make_unique<CoinMessageHandler>(m_log_file_ptr_.get());
       m_handler_->setLogLevel(m_prep_.log_level);
@@ -1169,7 +1170,7 @@ void OsiSolverBackend::set_log_filename(const std::string& filename, int level)
     m_log_file_ptr_.reset(
         std::fopen(  // NOLINT(cppcoreguidelines-owning-memory)
             log_path.c_str(),
-            "ae"));
+            platform::fopen_append_cloexec));
     if (!m_log_file_ptr_) {
       gtopt::log_and_throw(std::format(
           "failed to open solver log file {}: errno {}", log_path, errno));
