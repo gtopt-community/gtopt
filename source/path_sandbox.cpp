@@ -173,8 +173,10 @@ namespace
 /// `< > : " | ? *` or a control character, a trailing dot or space, or a
 /// reserved device name (CON, PRN, AUX, NUL, COM1-9, LPT1-9, with or
 /// without an extension).  Checked on Windows only, where creating such a
-/// directory fails late ("Invalid argument") or names a device.
-std::optional<std::string> windows_unsafe_file_name(std::string_view name)
+/// directory fails late ("Invalid argument") or names a device
+/// (`[[maybe_unused]]`: the call sits under `if constexpr`).
+[[maybe_unused]] std::optional<std::string> windows_unsafe_file_name(
+    std::string_view name)
 {
   constexpr std::string_view reserved_chars = R"(<>:"|?*)";
   if (std::ranges::any_of(name,
