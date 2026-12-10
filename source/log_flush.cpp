@@ -15,7 +15,6 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
-#include <stop_token>
 #include <thread>
 #include <utility>
 
@@ -31,6 +30,20 @@ namespace
 /// Periodic flusher of one logger, on a gtopt-owned thread (see the
 /// header for why not `spdlog::flush_every`).  The thread starts on the
 /// first positive interval and stops when the interval drops to zero.
+///
+/// The flusher is a function-local static, so a run that never sets the
+/// interval back to zero stops it from the static destructor, i.e. from
+/// the CRT's exit handlers.  The stop protocol is therefore a plain flag
+/// + `std::condition_variable` + `std::thread::join`, never
+/// `std::jthread::request_stop` with a `stop_token` wait: libstdc++
+/// implements the latter with `std::counting_semaphore` (stop-callback
+/// removal), whose atomic wait/notify lazily builds a function-local
+/// static waiter table.  On Windows (MinGW/UCRT) the exit handlers run
+/// under the CRT's onexit lock; when that static is first touched at
+/// exit, the flusher thread blocks registering its destructor
+/// (`_register_onexit_function` needs the onexit lock) while the main
+/// thread waits for that static's initialisation: a deadlock (gdb of the
+/// Windows run 48509179894, `gtopt_main - strict bound check ...`).
 class LogFlusher
 {
 public:
@@ -60,8 +73,8 @@ public:
       m_interval_ = interval;
       ++m_generation_;
       if (!m_thread_.joinable()) {
-        m_thread_ =
-            std::jthread {[this](const std::stop_token& st) { run(st); }};
+        m_stop_ = false;
+        m_thread_ = std::thread {[this] { run(); }};
         return;
       }
     }
@@ -77,33 +90,34 @@ public:
 private:
   void stop()
   {
-    std::jthread thread;
+    std::thread thread;
     {
       const std::scoped_lock lock(m_mutex_);
       thread = std::move(m_thread_);
+      m_stop_ = true;
     }
+    m_cv_.notify_all();
     if (thread.joinable()) {
-      thread.request_stop();
       thread.join();
     }
   }
 
-  void run(const std::stop_token& st)
+  void run()
   {
     std::unique_lock lock(m_mutex_);
-    while (!st.stop_requested()) {
+    while (!m_stop_) {
       const auto interval = m_interval_;
       if (interval <= std::chrono::milliseconds::zero()) {
         return;
       }
       const auto generation = m_generation_;
       // Wakes early on stop or on a reconfigure (new generation).
-      const bool woken = m_cv_.wait_for(
-          lock,
-          st,
-          interval,
-          [this, generation] { return m_generation_ != generation; });
-      if (woken || st.stop_requested()) {
+      const bool woken =
+          m_cv_.wait_for(lock,
+                         interval,
+                         [this, generation]
+                         { return m_stop_ || m_generation_ != generation; });
+      if (woken) {
         continue;
       }
       auto logger = m_target_.lock();
@@ -121,11 +135,12 @@ private:
   }
 
   std::mutex m_mutex_;
-  std::condition_variable_any m_cv_;
+  std::condition_variable m_cv_;
   std::weak_ptr<spdlog::logger> m_target_;
   std::chrono::milliseconds m_interval_ {0};
   std::uint64_t m_generation_ {0};
-  std::jthread m_thread_;
+  bool m_stop_ {false};
+  std::thread m_thread_;
 };
 
 [[nodiscard]] LogFlusher& log_flusher()

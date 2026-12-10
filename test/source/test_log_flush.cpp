@@ -289,3 +289,41 @@ TEST_CASE("log flush - retarget follows a replaced logger")  // NOLINT
 
   configure_log_flush(0.0);
 }
+
+TEST_CASE("log flush - stop wakes a long wait, restart flushes")  // NOLINT
+{
+  const auto dir = test::unique_test_dir("log_flush_restart");
+  const LogFlushDirGuard dir_guard {dir};
+  const auto path = dir / "gtopt_1.log";
+  install_file_logger(path);
+
+  // The flusher thread sits in a 60 s wait: stopping it must wake it at
+  // once (flag + notify), not after the interval.
+  configure_log_flush(60.0);
+  const auto t0 = std::chrono::steady_clock::now();
+  configure_log_flush(0.0);
+  CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds {5});
+  CHECK_FALSE(log_flush_enabled());
+
+  // A stopped flusher starts again on the next positive interval.
+  configure_log_flush(1.0);
+  spdlog::info("restart-flush-marker-756");
+  CHECK(wait_for_text(
+      path, "restart-flush-marker-756", std::chrono::milliseconds {4000}));
+  configure_log_flush(0.0);
+}
+
+// Windows exit-hang regression (run 48509179894): the flusher is a
+// function-local static, so a run that leaves it running is stopped by
+// its destructor from the CRT exit handlers.  Its stop used to go through
+// std::jthread / stop_token, whose libstdc++ semaphore lazily builds a
+// static waiter table; first touched at exit on MinGW, that deadlocked
+// against the CRT onexit lock and the process never ended.  This case
+// deliberately leaves the flusher running (as gtopt_main does) so that
+// under ctest (one process per test case) the exit path is exercised,
+// with no other atomic wait before it.
+TEST_CASE("log flush - left running for the exit-time destructor")  // NOLINT
+{
+  configure_log_flush(60.0);
+  CHECK(log_flush_enabled());
+}
