@@ -146,6 +146,17 @@ inputs: PLP (CEN, Latin-American hydrothermal standard), PLEXOS (Energy
 Exemplar) and PSR SDDP, with pandapower, PyPSA and GenX as open references —
 compared element by element in **[Comparison with other tools](docs/tools/comparison.md)**.
 
+## Real systems
+
+Ready-to-run real systems: a mixed transmission + distribution system
+rebuilt from public data (Aysén, Chile — 33/23 kV DC backbone, 12
+LinDistFlow feeders, 2,891 buses) and a distribution-expansion MIP on a
+Santiago área-típica feeder ([distribution expansion](docs/methods/distribution-expansion.md));
+six countries incl. interregional transmission planning in
+[gtopt-cases](https://github.com/gtopt-community/gtopt-cases); RMS/transient
+stability in [gtopt-dynamics](https://github.com/gtopt-community/gtopt-dynamics),
+validated against official CEN studies and multi-platform references.
+
 ## Roadmap: bid-based markets
 
 GTOpt is being extended toward **offer-based electricity markets**, in
