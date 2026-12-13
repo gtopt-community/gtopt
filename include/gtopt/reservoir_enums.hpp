@@ -1,0 +1,193 @@
+/**
+ * @file      reservoir_enums.hpp
+ * @brief     Enumerations for reservoir / storage configuration
+ * @date      2026-03-30
+ * @author    marcelo
+ * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
+ *            see LICENSING.md
+ */
+
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <span>
+
+#include <gtopt/enum_option.hpp>
+
+namespace gtopt
+{
+
+// ─── EnergyScaleMode ────────────────────────────────────────────────────────
+
+/**
+ * @brief How the LP energy-variable scaling factor is determined for storage
+ *        elements (reservoirs, batteries).
+ *
+ * - `manual` (0): Use the explicit `energy_scale` field (default 1.0 if
+ *   unset).  This is the legacy behaviour.
+ * - `auto_scale` (1, default): Compute energy_scale by rounding emax/1000
+ *   up to the next power of 10, so LP variables stay in a well-conditioned
+ *   range regardless of physical reservoir size.
+ *   Formula: `energy_scale = 10^ceil(log10(emax / 1000))` when emax > 1000,
+ *   else 1.0.
+ *   An explicit `variable_scales` entry for the element overrides auto.
+ */
+enum class EnergyScaleMode : uint8_t
+{
+  manual = 0,  ///< Use explicit energy_scale field (legacy, 1.0 default)
+  auto_scale = 1,  ///< Compute from emax: max(1.0, emax / 1000) (default)
+};
+
+inline constexpr auto energy_scale_mode_entries =
+    std::to_array<EnumEntry<EnergyScaleMode>>({
+        {.name = "manual", .value = EnergyScaleMode::manual},
+        {.name = "auto", .value = EnergyScaleMode::auto_scale},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(EnergyScaleMode /*tag*/) noexcept
+{
+  return std::span {energy_scale_mode_entries};
+}
+
+// ─── SpillMode ──────────────────────────────────────────────────────────────
+
+/**
+ * @brief How a reservoir's drain (spillway) column may be used.
+ *
+ * - `free` (0, default): the drain is a controlled outlet usable at any
+ *   storage level, up to `spillway_capacity` (the historical behaviour).
+ * - `overflow` (1): the drain models an uncontrolled overflow spillway.
+ *   The storage is capped at `spill_crest` and the drain of block `b` is
+ *   bounded by the convex hull of the overflow law
+ *   `spill = 0 below the crest`:
+ *   `drain_b · (crest_b − L_b) ≤ Q · (e_b − L_b)`, with `Q` the spillway
+ *   capacity and `L_b` the lower bound of `e_b`.  No cost is added.
+ *   See docs/formulation/mathematical-formulation.md ("Overflow-only
+ *   spill") for the exactness argument.
+ * - `overflow_mip` (2): the exact law with a binary `y_b` per block:
+ *   `drain_b ≤ Q · y_b`, `e_b ≥ L_b + (crest_b − L_b) · y_b` — spill only
+ *   at the crest.  Its LP relaxation is exactly the `overflow` hull, so
+ *   `overflow` is the ideal LP of this disjunction.  Makes the LP a MIP:
+ *   meant for monolithic / unit-commitment runs, not SDDP.
+ */
+enum class SpillMode : uint8_t
+{
+  free = 0,  ///< Drain usable at any level (legacy default)
+  overflow = 1,  ///< Drain only through the overflow hull at the crest
+  overflow_mip = 2,  ///< Exact overflow law with one binary per block
+};
+
+inline constexpr auto spill_mode_entries = std::to_array<EnumEntry<SpillMode>>({
+    {.name = "free", .value = SpillMode::free},
+    {.name = "overflow", .value = SpillMode::overflow},
+    {.name = "overflow_mip", .value = SpillMode::overflow_mip},
+});
+
+[[nodiscard]] constexpr auto enum_entries(SpillMode /*tag*/) noexcept
+{
+  return std::span {spill_mode_entries};
+}
+
+// ─── DischargeLimitScope ────────────────────────────────────────────────────
+
+/**
+ * @brief Which flow a `ReservoirDischargeLimit` caps.
+ *
+ * - `turbine` (0, default): the per-block flow of the referenced waterway
+ *   or turbine (`flow_b − slope · efin ≤ intercept`), the historical
+ *   behaviour.  The reservoir's drain (spill) is NOT capped.
+ * - `net_drawdown` (1): the stage-average net storage drawdown rate
+ *   `qe = Σ_b (dur_b / dur_stage) · (extraction_b + drain_b)`, i.e.
+ *   turbine + spill + every other release net of the arrivals — PLP's
+ *   `qe` of `genpdralco.f`.  `qe − slope · efin ≤ intercept`.  Spill can
+ *   no longer bypass the cap.
+ */
+enum class DischargeLimitScope : uint8_t
+{
+  turbine = 0,  ///< Cap the waterway / turbine flow per block (legacy)
+  net_drawdown = 1,  ///< Cap the stage-average net drawdown (PLP `qe`)
+};
+
+inline constexpr auto discharge_limit_scope_entries =
+    std::to_array<EnumEntry<DischargeLimitScope>>({
+        {.name = "turbine", .value = DischargeLimitScope::turbine},
+        {.name = "net_drawdown", .value = DischargeLimitScope::net_drawdown},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(DischargeLimitScope /*tag*/) noexcept
+{
+  return std::span {discharge_limit_scope_entries};
+}
+
+// ─── ProductionFactorMode ───────────────────────────────────────────────────
+
+/**
+ * @brief How a `ReservoirProductionFactor` curve `pf(V)` enters the
+ *        turbine conversion row `gen = eff · pf · q`
+ *        (`model_options.production_factor_mode`).
+ *
+ * - `fixed`: the coefficient stays the turbine's `production_factor`
+ *   (no volume dependence; `update_lp` leaves it alone).
+ * - `iterative` (default): successive linearisation.  `update_lp` sets
+ *   `pf(V0)` with `V0 = (vini + vfin) / 2` of the last solve; within one
+ *   LP the factor is constant, so stored water carries no head value.
+ * - `taylor`: first-order Taylor plane of the bilinear `pf(V) · q` at
+ *   the operating point `(V0, q0)` of the last solve, written into the
+ *   same conversion row on the existing reservoir volume columns:
+ *   `gen ≤ eff·pf(V0)·q + eff·pf'(V0)·q0·(V − V0)` with
+ *   `V = (eini + efin) / 2`, plus the guard row `gen ≤ eff·pf_max·q`.
+ *   Stored water gets the marginal head value `eff·pf'(V0)·q0`.
+ */
+enum class ProductionFactorMode : uint8_t
+{
+  fixed = 0,
+  iterative = 1,
+  taylor = 2,
+};
+
+inline constexpr auto production_factor_mode_entries =
+    std::to_array<EnumEntry<ProductionFactorMode>>({
+        {.name = "fixed", .value = ProductionFactorMode::fixed},
+        {.name = "iterative", .value = ProductionFactorMode::iterative},
+        {.name = "taylor", .value = ProductionFactorMode::taylor},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(ProductionFactorMode /*tag*/) noexcept
+{
+  return std::span {production_factor_mode_entries};
+}
+
+// ─── StorageEcostMode ───────────────────────────────────────────────────────
+
+/**
+ * @brief How a storage element's `ecost` ($/stored-unit) enters the
+ *        objective.
+ *
+ * - `per_block` (0): every block's energy column carries `ecost`, so a
+ *   stage of N blocks charges N times the held stock (a holding cost per
+ *   block).  The historical behaviour and still the default of Reservoir,
+ *   Battery and the other storages.
+ * - `per_stage` (1): only the stage-end stock (the `efin` column) carries
+ *   `ecost`, once per stage — PLP's `FVol · EconInvernCosto` on the
+ *   stage-final Maule Invernada economy volume (genpdmaule.f:529).  The
+ *   default of VolumeRight.
+ */
+enum class StorageEcostMode : uint8_t
+{
+  per_block = 0,  ///< ecost on every block's energy column (legacy)
+  per_stage = 1,  ///< ecost once per stage on the stage-end stock
+};
+
+inline constexpr auto storage_ecost_mode_entries =
+    std::to_array<EnumEntry<StorageEcostMode>>({
+        {.name = "per_block", .value = StorageEcostMode::per_block},
+        {.name = "per_stage", .value = StorageEcostMode::per_stage},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(StorageEcostMode /*tag*/) noexcept
+{
+  return std::span {storage_ecost_mode_entries};
+}
+
+}  // namespace gtopt
