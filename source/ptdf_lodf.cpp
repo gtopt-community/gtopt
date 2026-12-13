@@ -374,7 +374,8 @@ std::expected<std::shared_ptr<const Glodf>, std::string> PtdfNetwork::glodf(
 {
   std::vector<int> key(outaged.begin(), outaged.end());
   std::ranges::sort(key);
-  key.erase(std::ranges::unique(key).begin(), key.end());
+  const auto duplicates = std::ranges::unique(key);
+  key.erase(duplicates.begin(), duplicates.end());
   if (key.empty()) {
     return std::unexpected(std::string {"GLODF: empty outage set"});
   }

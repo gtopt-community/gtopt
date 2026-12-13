@@ -59,6 +59,7 @@
 #include <gtopt/sddp_failure_dump.hpp>
 #include <gtopt/solver_options.hpp>
 #include <gtopt/sparse_row.hpp>
+#include <gtopt/stage_lp.hpp>
 
 namespace gtopt
 {
@@ -755,6 +756,15 @@ struct ApertureFcutRelax
   /// Second solve of the elastic clone, warm from pass 1
   /// (`sddp_options.elastic_second_pass`; nullopt = single solve).
   std::optional<LPAlgo> second_pass {};
+  /// Null feasibility cut at the box edge (`degenerate` /
+  /// `no_link_duals` from a SOLVED elastic clone): the source phase's α
+  /// column and L, a lower bound of the aperture's cost-to-go Qₖ(x) at
+  /// every state (`ApertureDropCutPolicy::lower_bound`).  With both set
+  /// the builder returns, in `ApertureFcutRelaxOut::null_value_cut`, the
+  /// optimality cut of the SAME elastic solve
+  /// (`aperture_null_fcut_value_cut`).  Either unset → no value cut.
+  ColIndex alpha_col {unknown_index};
+  std::optional<double> value_floor {};
 };
 
 /// What `try_build_aperture_feasibility_cut` did with the relaxation.
@@ -770,6 +780,13 @@ struct ApertureFcutRelaxOut
   /// The cut before the margin (set whenever a row was assembled, also
   /// when it was then rejected as degenerate): the next `previous`.
   std::optional<SparseRow> base {};
+  /// The feasibility cut is null (`degenerate` / `no_link_duals` with
+  /// finite duals: no variation left for the previous phase, typically
+  /// the trial state already at the edge of its box): the optimality
+  /// cut built from the same elastic solve's value and fixing-row duals
+  /// (`aperture_null_fcut_value_cut`), when
+  /// `ApertureFcutRelax::alpha_col` / `value_floor` are set.
+  std::optional<SparseRow> null_value_cut {};
 };
 
 /// Normalised distance between two feasibility cuts `a·x >= ra` and
@@ -895,7 +912,8 @@ struct ApertureCutResult
   /// `aperture_rescue = numerics`: the rescue solve reached an optimum.
   bool rescued {false};
   /// Failure kind decided in the chunk task (`ApertureFailureEvent::kind`);
-  /// empty for a feasible aperture.
+  /// empty for a feasible aperture, `feasible_elastic` for one valued by
+  /// its null-fcut value cut (`sddp_aperture_null_fcut_as_feasible`).
   std::string_view failure_kind {};
   std::optional<SparseRow> cut {};
   /// `aperture_infeasibility = feasibility_cut` only: the solve was
@@ -919,6 +937,35 @@ struct ApertureCutResult
   /// proven-infeasible aperture left without a feasibility cut.
   std::optional<SparseRow> elastic_value_cut {};
 };
+
+/// `failure_kind` of a proven-infeasible aperture whose feasibility cut
+/// was null and that is valued by the optimality cut of the same
+/// elastic solve (`sddp_aperture_null_fcut_as_feasible`).
+inline constexpr std::string_view aperture_feasible_elastic_kind =
+    "feasible_elastic";
+
+/// The result of a proven-infeasible aperture whose elastic feasibility
+/// cut is null (no state variation left at the box edge), valued by the
+/// optimality cut @p value_cut of the SAME elastic solve
+/// (`aperture_null_fcut_value_cut`).  The aperture counts as FEASIBLE:
+/// its cut enters the cell's expected cut at its own full probability
+/// @p weight like a solved aperture — no `wettest` mass transfer, not a
+/// drop, not an infeasibility for the drop tracker (kind
+/// `feasible_elastic`, kept for the logs).
+[[nodiscard]] inline auto sddp_aperture_null_fcut_as_feasible(
+    ApertureUid ap_uid, double weight, double solve_s, SparseRow value_cut)
+    -> ApertureCutResult
+{
+  return ApertureCutResult {
+      .ap_uid = ap_uid,
+      .weight = weight,
+      .feasible = true,
+      .status = 0,
+      .solve_s = solve_s,
+      .failure_kind = aperture_feasible_elastic_kind,
+      .cut = std::move(value_cut),
+  };
+}
 
 // ─── Aperture feasibility cuts ─────────────────────────────────
 
@@ -1420,6 +1467,30 @@ void sddp_aperture_fill_wettest(std::vector<ApertureCutResult>& deferred,
     const ApertureFcutRelax& relax = {},
     ApertureFcutRelaxOut* relax_out = nullptr)
     -> std::expected<SparseRow, ApertureFcutFailure>;
+
+/// Optimality cut of a proven-infeasible aperture whose feasibility cut
+/// is null, built from the SAME solved elastic Phase-1 clone (no second
+/// solve):
+///
+///     α − Σᵢ gᵢ xᵢ ≥ L + V₁(x̂) − Σᵢ gᵢ x̂ᵢ,   gᵢ = yᵢ / col_scale(depᵢ)
+///
+/// V₁ = the clone's optimum (objective zeroed: the VOLL-priced state
+/// repair only, in the objective's physical units — cost_factor folded,
+/// × scale_objective, never ÷ κ), yᵢ the dual of link i's fixing row,
+/// x̂ the trial state (+ the clone's box-edge nudge, if any), L
+/// (@p floor) a lower bound of the aperture's cost-to-go Qₖ at every
+/// state.  Valid: V₁ is convex in the trial state and 0 at every state
+/// of the box where the aperture is feasible (dep = x, slacks 0), so
+/// the cut is ≤ L ≤ Qₖ(x) there and Qₖ = +∞ elsewhere.  It carries no
+/// operating cost (Phase-1 objective): only the floor plus the priced
+/// repair.  nullopt when V₁, L or a dual is not finite.
+[[nodiscard]] auto aperture_null_fcut_value_cut(
+    LinearInterface& clone,
+    std::span<const StateVarLink> links,
+    std::span<const RelaxedVarInfo> link_infos,
+    ColIndex alpha_col,
+    double floor,
+    double cut_coeff_eps) -> std::optional<SparseRow>;
 
 /// `aperture_failure_value = elastic`: the optimality cut of a failed
 /// aperture from its elastic relaxation (`elastic_value_solve`: state

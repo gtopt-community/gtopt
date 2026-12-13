@@ -27,6 +27,13 @@ passedByValue:*/include/gtopt/storage_lp.hpp
 passedByValue:*/source/flow_right_lp.cpp
 # sparse_lu::Options: doubles + bools.
 passedByValue:*/source/sparse_lu.cpp
+# json::PathStep: enum + string_view + size_t (32 bytes, trivially copyable).
+passedByValue:*/include/gtopt/json/json_write.hpp
+# --- syntaxError: cppcheck 2.x cannot parse these C++26 constructs ---------
+# consteval immediately-invoked lambda initialising a constexpr table.
+syntaxError:*/include/gtopt/as_label.hpp
+# static_assert over an immediately-invoked constexpr lambda.
+syntaxError:*/source/arrow_types.cpp
 passedByValueCallback:*/include/gtopt/ac_power_flow.hpp
 
 # --- returnByReference ----------------------------------------------------

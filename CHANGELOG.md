@@ -129,6 +129,29 @@ read *Changes that affect your results* before comparing with 1.3.0.
   and an uninstaller.  See [install layout](docs/install-layout.md).
 
 ### Changes that affect your results
+- **cuOpt 26.10 or newer is required.**  cuOpt 26.10 renumbered its
+  solve-method enum (`primal_simplex` = 4, unset 4 → 5), so the plugin
+  is built and validated against the 26.10 C API only; it also fixes
+  cuDSS concurrency bugs and strengthens fixed-charge MIP presolve.
+  `install.sh` installs `libcuopt-cu13` / `-cu12` `>= 26.10`, and the
+  build refuses an older cuOpt.  The objective constant
+  (`add_obj_constant`) is now added by the plugin instead of being passed
+  to cuOpt, and it survives a problem reload.
+- **SDDP: a null aperture feasibility cut exports the value cut of its
+  own elastic solve.**  When the elastic feasibility cut of a
+  proven-infeasible backward aperture comes out null (`degenerate` or
+  `no_link_duals`: no state variation left for the previous phase,
+  typically the trial already at the edge of its box), no feasibility
+  cut can be built.  The optimality cut of the SAME elastic solve,
+  α ≥ L + V₁(x̂) + Σ gᵢ (xᵢ − x̂ᵢ) (V₁ the VOLL-priced repair, gᵢ the
+  fixing-row duals per physical unit, L the per-aperture cost floor of
+  `aperture_drop_weighting`), now values the aperture: it counts as
+  feasible (`feasible_elastic`) at its own full probability, with no
+  `wettest` mass transfer, no drop and no second elastic solve.  Before,
+  it was dropped or its probability moved to a wetter aperture.  No
+  value cut when no floor L is known (no non-negativity proof), or when
+  the elastic clone is not optimal.  One INFO line per occurrence:
+  `aperture a<N> fcut null at box edge → value cut from the fcut duals`.
 - **sddp2gtopt: QMin (minimum turbined flow) is soft by default (PSR
   semantics); `--qmin soft|hard|off`, `on` removed (fixes #1080).**  The
   floor is priced at the `.dat` penalty, else 1.1 × deficit cost × the
@@ -2103,6 +2126,42 @@ read *Changes that affect your results* before comparing with 1.3.0.
   template in sync with the C++ headers.
 
 ### Fixed
+- **Cascade with a single phase no longer crashes: it runs as monolithic
+  with its cells built.**  A cascade falls back to the monolithic solver
+  when it has fewer than 2 phases, but the lazy base build
+  (`cascade_options.lazy_base_build`) still deferred the base cells when
+  level 0 had its own `system_file`, so the monolithic solve read an
+  empty cell set and segfaulted.  One shared rule
+  (`multi_phase_method_runs_monolithic`) now decides both the method and
+  the deferral.  As a safety net, `PlanningLP::resolve` refuses a
+  cell-less shell for any method other than a real cascade (internal
+  error, no crash), and `active_future_cost` returns no element when
+  there are no cells.
+- **`tools/run_tidy.sh`: the clang-tidy result cache is one shared
+  directory.**  The default `CTCACHE_DIR` is now
+  `${XDG_CACHE_HOME:-~/.cache}/ctcache` instead of
+  `${TMPDIR:-/tmp}/ctcache-$USER`.  A per-run `TMPDIR` used to give each
+  run an empty cache.  On hosts with a shared NFS home it is now one
+  central cache.  An explicit `CTCACHE_DIR` still wins; CI sets its own.
+- **cuOpt: a forced lone barrier returns the interior point, and gtopt
+  warns about it.**  With `GTOPT_CUOPT_METHOD=barrier`,
+  cuOpt 26.10.1 runs crossover but returns the pre-crossover interior
+  iterate (primal, duals and objective), about 6e-7 relative off the
+  vertex optimum (ieee_14b 1.45 USD, ieee_9b 1.12 USD above HiGHS).  The
+  cuOpt C API has no setting or field that returns the vertex, so the
+  plugin keeps the forced method and warns once per process.
+  **Known issue:** when barrier wins the default concurrent race, the
+  same interior result comes back.  This happens on large LPs: on a
+  1-day PCP relaxation (242k rows) the objective was 2.6e-4 relative
+  above CPLEX.  cuOpt stays opt-in; check results against a simplex
+  solver until the fix in 1.4.1.
+  **Known issue:** with lone PDLP forced and a
+  `time_limit` (both non-default), gtopt's re-solve with 10x looser
+  tolerances can reach a point on which cuOpt's crossover reports "A
+  numerical error was encountered", and the process then crashes
+  (SIGSEGV) inside libcuopt / libcuda.  The plugin's handle order and
+  lifetime are correct; the default concurrent method and barrier did
+  not show it.  Fix planned for 1.4.1.
 - **PAMPL: a param re-declared with an identical value is accepted with a
   warning instead of exit 3.** Legacy plexos2gtopt
   output declares the shared soft-penalty tier once per

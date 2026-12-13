@@ -103,7 +103,7 @@ How each solver is obtained:
 - **cuOpt** (NVIDIA GPU detected via `nvidia-smi` or
   `/proc/driver/nvidia`): the PyPI wheel `libcuopt-cu13` (driver CUDA
   13+) or `libcuopt-cu12`, in a dedicated venv `PREFIX/lib/gtopt/cuopt`;
-  (~3.5 GB with its CUDA libraries; `>=26.8`; from 26.10 the headers
+  (~3.5 GB with its CUDA libraries; `>=26.10`; the headers
   and C API come from the `libcuopt_mathopt` wheel that `libcuopt`
   pulls in, and `FindCuOpt.cmake` searches both layouts).  An existing
   install (`CUOPT_HOME`, or `libcuopt_mathopt`/`libcuopt` importable)

@@ -64,7 +64,7 @@ namespace
 /// `main` starts, so the switch puts `thp:always,metadata_thp:always` in
 /// front of `$MALLOC_CONF` and executes the binary again, once.  Runs
 /// first in `main`: nothing has been set up yet that the exec would lose.
-void apply_malloc_thp(const std::vector<std::string>& argv,
+void apply_malloc_thp([[maybe_unused]] const std::vector<std::string>& argv,
                       std::span<const std::string> args)
 {
   // NOLINTBEGIN(concurrency-mt-unsafe): read before gtopt starts a thread
@@ -130,10 +130,11 @@ void apply_malloc_thp(const std::vector<std::string>& argv,
 
 int main(int argc, char** argv)
 {
-  const std::vector<std::string> argv_all(std::from_range,
-                                          std::views::counted(argv, argc));
-  const std::vector<std::string> args(
-      std::from_range, std::views::counted(argv, argc) | std::views::drop(1));
+  // Iterator-pair construction: std::vector(std::from_range, ...) is not
+  // available on every supported toolchain (e.g. GCC 14 libstdc++), while
+  // the two-iterator form is portable and equivalent here.
+  const std::vector<std::string> argv_all(argv, argv + argc);
+  const std::vector<std::string> args(argv + 1, argv + argc);
 
   apply_malloc_thp(argv_all, args);
 

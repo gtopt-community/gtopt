@@ -16,8 +16,10 @@
 #include <algorithm>
 #include <cstdlib>
 #include <exception>
+#include <format>
 #include <initializer_list>
 #include <ranges>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -126,7 +128,9 @@ template<typename Body>
 /// Environment variable selecting the solvers of an all-solver sweep
 /// (`sweep_solvers()` / `sweep_mip_solvers()`):
 ///  - `all`: every loaded candidate (the full matrix; the nightly sets it);
-///  - `a,b,...`: the loaded candidates named in the list;
+///  - `a,b,...`: the loaded candidates named in the list; a named solver
+///    whose plugin is not loaded throws (the sweep fails, never passes
+///    with nothing run);
 ///  - unset / empty: ONE solver — `$GTOPT_SOLVER` when set, non-empty and
 ///    a candidate, else the first candidate by the registry priority
 ///    (cplex > highs > mindopt > cbc > clp > others).  Dev hosts get
@@ -200,6 +204,22 @@ template<typename Keep>
     return loaded;
   }
   if (!sel.names.empty()) {
+    // An explicit list is a request to test THOSE solvers: one that is not
+    // loaded (missing, failed validation, build-tag mismatch) fails the
+    // sweep instead of silently running nothing.  A solver
+    // that is loaded but not a candidate of this sweep (`keep`) is skipped.
+    const auto available = reg.available_solvers();
+    for (const auto& name : sel.names) {
+      if (std::ranges::find(available, name) == available.end()) {
+        throw std::runtime_error(std::format(
+            "{}={} names solver '{}', but its plugin is not loaded (not "
+            "installed, failed validation, or a build-tag mismatch with this "
+            "test binary)",
+            test_solvers_env,
+            std::getenv(test_solvers_env),
+            name));
+      }
+    }
     std::vector<std::string> out;
     for (const auto& name : sel.names) {
       if (std::ranges::find(loaded, name) != loaded.end()

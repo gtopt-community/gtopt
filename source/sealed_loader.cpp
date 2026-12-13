@@ -299,6 +299,10 @@ const std::expected<TrustedFiles, std::string>& running_trusted_files()
           t->signature,
           require_signature_env);
     }
+    // Returned BY VALUE: the lambda's return type is the expected itself,
+    // not the reference running_trusted_files() returns (cppcheck mixes the
+    // two up).
+    // cppcheck-suppress returnReference
     return t;
   }();
   return files;

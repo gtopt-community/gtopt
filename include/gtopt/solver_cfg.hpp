@@ -272,8 +272,10 @@ inline constexpr auto k_solver_file_params = std::to_array<std::string_view>({
     "CloudHost",
     "WorkerPool",
     "TokenServer",
-    // cuOpt
+    // cuOpt (its log_file / solution_file are covered by the HiGHS names;
+    // presolve_file writes the presolved model, cuOpt >= 26.08)
     "user_problem_file",
+    "presolve_file",
     // SCIP
     "visual/vbcfilename",
     "visual/bakfilename",

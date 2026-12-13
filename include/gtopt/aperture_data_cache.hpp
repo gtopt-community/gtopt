@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -66,15 +67,23 @@ public:
   {
     auto operator()(const InnerKey& k) const noexcept -> std::size_t
     {
-      const std::size_t h1 = std::hash<ScenarioUid> {}(k.scenario_uid);
-      const std::size_t h2 = std::hash<StageUid> {}(k.stage_uid);
-      const std::size_t h3 = std::hash<BlockUid> {}(k.block_uid);
-      auto combined = h1
-          ^ ((h2 * std::size_t {0x9e3779b97f4a7c15ULL})
-             + std::size_t {0x9e3779b9} + (h1 << 6) + (h1 >> 2));
-      return combined
-          ^ ((h3 * std::size_t {0x9e3779b97f4a7c15ULL})
-             + std::size_t {0x9e3779b9} + (combined << 6) + (combined >> 2));
+      constexpr std::uint64_t kGolden = 0x9e3779b97f4a7c15ULL;
+      const auto h1 =
+          static_cast<std::uint64_t>(std::hash<ScenarioUid> {}(k.scenario_uid));
+      const auto h2 =
+          static_cast<std::uint64_t>(std::hash<StageUid> {}(k.stage_uid));
+      const auto h3 =
+          static_cast<std::uint64_t>(std::hash<BlockUid> {}(k.block_uid));
+      const auto mixed =
+          h1 ^ ((h2 * kGolden) + 0x9e3779b9ULL + (h1 << 6U) + (h1 >> 2U));
+      const auto combined = mixed
+          ^ ((h3 * kGolden) + 0x9e3779b9ULL + (mixed << 6U) + (mixed >> 2U));
+      if constexpr (sizeof(std::size_t) >= sizeof(std::uint64_t)) {
+        return static_cast<std::size_t>(combined);
+      } else {
+        return static_cast<std::size_t>(combined)
+            ^ static_cast<std::size_t>(combined >> 32U);
+      }
     }
   };
 
@@ -92,11 +101,19 @@ public:
   {
     auto operator()(const ElementKey& k) const noexcept -> std::size_t
     {
-      const std::size_t h1 = std::hash<Name> {}(k.class_name);
-      const std::size_t h2 = std::hash<Name> {}(k.element_name);
-      return h1
-          ^ ((h2 * std::size_t {0x9e3779b97f4a7c15ULL})
-             + std::size_t {0x9e3779b9} + (h1 << 6) + (h1 >> 2));
+      constexpr std::uint64_t kGolden = 0x9e3779b97f4a7c15ULL;
+      const auto h1 =
+          static_cast<std::uint64_t>(std::hash<Name> {}(k.class_name));
+      const auto h2 =
+          static_cast<std::uint64_t>(std::hash<Name> {}(k.element_name));
+      const auto combined =
+          h1 ^ ((h2 * kGolden) + 0x9e3779b9ULL + (h1 << 6U) + (h1 >> 2U));
+      if constexpr (sizeof(std::size_t) >= sizeof(std::uint64_t)) {
+        return static_cast<std::size_t>(combined);
+      } else {
+        return static_cast<std::size_t>(combined)
+            ^ static_cast<std::size_t>(combined >> 32U);
+      }
     }
   };
 

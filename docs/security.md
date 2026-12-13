@@ -679,7 +679,7 @@ it) are parsed by gtopt and applied by the plugin with the solver's typed
 setters.  Some solver parameters name files or servers: HiGHS
 `log_file` / `write_model_file` / `solution_file` / `read_basis_file`,
 CPLEX `CPXPARAM_WorkDir`, Gurobi `LogFile` / `ResultFile` /
-`ComputeServer`, cuOpt `user_problem_file`, and similar (the full list is
+`ComputeServer`, cuOpt `user_problem_file` / `presolve_file`, and similar (the full list is
 `k_solver_file_params` in `solver_cfg.hpp`).  HiGHS opens `log_file` the
 moment the option is set — outside gtopt's path sandbox — and
 `read_basis_file` makes the solver read an arbitrary file during
@@ -710,6 +710,18 @@ and read by the solver plugins.
   cannot be read drops every entry.
 - Under a [path sandbox](#path-sandbox---sandbox-root) the `param_file`
   itself must lie inside the sandbox.
+
+## cuOpt remote execution
+
+cuOpt's C library (>= 26.08) embeds a gRPC client: with
+`CUOPT_REMOTE_HOST` / `CUOPT_REMOTE_PORT` in the environment,
+`cuOptSolve` sends the whole problem (matrix, bounds, costs) to that
+server and takes the solution back from it, in plaintext unless
+`CUOPT_TLS_ENABLED` is set, and even on a host without a GPU.  The cuOpt
+plugin refuses to create a backend or to solve while either variable is
+set (`SolverUnavailableError`: the validation probe drops cuOpt without a
+retry).  `GTOPT_CUOPT_ALLOW_REMOTE=1` is the explicit opt-in; the plugin
+then logs a warning.
 
 ## Fuzzing and sanitizers
 

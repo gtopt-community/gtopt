@@ -2872,9 +2872,15 @@ std::optional<std::string> cascade_inherited_loss_off(
 }
 
 std::optional<std::string> cascade_deferred_base_reason(
-    const PlanningOptions& options)
+    const PlanningOptions& options, std::size_t num_phases)
 {
   if (options.method.value_or(MethodType::monolithic) != MethodType::cascade) {
+    return std::nullopt;
+  }
+  // A cascade with fewer than 2 phases runs as the monolithic solver
+  // (`make_planning_method`), which solves the caller's cells: they must
+  // be built.
+  if (multi_phase_method_runs_monolithic(num_phases)) {
     return std::nullopt;
   }
   const auto& cascade = options.cascade_options;

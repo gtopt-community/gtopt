@@ -41,18 +41,24 @@
 #include <gtopt/cascade_method.hpp>
 #include <gtopt/cascade_model_options.hpp>
 #include <gtopt/cascade_options.hpp>
+#include <gtopt/csv_table_writer.hpp>
+#include <gtopt/future_cost_lp.hpp>
+#include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/gtopt_lp_runner.hpp>
 #include <gtopt/gtopt_main.hpp>
 #include <gtopt/json/json_planning.hpp>
 #include <gtopt/output_write_status.hpp>
 #include <gtopt/planning_lp.hpp>
+#include <gtopt/planning_method.hpp>
 #include <gtopt/platform/platform.hpp>
 #include <gtopt/sddp_cut_transfer.hpp>
 #include <gtopt/sddp_method.hpp>
+#include <gtopt/solver_registry.hpp>
 #include <unistd.h>  // ::getpid()
 
 #include "cascade_helpers.hpp"
 #include "log_capture.hpp"
+#include "test_csv_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
@@ -981,6 +987,83 @@ auto lazy_runner_planning(const std::filesystem::path& out_dir,
   return planning;
 }
 
+/// One-phase cascade case (a cascade with one phase crashed): 1 bus, 1
+/// stage of 2 blocks (1 h + 2 h), one phase.  g1 10 USD/MWh (30 MW) and
+/// g2 40 USD/MWh (200 MW) serve a 50 MW load: per hour
+/// 30 MW * 10 USD/MWh + 20 MW * 40 USD/MWh = 1100 USD/h, over 3 h
+/// = 3300 USD.
+constexpr double kC1pObjectiveUsd = 3300.0;
+
+constexpr std::string_view kC1pSystemJson = R"({
+    "name": "c1p",
+    "bus_array": [{"uid": 1, "name": "b1"}],
+    "generator_array": [
+      {"uid": 1, "name": "g1", "bus": "b1", "pmax": 30, "gcost": 10},
+      {"uid": 2, "name": "g2", "bus": "b1", "pmax": 200, "gcost": 40}
+    ],
+    "demand_array": [{"uid": 1, "name": "d1", "bus": "b1", "lmax": 50}]
+  })";
+
+/// The planning: @p method, one phase, 2 cascade levels, level 0 on its
+/// own `system_file` (a copy of the system).  Before the fix the runner
+/// deferred the base cells and the monolithic fallback crashed on them.
+[[nodiscard]] std::string c1p_planning_json(
+    const std::filesystem::path& input_dir,
+    const std::filesystem::path& output_dir,
+    std::string_view method)
+{
+  return std::format(R"({{
+  "options": {{
+    "input_directory": "{}",
+    "output_directory": "{}",
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "method": "{}",
+    "model_options": {{
+      "use_single_bus": true,
+      "demand_fail_cost": 1000,
+      "scale_objective": 1
+    }},
+    "cascade_options": {{"level_array": [
+      {{"uid": 1, "name": "L0", "system_file": "L0.json",
+       "sddp_options": {{"max_iterations": 3}}}},
+      {{"uid": 2, "name": "L1", "sddp_options": {{"max_iterations": 3}}}}
+    ]}}
+  }},
+  "simulation": {{
+    "block_array": [{{"uid": 1, "duration": 1}}, {{"uid": 2, "duration": 2}}],
+    "stage_array": [{{"uid": 1, "first_block": 0, "count_block": 2}}],
+    "scenario_array": [{{"uid": 1}}],
+    "phase_array": [{{"uid": 1, "first_stage": 0, "count_stage": 1}}]
+  }},
+  "system": {}
+}})",
+                     input_dir.generic_string(),
+                     output_dir.generic_string(),
+                     method,
+                     kC1pSystemJson);
+}
+
+void c1p_write_text(const std::filesystem::path& path, std::string_view text)
+{
+  std::ofstream ofs(path);
+  ofs << text;
+  REQUIRE(ofs.good());
+}
+
+/// `obj_value` of the first row of `solution.csv` in @p out_dir.
+[[nodiscard]] double c1p_solution_obj(const std::filesystem::path& out_dir)
+{
+  auto table = read_csv_table_file(out_dir / "solution.csv");
+  REQUIRE(table.has_value());
+  const auto tbl = table.value_or(nullptr);
+  REQUIRE(tbl != nullptr);
+  REQUIRE(tbl->num_rows() >= 1);
+  const auto obj = tbl->GetColumnByName("obj_value");
+  REQUIRE(obj != nullptr);
+  return test_helpers::chunk_value_at(obj->chunk(0), 0);
+}
+
 }  // namespace
 
 TEST_CASE(  // NOLINT
@@ -991,15 +1074,15 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("no levels, or level 0 on the base system: the base is reused")
   {
-    CHECK_FALSE(cascade_deferred_base_reason(opts).has_value());
+    CHECK_FALSE(cascade_deferred_base_reason(opts, 2).has_value());
     opts.cascade_options.level_array = {
         CascadeLevel {.name = OptName {"L0"}},
         CascadeLevel {.system_file = OptName {"L1.json"}},
     };
-    CHECK_FALSE(cascade_deferred_base_reason(opts).has_value());
+    CHECK_FALSE(cascade_deferred_base_reason(opts, 2).has_value());
     // an empty system_file is no swap
     opts.cascade_options.level_array[0].system_file = OptName {""};
-    CHECK_FALSE(cascade_deferred_base_reason(opts).has_value());
+    CHECK_FALSE(cascade_deferred_base_reason(opts, 2).has_value());
   }
 
   SUBCASE("level 0 swaps in its own system_file")
@@ -1010,19 +1093,19 @@ TEST_CASE(  // NOLINT
             .system_file = OptName {"L0.json"},
         },
     };
-    const auto reason = cascade_deferred_base_reason(opts).value_or("");
+    const auto reason = cascade_deferred_base_reason(opts, 2).value_or("");
     CHECK(reason.contains("L0_2node"));
     CHECK(reason.contains("L0.json"));
 
     // the option off, or not a cascade: the eager build
     opts.cascade_options.lazy_base_build = OptBool {false};
-    CHECK_FALSE(cascade_deferred_base_reason(opts).has_value());
+    CHECK_FALSE(cascade_deferred_base_reason(opts, 2).has_value());
     opts.cascade_options.lazy_base_build = OptBool {true};
-    CHECK(cascade_deferred_base_reason(opts).has_value());
+    CHECK(cascade_deferred_base_reason(opts, 2).has_value());
     opts.method = MethodType::sddp;
-    CHECK_FALSE(cascade_deferred_base_reason(opts).has_value());
+    CHECK_FALSE(cascade_deferred_base_reason(opts, 2).has_value());
     opts.method.reset();
-    CHECK_FALSE(cascade_deferred_base_reason(opts).has_value());
+    CHECK_FALSE(cascade_deferred_base_reason(opts, 2).has_value());
   }
 
   SUBCASE("level 0 inactive (unnamed: default label)")
@@ -1031,10 +1114,102 @@ TEST_CASE(  // NOLINT
         CascadeLevel {.active = OptBool {false}},
         CascadeLevel {.name = OptName {"L1"}},
     };
-    const auto reason = cascade_deferred_base_reason(opts).value_or("");
+    const auto reason = cascade_deferred_base_reason(opts, 2).value_or("");
     CHECK(reason.contains("inactive"));
     CHECK(reason.contains("level"));
   }
+}
+
+TEST_CASE(  // NOLINT
+    "cascade_deferred_base_reason: a one-phase cascade runs monolithic")
+{
+  PlanningOptions opts;
+  opts.method = MethodType::cascade;
+  opts.cascade_options.level_array = {
+      CascadeLevel {
+          .name = OptName {"L0"},
+          .system_file = OptName {"L0.json"},
+      },
+      CascadeLevel {.name = OptName {"L1"}},
+  };
+
+  // the shared rule: fewer than 2 phases -> monolithic; 0 = unknown
+  CHECK(multi_phase_method_runs_monolithic(1));
+  CHECK_FALSE(multi_phase_method_runs_monolithic(2));
+  CHECK_FALSE(multi_phase_method_runs_monolithic(0));
+  // an empty phase_array is one default phase
+  CHECK(effective_num_phases(0) == 1);
+  CHECK(effective_num_phases(1) == 1);
+  CHECK(effective_num_phases(3) == 3);
+
+  // one phase: the monolithic fallback needs the base cells, no defer
+  CHECK_FALSE(cascade_deferred_base_reason(opts, 1).has_value());
+  CHECK_FALSE(
+      cascade_deferred_base_reason(opts, effective_num_phases(0)).has_value());
+  // two phases: a real cascade, level 0 swaps its system -> defer
+  CHECK(cascade_deferred_base_reason(opts, 2).value_or("").contains("L0"));
+  // inactive level 0 under one phase: still no defer
+  opts.cascade_options.level_array[0].active = OptBool {false};
+  CHECK_FALSE(cascade_deferred_base_reason(opts, 1).has_value());
+  CHECK(cascade_deferred_base_reason(opts, 2).has_value());
+}
+
+TEST_CASE(  // NOLINT
+    "gtopt_main: one-phase cascade with L0 system_file solves monolithic")
+{
+  auto& reg = SolverRegistry::instance();
+  reg.load_all_plugins();
+  if (!reg.has_solver("highs")) {
+    MESSAGE("HiGHS plugin not available; skipped");
+    return;
+  }
+  const auto dir = test::unique_test_dir("cascade_one_phase");
+  c1p_write_text(
+      dir / "L0.json",
+      std::format(R"({{"options": {{}}, "system": {}}})", kC1pSystemJson));
+  const auto out = dir / "out";
+  c1p_write_text(dir / "case.json", c1p_planning_json(dir, out, "cascade"));
+
+  const test::LogCapture logs {200000};
+  const auto rc = gtopt_main(MainOptions {
+      .planning_files = {(dir / "case").string()},
+      .solver = "highs",
+  });
+  REQUIRE(rc.has_value());
+  CHECK(rc.value_or(-1) == 0);
+  CHECK(logs.contains("only 1 phase(s); using monolithic solver"));
+  CHECK_FALSE(logs.contains("base LP build deferred"));
+  REQUIRE(std::filesystem::exists(out / "solution.csv"));
+  CHECK(c1p_solution_obj(out) == doctest::Approx(kC1pObjectiveUsd));
+  CHECK(std::filesystem::is_directory(out / "Generator"));
+  CHECK(std::filesystem::is_directory(out / "Demand"));
+
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
+TEST_CASE(  // NOLINT
+    "PlanningLP::resolve: a DeferCells shell that is not a cascade fails")
+{
+  const auto dir = test::unique_test_dir("cascade_one_phase_shell");
+  for (const std::string_view method : {"cascade", "monolithic", "sddp"}) {
+    CAPTURE(method);
+    auto planning =
+        parse_planning_json(c1p_planning_json(dir, dir / "out", method));
+    PlanningLP shell {PlanningLP::DeferCells {}, std::move(planning)};
+    REQUIRE(shell.cells_deferred());
+    REQUIRE(shell.systems().empty());
+    REQUIRE(shell.simulation().phases().size() == 1);
+    // no cells to read: no FutureCost element, no dereference
+    CHECK(active_future_cost(shell) == nullptr);
+    const SolverOptions lp_opts;
+    const auto result = shell.resolve(lp_opts);
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().code == ErrorCode::InternalError);
+    CHECK(result.error().message.contains("DeferCells"));
+  }
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
 }
 
 TEST_CASE(  // NOLINT

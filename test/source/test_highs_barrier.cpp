@@ -25,6 +25,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 
 #include <doctest/doctest.h>
 #include <gtopt/hardware_info.hpp>
@@ -224,9 +225,10 @@ TEST_CASE("HiGHS barrier thread counts give the same optimum")  // NOLINT
   // apply_options(), which resets this thread's HiGHS scheduler when the
   // count changes (HiGHS refuses a run() whose `threads` differs from the
   // live scheduler size).
-  // The backend clamps a request to physical_concurrency() (#1079) and
-  // the test environment caps that via $GTOPT_TEST_THREADS, so the
-  // reported count is the clamped one.
+  // The backend clamps a request to the machine (#1079),
+  // max(hardware_concurrency, detected_physical_concurrency), never to the
+  // $GTOPT_TEST_THREADS budget, so the reported count is the machine-clamped
+  // one.
   for (const int threads : {1, 2, 4}) {
     CAPTURE(threads);
     auto b = make_highs_barrier_backend();
@@ -236,9 +238,12 @@ TEST_CASE("HiGHS barrier thread counts give the same optimum")  // NOLINT
     load_barrier_face_lp(*b);
     b->apply_options(barrier_opts(CrossoverMode::automatic, threads));
     b->initial_solve();
-    const auto physical = physical_concurrency();
-    const auto expected =
-        physical > 0 ? std::min(threads, static_cast<int>(physical)) : threads;
+    const int machine = std::max({
+        1,
+        static_cast<int>(std::thread::hardware_concurrency()),
+        static_cast<int>(detected_physical_concurrency()),
+    });
+    const auto expected = std::min(threads, machine);
     CHECK(b->get_threads() == expected);
     check_barrier_face_optimum(*b, 1e-7);
   }

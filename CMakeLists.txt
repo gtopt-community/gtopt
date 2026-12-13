@@ -814,6 +814,13 @@ target_include_directories(
 add_library(${PROJECT_NAME} ${headers} ${sources})
 add_dependencies(${PROJECT_NAME} gtopt_git_revision)
 target_link_libraries(${PROJECT_NAME} PUBLIC gtopt_core)
+# 32-bit platforms (armv7, i386): 64-bit atomics live in libatomic; Arrow
+# and std::atomic<std::int64_t> reference __atomic_*_8 symbols. PUBLIC so
+# every consumer (standalone, solver plugins, tests) links -latomic after
+# the Arrow libraries; the compiler driver finds libatomic on its own.
+if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+  target_link_libraries(${PROJECT_NAME} PUBLIC atomic)
+endif()
 
 # PIC is required because the static libgtopt.a is linked into shared
 # library solver plugins (libgtopt_solver_*.so).  Without PIC, linkers

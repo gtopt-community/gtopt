@@ -10173,6 +10173,30 @@ probability:
   than $`a`$ (it is the cell's wettest, or nothing solved): `stale`,
   else dropped.  A memo-hit duplicate of an already-transferred uid
   transfers nothing again.
+- null feasibility cut (any `aperture_failure_value`, applied first):
+  when the aperture's elastic Phase-1 clone solves but its feasibility
+  cut is null — every $`|\pi_i| <`$ `cut_coeff_eps`, or the separation
+  $`\sum_i \pi_i(\mathrm{clamp}(\hat x_i + \Delta_i) - \hat x_i)`$ is
+  below it, typically with $`\hat x`$ on the edge of its box — the
+  optimality cut of the SAME solve replaces it (no second solve):
+  ```math
+  \tilde c_a(x) = L + V^{1}_{t,a}(\hat x) + g^\top (x - \hat x),
+  \qquad g_i = y_i / \mathrm{col\_scale}(dep_i),
+  ```
+  with $`V^{1}_{t,a}`$ the Phase-1 optimum (objective zeroed: only the
+  repair priced at $`p_i`$, in objective units with `cost_factor` and
+  `scale_objective` folded, never divided by $`\kappa`$), $`y`$ the
+  fixing-row duals and $`L`$ the per-aperture floor of
+  `aperture_drop_weighting` ($`\mathcal{Q}_{t,a} \ge L`$ at every
+  state).  Valid: $`V^1_{t,a}`$ is convex in the trial and is $`0`$ at
+  every box state where the aperture is feasible (dependent column
+  $`= x`$, slacks $`0`$), so
+  $`\tilde c_a(x) \le L \le \mathcal{Q}_{t,a}(x)`$ there and $`\mathcal{Q}_{t,a} = +\infty`$
+  elsewhere.  The term carries no operating cost; it prices the state's
+  distance to the aperture's feasible set at VOLL.  The aperture counts
+  as feasible (`feasible_elastic`): its own probability in the expected
+  cut, no `wettest` transfer, not a drop.  Without a known $`L`$, or
+  when the clone is not optimal (no duals), the rules above apply.
 - otherwise (and under `drop_weighting`) the aperture is
   dropped and the cut follows `aperture_drop_weighting`; only these
   count as dropped (`aperture_drop_tolerance`, weight lost).

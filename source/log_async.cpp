@@ -1,6 +1,6 @@
 /**
  * @file      log_async.cpp
- * @brief Logging that can neither crash nor hang gtopt 
+ * @brief Logging that can neither crash nor hang gtopt
  * @date      2026-12-11
  * @author    marcelo
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
@@ -693,12 +693,32 @@ bool log_fallback_write(std::string_view line) noexcept
   if (fd < 0 || line.empty()) {
     return false;
   }
+  // The holder's work is bounded (a zero-timeout poll and one write of at
+  // most k_log_fallback_max bytes), so a contended lock is released
+  // quickly: wait for it instead of dropping the line.  The only way to
+  // wait forever is re-entry on the SAME thread (a crash flusher or a
+  // signal handler interrupting a fallback write), refused at once; the
+  // long deadline only guards against a holder stuck in the kernel.
+  thread_local bool t_in_fallback_write = false;
+  if (t_in_fallback_write) {
+    return false;
+  }
   try {
-    // Serialise our own fallback writes (bounded): poll and write must
-    // not interleave between two threads.
+    t_in_fallback_write = true;
+    const struct FallbackWriteMark
+    {
+      FallbackWriteMark(const FallbackWriteMark&) = delete;
+      FallbackWriteMark(FallbackWriteMark&&) = delete;
+      FallbackWriteMark& operator=(const FallbackWriteMark&) = delete;
+      FallbackWriteMark& operator=(FallbackWriteMark&&) = delete;
+      FallbackWriteMark() = default;
+      ~FallbackWriteMark() { t_in_fallback_write = false; }
+    } mark;
+    // Serialise our own fallback writes: poll and write must not
+    // interleave between two threads.
     std::unique_lock lock(log_fallback_mutex(), std::defer_lock);
     const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds {2};
+        std::chrono::steady_clock::now() + std::chrono::seconds {1};
     while (!lock.try_lock()) {
       if (std::chrono::steady_clock::now() >= deadline) {
         return false;

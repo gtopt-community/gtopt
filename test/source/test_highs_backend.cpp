@@ -67,13 +67,16 @@ namespace
 using namespace gtopt;
 
 // Thread count the backend actually reports for a request: clamped to
-// physical_concurrency() (issue #1079), further capped in tests by
-// $GTOPT_TEST_THREADS (ctest sets it — see test/CMakeLists.txt).
+// the machine, max(hardware_concurrency, detected_physical_concurrency)
+// (issue #1079), never to the $GTOPT_TEST_THREADS budget that ctest sets.
 [[nodiscard]] auto expected_threads(int requested) -> int
 {
-  const auto physical = gtopt::physical_concurrency();
-  return physical > 0 ? std::min(requested, static_cast<int>(physical))
-                      : requested;
+  const int machine = std::max({
+      1,
+      static_cast<int>(std::thread::hardware_concurrency()),
+      static_cast<int>(gtopt::detected_physical_concurrency()),
+  });
+  return std::min(requested, machine);
 }
 
 /// Return a fresh HiGHS backend, or nullptr if the plugin is unavailable.
@@ -1022,5 +1025,41 @@ TEST_CASE("HiGHS options survive load_problem (Highs::clear)")  // NOLINT
   SUBCASE("unknown option: nullopt")
   {
     CHECK_FALSE(backend->get_native_option("no_such_option").has_value());
+  }
+}
+
+TEST_CASE("HiGHS threads clamp is the machine, not the budget")  // NOLINT
+{
+  auto backend = make_highs_or_skip();
+  if (!backend) {
+    return;
+  }
+  const auto threads = [&]
+  {
+    return std::stoi(
+        solver_test::native_text(backend->get_native_option("threads")));
+  };
+  const int hw = std::max({
+      1,
+      static_cast<int>(std::thread::hardware_concurrency()),
+      static_cast<int>(detected_physical_concurrency()),
+  });
+
+  SUBCASE("an absurd value is clamped to the hardware (issue #1079)")
+  {
+    SolverOptions so;
+    so.threads = 1'000'000'000;
+    backend->apply_options(so);
+    CHECK(threads() == hw);
+  }
+
+  SUBCASE("a value within the hardware is kept, whatever the budget")
+  {
+    // GTOPT_TEST_THREADS caps physical_concurrency() in the suite; an
+    // explicit request within the machine must not be clamped to it.
+    SolverOptions so;
+    so.threads = hw;
+    backend->apply_options(so);
+    CHECK(threads() == hw);
   }
 }

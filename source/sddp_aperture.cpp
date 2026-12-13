@@ -783,6 +783,61 @@ auto dual_shared_bound_correction(std::span<const double> rep_reduced_costs,
 
 // ─── solve_apertures_for_phase ──────────────────────────────────────────────
 
+auto aperture_null_fcut_value_cut(LinearInterface& clone,
+                                  std::span<const StateVarLink> links,
+                                  std::span<const RelaxedVarInfo> link_infos,
+                                  ColIndex alpha_col,
+                                  double floor,
+                                  double cut_coeff_eps)
+    -> std::optional<SparseRow>
+{
+  // V₁ and the fixing-row duals of the Phase-1 clone are in the
+  // objective's physical units (cost_factor folded, × scale_objective):
+  // the slacks are priced at the absolute money price, so — unlike the
+  // feasibility-cut row — nothing is divided by κ
+  // (`RelaxedVarInfo::price_scale`).  Same units as every other
+  // optimality cut on α (`build_aperture_elastic_value_cut`).
+  const double value = clone.get_obj_value();
+  if (!std::isfinite(value) || !std::isfinite(floor)) {
+    return std::nullopt;
+  }
+  const auto duals = clone.get_row_dual();
+  auto row = SparseRow {
+      .lowb = floor + value,
+      .uppb = LinearProblem::DblMax,
+      .pivot_col = alpha_col,
+  };
+  row[alpha_col] = 1.0;
+  for (const auto& [link, info] : std::views::zip(links, link_infos)) {
+    if (!info.relaxed || info.fixing_row == RowIndex {unknown_index}) {
+      continue;
+    }
+    // y = ∂V₁/∂(trial, LP-raw); per physical unit of the state it is
+    // y / col_scale(dep).
+    const double y = duals[info.fixing_row];
+    if (!std::isfinite(y)) {
+      return std::nullopt;
+    }
+    const double dep_scale = clone.get_col_scale(link.dependent_col);
+    const double g = (dep_scale > 0.0) ? y / dep_scale : y;
+    if (std::abs(g) < cut_coeff_eps) {
+      continue;
+    }
+    // The clone's fixing row sits at the (box-edge nudged) trial: the
+    // duals and V₁ belong there.
+    const double v_hat =
+        ((link.state_var != nullptr) ? link.state_var->col_sol_physical()
+                                     : link.trial_value)
+        + (info.trial_nudge * (dep_scale > 0.0 ? dep_scale : 1.0));
+    row[link.source_col] = -g;
+    row.lowb -= g * v_hat;
+  }
+  if (!std::isfinite(row.lowb)) {
+    return std::nullopt;
+  }
+  return row;
+}
+
 auto build_aperture_feasibility_cut(const LinearInterface& aperture_li,
                                     std::span<const StateVarLink> links,
                                     double elastic_penalty,
@@ -844,6 +899,25 @@ auto try_build_aperture_feasibility_cut(const LinearInterface& aperture_li,
   auto& clone = elastic->clone;
   const auto duals = clone.get_row_dual();
   const auto sol_raw = clone.get_col_sol_raw();
+  // Null feasibility cut (no state variation left for the previous
+  // phase, typically the trial already at the edge of its box): export
+  // the optimality cut of THIS elastic solve instead (value + fixing-row
+  // duals, no second solve).  Only for a solved clone with finite duals.
+  const auto export_null_value_cut = [&]
+  {
+    if (relax_out == nullptr || relax.alpha_col == ColIndex {unknown_index}
+        || !relax.value_floor.has_value())
+    {
+      return;
+    }
+    relax_out->null_value_cut =
+        aperture_null_fcut_value_cut(clone,
+                                     links,
+                                     elastic->link_infos,
+                                     relax.alpha_col,
+                                     *relax.value_floor,
+                                     cut_coeff_eps);
+  };
   auto cut = SparseRow {
       .lowb = 0.0,
       .uppb = LinearProblem::DblMax,
@@ -887,6 +961,7 @@ auto try_build_aperture_feasibility_cut(const LinearInterface& aperture_li,
   // An empty row is `0 ≥ rhs` (useless or poisoned); a row that does not
   // cut off the trial point adds nothing — never return either.
   if (cut.cmap.empty()) {
+    export_null_value_cut();
     return std::unexpected(ApertureFcutFailure::no_link_duals);
   }
   // `aperture_fcut_eps` (0 = off → margin 0, today's cut): only a cut
@@ -913,7 +988,11 @@ auto try_build_aperture_feasibility_cut(const LinearInterface& aperture_li,
                                 : std::optional<SparseRow> {},
     };
   }
-  if (!std::isfinite(cut.lowb) || !(separation + margin > cut_coeff_eps)) {
+  if (!std::isfinite(cut.lowb)) {
+    return std::unexpected(ApertureFcutFailure::degenerate);
+  }
+  if (!(separation + margin > cut_coeff_eps)) {
+    export_null_value_cut();
     return std::unexpected(ApertureFcutFailure::degenerate);
   }
   cut.lowb += margin;
@@ -1132,8 +1211,37 @@ void sddp_aperture_add_failure_stats(const ApertureFailureHooks* hooks,
   return drop_record;
 }
 
+/// Null aperture fcut → the feasible result valued by the optimality cut
+/// of the same elastic solve (`sddp_aperture_null_fcut_as_feasible`);
+/// @p base carries the aperture's uid, weight, solve time and retry flag.
+[[nodiscard]] ApertureCutResult sddp_aperture_null_fcut_result(
+    SparseRow value_cut,
+    const ApertureContext& context,
+    IterationIndex iteration_index,
+    const ApertureCutResult& base)
+{
+  sddp_aperture_cut_tag.apply_to(value_cut);
+  value_cut.variable_uid = std::get<1>(context);
+  value_cut.context = context;
+  SPDLOG_INFO(
+      "SDDP Aperture [i{} s{} p{} a{}]: aperture a{} fcut null at box edge "
+      "→ value cut from the fcut duals",
+      gtopt::uid_of(iteration_index),
+      std::get<0>(context),
+      std::get<1>(context),
+      base.ap_uid,
+      base.ap_uid);
+  auto result = sddp_aperture_null_fcut_as_feasible(
+      base.ap_uid, base.weight, base.solve_s, std::move(value_cut));
+  result.retried_cold = base.retried_cold;
+  return result;
+}
+
 }  // namespace
 
+// Already 835 statements on master (threshold 800); its split is a
+// separate refactor.
+// NOLINTNEXTLINE(readability-function-size)
 auto solve_apertures_for_phase(
     [[maybe_unused]] SceneIndex scene_index,
     [[maybe_unused]] PhaseIndex phase_index,
@@ -2354,6 +2462,10 @@ auto solve_apertures_for_phase(
                               feasibility_cuts->elastic_energy_alpha,
                           .base_cost = feasibility_cuts->elastic_base_cost,
                           .second_pass = feasibility_cuts->elastic_second_pass,
+                          .alpha_col = src_alpha_col,
+                          .value_floor = drop_cut_policy != nullptr
+                              ? drop_cut_policy->lower_bound
+                              : std::optional<double> {},
                       },
                       &fcut_relax);
                   if (built.has_value()) {
@@ -2365,6 +2477,29 @@ auto solve_apertures_for_phase(
                     fcut_failure = built.error();
                   }
                 }
+              }
+              // Null feasibility cut (no state variation left for the
+              // previous phase, the trial at the edge of its box): the
+              // optimality cut of the SAME elastic solve (value +
+              // fixing-row duals, no second solve) replaces it, and the
+              // aperture counts as FEASIBLE — valued at its elastic cost,
+              // at its own full probability like a solved aperture: no
+              // `wettest` mass transfer, not a drop, not an infeasibility
+              // for the drop tracker / soft→hard counters.
+              if (fcut_relax.null_value_cut.has_value()) {
+                results.push_back(sddp_aperture_null_fcut_result(
+                    std::move(*fcut_relax.null_value_cut),
+                    ApertureContext {
+                        scene_uid_val, phase_uid_val, ap_uid, total_cuts},
+                    iteration_index,
+                    ApertureCutResult {
+                        .ap_uid = ap_uid,
+                        .weight = weight,
+                        .solve_s = solve_s,
+                        .retried_cold = retried_cold,
+                    }));
+                seen.push_back({.uid = ap_uid, .idx = results.size() - 1});
+                continue;
               }
               // `aperture_failure_value = elastic`: a failed aperture
               // left without a feasibility cut — proven infeasible past
@@ -2732,7 +2867,7 @@ auto solve_apertures_for_phase(
     // the cell's cut (its listing shares the original's transfer).
     const auto already_transferred = [&]
     { return std::ranges::contains(mass_transferred_uids, result.ap_uid); };
-    const auto transfer_mass = [&]() -> bool
+    const auto transfer_mass = [&] -> bool
     {
       if (!transfer_target.has_value() || already_transferred()) {
         return false;

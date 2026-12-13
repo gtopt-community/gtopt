@@ -9,6 +9,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 #include <gtopt/solver_backend.hpp>
 
@@ -57,8 +58,16 @@ gtopt::SolverBackend* gtopt_create_backend(  // NOLINT
     // before the first CUDA call — cuOpt initialises CUDA lazily on the
     // first solve, well after backend creation.  overwrite=0 respects a
     // user-provided value.
-    // NOLINTNEXTLINE(concurrency-mt-unsafe)
-    ::setenv("CUDA_MODULE_LOADING", "LAZY", 0);
+    // Once per process: SolverRegistry::create calls this from several
+    // work-pool threads at once, and a concurrent setenv that grows
+    // `environ` races every other thread's getenv.
+    static std::once_flag lazy_loading;
+    std::call_once(lazy_loading,
+                   []
+                   {
+                     // NOLINTNEXTLINE(concurrency-mt-unsafe)
+                     ::setenv("CUDA_MODULE_LOADING", "LAZY", 0);
+                   });
     return new gtopt::CuOptSolverBackend();  // NOLINT
   }
   return nullptr;

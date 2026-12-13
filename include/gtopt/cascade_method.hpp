@@ -23,6 +23,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
 #include <expected>
 #include <filesystem>
 #include <functional>
@@ -142,10 +143,14 @@ struct CascadeLevelStats
 /// instead (`cascade_options.lazy_base_build`, default `true`): level 0
 /// swaps in its own `system_file`, or level 0 is inactive.  Only level 0
 /// can reuse the caller's LP.  Empty when the options are not a cascade,
-/// `lazy_base_build = false`, there are no levels, or level 0 may reuse
-/// the base LP.
+/// `lazy_base_build = false`, there are no levels, level 0 may reuse
+/// the base LP, or the cascade runs as the monolithic solver because it
+/// has fewer than 2 phases (`multi_phase_method_runs_monolithic`): the
+/// monolithic solver needs the base cells built.  `num_phases` counts the
+/// phases as `effective_num_phases()` does (an empty `phase_array` is one
+/// phase).
 [[nodiscard]] std::optional<std::string> cascade_deferred_base_reason(
-    const PlanningOptions& options);
+    const PlanningOptions& options, std::size_t num_phases);
 
 /**
  * @class CascadePlanningMethod

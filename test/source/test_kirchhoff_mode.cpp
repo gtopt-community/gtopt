@@ -427,7 +427,10 @@ TEST_CASE(  // NOLINT
   for (auto const& dir_entry :
        std::filesystem::recursive_directory_iterator(tmpdir))
   {
-    const auto p = dir_entry.path().string();
+    // Relative to the output dir: the private test TMPDIR embeds the
+    // doctest filter (`gtoptTests-<filter>-<pid>-...`), so a run with
+    // -tc="*theta*" put "theta" in every absolute path.
+    const auto p = std::filesystem::relative(dir_entry.path(), tmpdir).string();
     if (p.contains("flow_sol")) {
       flow_present = true;
     }

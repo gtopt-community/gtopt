@@ -74,6 +74,8 @@ void keep_fd_open(int fd) noexcept
     // descriptor at process exit, and the /proc/self/fd/<n> link-map
     // name of the race-free dlopen must stay resolvable for the process
     // lifetime.
+    // Never destroyed on purpose (no static-destructor order issue).
+    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
     static auto* kept = new std::vector<int>();
     static std::mutex kept_mutex;
     const std::scoped_lock lock(kept_mutex);
@@ -109,7 +111,10 @@ bool lock_directory_for_process(const std::filesystem::path& dir) noexcept
     ::close(fd);
     return false;
   }
-  return true;  // the descriptor stays open: held until the process exits
+  // The descriptor stays open on purpose: the lock is held until the
+  // process exits.
+  // cppcheck-suppress resourceLeak
+  return true;
 }
 
 int fchmod_fd(int fd, unsigned mode) noexcept

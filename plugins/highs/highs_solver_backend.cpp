@@ -1505,12 +1505,19 @@ SolverOptions HighsSolverBackend::resolved_options(
         ? std::max(1, static_cast<int>(physical_concurrency()))
         : kLpDefaultThreads;
   } else {
-    const int max_threads =
-        std::max(1, static_cast<int>(physical_concurrency()));
+    // The bound is the MACHINE (logical CPUs, SMT included), not the
+    // budgeted physical_concurrency(): an explicit threads value within
+    // the hardware is the operator's choice (and the test suite caps the
+    // budget at GTOPT_TEST_THREADS), only an absurd one is a DoS.
+    const int max_threads = std::max({
+        1,
+        static_cast<int>(std::thread::hardware_concurrency()),
+        static_cast<int>(detected_physical_concurrency()),
+    });
     if (eff_opts.threads > max_threads) {
       static std::once_flag warned;
       std::call_once(warned,
-                     [&]()
+                     [&]
                      {
                        SPDLOG_WARN(
                            "HiGHS: solver_options.threads = {} exceeds the "

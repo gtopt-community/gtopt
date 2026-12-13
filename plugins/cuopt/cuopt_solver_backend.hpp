@@ -104,8 +104,8 @@ struct CuOptModel
   // vector + sort at lowering time is a later optimization.
   std::vector<std::map<int, double>> row_entries {};
 
-  // Objective constant offset (gtopt scale/FCF offsets).  cuOpt accepts it
-  // directly via the `objective_offset` argument.
+  // Objective constant offset (LinearInterface::add_obj_constant).  Never
+  // passed to cuOpt: the plugin adds it to the reported objective.
   double obj_offset {0.0};
 
   [[nodiscard]] CuOptModel clone() const { return *this; }

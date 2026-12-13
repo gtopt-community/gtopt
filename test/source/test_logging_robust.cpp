@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 /**
  * @file      test_logging_robust.cpp
- * @brief Logging can neither crash nor hang gtopt 
+ * @brief Logging can neither crash nor hang gtopt
  * @date      2026-12-11
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
  *            see LICENSING.md
@@ -427,6 +427,54 @@ TEST_CASE("log robust - concurrent nonblocking producers keep warnings")
       CHECK(kept);
     }
   }
+}
+
+// NOLINTNEXTLINE
+TEST_CASE("log robust - contended fallback writes wait instead of dropping")
+{
+  // Regression for bb6e723d23: log_fallback_write used to give up after a
+  // 2 ms try_lock deadline, so contended writers dropped lines.  Many
+  // threads writing near-maximal lines at once must all succeed, and every
+  // line must land whole (the lock keeps writes from interleaving).
+  const auto dir = test::unique_test_dir("log_robust_fallback_contention");
+  const LogRobustFallbackFile fallback {dir / "stderr.txt"};
+  constexpr int writers = 16;
+  constexpr int per_writer = 200;
+  constexpr std::size_t pad = 3800;
+
+  std::atomic<int> refused {0};
+  std::vector<std::thread> threads;
+  threads.reserve(writers);
+  for (int w = 0; w < writers; ++w) {
+    threads.emplace_back(
+        [&, w]
+        {
+          for (int i = 0; i < per_writer; ++i) {
+            const auto line = std::format(
+                "fb-contend w{} i{} {}\n", w, i, std::string(pad, 'x'));
+            if (!log_fallback_write(line)) {
+              refused.fetch_add(1, std::memory_order_relaxed);
+            }
+          }
+        });
+  }
+  for (auto& t : threads) {
+    t.join();
+  }
+  CHECK(refused.load() == 0);
+
+  const auto text = fallback.text();
+  int whole = 0;
+  for (int w = 0; w < writers; ++w) {
+    for (int i = 0; i < per_writer; ++i) {
+      const auto line =
+          std::format("fb-contend w{} i{} {}\n", w, i, std::string(pad, 'x'));
+      if (text.contains(line)) {
+        ++whole;
+      }
+    }
+  }
+  CHECK(whole == writers * per_writer);
 }
 
 // NOLINTNEXTLINE

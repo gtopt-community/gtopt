@@ -120,11 +120,14 @@ private:
   static void tighten_scene_phase_links(phase_systems_t& phase_systems,
                                         SimulationLP& simulation);
 
+public:
   /// Compute adaptive scale_theta from median line reactance when not
   /// explicitly set.  Mutates `planning.options.scale_theta` in-place so
-  /// that PlanningOptionsLP picks up the computed value.
+  /// that PlanningOptionsLP picks up the computed value.  Public so tests
+  /// can check the auto step without building the LP.
   static void auto_scale_theta(Planning& planning);
 
+private:
   /// State variable I/O uses the StateVariable map (ColIndex-based)
   /// directly — no column name strings are needed.  This method is
   /// kept for API compatibility but is now a pass-through.

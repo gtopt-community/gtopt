@@ -374,8 +374,8 @@ std::unique_ptr<PlanningMethod> make_planning_method(
   };
 
   if (options.method_type_enum() == MethodType::sddp) {
-    // SDDP requires at least 2 phases; fall back to monolithic for 0 or 1.
-    if (num_phases > 0 && num_phases < 2) {
+    // SDDP requires at least 2 phases; fall back to monolithic for 1.
+    if (multi_phase_method_runs_monolithic(num_phases)) {
       SPDLOG_INFO(
           "SDDP requested but only {} phase(s); using monolithic solver",
           num_phases);
@@ -386,7 +386,7 @@ std::unique_ptr<PlanningMethod> make_planning_method(
   }
 
   if (options.method_type_enum() == MethodType::cascade) {
-    if (num_phases > 0 && num_phases < 2) {
+    if (multi_phase_method_runs_monolithic(num_phases)) {
       SPDLOG_INFO(
           "Cascade requested but only {} phase(s); using monolithic solver",
           num_phases);

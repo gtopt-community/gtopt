@@ -242,11 +242,16 @@ namespace detail
 /// is persisted.
 [[nodiscard]] constexpr size_t hash_combine(size_t seed, size_t h) noexcept
 {
-  static_assert(sizeof(size_t) == sizeof(std::uint64_t),
-                "hash_combine assumes a 64-bit size_t");
-  return static_cast<size_t>(hash_mix(static_cast<std::uint64_t>(seed)
-                                      + 0x9e3779b97f4a7c15ULL
-                                      + static_cast<std::uint64_t>(h)));
+  const std::uint64_t mixed =
+      hash_mix(static_cast<std::uint64_t>(seed) + 0x9e3779b97f4a7c15ULL
+               + static_cast<std::uint64_t>(h));
+  if constexpr (sizeof(size_t) >= sizeof(std::uint64_t)) {
+    return static_cast<size_t>(mixed);
+  } else {
+    // 32-bit size_t: fold the 64-bit avalanche into 32 bits.  In-memory
+    // hashing only: no hash value is persisted.
+    return static_cast<size_t>(mixed) ^ static_cast<size_t>(mixed >> 32U);
+  }
 }
 
 template<typename Tuple, size_t... Is>

@@ -39,8 +39,11 @@
 #include <variant>
 #include <vector>
 
+#include <arrow/api.h>
+#include <arrow/compute/api.h>
 #include <gtopt/ac_check.hpp>
 #include <gtopt/ac_opf_system.hpp>
+#include <gtopt/array_index_traits.hpp>
 #include <gtopt/as_label.hpp>
 #include <gtopt/battery.hpp>
 #include <gtopt/build_info.hpp>
@@ -1673,6 +1676,119 @@ template<typename Sched>
       sched);
 }
 
+/// Per-uid largest |value| of the long-layout input tables that line
+/// ratings name as file schedules (e.g. `tmax_ab = "tmax_ab"` reads
+/// `<input>/Line/tmax_ab`).  Each table is read once, at the auto
+/// `theta_max` step.  A table that cannot be read gives nullopt for every
+/// uid: the line then counts as unrated, as before, with one warning.
+class ThetaFileRatingCache
+{
+public:
+  explicit ThetaFileRatingCache(const PlanningOptionsLP& opts) noexcept
+      : m_opts_(&opts)
+  {
+  }
+
+  [[nodiscard]] std::optional<double> max_abs(std::string_view owner_class,
+                                              std::string_view fsched,
+                                              Uid uid)
+  {
+    const auto ref = parse_file_sched_ref(owner_class, fsched);
+    const Uid row_uid = ref.uid.value_or(uid);
+    auto key = std::format("{}/{}", ref.class_name, ref.field_name);
+    auto it = m_tables_.find(key);
+    if (it == m_tables_.end()) {
+      it = m_tables_.emplace(std::move(key), load(ref)).first;
+    }
+    if (!it->second) {
+      return std::nullopt;
+    }
+    const auto v = it->second->find(row_uid);
+    if (v == it->second->end()) {
+      return std::nullopt;
+    }
+    return v->second;
+  }
+
+private:
+  using UidMax = std::unordered_map<Uid, double>;
+
+  [[nodiscard]] static std::optional<std::vector<double>> doubles(
+      const std::shared_ptr<arrow::ChunkedArray>& col)
+  {
+    if (!col) {
+      return std::nullopt;
+    }
+    arrow::compute::CastOptions cast_opts;
+    cast_opts.to_type = arrow::float64();
+    auto cast = arrow::compute::Cast(col, cast_opts);
+    if (!cast.ok()) {
+      return std::nullopt;
+    }
+    const auto chunked = cast->chunked_array();
+    std::vector<double> out;
+    out.reserve(static_cast<std::size_t>(chunked->length()));
+    for (const auto& chunk : chunked->chunks()) {
+      const arrow::DoubleArray arr(chunk->data());  // float64 after the cast
+      for (int64_t i = 0; i < arr.length(); ++i) {
+        out.push_back(arr.IsNull(i) ? std::nan("") : arr.Value(i));
+      }
+    }
+    return out;
+  }
+
+  [[nodiscard]] std::optional<UidMax> load(const FileSchedRef& ref) const
+  {
+    if (unsafe_table_ref(ref.class_name, ref.field_name)) {
+      return std::nullopt;  // refused by the schedule reader as well
+    }
+    const auto path = build_table_path(
+        m_opts_->input_directory(), ref.class_name, ref.field_name);
+    const auto table = try_read_table(
+        path,
+        m_opts_->input_format(),
+        m_opts_->resource_limits().effective_max_input_file_size(),
+        m_opts_->input_options());
+    if (!table) {
+      SPDLOG_WARN(
+          "  Auto theta_max: line rating table {}/{} not read ({}): its "
+          "lines count as unrated",
+          ref.class_name,
+          ref.field_name,
+          table.error());
+      return std::nullopt;
+    }
+    const auto& tab = *table;
+    if (!is_long_layout(tab)) {
+      SPDLOG_WARN(
+          "  Auto theta_max: line rating table {}/{} is not in long layout: "
+          "its lines count as unrated",
+          ref.class_name,
+          ref.field_name);
+      return std::nullopt;
+    }
+    const auto uids = doubles(tab->GetColumnByName("uid"));
+    const auto values = doubles(tab->GetColumnByName("value"));
+    if (!uids || !values || uids->size() != values->size()) {
+      return std::nullopt;
+    }
+    UidMax out;
+    for (std::size_t i = 0; i < uids->size(); ++i) {
+      const double u = (*uids)[i];
+      const double v = (*values)[i];
+      if (!std::isfinite(u) || u != std::trunc(u) || !std::isfinite(v)) {
+        continue;
+      }
+      auto& m = out[static_cast<Uid>(u)];
+      m = std::max(m, std::abs(v));
+    }
+    return out;
+  }
+
+  const PlanningOptionsLP* m_opts_;
+  std::unordered_map<std::string, std::optional<UidMax>> m_tables_ {};
+};
+
 /// The physical flow range [MW] of an unrated line from the planning
 /// data (`line_losses::physical_loss_range` of Σ_g max pmax (else
 /// capacity) and Σ_d max lmax, the latter ≥ the peak demand): an upper
@@ -1809,8 +1925,19 @@ void PlanningLP::auto_scale_theta(Planning& planning)
   // tmax schedule.  Picks the maximum across all entries so the
   // resulting `theta_max` covers the worst-case line capacity
   // realisation (capacity-expansion bumps, peak-stage tmax, etc.).
-  const auto tb_sched_to_max = [](const auto& sched) -> double
+  // Line ratings given as file schedules are read here (max |value| over
+  // the table rows of the line): before 1.4.0 they counted as
+  // unrated and added the per-line ceiling to theta_max (6005 rad on the
+  // CEN PO2026 10-year case instead of 6.28).
+  const PlanningOptionsLP theta_opts_lp {planning.options};
+  ThetaFileRatingCache theta_file_ratings {theta_opts_lp};
+  Uid theta_line_uid {};
+  const auto tb_sched_to_max = [&](const auto& sched) -> double
   {
+    if (const auto* fs = std::get_if<FileSched>(&sched)) {
+      return theta_file_ratings.max_abs("Line", *fs, theta_line_uid)
+          .value_or(0.0);
+    }
     if (std::holds_alternative<double>(sched)) {
       return std::get<double>(sched);
     }
@@ -1968,6 +2095,7 @@ void PlanningLP::auto_scale_theta(Planning& planning)
       }
       // Per-line max capacity across both directions and all blocks.
       double tmax = 0.0;
+      theta_line_uid = line.uid;
       if (line.tmax_ab.has_value()) {
         tmax = std::max(tmax, tb_sched_to_max(*line.tmax_ab));
       }
@@ -4189,8 +4317,8 @@ void PlanningLP::write_out()
   // cpu_factor=1.0 (NOT the SDDP pool's 4.0) is deliberate.  Arrow's
   // default memory pool and parquet encoders are not lock-free; more
   // threads in flight cause pathological contention (observed on
-  // the large hydrothermal case: 80 threads → oc.write 60 s per cell; 40 threads was
-  // better, but 20 threads should reduce contention further while
+  // the large hydrothermal case: 80 threads → oc.write 60 s per cell; 40
+  // threads was better, but 20 threads should reduce contention further while
   // still using every physical core).
   // Forward `--memory-limit` through the same path as every other
   // pool so the 60 GB RSS cap is honoured during write_out.
@@ -4202,8 +4330,8 @@ void PlanningLP::write_out()
   //     SLOWER per cell despite avg per-task CPU climbing from 55 %
   //     → 95 %).  The extra concurrency hits the Arrow memory-pool /
   //     parquet encoder contention noted in the 2026-05-12 comment
-  //     above on the large hydrothermal case and dominates the marginal parallelism
-  //     gain.  Confirmed that 1.0 is the sweet spot for this code
+  //     above on the large hydrothermal case and dominates the marginal
+  //     parallelism gain.  Confirmed that 1.0 is the sweet spot for this code
   //     path: the per-task CPU "headroom" at 1.0 is I/O wait that
   //     the parquet encoder uses internally — adding more pool
   //     threads on top just queues them on Arrow's locks.
@@ -4613,6 +4741,24 @@ auto PlanningLP::resolve(const SolverOptions& lp_opts)
   // case, another test) must not seed this one.
   AcOpfWarmCache::clear_all();
   const auto num_phases = simulation().phases().size();
+  // A `DeferCells` shell has no cells: only a cascade that really runs
+  // as a cascade builds every level's LP itself.  Any other method (a
+  // one-phase cascade runs monolithic) would solve zero cells, or
+  // dereference the empty `systems()`: refuse instead.
+  if (m_cells_deferred_ && systems().empty()
+      && (m_options_.method_type_enum() != MethodType::cascade
+          || multi_phase_method_runs_monolithic(num_phases)))
+  {
+    return std::unexpected(Error {
+        .code = ErrorCode::InternalError,
+        .message = std::format(
+            "PlanningLP::resolve: the cells were deferred (DeferCells) but "
+            "method '{}' with {} phase(s) does not build its own; only a "
+            "cascade with at least 2 phases may run on a cell-less shell",
+            enum_name(m_options_.method_type_enum()),
+            num_phases),
+    });
+  }
   auto solver = make_planning_method(m_options_, num_phases);
   return solver->solve(*this, lp_opts);
 }

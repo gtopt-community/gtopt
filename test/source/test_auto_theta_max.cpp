@@ -10,7 +10,9 @@
 // (tmax · x = 10 rad > 2π), 10 $/MWh generator at b1, 100 MW demand at
 // b2.  With θ bounded by ±2π the line carries at most 2π / 0.1 ≈ 62.8 MW.
 
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <string>
 #include <string_view>
 
@@ -21,6 +23,7 @@
 #include <gtopt/planning_options_lp.hpp>
 
 #include "json_parse_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -229,4 +232,74 @@ TEST_CASE("auto theta_max: unrated lines are never capped by θ")  // NOLINT
   const double unrated = solve_triangle("");
   CHECK(rated == doctest::Approx((300.0 * 10.0) + (100.0 * 50.0)));
   CHECK(unrated == doctest::Approx(rated).epsilon(1e-9));
+}
+
+// A line rating given as a FILE schedule used to count as
+// unrated in the auto theta_max (the per-line ceiling, 6005 rad on the CEN
+// PO2026 10-year case).  It is now read from the input table: max |value|
+// over the line's rows.
+namespace
+{
+
+void theta_file_write_text(const std::filesystem::path& file,
+                           std::string_view text)
+{
+  std::filesystem::create_directories(file.parent_path());
+  std::ofstream out(file);
+  out << text;
+}
+
+[[nodiscard]] auto theta_file_planning(const std::filesystem::path& input_dir,
+                                       std::string_view tmax_ref)
+{
+  auto planning = gtopt::test_json::planning_from_json_strict(two_bus_json);
+  planning.options.input_directory = input_dir.string();
+  planning.options.input_format = DataFormat::csv;
+  auto& line = planning.system.line_array.front();
+  line.tmax_ab = FileSched {std::string {tmax_ref}};
+  line.tmax_ba = FileSched {std::string {tmax_ref}};
+  return planning;
+}
+
+}  // namespace
+
+TEST_CASE(
+    "auto theta_max reads line ratings given as file schedules")  // NOLINT
+{
+  constexpr double full_obj = 100.0 * 10.0;
+
+  SUBCASE("file rating: theta_max = max|tmax| · x, full delivery")
+  {
+    const auto dir = gtopt::test::unique_test_dir("theta_file_rating");
+    // The line's row (100 MW) sets the bound; a row of another uid must not
+    // count for this line.  One row per (stage, block, uid): the LP reader
+    // rejects duplicate keys.
+    theta_file_write_text(dir / "Line" / "tmax_ab.csv",
+                          "stage,block,uid,value\n"
+                          "1,1,1,100\n"
+                          "1,1,9,5000\n");
+    auto planning = theta_file_planning(dir, "tmax_ab");
+    PlanningLP planning_lp(std::move(planning));
+    CHECK(planning_lp.options().theta_max() == doctest::Approx(10.0));
+    auto result = planning_lp.resolve();
+    REQUIRE(result.has_value());
+    auto&& systems = planning_lp.systems();
+    REQUIRE(!systems.empty());
+    REQUIRE(!systems.front().empty());
+    CHECK(systems.front().front().linear_interface().get_obj_value()
+          == doctest::Approx(full_obj).epsilon(1e-6));
+  }
+
+  SUBCASE("unreadable rating table: counts as unrated, no throw")
+  {
+    const auto dir = gtopt::test::unique_test_dir("theta_file_missing");
+    auto planning = theta_file_planning(dir, "no_such_table");
+    // The auto step alone: the missing table only warns and the line
+    // counts as unrated (the physical flow range × x, above the 10 rad a
+    // 100 MW rating would give).  The full PlanningLP build would still
+    // fail later, when the line reads its tmax schedule: that is an input
+    // error, not the theta step's business.
+    CHECK_NOTHROW(PlanningLP::auto_scale_theta(planning));
+    CHECK(planning.options.model_options.theta_max.value_or(0.0) > 10.0 + 1e-6);
+  }
 }

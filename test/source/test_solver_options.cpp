@@ -15,6 +15,7 @@
 #include <fstream>
 #include <optional>
 #include <string>
+#include <thread>
 
 #include <doctest/doctest.h>
 #include <gtopt/as_label.hpp>
@@ -963,21 +964,30 @@ TEST_CASE("SolverOptions - log_mode detailed writes log file")  // NOLINT
   }
 }
 
+namespace
+{
+
 // Thread count the solver backend will actually report for a request.
-// The HiGHS backend clamps a request to physical_concurrency()
-// (highs_solver_backend.cpp effective_options, issue #1079), further
-// capped in tests by $GTOPT_TEST_THREADS (ctest sets it — see
-// test/CMakeLists.txt).  Other backends pass the requested count through.
+// The HiGHS backend clamps a request to the machine,
+// max(hardware_concurrency, detected_physical_concurrency)
+// (highs_solver_backend.cpp, issue #1079), never to the
+// $GTOPT_TEST_THREADS budget that ctest sets.  Other backends pass the
+// requested count through.
 [[nodiscard]] auto expected_threads(std::string_view solver_name, int requested)
     -> int
 {
   if (solver_name != "highs") {
     return requested;
   }
-  const auto physical = gtopt::physical_concurrency();
-  return physical > 0 ? std::min(requested, static_cast<int>(physical))
-                      : requested;
+  const int machine = std::max({
+      1,
+      static_cast<int>(std::thread::hardware_concurrency()),
+      static_cast<int>(gtopt::detected_physical_concurrency()),
+  });
+  return std::min(requested, machine);
 }
+
+}  // namespace
 
 TEST_CASE("SolverOptions - query methods reflect applied options")  // NOLINT
 {

@@ -287,6 +287,33 @@ TEST_CASE("SolverParamPolicy")  // NOLINT
     CHECK(kept[0].first == "time_limit");
     CHECK(kept[1].first == "Threads");
   }
+  SUBCASE("every cuOpt file parameter is dropped from a case file")
+  {
+    // cuOpt's string parameters that name a file (constants.h of 26.08 /
+    // 26.12): presolve_file was missing from the deny list, so a case's
+    // solvers/cuopt.cfg could make cuOpt write the presolved model to any
+    // path the gtopt user can write.
+    const SolverParamPolicy pol;
+    for (const auto* const name : {"log_file",
+                                   "solution_file",
+                                   "user_problem_file",
+                                   "presolve_file",
+                                   "Presolve_File"})
+    {
+      CAPTURE(name);
+      CHECK_FALSE(pol.refusal(name, /*case_supplied=*/true).empty());
+    }
+    const SolverCfgPairs cuopt_pairs {
+        {"method", "1"},
+        {"presolve_file", "/elsewhere/presolved.mps"},
+    };
+    const auto kept = filter_solver_params(cuopt_pairs,
+                                           "cuopt.cfg",
+                                           /*case_supplied=*/true,
+                                           pol);
+    REQUIRE(kept.size() == 1);
+    CHECK(kept[0].first == "method");
+  }
   SUBCASE("allow-list keeps only the listed names, also under strict")
   {
     const SolverParamPolicy pol {

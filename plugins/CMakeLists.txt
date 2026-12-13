@@ -88,16 +88,17 @@ endif()
 # CUOPT_ROOT_DIR / -D_CUOPT_PYTHON=<venv python>.  Disable with
 # -DGTOPT_DISABLE_CUOPT=ON.
 #
-# Minimum 26.8: MIP starts coexist with presolve from 26.08 (older
-# releases hard-reject cuOptAddMIPStart under presolve), and the 26.08
-# C API is the one the backend is validated against:
-#   pip install --user "libcuopt-cu12>=26.8"     # or libcuopt-cu13
+# Minimum 26.10: 26.10 renumbered the method enum (primal_simplex = 4,
+# UNSET 4 -> 5), so the plugin is built and validated against the 26.10
+# C API only; it also fixes cuDSS concurrency bugs and strengthens
+# fixed-charge MIP presolve:
+#   pip install --user "libcuopt-cu13>=26.10"     # or libcuopt-cu12
 #
 # A miss is a WARNING (not a quiet STATUS) when cuOpt was asked for
 # explicitly (-DGTOPT_DISABLE_CUOPT=OFF, CUOPT_HOME, CUOPT_ROOT_DIR) or an
 # NVIDIA GPU is present, so a GPU box never silently builds without it.
 
-find_package(CuOpt 26.8 QUIET)
+find_package(CuOpt 26.10 QUIET)
 if(CUOPT_FOUND)
   if(CUOPT_VERSION)
     message(STATUS "Solver plugin: cuOpt enabled (${CUOPT_VERSION_FULL}: ${CUOPT_LIBRARY})")
@@ -115,7 +116,7 @@ elseif(NOT GTOPT_DISABLE_CUOPT)
     set(_cuopt_wanted "an NVIDIA GPU is present")
   endif()
   if(CUOPT_VERSION AND CUOPT_INCLUDE_DIR AND CUOPT_LIBRARY)
-    set(_cuopt_why "found ${CUOPT_VERSION_FULL}, but >= 26.8 is required; upgrade libcuopt-cu12/-cu13")
+    set(_cuopt_why "found ${CUOPT_VERSION_FULL}, but >= 26.10 is required; upgrade libcuopt-cu12/-cu13")
   else()
     set(_cuopt_why "cuOpt not found: ${CUOPT_DIAGNOSTIC}. pip install libcuopt-cu12 (or -cu13; >= 26.10 also pulls libcuopt_mathopt), set CUOPT_HOME, or pass -D_CUOPT_PYTHON=<python that imports it>")
   endif()

@@ -216,7 +216,11 @@ std::string resolve_future_cost_path(const PlanningLP& planning_lp,
 const FutureCost* active_future_cost(const PlanningLP& planning_lp)
 {
   const auto& sim = planning_lp.simulation();
-  if (sim.scene_count() <= 0 || sim.phases().empty()) {
+  // No cells (a `DeferCells` shell, or after `release_cells()`): there is
+  // no (scene 0, phase 0) System to read.
+  if (sim.scene_count() <= 0 || sim.phases().empty()
+      || planning_lp.systems().empty())
+  {
     return nullptr;
   }
   // Read the FutureCost element straight from the System input data

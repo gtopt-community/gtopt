@@ -97,7 +97,7 @@ jobs:
         # Forbid re-introduction of the `static_cast<Uid>(...)`,
         # `StrongIndex{static_cast<Index>(...size())}`, and raw `±1` arithmetic
         # on positional strong indices that the strong-type hygiene PRs
-        # eliminated.  Runs the repo-local `tools/lint_strong_types.sh`.
+        # eliminated.  Runs the repo-local `tools/lint_strong_types.py`.
         #
         # Marked as warnings-only (always exits 0) while the call-site
         # migration PRs are in flight — master still carries a handful of
@@ -105,13 +105,13 @@ jobs:
         # in a follow-up PR once the cleanup is complete.
         run: |
           set +e
-          LINT_OUT=$(bash tools/lint_strong_types.sh 2>&1)
+          LINT_OUT=$(python3 tools/lint_strong_types.py 2>&1)
           EXIT_CODE=$?
           set -e
 
           if [ $EXIT_CODE -ne 0 ]; then
             echo "$LINT_OUT"
-            echo "::warning title=strong-type-lint::Strong-type hygiene violations detected. See tools/lint_strong_types.sh for the ruleset."
+            echo "::warning title=strong-type-lint::Strong-type hygiene violations detected. See tools/lint_strong_types.py for the ruleset."
             echo "## ⚠️ strong-type-lint: violations detected" >> $GITHUB_STEP_SUMMARY
             echo '```' >> $GITHUB_STEP_SUMMARY
             echo "$LINT_OUT" >> $GITHUB_STEP_SUMMARY
