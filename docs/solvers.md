@@ -88,7 +88,7 @@ note above).
 | MindOpt | 2.3.0 | `algorithm: barrier` applies to LP solves only: 2.3.0 crashes with barrier on a model with integer columns, so a MIP solves with MindOpt's automatic method (logged once) |
 | SCIP | 9.1.1 | `install.sh` installs the SCIP Opt Suite 10.1.0 package, not yet covered by the test suites |
 | CBC / CLP | 2.10.12 / 1.17.10 | Ubuntu/Debian `coinor-libcbc-dev` / `coinor-libclp-dev` |
-| cuOpt | 26.08; 26.12 (nightly) | from 26.10 the C API ships in the `libcuopt_mathopt` wheel; `install.sh` installs `>= 26.8` |
+| cuOpt | 26.10.1; 26.12 (nightly) | minimum 26.10 (method enum renumbered); the C API ships in the `libcuopt_mathopt` wheel; `install.sh` installs `>= 26.10` |
 | Gurobi | — | written against the C API of Gurobi 10–14 (`libgurobi100` … `libgurobi140`); not run against any version |
 
 **Tried another version?**  If you run gtopt with a solver version not
@@ -263,7 +263,7 @@ rely on two things cuOpt does not provide:
 
 cuOpt needs an NVIDIA GPU and driver; without one the plugin loads but
 fails its validation and is skipped.  `install.sh` installs it from the
-`libcuopt-cu12` / `libcuopt-cu13` wheels (version `>= 26.8`) when a GPU is
+`libcuopt-cu12` / `libcuopt-cu13` wheels (version `>= 26.10`) when a GPU is
 present.
 
 ### Gurobi

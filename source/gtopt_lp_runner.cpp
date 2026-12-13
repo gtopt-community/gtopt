@@ -56,6 +56,7 @@
 #include <gtopt/output_write_status.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/planning_lp.hpp>
+#include <gtopt/planning_method.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/platform/process.hpp>
 #include <gtopt/reservoir.hpp>
@@ -1270,7 +1271,9 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
     // output certificate and the run manifest (they record it).
     const auto defer_reason = [&] -> std::optional<std::string>
     {
-      auto reason = cascade_deferred_base_reason(planning.options);
+      auto reason = cascade_deferred_base_reason(
+          planning.options,
+          effective_num_phases(planning.simulation.phase_array.size()));
       if (!reason) {
         return std::nullopt;
       }

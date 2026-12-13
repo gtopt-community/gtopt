@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 /**
  * @file      test_sddp_simulation_state_mode.cpp
- * @brief SDDP simulation pass on the training trajectory 
+ * @brief SDDP simulation pass on the training trajectory
  *
  * A 2-phase hydro case whose phase 1 spills: its approximate problem has a
  * face of equally optimal end states.  With the training forward pass at
@@ -196,6 +196,12 @@ struct SimRun
   opts.enable_api = false;
   opts.apertures = std::vector<Uid> {Uid {1}, Uid {2}};
   opts.forward_crossover_with_simulation = false;
+  // Cold forward solves: the spill-degenerate face this fixture exercises
+  // (a free simulation vertex leaving the training trajectory) needs the
+  // solver's own crossover vertex.  A cross-pass seed basis (HiGHS default
+  // full_cross, issue #1076) keeps the training vertex and the re-run path
+  // would go untested.
+  opts.basis_cross_mode = BasisCrossMode::off;
   opts.simulation_state_mode = mode;
   opts.simulation_ub_check = check;
   opts.low_memory_mode = low_memory;
